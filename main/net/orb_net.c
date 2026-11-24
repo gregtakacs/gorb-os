@@ -3303,14 +3303,15 @@ static void claim_owner_epoch(uint32_t epoch)
     xSemaphoreGive(s_auth_mu);
 }
 
-static void claim_owner_purge(void)
+static int claim_owner_purge(void)
 {
-    if (s_auth_mu == NULL) return;
+    if (s_auth_mu == NULL) return 0;
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
     const int purged = orb_auth_purge_epoch(&s_auth);
     if (purged) gate_store_save_locked();
     xSemaphoreGive(s_auth_mu);
     ESP_LOGW(TAG, "auth: a new owner: %d caller(s) paired before are signed out", purged);
+    return purged;
 }
 
 /* Copy the request into what the core decides on.  A header longer than its

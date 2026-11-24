@@ -41,6 +41,7 @@ HARNESS = r"""
 
 static orb_link_sm_t sm;
 static orb_claim_sm_t claim;
+static orb_link_report_t rep;                   /* BF §16 */
 static const uint8_t MAC[6] = { 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
 
 static int unhexb(const char *h, char *out, size_t cap)
@@ -181,8 +182,27 @@ int main(void)
             char f[512];
             if (sscanf(a, "%511s", f) != 1 || unhexb(f, a1, sizeof a1) < 0) { puts("BAD"); continue; }
             char out[1024];
-            const int n = orb_link_core_move_done_body(&sm, out, sizeof out, a1[0] ? a1 : NULL);
+            const int n = orb_link_core_move_done_body(sm.move ? sm.move_origin : NULL, out, sizeof out, a1[0] ? a1 : NULL);
             printf("DBODY %d ", n); if (n > 0) puthex(out, (size_t)n); else fputs("-", stdout); puts("");
+        } else if (!strcmp(op, "DT")) {                   /* BF §16: DT <to-hex|-> <failed-hex|-> — from the road's copy */
+            char t[512], f[512];
+            if (sscanf(a, "%511s %511s", t, f) != 2 || unhexb(t, a2, sizeof a2) < 0 || unhexb(f, a1, sizeof a1) < 0) { puts("BAD"); continue; }
+            char out[1024];
+            const int n = orb_link_core_move_done_body((const char *)a2, out, sizeof out, a1[0] ? a1 : NULL);
+            printf("DBODY %d ", n); if (n > 0) puthex(out, (size_t)n); else fputs("-", stdout); puts("");
+        } else if (!strcmp(op, "RB")) {                   /* BF §16: RB <from-hex> <to-hex> <word-hex> — a report owed */
+            char fr[512], t[512], w[512];
+            if (sscanf(a, "%511s %511s %511s", fr, t, w) != 3 || unhexb(fr, a3, sizeof a3) < 0 ||
+                unhexb(t, a2, sizeof a2) < 0 || unhexb(w, a1, sizeof a1) < 0) { puts("BAD"); continue; }
+            const bool ok = orb_link_core_report_begin(&rep, (const char *)a3, (const char *)a2, (const char *)a1);
+            printf("RBEGIN %d %d %d\n", ok, rep.pending, rep.tries);
+        } else if (!strcmp(op, "RS")) {                   /* BF §16: RS <transport> <status> — one post's outcome */
+            int tr, st;
+            if (sscanf(a, "%d %d", &tr, &st) != 2) { puts("BAD"); continue; }
+            orb_link_core_report_sent(&rep, tr, st);
+            char out[256];
+            const int n = orb_link_core_report_body(&rep, out, sizeof out);
+            printf("RSENT %d %d ", rep.pending, rep.tries); if (n > 0) puthex(out, (size_t)n); else fputs("-", stdout); puts("");
         } else if (!strcmp(op, "MH")) {                   /* SM: MH <cap> <fmt-hex> — the moving header */
             unsigned cap; char fm[512];
             if (sscanf(a, "%u %511s", &cap, fm) != 2 || unhexb(fm, a1, sizeof a1) < 0) { puts("BAD"); continue; }
@@ -368,7 +388,7 @@ def core_checks(exe):
         ck("F3 a 68-byte address is fine", start(start_ok(verificationUri="https://" + "a" * 52 + ".st/link")) == "START - 0 2")
         # the start's statuses
         for st, want in ((400, "refused"), (413, "refused"), (415, "refused"), (404, "server"), (500, "server"),
-                         (302, "server"), (503, "busy"), (401, "server")):
+                         (302, "redirect"), (503, "busy"), (401, "server")):
             fresh()
             ck("F3 the start's %d ends %s" % (st, want), start("", st=st) == "START %s 0 0" % want)
         fresh()
@@ -465,7 +485,7 @@ def core_checks(exe):
             showing()
             r = poll(err(w) if w else "{}", now=6 * S)
             ck("F4 400 %s ends %s" % (w or "(no word)", want), r[0] == GO_END and r[1] == want and r[2] == IDLE)
-        for st, want in ((413, "refused"), (415, "refused"), (404, "server"), (401, "server"), (302, "server"),
+        for st, want in ((413, "refused"), (415, "refused"), (404, "server"), (401, "server"), (302, "redirect"),
                          (410, "server"), (403, "server")):
             showing()
             r = poll("", now=6 * S, st=st)
@@ -678,6 +698,49 @@ def core_checks(exe):
         c.op("I")
         ck("SM no done body while no move is alive", c.op("DB %s" % hx("declined")) == "DBODY 0 -")
 
+        # ---- BF §16: a failed move is told to A, whatever ended it ----
+        A_EX = "https://test.theorb.studio"
+        for name, kw, want in [("302 (a login proxy)", dict(st=302), "redirect"), ("301", dict(st=301), "redirect"),
+                               ("307", dict(st=307), "redirect"), ("401", dict(st=401), "server"),
+                               ("an HTML 200", dict(st=200), "server"), ("a TLS failure", dict(tr=T_TLS, st=0), "tls"),
+                               ("a 1 MB body (the read cap)", dict(st=200, over=1), "server"),
+                               ("no answer", dict(tr=T_LOST, st=0), "site-silent")]:
+            c.op("I")
+            mb(B_EX)
+            body = "<html>sign in</html>" if kw.get("st") == 200 else ""
+            r = start(body, **kw)
+            ck("A16.1 the far site's %s ends the start with %s" % (name, want), r.startswith("START %s 0 " % want))
+            ck("A16.1 %s: the state machine is wiped (the bug: no body from it)" % name, c.op("DB %s" % hx(want)) == "DBODY 0 -")
+            ck("A16.1 %s: the road's own copy still makes the body, once" % name,
+               jbody(c.op("DT %s %s" % (hx(B_EX), hx(want)))) == '{"failed":"%s"}' % want)
+        c.op("I")
+        mb(B_EX)
+        start("", tr=T_CONNECT, st=0)
+        ck("A16.1 no DNS or no route: no-internet, after the one retry", start("", tr=T_CONNECT, st=0, now=5 * S).startswith("START no-internet"))
+        showing()
+        r = poll("", now=6 * S, st=302)
+        ck("A16.2 a poll's 3xx ends redirect", r[0] == GO_END and r[1] == "redirect")
+        ck("BF16 the copy's body needs a site B", c.op("DT - %s" % hx("redirect")) == "DBODY 0 -")
+        ck("BF16 the copy's happy body names B", jbody(c.op("DT %s -" % hx(B_EX))) == '{"origin":"%s"}' % B_EX)
+        ck("BF16 the copy's body refuses a B off the grammar", c.op("DT %s -" % hx("http://b.example")) == "DBODY 0 -")
+        # the owed report: three posts at most, a 2xx closes it
+        ck("A16.4 a failed move's report is owed", c.op("RB %s %s %s" % (hx(A_EX), hx(B_EX), hx("redirect"))) == "RBEGIN 1 1 0")
+        r = c.op("RS %d 0" % T_CONNECT)
+        ck("A16.4 a post A did not hear stays owed, with its body", r.startswith("RSENT 1 1 ") and unhx(r.split()[3]) == '{"failed":"redirect"}')
+        ck("A16.4 a 500 is not heard either", c.op("RS 0 500").startswith("RSENT 1 2 "))
+        ck("A16.4 the third post is the last, heard or not", c.op("RS 0 502") == "RSENT 0 0 -")
+        c.op("RB %s %s %s" % (hx(A_EX), hx(B_EX), hx("tls")))
+        ck("A16.4 a 2xx closes it at once", c.op("RS 0 200") == "RSENT 0 0 -")
+        c.op("RB %s %s %s" % (hx(A_EX), hx(B_EX), hx("tls")))
+        ck("A16.4 a 204 is heard too", c.op("RS 0 204") == "RSENT 0 0 -")
+        c.op("RB %s %s %s" % (hx(A_EX), hx(B_EX), hx("tls")))
+        ck("A16.4 a 302 from A is not heard", c.op("RS 0 302").startswith("RSENT 1 1 "))
+        for name, fr, to, w in [("an A off the grammar", "http://a.example", B_EX, "tls"), ("a B off the grammar", A_EX, "ftp://b", "tls"),
+                                ("an empty word", A_EX, B_EX, ""), ("a word too long", A_EX, B_EX, "x" * 32),
+                                ("a control character", A_EX, B_EX, "a\x01b")]:
+            ck("A16.4 nothing is owed for %s" % name, c.op("RB %s %s %s" % (hx(fr), hx(to), hx(w) if w else "-")) == "RBEGIN 0 0 0")
+        ck("A16.4 a refused begin leaves nothing to send", c.op("RS 0 500") == "RSENT 0 0 -")
+
         # the pace is the press's pace on the move's road too
         c.op("I")
         mb(B_EX)
@@ -830,7 +893,10 @@ def lint_checks(files, cfiles):
        "orb_claim_core_link_origin(s_linked_origin, s_home, LINK_DEFAULT_ORIGIN, CLAIM_ALLOW_HTTP)" in lo)
     ck("F8 the origin passes O1's grammar before anything is called", "if (o) snprintf(out, cap" in lo and "return o != NULL;" in lo)
     ck("A14.4 a poll with no lease is no-internet (nothing was sent), never site-silent",
-       glue.count("int tr = ORB_LINK_T_CONNECT, status = 0;") == 2 and "int tr = ORB_LINK_T_LOST" not in glue)
+       "int tr = ORB_LINK_T_CONNECT, status = 0;" in fn_body(glue, "link_run") and
+       "int tr = ORB_LINK_T_CONNECT, status = 0;" in fn_body(glue, "move_run") and "int tr = ORB_LINK_T_LOST" not in glue)
+    ck("A16.2 the client never follows a redirect (no esp_http_client_perform, whose redirect handling would)",
+       "esp_http_client_perform" not in code_only(read("main/net/orb_https.c")))
     ck("A14.4 site-silent says the glass's own can't-reach words",
        'if (!strcmp(w, "site-silent"))   return ORB_LINK_W_R_NO_INTERNET;' in glue)
     run = fn_body(glue, "link_run")
@@ -1018,8 +1084,15 @@ MUTANTS = [
     ("A14.4 a poll with no route read as silence", CORE, '    case ORB_LINK_T_CONNECT: return failed(sm, now_us, "no-internet", word);  /* no lease, DNS, route */\n', ""),
     ("SM the done body ignores the verdict", CORE, "    if (failed) {\n        if (!report_word_ok(failed)) return 0;",
      "    if (0) {\n        if (!report_word_ok(failed)) return 0;"),
-    ("SM the done body speaks after the move", CORE, "    if (!sm->move) return 0;\n    int at = 0;\n    if (failed)",
-     "    int at = 0;\n    if (failed)"),
+    ("SM the done body speaks with no site B", CORE, "    if (!to || !to[0]) return 0;\n    int at = 0;\n    if (failed)",
+     "    if (!to) return 0;\n    int at = 0;\n    if (failed)"),
+    ("BF16 a redirect read as server (start)", CORE, '    if (status >= 300 && status < 400) return "redirect";   /* BF §16: never followed (a login proxy) */\n', ""),
+    ("BF16 a redirect read as server (poll)", CORE, '    if (status >= 300 && status < 400) { *word = "redirect"; return ORB_LINK_GO_END; }   /* BF §16 */\n', ""),
+    ("BF16 the owed report retried forever", CORE, " || r->tries >= ORB_LINK_REPORT_TRIES)", ")"),
+    ("BF16 a 2xx not heard", CORE, "(transport == ORB_LINK_T_STATUS && status >= 200 && status < 300) || ", ""),
+    ("BF16 any 3xx heard", CORE, "status >= 200 && status < 300)", "status >= 200 && status < 400)"),
+    ("BF16 a report owed for a word move/done refuses", CORE, "        !report_word_ok(word) || strlen(word) >= sizeof r->word)",
+     "        strlen(word) >= sizeof r->word)"),
     ("SM the header outlives the code", CORE,
      "    if (!sm->move || (sm->state != ORB_LINK_STARTING && sm->state != ORB_LINK_SHOWING)) return false;",
      "    if (!sm->move) return false;"),

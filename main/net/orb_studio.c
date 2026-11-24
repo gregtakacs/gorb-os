@@ -391,6 +391,7 @@ static bool handover(void)
              forget ? "; the network is forgotten after the first call" : "");
     orb_studio_link_changed();                       /* the new owner's name applies */
     if (reset) orb_claim_reset_content();            /* themes, places and home (B15) */
+    orb_claim_owner_notice();                        /* BF §12: paired devices signed out */
     if (forget) s_forget_after = true;
     return true;
 }
@@ -1082,6 +1083,7 @@ static void session_open(void)
 
 static void session_poll(void)
 {
+    orb_claim_move_report_kick();                    /* BF §16: an owed move report rides the poll */
     call_t c;
     const int v = session_call(ORB_HTTPS_GET, P_WORK, NULL, 0, NULL, NULL, &c);
     if (v != ORB_STUDIO_V_ANSWER) return;
@@ -1146,6 +1148,7 @@ static const char *reset_word(void)
 
 static void checkin(void)
 {
+    orb_claim_move_report_kick();                    /* BF §16: and the check-in */
     const int64_t now = now_us();
     if (!s_checkin_on) { s_checkin_at = orb_studio_core_checkin_next(now, esp_random()); return; }
     if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) {

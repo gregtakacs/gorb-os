@@ -2959,8 +2959,11 @@ static void repaint(void)
              * so the number never reads as a countdown to an action nobody
              * chose. ASCII by construction. */
             char hint[64];
-            snprintf(hint, sizeof hint,
-                     "%u s left   press: allow   turn: cancel", (unsigned)cleft);
+            if (orb_confirm_is_notice())             /* BF §16: a notice is put away, not answered */
+                snprintf(hint, sizeof hint, "%u s   %s", (unsigned)cleft, ORB_CONFIRM_W_NOTICE_HINT);
+            else
+                snprintf(hint, sizeof hint,
+                         "%u s left   press: allow   turn: cancel", (unsigned)cleft);
             lv_label_set_text(s_hint, hint);
             s_confirm_on = true;
             s_confirm_secs = cleft;

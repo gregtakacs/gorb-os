@@ -933,7 +933,7 @@ def lint_checks(files):
        re.search(r"if \(n\) e = owner_commit\(change, s_store_owed\);\s*if \(n && e == ESP_OK &&", sb) is not None and
        -1 < sb.find("owner_commit(") < sb.find("nvs_set_blob(h, CLAIM_NVS_KEY"))
     ck("BF12 the purge follows the committed link, before the waiter (CLAIM-OK) is let go",
-       re.search(r"if \(e == ESP_OK && change && s_hooks\.owner_purge\) s_hooks\.owner_purge\(\);[^;]*;\s*s_store_rc = e;\s*if \(s_store_sem\) xSemaphoreGive", sb) is not None)
+       re.search(r"if \(e == ESP_OK && change && s_hooks\.owner_purge\) s_signed_out = s_hooks\.owner_purge\(\);[^;]*;\s*s_store_rc = e;\s*if \(s_store_sem\) xSemaphoreGive", sb) is not None)
     oc = re.search(r"static esp_err_t owner_commit\(bool change, uint8_t owed\)\n\{([\s\S]*?)\n\}", glue)
     ob = oc.group(1) if oc else ""
     ck("BF12 the gate's epoch moves before the owner record is written (refused from before the commit)",
@@ -973,7 +973,7 @@ def lint_checks(files):
        gab.find("orb_auth_purge_epoch(&s_auth)") < gab.find("if (purged) gate_store_save_locked();"))
     ck("BF12 the hooks move the gate's epoch and purge under the gate's lock",
        re.search(r"static void claim_owner_epoch\(uint32_t epoch\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*s_auth\.epoch = epoch;\s*xSemaphoreGive\(s_auth_mu\);", net) is not None and
-       re.search(r"static void claim_owner_purge\(void\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*const int purged = orb_auth_purge_epoch\(&s_auth\);\s*if \(purged\) gate_store_save_locked\(\);", net) is not None and
+       re.search(r"static int claim_owner_purge\(void\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*const int purged = orb_auth_purge_epoch\(&s_auth\);\s*if \(purged\) gate_store_save_locked\(\);", net) is not None and
        ".owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge," in net)
 
     # BF §14: the home origin.
@@ -1002,7 +1002,7 @@ def lint_checks(files):
         m = re.search(re.escape(sig) + r"[^{;]*\{([\s\S]*?)\n\}", glue)
         return m.group(1) if m else ""
     move = body("static void move_run(void)")
-    mend = body("static void move_end(const char *from, const char *word, const char *ua)")
+    mend = body("static void move_end(const char *from, const char *to, const char *word, const char *ua)")
     ck("SM the move's road runs and answers its own walk",
        move != "" and "MOVE_CODE_PATH" in move and "LINK_POLL_PATH" in move)
     ck("SM the road claims through the cable's machine, record and all",
@@ -1014,11 +1014,46 @@ def lint_checks(files):
        -1 < move.find("if (!load_bearer())") < move.find("LINK_START_PATH"))
     ck("SM a move that went leaves the origin at the new site (the record's)",
        re.search(r"if \(word\) \{[\s\S]{0,140}snprintf\(s_origin, sizeof s_origin, \"%s\", from\)", mend) is not None)
-    ck("SM the report's answer is unread (best-effort, once)",
+    ck("SM/BF16 one post per ending; a failure's outcome decides whether A still owes a hearing",
        mend.count("attempt(") == 1 and re.search(r"attempt\(\"move done\"[\s\S]*?&ra\);", mend) is not None and
-       "status ==" not in mend and "move_reported" not in mend)
+       "move_reported" not in mend and
+       "if (orb_link_core_report_begin(&s_report, from, to, word)) orb_link_core_report_sent(&s_report, tr, status);" in mend)
+    ck("BF16 the done body comes from the road's own copy of site B, never the state machine",
+       "orb_link_core_move_done_body(to, s_link_body, sizeof s_link_body, word)" in mend and "s_lk" not in mend)
+    ck("BF16 a failed move says so on the glass, after the link ended",
+       -1 < mend.find("link_end(word);") < mend.find("if (word) move_notice(from, to, word);"))
+    ck("BF16 no lease: the report is owed whole, not lost",
+       'if (!(s_hooks.leased && s_hooks.leased())) { move_owe(from, to, "no-wifi"); return; }' in move)
+    rr = body("static void move_report_retry(void)")
+    ck("BF16 the owed report goes only to A, signed only by A's own record, and the token leaves after it",
+       re.search(r'attempt\("move done", from, MOVE_DONE_PATH, s_link_body, n, s_bearer', rr) is not None and
+       -1 < rr.find("memcpy(s_origin, from, sizeof s_origin);") < rr.find("load_bearer()") < rr.find('attempt("move done"') <
+       rr.find("wipe(s_bearer, sizeof s_bearer);\n    xSemaphoreTake") and
+       re.search(r"if \(!load_bearer\(\)\) \{\s*wipe\(s_bearer, sizeof s_bearer\);[^}]*memset\(&s_report, 0, sizeof s_report\);", rr) is not None)
+    ck("BF16 the owed report waits for an idle road and a lease",
+       "const bool idle = s_lk.state == ORB_LINK_IDLE && s_sm.state == ORB_CLAIM_IDLE;" in rr and
+       "if (n <= 0 || !(s_hooks.leased && s_hooks.leased())) return;" in rr and
+       "orb_link_core_report_sent(&s_report, tr, status);" in rr)
+    ck("BF16 the claim task tries it on every wake (a poll's or check-in's kick, a lease)",
+       "move_report_retry();" in ctb and "orb_claim_move_report_kick" in glue)
     ck("SM the report to A follows the record: run_call, then move_end",
-       -1 < move.find("run_call();") < move.rfind("move_end(from, word, ua)"))
+       -1 < move.find("run_call();") < move.rfind("move_end(from, to, word, ua)"))
+    on = body("void orb_claim_owner_notice(void)")
+    ck("BF12 the glass says paired devices were signed out, only when some were, never in a setup boot",
+       "if (n <= 0 || s_setup_boot) return;" in on and
+       "orb_confirm_notice(ORB_CLAIM_W_SIGNED_OUT_TITLE, ORB_CLAIM_W_SIGNED_OUT_BODY, ORB_LINK_NOTICE_MS)" in on and
+       "s_signed_out = s_hooks.owner_purge();" in sb)
+    mn = body("static void move_notice(const char *from, const char *to, const char *word)")
+    ck("BF16 the notice is the words file's, a non-ASCII name is This orb, a long one falls back to the short body",
+       "ORB_LINK_W_M_FAILED_BODY" in mn and "ORB_LINK_W_M_FAILED_SHORT" in mn and "ORB_LINK_W_M_THIS_ORB" in mn and
+       '!strcmp(word, "redirect") ? ORB_LINK_W_M_REDIRECT' in mn and
+       "orb_confirm_notice(ORB_LINK_W_M_FAILED_TITLE, body, ORB_LINK_NOTICE_MS)" in mn)
+    wds = dict(re.findall(r'#define (ORB_\w+)\s+"([^"]*)"', words))
+    longest = wds.get("ORB_LINK_W_M_FAILED_SHORT", "") % ("a" * 55, max((v for k, v in wds.items() if k.startswith("ORB_LINK_W_R_")), key=len))
+    ck("BF16/BF12 the notices' words fit K1's card (title <= 15, the short body <= 160 at its longest)",
+       0 < len(wds.get("ORB_LINK_W_M_FAILED_TITLE", "")) <= 15 and 0 < len(wds.get("ORB_CLAIM_W_SIGNED_OUT_TITLE", "")) <= 15 and
+       len(longest) <= 160 and 0 < len(wds.get("ORB_CLAIM_W_SIGNED_OUT_BODY", "")) <= 160 and
+       "Phones and computers paired before are signed out." in wds.get("ORB_CLAIM_W_SIGNED_OUT_BODY", ""))
     ck("SM a 401 unlink wipes the RAM bearer with the record it erases",
        re.search(r"s_linked_origin\[0\] = '\\0';\s*wipe\(s_bearer", glue) is not None)
     ck("SM the move's claim bar is the flag, set only around the claim",
@@ -1151,12 +1186,12 @@ MUTANTS = [
     ("BF12 the owner record takes any owed bits", CORE, "    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1 ||\n        (b[5] & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI)))",
      "    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1)"),
     ("BF12 the link before the epoch", "main/net/orb_claim.c", "    if (n) e = owner_commit(change, s_store_owed);   /* BF §12: the epoch before the link */\n", ""),
-    ("BF12 no purge after the commit", "main/net/orb_claim.c", "    if (e == ESP_OK && change && s_hooks.owner_purge) s_hooks.owner_purge();\n", ""),
+    ("BF12 no purge after the commit", "main/net/orb_claim.c", "    if (e == ESP_OK && change && s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();\n", ""),
     ("BF12 the gate's epoch after the record", "main/net/orb_claim.c",
      "    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);\n    const esp_err_t e = owner_write(next, o);",
      "    const esp_err_t e = owner_write(next, o);\n    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);"),
     ("BF12 the move counted as the same owner", "main/net/orb_claim.c", "orb_claim_core_owner_changed(&s_sm, s_move_via)", "orb_claim_core_owner_changed(&s_sm, false)"),
-    ("BF12 the handover's purge dropped", "main/net/orb_claim.c", "        if (s_hooks.owner_purge) s_hooks.owner_purge();   /* BF §12: before the new token's first call */\n", ""),
+    ("BF12 the handover's purge dropped", "main/net/orb_claim.c", "        if (s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();   /* BF §12: before the new token's first call */\n", ""),
     ("BF12 the reset runs in a setup boot", "main/net/orb_claim.c", "    if (s_setup_boot) {\n        ESP_LOGI(TAG, \"reset content: owed;", "    if (false) {\n        ESP_LOGI(TAG, \"reset content: owed;"),
     ("BF12 the owed reset forgotten at boot", "main/net/orb_claim.c", "        orb_claim_reset_content();                  /* BF §12 H12.5: before the dial's first theme */\n", ""),
     ("BF12 an unreadable owner record trusted as 0", "main/net/orb_claim.c", "            s_owner_epoch = ORB_OWNER_EPOCH_LOST;", "            s_owner_epoch = 0;"),
@@ -1182,8 +1217,8 @@ MUTANTS = [
      "    if (e == ESP_OK && home_store(s_link->origin) != ESP_OK) ESP_LOGW(TAG, \"home: the new link's origin was not stored\");\n", ""),
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md)
     ("SM the gone move rewinds the origin anyway", "main/net/orb_claim.c",
-     "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n        xSemaphoreGive(s_mu);\n    }\n",
-     "    xSemaphoreTake(s_mu, portMAX_DELAY);\n    snprintf(s_origin, sizeof s_origin, \"%s\", from);\n    xSemaphoreGive(s_mu);\n"),
+     "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n",
+     "    snprintf(s_origin, sizeof s_origin, \"%s\", from);\n    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n"),
     ("SM the road runs without A's token", "main/net/orb_claim.c",
      "    if (!load_bearer()) { link_end(\"orb-error\"); return; }\n", ""),
     ("SM the move's bar is left up after the claim", "main/net/orb_claim.c",
@@ -1193,9 +1228,19 @@ MUTANTS = [
      "    memcpy(s_cur.token, s_bearer + 7, ORB_CLAIM_TOKEN_LEN);\n    wipe(s_bearer, sizeof s_bearer);"),
     ("SM an unlink leaves the RAM bearer behind", "main/net/orb_claim.c",
      "    wipe(s_bearer, sizeof s_bearer);   /* SM: the record is gone, so its RAM bearer is gone too */\n", ""),
-    ("SM the report's answer is read", "main/net/orb_claim.c",
-     "attempt(\"move done\", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);",
-     "attempt(\"move done\", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);\n        if (status == 404) { wipe(s_bearer, sizeof s_bearer); return; }"),
+    ("BF16 the done body from the state machine again", "main/net/orb_claim.c",
+     "orb_link_core_move_done_body(to, s_link_body, sizeof s_link_body, word)",
+     "orb_link_core_move_done_body(s_lk.move ? s_lk.move_origin : NULL, s_link_body, sizeof s_link_body, word)"),
+    ("BF16 a failure is not owed", "main/net/orb_claim.c",
+     "        if (orb_link_core_report_begin(&s_report, from, to, word)) orb_link_core_report_sent(&s_report, tr, status);\n", ""),
+    ("BF16 the owed report signed without the record's check", "main/net/orb_claim.c",
+     "    memcpy(s_origin, from, sizeof s_origin);           /* load_bearer's origin check: site A */\n", ""),
+    ("BF16 no notice on the glass", "main/net/orb_claim.c", "    if (word) move_notice(from, to, word);\n", ""),
+    ("BF16 the retry never runs", "main/net/orb_claim.c", "        move_report_retry();                       /* BF §16: a failed move's report A has not heard */\n", ""),
+    ("BF12 the signed-out line in a setup boot", "main/net/orb_claim.c", "    if (n <= 0 || s_setup_boot) return;", "    if (n <= 0) return;"),
+    ("BF16 the retry keeps A's token", "main/net/orb_claim.c",
+     "    wipe(s_bearer, sizeof s_bearer);\n    xSemaphoreTake(s_mu, portMAX_DELAY);\n    orb_link_core_report_sent(&s_report, tr, status);",
+     "    xSemaphoreTake(s_mu, portMAX_DELAY);\n    orb_link_core_report_sent(&s_report, tr, status);"),
 ]
 
 

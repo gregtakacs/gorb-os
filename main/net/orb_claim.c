@@ -121,6 +121,10 @@ static volatile bool             s_link_via;      /* the claim in flight came fr
  * A's token lives only in s_bearer, wiped when the move's reports are done (docs/specs/
  * sm-site-move-firmware.md §3). */
 static volatile bool             s_move_via;
+/* BF §16: a failed move's report site A has not heard yet (s_mu), and how many callers the last
+ * owner change signed out (for the glass's line; BF §12). */
+EXT_RAM_BSS_ATTR static orb_link_report_t s_report;
+static volatile int              s_signed_out;
 
 /* attempt() answers one transport outcome to both cores: their numberings must agree. */
 _Static_assert((int)ORB_LINK_T_STATUS == (int)ORB_CLAIM_T_STATUS && (int)ORB_LINK_T_CONNECT == (int)ORB_CLAIM_T_CONNECT &&
@@ -324,7 +328,7 @@ void orb_claim_store_on_radio(void)
     /* BF §12: the commit's second half, before CLAIM-OK and before any call with the new token:
      * every caller of another epoch leaves the paired list (a crash here is fine: the epoch
      * already refuses them, and the next boot's load purges again). */
-    if (e == ESP_OK && change && s_hooks.owner_purge) s_hooks.owner_purge();
+    if (e == ESP_OK && change && s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();
     /* BF §14: the origin the orb called (the held one, never a body field) is the new home. */
     if (e == ESP_OK && home_store(s_link->origin) != ESP_OK) ESP_LOGW(TAG, "home: the new link's origin was not stored");
     s_store_rc = e;
@@ -602,6 +606,15 @@ static void run_call(void)
     }
     finish(word);
     if (reset) orb_claim_reset_content();
+    if (!word) orb_claim_owner_notice();            /* BF §12: the glass's line, after the result line */
+}
+
+void orb_claim_owner_notice(void)
+{
+    const int n = s_signed_out;
+    s_signed_out = 0;
+    if (n <= 0 || s_setup_boot) return;             /* nobody signed out, or no glass to say it on */
+    (void)orb_confirm_notice(ORB_CLAIM_W_SIGNED_OUT_TITLE, ORB_CLAIM_W_SIGNED_OUT_BODY, ORB_LINK_NOTICE_MS);
 }
 
 /* ---- WL: the Wi-Fi link (docs/specs/wl-wifi-link-firmware.md) ------------------------------ */
@@ -789,18 +802,43 @@ static void link_run(void)
  * token rides the two reports from RAM only; B never sees it (§3's rule 3).
  */
 
-/* How a move ends. `word` NULL: it went; the body tells A, best-effort (one call, its
- * answer unread — a move already is what it did). The token leaves RAM with the report,
- * whatever the report's answer. A move that failed comes home to A, whose record it still
- * holds; a move that went leaves s_origin at B, where the stored record now points. */
-static void move_end(const char *from, const char *word, const char *ua)
+static const char *link_result(const char *w);
+
+static const char *host_of_origin(const char *o)
 {
-    xSemaphoreTake(s_mu, portMAX_DELAY);
-    const int n = orb_link_core_move_done_body(&s_lk, s_link_body, sizeof s_link_body,
-                                               word ? word : NULL);
-    xSemaphoreGive(s_mu);
+    const char *h = strstr(o, "://");
+    return h ? h + 3 : o;
+}
+
+/* BF §16: the glass says a move did not happen, for 8 s, as a notice (nothing to answer). The
+ * words file's; the orb's own name only when K1's card can draw it (ASCII), else "This orb". */
+static void move_notice(const char *from, const char *to, const char *word)
+{
+    char body[ORB_CONFIRM_BODY_MAX + 1];
+    const char *why = !strcmp(word, "redirect") ? ORB_LINK_W_M_REDIRECT : link_result(word);
+    const char *name = orb_net_name();
+    bool ascii = name && name[0];
+    for (const char *p = name; ascii && *p; p++) ascii = *p >= 0x20 && *p < 0x7f;
+    int n = snprintf(body, sizeof body, ORB_LINK_W_M_FAILED_BODY, host_of_origin(to), why,
+                     ascii ? name : ORB_LINK_W_M_THIS_ORB, host_of_origin(from));
+    if (n < 0 || (size_t)n >= sizeof body)
+        n = snprintf(body, sizeof body, ORB_LINK_W_M_FAILED_SHORT, host_of_origin(to), why);
+    if (n < 0 || (size_t)n >= sizeof body) return;
+    (void)orb_confirm_notice(ORB_LINK_W_M_FAILED_TITLE, body, ORB_LINK_NOTICE_MS);
+}
+
+/* How a move ends. `word` NULL: it went; the body tells A, best-effort (one call: the stored
+ * record now names B, so A's token is gone with this report). `word` set (BF §16): A must hear
+ * why, so a post A did not answer 2xx is owed — tried again at the next poll or check-in, three
+ * posts in all — and the glass says so. The body comes from `to`, the road's own copy of site
+ * B, never the state machine (an ending wipes it). The token leaves RAM with the report. A move
+ * that failed comes home to A, whose record it still holds; a move that went leaves s_origin at
+ * B, where the stored record now points. */
+static void move_end(const char *from, const char *to, const char *word, const char *ua)
+{
+    const int n = orb_link_core_move_done_body(to, s_link_body, sizeof s_link_body, word);
+    int tr = ORB_LINK_T_CONNECT, status = 0;
     if (n > 0) {
-        int tr, status;
         uint32_t ra = 0;
         attempt("move done", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);
     }
@@ -808,9 +846,65 @@ static void move_end(const char *from, const char *word, const char *ua)
     if (word) {
         xSemaphoreTake(s_mu, portMAX_DELAY);
         snprintf(s_origin, sizeof s_origin, "%s", from);   /* home: the next call's default */
+        if (orb_link_core_report_begin(&s_report, from, to, word)) orb_link_core_report_sent(&s_report, tr, status);
+        const bool owed = s_report.pending;
         xSemaphoreGive(s_mu);
+        ESP_LOGI(TAG, "move done: failed (%s)%s", word, owed ? "; site A did not hear it, tried again at the next poll" : "");
     }
     link_end(word);
+    if (word) move_notice(from, to, word);
+}
+
+/* BF §16: a failed move that could not even begin its report (no lease) owes it whole. */
+static void move_owe(const char *from, const char *to, const char *word)
+{
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    (void)orb_link_core_report_begin(&s_report, from, to, word);
+    xSemaphoreGive(s_mu);
+    link_end(word);
+    move_notice(from, to, word);
+}
+
+/* BF §16: the owed report, from the claim task at the next poll or check-in (or lease). A's token
+ * comes from the stored record again, and only while it still names A: a record that moved on
+ * (a claim since) drops the report, which nothing could sign any more. */
+static void move_report_retry(void)
+{
+    char from[ORB_CLAIM_ORIGIN_MAX + 1], ua[64];
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool idle = s_lk.state == ORB_LINK_IDLE && s_sm.state == ORB_CLAIM_IDLE;
+    const int n = idle ? orb_link_core_report_body(&s_report, s_link_body, sizeof s_link_body) : 0;
+    snprintf(from, sizeof from, "%s", s_report.from);
+    xSemaphoreGive(s_mu);
+    if (n <= 0 || !(s_hooks.leased && s_hooks.leased())) return;
+    memcpy(s_origin, from, sizeof s_origin);           /* load_bearer's origin check: site A */
+    if (!load_bearer()) {
+        wipe(s_bearer, sizeof s_bearer);
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        memset(&s_report, 0, sizeof s_report);
+        xSemaphoreGive(s_mu);
+        ESP_LOGW(TAG, "move done: the record no longer names site A; the report is dropped");
+        return;
+    }
+    snprintf(ua, sizeof ua, "gorb-os/%s (link)", esp_app_get_description()->version);
+    int tr = ORB_LINK_T_CONNECT, status = 0;
+    uint32_t ra = 0;
+    attempt("move done", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);
+    wipe(s_bearer, sizeof s_bearer);
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    orb_link_core_report_sent(&s_report, tr, status);
+    const bool owed = s_report.pending;
+    xSemaphoreGive(s_mu);
+    ESP_LOGI(TAG, "move done: the owed report %s", owed ? "was not heard; tried again later" : "is closed");
+}
+
+void orb_claim_move_report_kick(void)
+{
+    if (!s_mu || !s_task) return;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool owed = s_report.pending;
+    xSemaphoreGive(s_mu);
+    if (owed) xTaskNotifyGive(s_task);
 }
 
 /* A stopped mid-move (a press, the page, the menu): no report — a stopped order is not a
@@ -835,7 +929,7 @@ static void move_run(void)
     snprintf(from, sizeof from, "%s", s_origin);       /* site A: both reports go here */
     if (!orb_claim_origin_ok(to, false) || !strcmp(to, from)) { link_end("orb-error"); return; }
     if (esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK) { link_end("orb-error"); return; }
-    if (!(s_hooks.leased && s_hooks.leased())) { link_end("no-wifi"); return; }
+    if (!(s_hooks.leased && s_hooks.leased())) { move_owe(from, to, "no-wifi"); return; }
     /* A's token, for both reports. The stored record still names A, and the load's own
      * origin check is what admits it: a record that is not A's yields nothing. */
     if (!load_bearer()) { link_end("orb-error"); return; }
@@ -856,7 +950,7 @@ static void move_run(void)
         xSemaphoreGive(s_mu);
         wipe(s_resp, sizeof s_resp);
         if (!live) { move_abandon(); return; }
-        if (w) { move_end(from, w, ua); return; }
+        if (w) { move_end(from, to, w, ua); return; }
         if (!retry) break;
         if (!link_wait(ORB_LINK_STARTING, now_us() + (int64_t)retry * 1000)) { move_abandon(); return; }
     }
@@ -868,7 +962,7 @@ static void move_run(void)
         xSemaphoreTake(s_mu, portMAX_DELAY);
         const int clen = orb_link_core_move_code_body(&s_lk, s_link_body, sizeof s_link_body, now_us());
         xSemaphoreGive(s_mu);
-        if (clen < 0) { move_end(from, "orb-error", ua); return; }
+        if (clen < 0) { move_end(from, to, "orb-error", ua); return; }
         int tr, status;
         uint32_t ra, retry = 0;
         attempt("move code", from, MOVE_CODE_PATH, s_link_body, clen, s_bearer, ua, &tr, &status, &ra);
@@ -879,7 +973,7 @@ static void move_run(void)
         xSemaphoreGive(s_mu);
         wipe(s_resp, sizeof s_resp);
         if (!live) { move_abandon(); return; }
-        if (w) { move_end(from, w, ua); return; }
+        if (w) { move_end(from, to, w, ua); return; }
         if (!retry) break;
         if (!link_wait(ORB_LINK_SHOWING, now_us() + (int64_t)retry * 1000)) { move_abandon(); return; }
     }
@@ -895,7 +989,7 @@ static void move_run(void)
         const int64_t next = s_lk.next_us < s_lk.until_us ? s_lk.next_us : s_lk.until_us;
         xSemaphoreGive(s_mu);
         if (!showing) { move_abandon(); return; }
-        if (expired) { move_end(from, "expired", ua); return; }
+        if (expired) { move_end(from, to, "expired", ua); return; }
         input_router_page_activity(NULL, false);       /* the code stays on the glass */
         if (!due) {
             if (!link_wait(ORB_LINK_SHOWING, next)) { move_abandon(); return; }
@@ -906,7 +1000,7 @@ static void move_run(void)
         xSemaphoreTake(s_mu, portMAX_DELAY);
         const int plen = orb_link_core_poll_body(&s_lk, s_link_body, sizeof s_link_body, mac);
         xSemaphoreGive(s_mu);
-        if (plen < 0) { move_end(from, "orb-error", ua); return; }
+        if (plen < 0) { move_end(from, to, "orb-error", ua); return; }
         if (s_hooks.leased && s_hooks.leased())         /* no lease: a failure, nothing sent */
             attempt("link poll", to, LINK_POLL_PATH, s_link_body, plen, NULL, ua, &tr, &status, &ra);
         wipe(s_link_body, sizeof s_link_body);
@@ -918,7 +1012,7 @@ static void move_run(void)
         xSemaphoreGive(s_mu);
         wipe(s_resp, sizeof s_resp);
         if (!live) { move_abandon(); return; }
-        if (go == ORB_LINK_GO_END) { move_end(from, w, ua); return; }
+        if (go == ORB_LINK_GO_END) { move_end(from, to, w, ua); return; }
         if (go == ORB_LINK_GO_MOVE) break;
     }
 
@@ -930,7 +1024,7 @@ static void move_run(void)
     if (took) memcpy(s_held, s_sm.code, sizeof s_held);
     wipe(s_lk.code, sizeof s_lk.code);                  /* the claim machine holds it now */
     xSemaphoreGive(s_mu);
-    if (!took) { move_end(from, "busy", ua); return; }
+    if (!took) { move_end(from, to, "busy", ua); return; }
     xSemaphoreTake(s_mu, portMAX_DELAY);
     memcpy(s_origin, to, sizeof s_origin);              /* the claim calls B, as s_sm.origin says */
     xSemaphoreGive(s_mu);
@@ -941,7 +1035,7 @@ static void move_run(void)
     s_move_via = false;
     s_link_via = false;
     const char *word = strcmp(s_last, "ok") ? s_last : NULL;
-    move_end(from, word, ua);                           /* R3: the report follows the stored record */
+    move_end(from, to, word, ua);                           /* R3: the report follows the stored record */
 }
 
 /* Site A's answer named site B (orb_studio.c checked the grammar and that this is not
@@ -1048,6 +1142,7 @@ static const char *link_result(const char *w)
     if (!strcmp(w, "no-internet"))   return ORB_LINK_W_R_NO_INTERNET;
     if (!strcmp(w, "site-silent"))   return ORB_LINK_W_R_NO_INTERNET;   /* BF §14: the same glass words */
     if (!strcmp(w, "tls"))           return ORB_LINK_W_R_TLS;
+    if (!strcmp(w, "redirect"))      return ORB_LINK_W_R_REDIRECT;
     if (!strcmp(w, "server"))        return ORB_LINK_W_R_SERVER;
     if (!strcmp(w, "refused"))       return ORB_LINK_W_R_REFUSED;
     if (!strcmp(w, "busy"))          return ORB_LINK_W_R_BUSY;
@@ -1153,6 +1248,7 @@ static void claim_task(void *arg)
         xSemaphoreGive(s_mu);
         if (go) run_call();
         if (orb_claim_link_state() == ORB_LINK_STARTING) link_run();   /* WL: a hand pressed, or SM: the site moved */
+        move_report_retry();                       /* BF §16: a failed move's report A has not heard */
     }
 }
 
@@ -1276,7 +1372,7 @@ esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed)
         s_cur_ok = true;
         snprintf(s_linked_origin, sizeof s_linked_origin, "%s", link->origin);
         if (s_mu) xSemaphoreGive(s_mu);
-        if (s_hooks.owner_purge) s_hooks.owner_purge();   /* BF §12: before the new token's first call */
+        if (s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();   /* BF §12: before the new token's first call */
         (void)home_store(link->origin);                   /* BF §14: the server that answered */
     }
     ESP_LOGI(TAG, "site link: the handover's new link %s (%s)", e == ESP_OK ? "is stored" : "was NOT stored",
@@ -1378,6 +1474,8 @@ bool orb_claim_link_glass(char *qr, size_t qrcap, char *user, size_t usercap, ch
 void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested) { (void)qr_rested; if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 void orb_claim_link_site(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
 void orb_claim_link_move(const char *origin) { (void)origin; }
+void orb_claim_move_report_kick(void) {}
+void orb_claim_owner_notice(void) {}
 void orb_claim_home_serial(const char *operand) { (void)operand; }
 bool orb_claim_link_moving(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; return false; }
 

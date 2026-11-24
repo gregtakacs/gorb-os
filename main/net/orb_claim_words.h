@@ -64,11 +64,26 @@
  * moved link runs — the code, its QR and the stop press are the page's own, unchanged. */
 #define ORB_LINK_W_MOVE_TO   "Moving to %s"                  /* the host */
 
+/* BF §16: a move that did not happen, a notice on the glass for ORB_LINK_NOTICE_MS (K1's card:
+ * title <= 15, body <= 160 printable ASCII). The body names site B's host, why, the orb's name and
+ * site A's host; the short one drops the last two when the long one does not fit. */
+#define ORB_LINK_NOTICE_MS         8000
+#define ORB_LINK_W_M_FAILED_TITLE  "Move failed"
+#define ORB_LINK_W_M_FAILED_BODY   "Couldn't move to %s: %s. %s stays with %s."
+#define ORB_LINK_W_M_FAILED_SHORT  "Couldn't move to %s: %s."
+#define ORB_LINK_W_M_REDIRECT      "it sent the orb to a sign-in page"
+#define ORB_LINK_W_M_THIS_ORB      "This orb"
+
+/* BF §12: the line an owner change puts on the glass when it signed paired devices out. */
+#define ORB_CLAIM_W_SIGNED_OUT_TITLE "New owner"
+#define ORB_CLAIM_W_SIGNED_OUT_BODY  "This orb is linked to its new owner. Phones and computers paired before are signed out."
+
 /* The last result, by the link's (or the claim's) word. */
 #define ORB_LINK_W_R_OK            "linked"
 #define ORB_LINK_W_R_NO_WIFI       "not on Wi-Fi: join a network first"
 #define ORB_LINK_W_R_NO_INTERNET   "can't reach the site"
 #define ORB_LINK_W_R_TLS           "the site's certificate was refused"
+#define ORB_LINK_W_R_REDIRECT      "the site sent the orb to a sign-in page"   /* BF §16 */
 #define ORB_LINK_W_R_SERVER        "the site gave a broken answer"
 #define ORB_LINK_W_R_REFUSED       "the site refused the request"
 #define ORB_LINK_W_R_BUSY          "the site is busy; try again soon"

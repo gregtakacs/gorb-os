@@ -28,7 +28,7 @@ typedef struct {
      * own lock: the old owner's callers are refused from here), and after the link commits the
      * callers of every other epoch leave the paired list. */
     void (*owner_epoch)(uint32_t epoch);
-    void (*owner_purge)(void);
+    int  (*owner_purge)(void);     /* the number of callers signed out */
 } orb_claim_hooks_t;
 
 /** Once, from orb_net_start, before the serial door opens. Loads the stored link. */
@@ -83,6 +83,14 @@ bool orb_claim_link_get(orb_claim_link_t *out);
  *  (with `owed`, ORB_OWNER_OWED_* for resetContent / forgetWifi) and the old owner's callers are
  *  purged after the commit. ESP_OK when it is stored; anything else leaves the old record. */
 esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed);
+
+/** BF §12: after an owner change that signed paired devices out, the glass says so (a notice
+ *  for 8 s; blocks the caller, never the LVGL task). Nothing when none was signed out. */
+void orb_claim_owner_notice(void);
+
+/** BF §16: a failed move's report site A has not heard is tried again (Studio Mode's poll and
+ *  check-in call this; any task). */
+void orb_claim_move_report_kick(void);
 
 /** BF §12: the owner epoch, read once from `storage`/orb.site/epoch (any task with an internal
  *  stack; orb_net's gate calls it first, before it loads the paired list). 0 when the orb has

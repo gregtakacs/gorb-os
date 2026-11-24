@@ -1187,3 +1187,36 @@ Q8 through Q13 are accepted as recommended:
 - **Q13:** the Gallery pane in Orb Manager stays out of v1.9.1.
 
 **Q14: yes, device doors only.** On orb.takacsfamily.com, `/api/orb/v1/*` comes out from behind authentik through its own router, with the beta's rate limit. It is done at the v1.9.1 deploy.
+
+## As built (BF9 editor)
+
+Q5 and Q5b, the editor half, built in `tools/orb-manager/web/runtime` for v1.9.1.
+
+- **Who bakes:** the editor, in the background, after every explicit save on the site. The save's own
+  line stays on screen — the bake is not awaited and never blocks the save — and it posts the bake it
+  just made to `POST /studio-api/theme/bake?app=&design=&version=&sha256=[&kind=credited]`, the
+  `.orbtheme` bytes as the body, under the own name and, for a shared design, the credited name. The
+  credited name is the one the kit already builds (`<name> by @<handle>`, the handle from the site's
+  listing), so the file the site keeps is named the way the share link names it (BF19).
+- **What is not a save:** the journal's autosave steps are not saves, so nothing posts for them, and
+  Orb Manager's local hub (`/editor/hub/<slug>/`, kind `hub`) never posts: only a `web` host does.
+  A quiet save — Send to orb's own first step — is a save, so it posts; its failure line holds off
+  while a send is in flight, so the send's own lines stand.
+- **A failed post:** one status line — `session.couldn-t-prepare-the-quick`, "couldn't prepare the
+  quick send; Send still works" — and the design is remembered as owed at that version. The next
+  explicit save retries it (its own bake, so a newer save simply supersedes the debt), and a save
+  that posts clears it. The version in the query is the rev the save's answer gave, falling back to
+  the library entry's stamp. Nothing else is said: Send still works, because Send bakes for itself.
+- **The door itself (site side, orb-os-net):** the site checks the sha256 against the posted bytes,
+  keeps the bake only for the design's newest version, and holds the credited copy beside the own
+  one. The share dialog's bake status is the site's own answer about that stored bake, not anything
+  this kit queues; the shared-link refusal for a design with no bake yet is the site's door too.
+  Neither is this repo's half, and the kit reads no status back: an unsent bake is a debt in the
+  editor session, retried at the next save and gone when the page reloads.
+
+Checks: `headless-bakepost.test.js`, in the kit's own style with a fake site (its routes answer as
+the door above does) and the kit's fake hub, covers the post after a save with the right query,
+body and sha256; no post for a journal step and none on Orb Manager's local hub page; the credited
+post only for a shared design, under both names; a 4xx that leaves the save green, says the one
+line, owes the design, retries at the next save and clears on success.
+`make check-editor && make check-closed` cover the rest.

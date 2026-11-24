@@ -14,7 +14,8 @@
 const path = require('path');
 let fails = 0, checked = 0;
 const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
-setTimeout(() => { console.log('FAIL timed out (' + checked + ' checks run)'); process.exit(1); }, 30000);
+// a hang guard, not a pace: the merged v1.9.1 suite (journal + sheet + Go to + Versions) runs ~40 s
+setTimeout(() => { console.log('FAIL timed out (' + checked + ' checks run)'); process.exit(1); }, 90000);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ---- a hooks runtime: enough React for one editor ---- */

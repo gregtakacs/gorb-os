@@ -198,7 +198,7 @@ const stepOf = (it) => it.stepNow()[0];
   }
   // a cutout and an index are read off a wheel: Add a part with the wheel selected
   const wh = it.design().comps.find((c) => c.type === 'wheel');
-  for (const kind of [/Cutout/, /Index/]) { it.setState({ sel: wh.id, selKind: 'comp', step: 'parts', tab: 'comps' }); V().catOpts.find((x) => kind.test(x.label)).go(); seen(); }
+  for (const kind of [/Cutout/, /Index/]) { it.setState({ sel: wh.id, selKind: 'comp', step: 'parts', tab: 'comps' }); V().catOpts.find((x) => kind.test(x.label) || kind.test(x.tag || '')).go(); seen(); }   // the card's grey tag is the engine's name (P1-5)
   const want = ['dial', 'handset', 'timing', 'geartrain', 'movement', 'light', 'case', 'sound', 'hand', 'catalogue'].concat(Object.keys(E.COMP_TYPES));
   ok(want.every((p) => reached.has(p)) && !reached.has('?'), 'every pane is reachable from the list, Add a part or For the whole watch alone (' + reached.size + ')', want.filter((p) => !reached.has(p)).join(',') + ' | ' + [...reached].join(','));
   ok(/^\d+ of 24 moving$/.test(V().stackMoving) && V().studioLayers.cap.text === V().stackMoving && /shadow/.test(V().studioLayers.cap.tip), 'the moving counter tops the list, "{rows} of {cap} moving", the shadow note in its tip', V().stackMoving);

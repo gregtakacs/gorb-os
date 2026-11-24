@@ -181,7 +181,7 @@ ok(it.state.hidden.glass === true, 'the eye hides the glass on the stage');
   }
   ok(panes.every((p) => !/=\?$/.test(p)), 'every row of the list opens a pane of its own: the selection decides the inspector, not a step', panes.filter((p) => /=\?$/.test(p)).join(', '));
   ok(panes.some((p) => /=hand$/.test(p)) && panes.some((p) => /=dial$/.test(p)) && panes.some((p) => /=case$/.test(p)) && panes.some((p) => /=geartrain$/.test(p)), 'hands, the dial, the case and the movement among them', panes.join(', '));
-  ok(V().stackMoving === V().stackCap.replace(/ live rows$/, ' moving'), 'the counter reads "{rows} of {cap} moving", the same numbers as the live rows', V().stackMoving);
+  ok(V().stackMoving === V().stackCap.match(/^\d+ of \d+/)[0] + ' moving', 'the counter reads "{rows} of {cap} moving", the same numbers as the live rows', V().stackMoving);
 }
 
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

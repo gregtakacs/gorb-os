@@ -119,7 +119,7 @@ void orb_link_badge_held(void)
     if (orb_studio_core_glass_name(first->title && first->title[0] ? first->title : first->slug, title,
                                    sizeof title) == 0)
         snprintf(title, sizeof title, "This app");
-    char text[ORB_LINK_NOTE_MAX + 1];
+    char text[ORB_LINK_NOTE_MAX + 96];   /* the sentence fits 160; the slack quiets -Wformat-truncation */
     if (n > 1) snprintf(text, sizeof text, ORB_APP_W_HELD_MORE, title, n - 1, title);
     else snprintf(text, sizeof text, ORB_APP_W_HELD, title, title);
     ESP_LOGW(TAG, "held: %s (%d held)", first->slug, n);

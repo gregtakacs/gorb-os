@@ -23,7 +23,9 @@ come from its own apps/<slug>/version.txt (owner 2026-11-02: apps are versioned 
 from the OS), so the string an operator reads and the number the install ladder orders
 on are one fact; the header's stamp also carries the container's content hash, so a
 changed byte is a changed stamp, and the freshness gate below holds the committed
-containers to their sources.
+containers to their sources. A container the release signed (its sign job, committed with
+the release) is held to its source by the body under that trailer, once the trailer is proven
+the release key's (tools/vendored_apps.py release_body).
 """
 import importlib.util
 import os
@@ -139,15 +141,23 @@ def main():
             if os.path.exists(os.path.join(OUT_DIR, slug + ".orbapp")):
                 sys.stderr.write("%s.orbapp is unreleased and must not ship on the shelf\n" % slug)
                 rc = 1
+        # a committed container is the build, unsigned or as the release signed it: the body
+        # under a release-key trailer is what is held to the source (vendored_apps.release_body)
+        root = os.path.normpath(os.path.join(HERE, os.pardir))
         for slug, blob in files.items():
             path = os.path.join(OUT_DIR, slug + ".orbapp")
             have = open(path, "rb").read() if os.path.exists(path) else b""
+            try:
+                have = vendored_apps.release_body(have, "%s.orbapp" % slug, root)
+            except vendored_apps.VendorError as e:
+                sys.stderr.write("refused: %s\n" % e)
+                rc = 1
+                continue
             if have != blob:
                 sys.stderr.write("%s.orbapp is stale — run tools/make_factory_apps.py\n" % slug)
                 rc = 1
         # the vendored half: every shelf file no source here builds needs its row, and every
         # row its file, its sha256, its stamp and a clean read (held apps are refused above)
-        root = os.path.normpath(os.path.join(HERE, os.pardir))
         bad = vendored_apps.verify(root, set(files) | set(held))
         for b in bad:
             sys.stderr.write("refused: %s\n" % b)

@@ -19,8 +19,13 @@ A vendored app's default theme is held the same way to its row in the sibling ma
 tools/orb-manager/themes/vendored.json (docs/specs/apps-split-design.md §3): verify_themes(),
 run by rebake_shelf.py --check, and vendor_app.py --theme writes those rows.
 
-The tree holds the UNSIGNED build (§5 of the spec): the release's sign job signs every shelf file
-once, so a committed file that already ends in a signature trailer is refused.
+A committed shelf file is the build, unsigned between releases or as the release signed it (§5 of
+the spec, as amended for v1.9.1): the release's sign job signs every shelf file with the release
+key and the release commit carries those signed bytes. release_body() is the one judge of a
+trailer: a file that ends in one must carry a release-role signature that verifies against
+keys/release/ (tools/orbsign.py's own check), and everything this tree holds a shelf file to — its
+source build, its row's sha256, its stamp — is then held against the body under it. A damaged,
+tampered or untrusted trailer, or one signed by a key of another role, is refused.
 """
 import hashlib
 import importlib.util
@@ -32,6 +37,7 @@ import struct
 import sys
 import tempfile
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHELF_REL = os.path.join("tools", "orb-manager", "apps")
@@ -75,6 +81,54 @@ def stamped(hdr_v, ver):
 def has_trailer(data):
     """True when the bytes end in a signature trailer's magic (signed, or a damaged trailer)."""
     return len(data) >= 16 and data[-8:] == TRAILER_MAGIC
+
+
+def unsigned_body(data):
+    """The bytes under a structurally well-formed trailer (its block length in range and its CRC
+    good), else the bytes themselves. No signature is verified here: this is for comparing two
+    builds (check_app_versions.py), never for accepting one — release_body() accepts."""
+    if not has_trailer(data):
+        return data
+    n = len(data)
+    block_len = struct.unpack_from("<I", data, n - 16)[0]
+    crc = struct.unpack_from("<I", data, n - 12)[0]
+    if block_len < 16 or block_len >= n or \
+            (zlib.crc32(data[n - block_len:n - 16]) & 0xFFFFFFFF) != crc:
+        return data
+    return data[:n - block_len]
+
+
+RELEASE_ROLE = 1                 # orbsign.ROLE_NAMES: the release key signs the shelf
+KEYS_REL = "keys"
+
+
+def release_body(data, name, root):
+    """The build a committed shelf file carries: the bytes themselves when unsigned, or the body
+    under a trailer whose signature is the RELEASE key's (keys/release/ under `root`), checked by
+    tools/orbsign.py's app_check — the reference checker the orb's C twin is held to. Every other
+    trailer is a VendorError: damaged, tampered, from no key this tree pins, or a trusted key of
+    another role (an app or fleet key never signs the built-in shelf)."""
+    if not has_trailer(data):
+        return data
+    try:
+        orbsign = _load("orbsign", os.path.join(HERE, "orbsign.py"))
+    except ImportError as e:
+        raise VendorError("%s ends in a signature trailer, and checking it needs tools/orbsign.py "
+                          "with the cryptography package (%s)" % (name, e))
+    keys = orbsign.load_role_keys(os.path.join(root, KEYS_REL))
+    try:
+        v = orbsign.app_check(data, keys)
+    except orbsign.Verdict as e:
+        v = e
+    if v.word != "ok":
+        raise VendorError("%s ends in a signature trailer that is not the release's: %s — commit "
+                          "the unsigned build, or the release's own signed bytes"
+                          % (name, orbsign.fmt_verdict(v)))
+    if v.role != RELEASE_ROLE:
+        raise VendorError("%s is signed by the %s key %s, and only the release key signs the "
+                          "built-in shelf" % (name, orbsign.ROLE_NAMES.get(v.role, "?"), v.key_id.hex()))
+    body_len, _recs = orbsign.parse_app_trailer(data)
+    return data[:body_len]
 
 
 # ---- the manifest ----------------------------------------------------------------------------
@@ -183,7 +237,7 @@ def inspect(data, name="the container"):
     """What a vendored row is made of, read out of the bytes alone: slug, the header stamp, its
     release (stamp minus the build tail), serial, os_min (region stamp, or None), and whether
     the region carries a page or an editor. VendorError for a file the tree's reader refuses,
-    and for a signed one (the tree holds the unsigned build)."""
+    and for a signed one (a committed file comes here through release_body)."""
     if has_trailer(data):
         raise VendorError("%s ends in a signature trailer: the shelf holds the UNSIGNED build "
                           "and the release signs it (vendor_app.py --strip-signature drops a "
@@ -218,9 +272,12 @@ def inspect(data, name="the container"):
     return out
 
 
-def check_row(row, data, name):
+def check_row(row, data, name, root=None):
     """Every refusal a committed file can earn against its own row; returns the inspect()
-    answer when it agrees."""
+    answer when it agrees. With `root`, a release-signed file is judged by its body (the row's
+    sha256 is the unsigned build's, the bytes the release signs); without it a trailer is refused."""
+    if root is not None:
+        data = release_body(data, name, root)
     got = sha256_hex(data)
     if got != row["sha256"]:
         raise VendorError("%s's sha256 is %s and vendored.json says %s: the bytes moved — "
@@ -280,7 +337,7 @@ def verify(root, built):
         with open(path, "rb") as fh:
             data = fh.read()
         try:
-            check_row(r, data, name)
+            check_row(r, data, name, root)
         except VendorError as e:
             errs.append(str(e))
     return errs

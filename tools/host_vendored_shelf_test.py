@@ -16,8 +16,9 @@ commands there as subprocesses: tools/vendor_app.py, tools/make_factory_apps.py 
 check `make check-apps` runs) and tools/check_app_versions.py. The refusals: sha mismatch,
 stamp mismatch, serial mismatch, os_min mismatch, a shelf file with no row, a row with no file,
 a slug that collides with an in-tree app (in the helper and in the check), changed bytes under
-an unraised version (in the helper and against the last release tag), a signed input and a
-signed committed file, a damaged trailer, an unreadable file, a page member the orb cannot
+an unraised version (in the helper and against the last release tag), a signed input, a
+committed file signed by anything but the release key (a release-signed one passes, held to its
+row by the body under the trailer), a damaged trailer, an unreadable file, a page member the orb cannot
 serve, a region stamp that names another app, and a malformed manifest.
 
 The apps split (docs/specs/apps-split-design.md) adds three. Vendored default themes (§3):
@@ -137,6 +138,8 @@ def make_root(in_tree=()):
     for t in TOOLS:
         shutil.copyfile(os.path.join(TOOLS_SRC, t), os.path.join(d, "tools", t))
     shutil.copytree(os.path.join(ROOT, "apps", "sdk"), os.path.join(d, "apps", "sdk"))
+    # the pinned keys a release-signed shelf file is checked against: the test fixtures' trusted set
+    shutil.copytree(os.path.join(ROOT, "tests", "fixtures", "keys", "trusted"), os.path.join(d, "keys"))
     os.makedirs(os.path.join(d, SHELF))
     with open(os.path.join(d, MANIFEST), "w") as f:
         f.write('{"format": 1, "apps": []}\n')
@@ -225,12 +228,46 @@ def signed_cases(s, a_path, a_blob):
     s.ok("and writes nothing", not os.path.exists(shelf_file(d)))
     s.passes("--strip-signature vendors the body", vendor(d, signed, "--strip-signature"), "(added)")
     s.ok("the committed bytes are the unsigned build", open(shelf_file(d), "rb").read() == a_blob)
-    with open(shelf_file(d), "wb") as f:
-        f.write(sblob)
-    r = rows(d)
-    r[0]["sha256"] = hashlib.sha256(sblob).hexdigest()
-    set_rows(d, r)
-    s.refused("a signed committed file is refused by the check", check(d), "ends in a signature trailer")
+    # the committed file as the release signed it (§5 as amended for v1.9.1: the release commit
+    # carries the sign job's bytes): the release key's trailer is checked, then the body under it
+    # is held to the row, whose sha256 stays the unsigned build's
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import orbsign                      # noqa: E402  (to forge the trailers the check must refuse)
+    priv = os.path.join(ROOT, "tests", "fixtures", "keys", "private")
+
+    def signed_by(key, out):
+        run([sys.executable, os.path.join(ROOT, "tools", "orbsign.py"), "sign-app", "--key",
+             os.path.join(priv, key), a_path, out], ROOT, check=True)
+        return open(out, "rb").read()
+
+    def commit(blob, sha=None):
+        with open(shelf_file(d), "wb") as f:
+            f.write(blob)
+        r = rows(d)
+        r[0]["sha256"] = sha or hashlib.sha256(a_blob).hexdigest()
+        set_rows(d, r)
+
+    rblob = signed_by("TEST-ONLY-release-a.pem", os.path.join(D, "release-signed.orbapp"))
+    commit(rblob)
+    s.passes("a release-signed committed file passes, its body held to the row", check(d), "vendored 1: %s v1.0.0" % SLUG)
+    commit(rblob, hashlib.sha256(rblob).hexdigest())
+    s.refused("a row whose sha256 is the signed bytes', not the build's, is refused", check(d), "the bytes moved")
+    commit(sblob)
+    s.refused("a committed file signed by no key this tree pins is refused", check(d), "is not the release's: unsigned")
+    commit(signed_by("TEST-ONLY-untrusted-release.pem", os.path.join(D, "untrusted.orbapp")))
+    s.refused("an untrusted release-shaped key is refused", check(d), "is not the release's: unsigned")
+    commit(signed_by("TEST-ONLY-app-a.pem", os.path.join(D, "app-signed.orbapp")))
+    s.refused("a trusted app key never signs the built-in shelf", check(d), "only the release key signs")
+    body_len, recs = orbsign.parse_app_trailer(rblob)
+    role, alg, n, kid, sig = recs[0]
+    commit(rblob[:body_len] + orbsign.build_trailer([(role, alg, n, kid, bytes([sig[0] ^ 1]) + sig[1:])]))
+    s.refused("a release trailer whose signature does not match is refused", check(d), "tampered")
+    other = bytearray(rblob)
+    other[body_len - 1] ^= 1            # the body moved under the release's trailer: the signature
+    commit(bytes(other))                # no longer holds, and that is judged before the row
+    s.refused("a body changed under the release's trailer is refused", check(d), "tampered")
+    commit(rblob[:-12] + b"\0\0\0\0" + rblob[-8:])
+    s.refused("a damaged trailer on a committed file is refused", check(d), "damaged")
     damaged = os.path.join(D, "damaged.orbapp")
     with open(damaged, "wb") as f:
         f.write(sblob[:-12] + b"\0\0\0\0" + sblob[-8:])
@@ -798,7 +835,10 @@ MUTANTS = [
      'if False:\n            errs.append("vendored.json lists'),
     ("vendored_apps.py", "file without row", "if slug not in built and slug not in named:", "if False:"),
     ("vendored_apps.py", "collision in the check", 'if r["slug"] in in_tree:', "if False:"),
-    ("vendored_apps.py", "signed committed file", "if has_trailer(data):", "if False:"),
+    ("vendored_apps.py", "signed committed file", '    if v.word != "ok":\n', "    if False:\n"),
+    ("vendored_apps.py", "release role only", "    if v.role != RELEASE_ROLE:\n", "    if False:\n"),
+    ("vendored_apps.py", "the body under the release trailer", "        data = release_body(data, name, root)\n",
+     "        pass\n"),
     ("vendored_apps.py", "deflated page", "if info.compress_type != zipfile.ZIP_DEFLATED:", "if False:"),
     ("vendored_apps.py", "page path", "if not orbsdk.page_path_ok(", "if False and not orbsdk.page_path_ok("),
     ("vendored_apps.py", "region stamp", 'if stamp.get("slug") != slug or stamp.get("version") != base:', "if False:"),
@@ -870,7 +910,8 @@ MUTANTS = [
 ]
 
 
-SIGN_MUTANTS = ("signed committed file", "signed input", "damaged trailer")   # only section 9 sees them
+SIGN_MUTANTS = ("signed committed file", "release role only", "the body under the release trailer",
+                "signed input", "damaged trailer")   # only section 9 sees them
 
 
 def mutations():

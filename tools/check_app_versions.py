@@ -143,6 +143,12 @@ def main():
         tag_bytes = git_show(tag, artifact)
         work_path = os.path.join(ROOT, artifact)
         work_bytes = open(work_path, "rb").read() if os.path.exists(work_path) else None
+        # one stamp names one BUILD: a shelf file compares by the body under any signature
+        # trailer, so the release's signature (or its absence between releases) moves nothing.
+        # Whether a working-tree trailer is the release's is make_factory_apps.py --check's call.
+        if artifact.endswith(".orbapp"):
+            work_bytes = None if work_bytes is None else vendored_apps.unsigned_body(work_bytes)
+            tag_bytes = None if tag_bytes is None else vendored_apps.unsigned_body(tag_bytes)
         changed = work_bytes is None or tag_bytes is None or work_bytes != tag_bytes
         if changed and not (tag_bytes is None and tag_v is None):
             cur_k, tag_k = parse_version(cur), parse_version(tag_v)

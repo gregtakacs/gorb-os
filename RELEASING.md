@@ -251,7 +251,9 @@ committed under `keys/app/` and every hub checks network-delivered shelf apps ag
 (docs/signing.md §3). The site holds the private half and signs what it publishes; this
 repository's built-in shelf apps are different — the release `sign` job signs every
 `tools/orb-manager/apps/*.orbapp` with the **release** key, the same key the bundle
-carries, and the desktop installer ships those signed files verbatim.
+carries, and the desktop installer ships those signed files verbatim. The release commit may carry
+those signed files: the shelf checks accept a release-key trailer (and only that) and hold the
+body under it to its source or its `vendored.json` row (docs/specs/vendored-shelf-design.md §5).
 
 **Fleet key.** Fleet-signed images are the third key, and this one never goes near
 GitHub: it signs in the field, on the bench or at the gate, against a site's trust file

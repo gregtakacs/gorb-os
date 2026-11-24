@@ -1015,6 +1015,9 @@ def seed_check():
     _spec = importlib.util.spec_from_file_location("orbapp", os.path.join(HERE, "orbapp.py"))
     orbapp = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(orbapp)
+    _vspec = importlib.util.spec_from_file_location("vendored_apps", os.path.join(HERE, "vendored_apps.py"))
+    vendored_apps = importlib.util.module_from_spec(_vspec)
+    _vspec.loader.exec_module(vendored_apps)
     seed_dir = os.path.join(HERE, os.pardir, "tools", "orb-manager", "apps")
     # Each app's version and serial come from its own apps/<slug>/version.txt (owner
     # 2026-11-02: an app is versioned apart from the OS), the one source
@@ -1046,7 +1049,11 @@ def seed_check():
         want_version, want_serial = want_of(slug)
         path = os.path.join(seed_dir, slug + ".orbapp")
         try:
-            blob = open(path, "rb").read()
+            # the build under the release's signature, when the release signed it (the
+            # freshness check above proved that trailer the release key's): the stamp's
+            # content hash names the unsigned build, the bytes the release signs
+            blob = vendored_apps.release_body(open(path, "rb").read(), slug + ".orbapp",
+                                              os.path.join(HERE, os.pardir))
             h = orbapp.parse_header(blob)
         except (OSError, ValueError) as e:
             check("starter container %s reads" % slug, False, str(e))

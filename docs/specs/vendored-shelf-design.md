@@ -113,6 +113,20 @@ A vendored file is held to the same rule, so the committed bytes, their sha256 a
 ship correctly signed; refusing it keeps "the bytes in the tree are the bytes the release
 signs" true without an exception.)
 
+**Amended for v1.9.1: the release commit carries the signed bytes.** The v1.9.0 release
+committed the sign job's output (every shelf `.orbapp` with the release key's trailer), and the
+checks that held the tree to "unsigned" went red on the release itself (`make check-apps`,
+`host_orbapp_install_test`). The rule is now: a committed shelf file is the unsigned build, or
+that build as the release signed it. `vendored_apps.release_body()` is the one judge of a
+trailer: it must verify (orbsign's `app_check`) with a **release**-role key pinned in
+`keys/release/` — damaged, tampered, untrusted, or another role's key (app, fleet) is refused —
+and then everything is held against the body under it: `make_factory_apps.py --check`
+byte-compares that body with the source build, a vendored row's `sha256` stays the unsigned
+build's (as `vendored_test.go` already hashed it), the header's content stamp is recomputed
+over the body (`host_orbapp_install_test.py`), and ruling 39 (`check_app_versions.py`) compares
+bodies, so a signature added or dropped is not a new build. `vendor_app.py`'s input rule is
+unchanged: it vendors the unsigned build (`--strip-signature` for a signed input).
+
 ## 6. `tools/vendor_app.py`
 
     python3 tools/vendor_app.py path/to/gallery.orbapp --source "gregtakacs/orb-apps gallery-v1.0.0" \

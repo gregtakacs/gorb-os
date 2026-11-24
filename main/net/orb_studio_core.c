@@ -6,7 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "orb_claim_core.h"   /* SM: O1's origin grammar, which site B's origin must pass */
 #include "orb_json.h"
+
+_Static_assert(ORB_STUDIO_MOVE_MAX == ORB_CLAIM_ORIGIN_MAX, "the move's origin is O1's bound");
 
 /* ---- grammar ------------------------------------------------------------------------------ */
 
@@ -391,6 +394,14 @@ int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme
                 memcpy(w->name, t.str, strlen(t.str) + 1);
                 w->has_name = true;
             }
+        } else if (key_is(&t, "move")) {
+            /* SM: site A's order to move; one that breaks the grammar is left out, and the
+             * answer goes on being the answer it was (docs/specs/sm-site-move-firmware.md §1) */
+            if (!once(&seen, 8) || !skip_value(&j, r)) goto bad;
+            if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_move_ok(t.str)) {
+                memcpy(w->move, t.str, strlen(t.str) + 1);
+                w->has_move = true;
+            }
         } else if (!skip_value(&j, r)) {
             goto bad;
         }
@@ -615,6 +626,13 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
             } else if (!skip_value(&j, r)) {
                 goto bad;
             }
+        } else if (key_is(&t, "move")) {
+            /* SM: same rule as the work answer's: grammar-broken is left out, answer stands */
+            if (!once(&seen, 8) || !skip_value(&j, r)) goto bad;
+            if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_move_ok(t.str)) {
+                memcpy(u->move, t.str, strlen(t.str) + 1);
+                u->has_move = true;
+            }
         } else if (!notice && key_is(&t, "seed")) {
             /* Skipped whole here and read alone after: a broken seed drops the seed, never the
              * answer (the prompt still comes). A second seed drops both. */
@@ -743,6 +761,13 @@ bool orb_studio_core_name_ok(const char *s)
 bool orb_studio_core_name_due(const char *site, const char *applied)
 {
     return orb_studio_core_name_ok(site) && (!applied || strcmp(site, applied) != 0);
+}
+
+/* SM: O1's grammar, https-only: the move's claim is worth more than the link's, and it
+ * crosses to a server this build knows nothing about. */
+bool orb_studio_core_move_ok(const char *s)
+{
+    return orb_claim_origin_ok(s, false);
 }
 
 /* ---- a download (§9.4 step 3) ------------------------------------------------------------------ */

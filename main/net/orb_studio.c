@@ -28,6 +28,7 @@
 #include "orb_app.h"
 #include "orb_app_install.h"   /* the app door and the installer (K1-3's signature check) */
 #include "orb_claim.h"         /* the link: its one reader and its one eraser */
+#include "orb_link_core.h"     /* SM: the link's states, for the move's dispatch */
 #include "orb_confirm.h"       /* the update prompt: the knob's own yes/no card */
 #include "orb_https.h"
 #include "orb_jobs.h"
@@ -436,6 +437,24 @@ static void site_name(bool has, const char *name)
     ESP_LOGI(TAG, "name: the site's name \"%s\" applies", name);
     s_pend_name = true;
     if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
+}
+
+/* ---- SM: the site move (docs/specs/sm-site-move-firmware.md §2) --------------------------------- */
+
+/* A move:{origin} from the answer just parsed — which can only have come from site A:
+ * client_new() pins the stored origin and signs the call with the stored token. The
+ * grammar passed in the parser; whether this orb can take the order now (not home,
+ * nothing running) is the claim glue's, and it ignores one it cannot. B's host is
+ * public — the owner typed it on site A — so the log may name it. */
+static void take_move(bool has, const char *to)
+{
+    if (!has || !to[0]) return;
+    const char *host = strstr(to, "://");
+    ESP_LOGI(TAG, "the site moved this orb: to %s", host ? host + 3 : to);
+    orb_claim_link_move(to);
+    /* The order took (the link began): this session is A's, and A's token is on its way
+     * out. The session ends here rather than answer 401s at the next poll. */
+    if (orb_claim_link_state() != ORB_LINK_IDLE) stop_for(ORB_STUDIO_END_SITE);
 }
 
 /* ---- a download into the card (§9.4 step 3) ------------------------------------------------- */
@@ -1051,6 +1070,7 @@ static void session_open(void)
         return;
     }
     site_name(s_upd.has_name, s_upd.name);
+    take_move(s_upd.has_move, s_upd.move);             /* SM: the session answer may order it */
     if (s_upd.seed.on) run_seed(&s_upd.seed);
     if (!session_on()) return;
     if (s_upd.fw)
@@ -1077,6 +1097,7 @@ static void session_poll(void)
         s_bad_logged = true;
     }
     if (a == ORB_STUDIO_A_WORK) site_name(s_work.has_name, s_work.name);
+    if (a == ORB_STUDIO_A_WORK) take_move(s_work.has_move, s_work.move);   /* SM */
     if (a == ORB_STUDIO_A_WORK)
         for (int i = 0; i < s_work.n; i++)
             if (!take_delivery(&s_work.d[i])) return;
@@ -1187,6 +1208,7 @@ static void checkin(void)
             orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);
             unlock();
             site_name(s_cupd.has_name, s_cupd.name);
+            take_move(s_cupd.has_move, s_cupd.move);   /* SM: check-ins order it too */
             ESP_LOGI(TAG, "check-in: %s", s_notice[0] ? s_notice : "nothing new");
         } else {
             ESP_LOGW(TAG, "check-in: the answer broke a rule; ignored");

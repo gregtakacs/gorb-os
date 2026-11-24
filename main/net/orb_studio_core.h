@@ -36,6 +36,7 @@
 #define ORB_STUDIO_KIND_MAX     16
 #define ORB_STUDIO_SENTENCE_MAX 120
 #define ORB_STUDIO_NAME_MAX     32      /* B11: an orb's name, the site's grammar          */
+#define ORB_STUDIO_MOVE_MAX     63      /* SM: site B's origin, O1's grammar (ORB_CLAIM_ORIGIN_MAX) */
 #define ORB_STUDIO_FREEKB_MAX   16777215u
 
 #define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
@@ -133,6 +134,8 @@ typedef struct {
     orb_studio_delivery_t d[ORB_STUDIO_DELIV_MAX];
     bool                  has_name;             /* the answer's name passed the grammar     */
     char                  name[ORB_STUDIO_NAME_MAX + 1];
+    bool                  has_move;             /* SM: a move:{origin} that passed the grammar */
+    char                  move[ORB_STUDIO_MOVE_MAX + 1];
 } orb_studio_work_t;
 
 /** The work answer (a 200's body): A_END for end:true, A_WORK with w filled (n may be 0),
@@ -172,6 +175,8 @@ typedef struct {
     orb_studio_seed_t    seed;                  /* the session answer's seed (B8)           */
     bool                 has_name;              /* orb.name passed the site's grammar (B11) */
     char                 name[ORB_STUDIO_NAME_MAX + 1];
+    bool                 has_move;              /* SM: a move:{origin} that passed the grammar */
+    char                 move[ORB_STUDIO_MOVE_MAX + 1];
 } orb_studio_updates_t;
 
 /** The session answer: A_WORK with u filled (u->n may be 0), or A_BAD (the session goes
@@ -216,6 +221,13 @@ bool orb_studio_core_content_range(const char *hdrs, uint32_t from, uint32_t siz
 bool orb_studio_core_name_ok(const char *s);
 /** The site's name applies: it passes the grammar and is not the last one this orb applied. */
 bool orb_studio_core_name_due(const char *site, const char *applied);
+
+/* ---- SM: the site move (docs/specs/sm-site-move-firmware.md §2) ------------------------------------------------ */
+
+/** Site B's origin, from a move instruction: https://host[:port] of O1's host grammar,
+ *  https-only whatever a dev build lets its own site be — a move carries a claim. The
+ *  answer's reader leaves one that breaks this out (nothing else about the answer changes). */
+bool orb_studio_core_move_ok(const char *s);
 
 /* ---- a download (§9.4 step 3) ---------------------------------------------------------------- */
 

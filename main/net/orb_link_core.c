@@ -405,6 +405,12 @@ static int judge_poll(orb_link_sm_t *sm, int transport, int status, const char *
             *word = "server";                      /* the caller wipes what the parse kept */
             return ORB_LINK_GO_END;
         }
+        if (sm->move) {
+            /* SM R2: the owner confirmed by moving the orb on site A; a card here would
+             * offer a second refusal the move's own answer already gave. */
+            sm->state = ORB_LINK_CLAIMING;
+            return ORB_LINK_GO_MOVE;
+        }
         sm->state = ORB_LINK_ASKING;
         sm->ask_us = now_us;
         return ORB_LINK_GO_ASK;
@@ -523,4 +529,109 @@ void orb_link_core_tail(const uint8_t mac[6], char *out, size_t cap)
 {
     if (!out || !cap) return;
     snprintf(out, cap, "%02x:%02x", mac[4], mac[5]);
+}
+
+/* ---- SM: the site move (docs/specs/sm-site-move-firmware.md) ------------------------------ */
+
+bool orb_link_core_move_begin(orb_link_sm_t *sm, const char *origin, int64_t now_us)
+{
+    /* https, always: a move across the open internet carries a claim, whatever this build
+     * lets its own site be. */
+    if (sm->state != ORB_LINK_IDLE || !origin || !orb_claim_origin_ok(origin, false)) return false;
+    orb_link_core_init(sm);
+    sm->state = ORB_LINK_STARTING;
+    sm->move = true;
+    memcpy(sm->move_origin, origin, strlen(origin) + 1);   /* origin_ok: at most 63 */
+    sm->start_us = now_us;
+    return true;
+}
+
+int orb_link_core_move_code_body(const orb_link_sm_t *sm, char *out, size_t cap, int64_t now_us)
+{
+    if (!sm->move || sm->state != ORB_LINK_SHOWING || !orb_link_user_ok(sm->user)) return -1;
+    const int64_t left = (sm->until_us - now_us) / US;
+    if (left < 1) return -1;                       /* expired: there is nothing left to confirm */
+    char secs[16];
+    snprintf(secs, sizeof secs, "%lld", (long long)left);
+    int at = 0;
+    if ((at = put_raw(out, cap, at, "{\"userCode\":")) < 0) return -1;
+    if ((at = put_str(out, cap, at, sm->user)) < 0) return -1;
+    if ((at = put_raw(out, cap, at, ",\"expiresIn\":")) < 0) return -1;
+    if ((at = put_raw(out, cap, at, secs)) < 0) return -1;
+    if ((at = put_raw(out, cap, at, "}")) < 0) return -1;
+    out[at] = '\0';
+    return at;
+}
+
+const char *orb_link_core_move_reported(orb_link_sm_t *sm, int transport, int status,
+                                        uint32_t retry_after_s, uint32_t *retry_ms)
+{
+    /* Judged as the start is, but with nothing to parse: site A's move/code answer's body
+     * says nothing the orb reads; only its status does. */
+    *retry_ms = 0;
+    switch (transport) {
+    case ORB_LINK_T_STATUS: break;
+    case ORB_LINK_T_CONNECT:
+        if (!sm->report_retried) { sm->report_retried = true; *retry_ms = 3000; return NULL; }
+        return "no-internet";
+    case ORB_LINK_T_TLS:   return "tls";
+    case ORB_LINK_T_NOMEM: return "orb-error";
+    default:               return "no-internet";   /* LOST: a report is never re-sent blind */
+    }
+    if (status == 200 || status == 204) return NULL;
+    if (status == 429) {
+        if (!sm->report_retried) {
+            uint32_t s = retry_after_s ? retry_after_s : ORB_LINK_INTERVAL_DEF;
+            if (s > ORB_LINK_START_RA_CAP) s = ORB_LINK_START_RA_CAP;
+            sm->report_retried = true;
+            *retry_ms = s * 1000u;
+            return NULL;
+        }
+        return "busy";
+    }
+    if (status == 503) return "busy";
+    if (status == 400 || status == 413 || status == 415) return "refused";
+    return "server";                                     /* 5xx, 404, 401, anything */
+}
+
+/* The claim's failure words, and nothing else: the report never echoes an answer's text. */
+static bool report_word_ok(const char *s)
+{
+    if (!s || !s[0]) return false;
+    const size_t n = strlen(s);
+    if (n > 31) return false;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)s[i] < 0x20 || (unsigned char)s[i] > 0x7e) return false;
+    return true;
+}
+
+int orb_link_core_move_done_body(const orb_link_sm_t *sm, char *out, size_t cap, const char *failed)
+{
+    if (out && cap) out[0] = '\0';
+    if (!sm->move) return 0;
+    int at = 0;
+    if (failed) {
+        if (!report_word_ok(failed)) return 0;
+        if ((at = put_raw(out, cap, at, "{\"failed\":")) < 0) return 0;
+        if ((at = put_str(out, cap, at, failed)) < 0) return 0;
+    } else {
+        if (!orb_claim_origin_ok(sm->move_origin, false)) return 0;
+        if ((at = put_raw(out, cap, at, "{\"origin\":")) < 0) return 0;
+        if ((at = put_str(out, cap, at, sm->move_origin)) < 0) return 0;
+    }
+    if ((at = put_raw(out, cap, at, "}")) < 0) return 0;
+    out[at] = '\0';
+    return at;
+}
+
+bool orb_link_core_move_header(const orb_link_sm_t *sm, const char *fmt, char *out, size_t cap)
+{
+    if (!out || !cap) return false;
+    out[0] = '\0';
+    if (!sm->move || (sm->state != ORB_LINK_STARTING && sm->state != ORB_LINK_SHOWING)) return false;
+    /* printf, but the %s holds a host the grammar admits: of O1's host characters no '%'
+     * is one, so the value can never itself be a format. */
+    const int n = snprintf(out, cap, fmt, host_of(sm->move_origin));
+    if (n < 0 || (size_t)n >= cap) { out[0] = '\0'; return false; }
+    return true;
 }

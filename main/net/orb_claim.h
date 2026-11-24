@@ -107,3 +107,15 @@ void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested);
 
 /** Row 1's words: linked to the stored origin's host, or which host a link would go to. */
 void orb_claim_link_site(char *out, unsigned outsz);
+
+/* ---- SM: the site move (docs/specs/sm-site-move-firmware.md) --------------------------------- */
+
+/** Site A's session, work-poll or check-in answer said move:{origin} (orb_studio.c checked
+ *  the grammar and that it is not home). Any task, from an authenticated answer only. A
+ *  link to `origin` begins with no press and no card; a link, a claim or a move already
+ *  running ignores the order (the page's press still stops one). */
+void orb_claim_link_move(const char *origin);
+
+/** The page's header while a moved link is up (the STARTING and SHOWING minutes): true, and
+ *  out holds "Moving to <site B's host>"; false and out "" otherwise. */
+bool orb_claim_link_moving(char *out, unsigned outsz);

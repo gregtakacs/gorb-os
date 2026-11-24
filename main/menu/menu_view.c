@@ -1115,7 +1115,8 @@ static void act_studio(int row)
  * to type and the hardware id's tail (the site's confirm page names the same tail). After
  * LINK_QR_REST_US the QR gives way to the rows (an AMOLED left on a code burns, setup_view's
  * rule); a turn back to the row shows it again. The second row says where a link goes. Leaving
- * the page or the menu stops the link: the code is no longer on the glass. */
+ * the page or the menu stops the link: the code is no longer on the glass. SM: when the link
+ * runs on site A's move order, the header names site B instead of the code. */
 #define LINK_QR_REST_US (120LL * 1000000)
 static int64_t s_link_qr_until;                  /* the QR shows until then; 0 = not yet armed */
 
@@ -1145,6 +1146,8 @@ static void label_link(int row, char *out, size_t outsz, bool *sel_hi)
 static const char *title_link(void)
 {
     static char code[ORB_LINK_USER_LEN + 1];
+    static char moving[ORB_CLAIM_ORIGIN_MAX + 16];    /* SM: the words' header, site B's host in it */
+    if (orb_claim_link_moving(moving, sizeof moving)) return moving;   /* SM: A's order, at B */
     if (link_qr_on() && orb_claim_link_glass(NULL, 0, code, sizeof code, NULL, 0)) return code;
     return ORB_LINK_W_PAGE;
 }

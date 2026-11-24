@@ -668,6 +668,24 @@ static void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested)
 }
 static void orb_claim_link_site(char *out, unsigned outsz) { snprintf(out, outsz, "not linked - links to theorb.studio"); }
 
+/* SM SITE MOVE (docs/specs/sm-site-move-firmware.md §4): the move's order and the page's header
+ * while one runs, kept as the module keeps them — the order fills the header, and an idle orb's
+ * header is nothing. */
+static int  g_lk_moves;
+static char g_lk_moving[96] = "";
+static void orb_claim_link_move(const char *origin)
+{
+    g_lk_moves++;
+    snprintf(g_lk_moving, sizeof g_lk_moving, "%s", origin);
+}
+static bool orb_claim_link_moving(char *out, unsigned outsz)
+{
+    if (!g_lk_moving[0]) { if (out && outsz) out[0] = '\0'; return false; }
+    snprintf(out, outsz, "Moving to %s", g_lk_moving + 8);   /* the core strips the scheme */
+    return true;
+}
+static void move_header_clear(void) { g_lk_moving[0] = '\0'; }
+
 /* FreeRTOS semaphore calls inside menu_view_service(): the lifted code must keep
  * its publish/take pair, so these are recorded rather than dropped — deleting the
  * mutex from the lift would silently test a different function. */
@@ -1563,6 +1581,29 @@ int main(void)
     s_cur = 2; menu_view_apply_input(0, true);
     ck("back from LINK TO ACCOUNT lands on its top row and stops the link",
        s_pg == &s_pages[PG_TOP] && s_cur == 8 && g_lk_state == ORB_LINK_IDLE && g_lk_leaves >= 1);
+    g_lk_state = ORB_LINK_IDLE;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
+
+    /* ---- SM SITE MOVE: the same page, ordered by the site -----------------------------------
+     * docs/specs/sm-site-move-firmware.md §4: the header names the site the orb is moving to,
+     * the code and its QR are WL's, and the press still stops what the site started. */
+    s_pg = &s_pages[PG_LINK]; s_cur = 0; g_phys = true;
+    g_lk_state = ORB_LINK_SHOWING; s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
+    move_header_clear(); g_lk_moves = 0; g_lk_stops = 0;   /* the SM block starts its own counters */
+    ck("with no move on, the page's header is WL's (the code, while its QR is up)",
+       !strcmp(title_link(), "BCDF-GHJK"));
+    orb_claim_link_move("https://b.example");
+    ck("the order is the claim module's door, not the page's", g_lk_moves == 1);
+    ck("a moved link shows the code, its QR, and where it is going",
+       link_qr_on() && !strcmp(title_link(), "Moving to b.example") &&
+       !strcmp(rowline(0), "BCDF-GHJK - press to stop"));
+    const int stops_before = g_lk_stops;
+    menu_view_apply_input(0, true);
+    ck("the page's press stops a moved link as it stops a pressed one",
+       g_lk_state == ORB_LINK_IDLE && g_lk_stops == stops_before + 1);
+    move_header_clear();
+    g_lk_state = ORB_LINK_SHOWING; s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
+    ck("when no move runs the header is WL's again", !strcmp(title_link(), "BCDF-GHJK"));
     g_lk_state = ORB_LINK_IDLE;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
 

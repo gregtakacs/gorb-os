@@ -31,6 +31,7 @@ ROOT = os.path.dirname(HERE)
 NET = os.path.join(ROOT, "main", "net")
 CORE = os.path.join(NET, "orb_studio_core.c")
 JSON_C = os.path.join(ROOT, "main", "app", "orb_json.c")
+CLAIM_C = os.path.join(NET, "orb_claim_core.c")   # SM: the move grammar is O1's
 
 RAN = [0]                                 # checks run, for the summary line
 QUIET = False                             # a mutant's sanitizer report is its death, not news
@@ -269,6 +270,25 @@ int main(void)
             const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &w);
             printf("WNAME %d %d %s %d\n", r, w.has_name, w.has_name ? w.name : "-", w.n);
         }
+        else if (op == 'm') {                 /* SM: m <w|s|c> <hex body>: the move in an answer */
+            char kind; char hx_m[sizeof ln];
+            if (sscanf(a, "%c %s", &kind, hx_m) != 2) { puts("BAD"); continue; }
+            const int n = unhexb(hx_m, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            int has = 0;
+            const char *val = "-";
+            if (kind == 'w') {
+                orb_studio_work_t wm; memset(&wm, 0x5a, sizeof wm);
+                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &wm);
+                has = wm.has_move; if (has) val = wm.move;
+                printf("MOVE %d %d %s\n", r, has, has ? val : "-");
+            } else {
+                orb_studio_updates_t um; memset(&um, 0x5a, sizeof um);
+                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &um)
+                                          : orb_studio_core_checkin(body, (size_t)n, false, &um);
+                has = um.has_move; if (has) val = um.move;
+                printf("MOVE %d %d %s\n", r, has, has ? val : "-");
+            }
+        }
         else if (op == 'p') {                 /* p <on> <theme> <has_clock> <mark> */
             int on, th, hc, mk; if (sscanf(a, "%d %d %d %d", &on, &th, &hc, &mk) != 4) { puts("BAD"); continue; }
             orb_studio_seed_t sd; memset(&sd, 0, sizeof sd); sd.on = on; sd.theme = th;
@@ -317,7 +337,7 @@ def build(core_src=None, strict=True):
     exe = os.path.join(d, "studio")
     cmd = ["gcc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra"] + (["-Werror"] if strict else []) + [
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", NET,
-        "-I", os.path.join(ROOT, "main", "app"), "-o", exe, h, core, JSON_C]
+        "-I", os.path.join(ROOT, "main", "app"), "-o", exe, h, core, CLAIM_C, JSON_C]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError("COMPILE failed:\n" + r.stderr[-3000:])
@@ -845,6 +865,31 @@ def core_checks(exe):
         ck("N4 the check-in's orb.name", c.op("h " + hx(json.dumps({"orb": {"name": "Desk"}, "updates": None}))) == "CNAME 2 1 Desk 0")
         ck("N4 a check-in name over 32 is left out",
            c.op("h " + hx(json.dumps({"orb": {"name": "a" * 40}, "updates": None}))) == "CNAME 2 0 - 0")
+
+        # ---- SM: the move in an answer (docs/specs/sm-site-move-firmware.md §2) ----
+        def mv(kind, doc):
+            return c.op("m %s %s" % (kind, hx(doc if isinstance(doc, str) else json.dumps(doc)))).split()
+
+        for kind, doc in (("w", {"deliveries": [], "move": "https://b.example"}),
+                          ("s", {"orb": {}, "move": "https://b.example:8443"}),
+                          ("c", {"move": "https://" + "a" * 55})):
+            t = mv(kind, doc)
+            ck("SM %s: the order to move is read" % kind, t[1] == "2" and t[2] == "1" and t[3] == doc["move"])
+        for bad_move in ("http://b.example", "https://b.example/x", "https://b.example.", "",
+                         "b.example", "https://" + "a" * 56, "ftp://b.example", "https://b.example:0"):
+            t = mv("w", {"deliveries": [], "move": bad_move})
+            ck("SM work leaves out the broken move %r, answer stands" % bad_move, t[1] == "2" and t[2] == "0")
+            t = mv("s", {"orb": {}, "move": bad_move})
+            ck("SM session leaves out the broken move %r, answer stands" % bad_move, t[1] == "2" and t[2] == "0")
+        for odd in ("null", "12", "true", "{}", "[]", '"https://b.example"'):
+            t = mv("c", '{"move":%s}' % odd)
+            ck("SM check-in reads over move %s" % odd, t[1] == "2" and t[2] == ("1" if odd.endswith('"') else "0"))
+        t = mv("w", '{"deliveries":[],"move":"https://b.example","move":"https://c.example"}')
+        ck("SM a work move twice breaks the answer", t[1] == "-1")
+        t = mv("s", '{"orb":{},"move":"https://b.example","move":"https://c.example"}')
+        ck("SM a session move twice breaks the answer", t[1] == "-1")
+        t = mv("c", '{"move":"https://b.example"}')
+        ck("SM a bare check-in with the order is an answer", t[1] == "2" and t[2] == "1")
     finally:
         c.close()
     return fails
@@ -1131,6 +1176,21 @@ def lint_checks(files):
        "site_name(s_cupd.has_name, s_cupd.name);" in ci)
     ck("N5 a claim, takeover or handover clears the mark", "orb_studio_link_changed();" in net and "orb_studio_link_changed();" in ho)
 
+    # SM: the site move (docs/specs/sm-site-move-firmware.md).
+    tm = fn_body(glue, "static void take_move(bool has, const char *to)")
+    ck("SM every answer that can order a move is read for one",
+       all(s in glue for s in ("take_move(s_upd.has_move, s_upd.move);", "take_move(s_work.has_move, s_work.move);",
+                               "take_move(s_cupd.has_move, s_cupd.move);")))
+    ck("SM the order goes to the link road",
+       -1 < tm.find("if (!has || !to[0]) return;") < tm.find("orb_claim_link_move(to);"))
+    ck("SM a taken move ends the A session at once",
+       "if (orb_claim_link_state() != ORB_LINK_IDLE) stop_for(ORB_STUDIO_END_SITE);" in tm)
+    ck("SM the order's log names the host and nothing else",
+       re.search(r'ESP_LOGI\(TAG, "the site moved this orb: to %s", host', tm) is not None and
+       "token" not in tm and "bearer" not in tm)
+    ck("SM the move grammar is O1's and https-only",
+       "return orb_claim_origin_ok(s, false);" in fn_body(core, "bool orb_studio_core_move_ok(const char *s)"))
+
     # Build and purity.
     ck("build: both studio files are in the component", '"net/orb_studio_core.c"' in cmake and '"net/orb_studio.c"' in cmake)
     ck("build: the core includes nothing of IDF",
@@ -1244,6 +1304,21 @@ MUTANTS = [
     ("a LAN door reaches the studio", "main/net/orb_net.c", "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n",
      "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n    orb_studio_stop();\n"),
     ("the radio task never erases", "main/net/orb_net.c", "            orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */", ""),
+    # SM: the site move
+    ("SM the work move skips no grammar", CORE,
+     "if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_move_ok(t.str)) {\n                memcpy(w->move,",
+     "if (r == ORB_JSON_STR && !t.str_trunc) {\n                memcpy(w->move,"),
+    ("SM a move may name any site", CORE, "    return orb_claim_origin_ok(s, false);", "    return s && s[0];"),
+    ("SM a broken move breaks the answer", CORE,
+     "&& !t.str_trunc && orb_studio_core_move_ok(t.str)) {\n                memcpy(w->move, t.str, strlen(t.str) + 1);\n                w->has_move = true;\n            }",
+     "&& !t.str_trunc) {\n                if (!orb_studio_core_move_ok(t.str)) goto bad;\n                memcpy(w->move, t.str, strlen(t.str) + 1);\n                w->has_move = true;\n            }"),
+    ("SM a second move key is the last one", CORE,
+     "            if (!once(&seen, 8) || !skip_value(&j, r)) goto bad;\n            if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_move_ok(t.str)) {\n                memcpy(w->move",
+     "            if ((skip_value(&j, r), seen |= 8, 0)) goto bad;\n            if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_move_ok(t.str)) {\n                memcpy(w->move"),
+    ("SM the move key is a stranger", CORE, '        } else if (key_is(&t, "move")) {\n            /* SM: site A\'s order to move;',
+     '        } else if (0) {\n            /* SM: site A\'s order to move;'),
+    ("SM the order is polled and dropped", G, "take_move(s_upd.has_move, s_upd.move);", ""),
+    ("SM the ordered session lingers", G, "    if (orb_claim_link_state() != ORB_LINK_IDLE) stop_for(ORB_STUDIO_END_SITE);\n", ""),
 ]
 
 

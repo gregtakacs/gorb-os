@@ -161,6 +161,35 @@ int main(void)
         } else if (!strcmp(op, "TL")) {
             char t[8]; orb_link_core_tail(MAC, t, sizeof t);
             printf("TAIL %s\n", t);
+        } else if (!strcmp(op, "MB")) {                   /* SM: MB <now> <origin-hex> */
+            long long now; char o[512];
+            if (sscanf(a, "%lld %511s", &now, o) != 2 || unhexb(o, a1, sizeof a1) < 0) { puts("BAD"); continue; }
+            const bool r = orb_link_core_move_begin(&sm, a1, now);
+            printf("MOVBEGIN %d %d ", r, sm.state); put(sm.move_origin); printf(" %d\n", sm.move);
+        } else if (!strcmp(op, "CB")) {                   /* SM: CB <now> — the move/code body */
+            long long now; sscanf(a, "%lld", &now);
+            char out[1024];
+            const int n = orb_link_core_move_code_body(&sm, out, sizeof out, now);
+            printf("CBODY %d ", n); if (n > 0) puthex(out, (size_t)n); else fputs("-", stdout); puts("");
+        } else if (!strcmp(op, "MR")) {                   /* SM: MR <tr> <st> <ra> — A's move/code answer */
+            int tr, st; unsigned ra;
+            if (sscanf(a, "%d %d %u", &tr, &st, &ra) != 3) { puts("BAD"); continue; }
+            uint32_t retry = 0;
+            const char *w = orb_link_core_move_reported(&sm, tr, st, ra, &retry);
+            printf("MREP %s %u\n", w ? w : "-", retry);
+        } else if (!strcmp(op, "DB")) {                   /* SM: DB <failed-hex|-> — the move/done body */
+            char f[512];
+            if (sscanf(a, "%511s", f) != 1 || unhexb(f, a1, sizeof a1) < 0) { puts("BAD"); continue; }
+            char out[1024];
+            const int n = orb_link_core_move_done_body(&sm, out, sizeof out, a1[0] ? a1 : NULL);
+            printf("DBODY %d ", n); if (n > 0) puthex(out, (size_t)n); else fputs("-", stdout); puts("");
+        } else if (!strcmp(op, "MH")) {                   /* SM: MH <cap> <fmt-hex> — the moving header */
+            unsigned cap; char fm[512];
+            if (sscanf(a, "%u %511s", &cap, fm) != 2 || unhexb(fm, a1, sizeof a1) < 0) { puts("BAD"); continue; }
+            char out[512];
+            if (cap > sizeof out) cap = sizeof out;
+            const bool r = orb_link_core_move_header(&sm, a1, out, cap);
+            printf("HDR %d ", r); if (r) put(out); else fputs("-", stdout); puts("");
         } else {
             puts("BAD");
         }
@@ -227,7 +256,7 @@ URI = "https://theorb.studio/link"
 CODE = "0123456789abcdef0123456789abcdef"
 ORIGIN = "https://theorb.studio"
 T_STATUS, T_CONNECT, T_TLS, T_LOST, T_NOMEM = 0, 1, 2, 3, 4
-GO_WAIT, GO_ASK, GO_END = 0, 1, 2
+GO_WAIT, GO_ASK, GO_END, GO_MOVE = 0, 1, 2, 3
 IDLE, STARTING, SHOWING, ASKING, CLAIMING = 0, 1, 2, 3, 4
 
 
@@ -555,6 +584,101 @@ def core_checks(exe):
         ck("device: 43 of base64url", c.op("G d %s" % hx(DEVICE)) == "OK 1")
         ck("device: 43 with '=' refused", c.op("G d %s" % hx("=" + DEVICE[1:])) == "OK 0")
 
+        # ---- SM: the site move. The same machine, walked with no hand; the card stays shut.
+        B_EX = "https://b.example"
+
+        def mb(origin, now=0):
+            return c.op("MB %d %s" % (now, hx(origin)))
+
+        def jbody(line):                       # "CBODY <n> <hex|->" / "DBODY ..." -> text or None
+            t = line.split()
+            return None if t[2] == "-" else unhx(t[2])
+
+        c.op("I")
+        ck("SM the move is begun from idle", mb(B_EX) == "MOVBEGIN 1 1 %s 1" % hx(B_EX))
+        ck("SM a second begin while one runs is refused", mb("https://c.example") == "MOVBEGIN 0 1 %s 1" % hx(B_EX))
+        for bad_o in ("http://b.example", "https://b.example.", "https://user@b.example",
+                      "https://b.example/x", "b.example", "https://-b.example", "https://b.example:0",
+                      "https://b.example:8443/", "ftp://b.example", "", "https://" + "a" * 56):
+            c.op("I")
+            ck("SM target %r refused" % bad_o, mb(bad_o) == "MOVBEGIN 0 0 - 0")
+        for good_o in ("https://b.example", "https://b.example:8443", "https://" + "a" * 55, "https://a-b.example"):
+            c.op("I")
+            ck("SM target %r accepted" % good_o, mb(good_o) == "MOVBEGIN 1 1 %s 1" % hx(good_o))
+        c.op("I")
+        c.op("B 0")
+        ck("SM a move is refused mid-press", mb(B_EX) == "MOVBEGIN 0 1 - 0")
+        showing()
+        ck("SM a move is refused while a code shows", mb(B_EX) == "MOVBEGIN 0 2 - 0")
+        c.op("I")
+        mb(B_EX)
+        ck("SM a cancelled move is gone", c.op("C") == "CANCEL 1 0" and
+           c.op("MH 256 %s" % hx("Moving to %s")) == "HDR 0 -" and c.op("DB -") == "DBODY 0 -")
+
+        # the move's walk: start at B, the code to A, the poll, the claim — no card in sight
+        c.op("I")
+        mb(B_EX)
+        ck("SM the header names B's host while the code is live",
+           c.op("MH 256 %s" % hx("Moving to %s")) == "HDR 1 %s" % hx("Moving to b.example"))
+        ck("SM no code body before the start's answer", c.op("CB %d" % (31 * S)) == "CBODY -1 -")
+        ck("SM the move's start is judged as the press's is", start(start_ok(), now=1 * S) == "START - 0 2")
+        ck("SM the header still names B once the code shows",
+           c.op("MH 256 %s" % hx("Moving to %s")) == "HDR 1 %s" % hx("Moving to b.example"))
+        ck("SM the code body is the user code and its life",
+           jbody(c.op("CB %d" % (31 * S))) == '{"userCode":"BCDF-GHJK","expiresIn":569}')
+        ck("SM the code body runs out with the code", jbody(c.op("CB %d" % (601 * S))) is None)
+        showing()
+        ck("SM a pressed link has no code body", jbody(c.op("CB %d" % (31 * S))) is None)
+
+        # A's move/code answer, judged like the start's
+        c.op("I")
+        mb(B_EX)
+        ck("SM the report waits out of thin air", c.op("MR %d 0 0" % T_CONNECT) == "MREP - 3000")
+        ck("SM the report is tried once", c.op("MR %d 0 0" % T_CONNECT) == "MREP no-internet 0")
+        c.op("I"); mb(B_EX)
+        ck("SM a 429 on the report is tried once after Retry-After",
+           c.op("MR 0 429 7") == "MREP - 7000" and c.op("MR 0 429 7") == "MREP busy 0")
+        c.op("I"); mb(B_EX)
+        ck("SM the report's 429 budget is its own after a retried start",
+           (start(start_ok(), now=1 * S, st=429, ra=7) == "START - 7000 1" and
+            start(start_ok(), now=9 * S) == "START - 0 2" and c.op("MR 0 429 3") == "MREP - 3000"))
+        c.op("I"); mb(B_EX)
+        ck("SM a lost report is never re-sent blind", c.op("MR %d 0 0" % T_LOST) == "MREP no-internet 0")
+        ck("SM a TLS report fails clean", c.op("MR %d 0 0" % T_TLS) == "MREP tls 0")
+        ck("SM a 429 without a wait hint waits the default", c.op("MR 0 429 0") == "MREP - 5000")
+        ck("SM a 204 on the report is the answer", c.op("MR 0 204 0") == "MREP - 0")
+        ck("SM a 401 on the report ends it (A's token was A's)", c.op("MR 0 401 0") == "MREP server 0")
+        ck("SM a 400 on the report is a refusal", c.op("MR 0 400 0") == "MREP refused 0")
+
+        # the approved answer claims without asking
+        c.op("I")
+        mb(B_EX)
+        start(start_ok(), now=1 * S)
+        r = poll('{"code":"%s","account":"@greg"}' % CODE, now=6 * S, st=200)
+        ck("SM an approved answer goes to the claim with no card", r[0] == GO_MOVE and r[2] == CLAIMING)
+        ck("SM the approval's code is held for the claim", unhx(c.op("V").split()[5]) == CODE)
+        ck("SM the header rests once the claim has the code", c.op("MH 256 %s" % hx("Moving to %s")) == "HDR 0 -")
+        ck("SM no code body once B approved", jbody(c.op("CB %d" % (31 * S))) is None)
+        ck("SM the done body names where the orb went", jbody(c.op("DB -")) == '{"origin":"https://b.example"}')
+        ck("SM a failed verdict beats the happy shape", jbody(c.op("DB %s" % hx("declined"))) == '{"failed":"declined"}')
+        ck("SM the done body escapes a word's quotes",
+           jbody(c.op("DB %s" % hx('a"b\\'))) == '{"failed":"a\\"b\\\\"}')
+        ck("SM a long failed word is refused", jbody(c.op("DB %s" % hx("x" * 32))) is None)
+        c.op("I")
+        ck("SM no done body while no move is alive", c.op("DB %s" % hx("declined")) == "DBODY 0 -")
+
+        # the pace is the press's pace on the move's road too
+        c.op("I")
+        mb(B_EX)
+        start(start_ok(), now=1 * S)
+        ck("SM the deadline expires like a pressed link's", poll("", now=601 * S, st=200)[1] == "expired")
+        c.op("I")
+        mb(B_EX)
+        start(start_ok(), now=1 * S)
+        poll(err("authorization_pending"), now=6 * S)
+        r = poll(err("slow_down"), now=11 * S)
+        ck("SM slow_down paces like the press's road", r[0] == GO_WAIT and r[3] == 10 and r[4] == 21 * S)
+
         # ---- F11: the cards' words, longest values (the words file is read by lint_checks) ----
         c.op("I")
     finally:
@@ -729,14 +853,56 @@ def lint_checks(files, cfiles):
     ck("§5 the page's row is the words file's", "{ ORB_LINK_W_PAGE, PG_LINK," in menu)
     ck("the build compiles the core", '"net/orb_link_core.c"' in files["main/CMakeLists.txt"])
 
+    # ---- SM: the site move's glue (docs/specs/sm-site-move-firmware.md) ----
+    mrun = fn_body(glue, "move_run")
+    mend = fn_body(glue, "move_end")
+    mab = fn_body(glue, "move_abandon")
+    mlink = fn_body(glue, "orb_claim_link_move")
+    ck("SM the moved link runs the move road", "if (moved) { move_run(); return; }" in run and "static void move_run(void)" in glue)
+    ck("SM the move answers drive the same machine",
+       "orb_link_core_polled(&s_lk, tr, status, s_resp" in mrun and "orb_link_core_started(&s_lk, tr, status, s_resp" in mrun)
+    ck("SM the move never opens a card", "ORB_LINK_GO_ASK" not in mrun and "orb_confirm_ask" not in mrun and
+       "ORB_LINK_GO_MOVE" in mrun)
+    ck("SM the code is with A before the first poll", -1 < mrun.find("MOVE_CODE_PATH") < mrun.find("LINK_POLL_PATH"))
+    ck("SM the reports carry A's token and go to A alone",
+       re.search(r'attempt\("move code", from, MOVE_CODE_PATH, s_link_body, clen, s_bearer', mrun) is not None and
+       re.search(r'attempt\("move done", from, MOVE_DONE_PATH, s_link_body, n, s_bearer', mend) is not None)
+    ck("SM B never sees the token",
+       re.search(r'attempt\("link call", to, LINK_START_PATH, s_link_body, blen, NULL', mrun) is not None and
+       re.search(r'attempt\("link poll", to, LINK_POLL_PATH, s_link_body, plen, NULL', mrun) is not None)
+    ck("SM the claim at B is https, whatever this build's dev site is",
+       re.search(r"orb_claim_core_take\(&s_sm, s_lk\.code, to, false, now_us\(\)\)", mrun) is not None)
+    ck("SM the token leaves RAM with the report, in that order",
+       -1 < mend.find('attempt("move done"') < mend.find("wipe(s_bearer"))
+    ck("SM a stopped move says nothing and keeps no token",
+       "wipe(s_bearer" in mab and "MOVE_DONE" not in mab and "attempt" not in mab)
+    ck("SM the move's origin comes home before the link ends",
+       -1 < mend.find("snprintf(s_origin, sizeof s_origin") < mend.find("link_end(word)"))
+    ck("SM only A's own record wakes a move",
+       "s_linked_origin[0]" in mlink and 'strcmp(origin, s_linked_origin) != 0' in mlink)
+    ck("SM a move is only begun from rest",
+       "s_lk.state == ORB_LINK_IDLE && s_sm.state == ORB_CLAIM_IDLE" in mlink and
+       "orb_link_core_move_begin(&s_lk, origin" in mlink)
+    ck("SM the takeover card is barred on the move's road", "if (s_move_via) return word;" in fn_body(glue, "takeover"))
+    ck("SM a turn-away is told to the site, once and tokenless",
+       re.search(r'if \(a == ORB_CONFIRM_NO\)[\s\S]{0,500}attempt\("link decline", s_origin, LINK_DECLINE_PATH, dbody, dlen, NULL', run) is not None and
+       run.count("LINK_DECLINE_PATH") == 1)
+    ck("SM the turn-away's body is the poll's", "orb_link_core_poll_body(&s_lk, dbody" in run)
+    ck("SM every call names its road's origin",
+       re.search(r"static void attempt\(const char \*what, const char \*origin", glue) is not None)
+    ck("SM the page's header while moving is the core's and the words'",
+       "orb_claim_link_moving(" in menu and "ORB_LINK_W_MOVE_TO" in fn_body(glue, "orb_claim_link_moving"))
+
     # Every word on the page and in the glue's link answers comes from the words file.
     for fn, src in (("label_link", menu), ("title_link", menu), ("hint_link", menu), ("orb_claim_link_row", glue),
-                    ("orb_claim_link_site", glue), ("link_result", glue), ("orb_claim_link_glass", glue)):
+                    ("orb_claim_link_site", glue), ("link_result", glue), ("orb_claim_link_glass", glue),
+                    ("orb_claim_link_moving", glue)):
         lits = [l for l in re.findall(r"\"((?:[^\"\\]|\\.)*)\"", fn_body(src, fn)) if l not in ("", "%s", "<- back", "ok") and
                 not re.fullmatch(r"[a-z-]+", l)]
         ck("words: %s spells no sentence of its own" % fn, not lits)
     for key in ("ORB_LINK_W_ASK_TITLE", "ORB_LINK_W_ASK_BODY", "ORB_LINK_W_NOHANDLE", "ORB_LINK_W_TAKEOVER_BODY",
-                "ORB_LINK_W_PAGE", "ORB_LINK_W_IDLE", "ORB_LINK_W_R_EXPIRED", "ORB_LINK_W_R_NO_WIFI"):
+                "ORB_LINK_W_PAGE", "ORB_LINK_W_IDLE", "ORB_LINK_W_R_EXPIRED", "ORB_LINK_W_R_NO_WIFI",
+                "ORB_LINK_W_MOVE_TO"):
         ck("words: %s is defined" % key, key in words)
     return fails
 
@@ -814,6 +980,49 @@ MUTANTS = [
     ("a long card body", "main/net/orb_claim_words.h", '#define ORB_LINK_W_ASK_BODY  "To {a} on {h}. Press to link it; turn to refuse."',
      '#define ORB_LINK_W_ASK_BODY  "To {a} on {h}. Press the knob once to link this orb to that account; turn the knob or wait a minute to refuse it."'),
     ("the Kconfig default changed to http", "main/Kconfig", 'default "https://theorb.studio"', 'default "http://theorb.studio"'),
+    # SM: the site move
+    ("SM the poll's move answer asks instead", CORE, "        if (sm->move) {\n            /* SM R2",
+     "        if (0) {\n            /* SM R2"),
+    ("SM the begin forgets it is a move", CORE, "    sm->move = true;\n", "    sm->move = false;\n"),
+    ("SM B may be cleartext", CORE,
+     "    if (sm->state != ORB_LINK_IDLE || !origin || !orb_claim_origin_ok(origin, false)) return false;",
+     "    if (sm->state != ORB_LINK_IDLE || !origin) return false;"),
+    ("SM a move begins over a live link", CORE,
+     "    if (sm->state != ORB_LINK_IDLE || !origin ||", "    if (!origin ||"),
+    ("SM the code body outlives the show", CORE,
+     "    if (!sm->move || sm->state != ORB_LINK_SHOWING || !orb_link_user_ok(sm->user)) return -1;",
+     "    if (!sm->move || !orb_link_user_ok(sm->user)) return -1;"),
+    ("SM the report retries forever", CORE, "        if (!sm->report_retried) {\n            uint32_t s = retry_after_s",
+     "        if (true) {\n            uint32_t s = retry_after_s"),
+    ("SM a lost report re-sent blind", CORE,
+     '    default:               return "no-internet";   /* LOST: a report is never re-sent blind */',
+     '    default:               if (!sm->report_retried) { sm->report_retried = true; *retry_ms = 3000; return NULL; } return "no-internet";'),
+    ("SM the done body ignores the verdict", CORE, "    if (failed) {\n        if (!report_word_ok(failed)) return 0;",
+     "    if (0) {\n        if (!report_word_ok(failed)) return 0;"),
+    ("SM the done body speaks after the move", CORE, "    if (!sm->move) return 0;\n    int at = 0;\n    if (failed)",
+     "    int at = 0;\n    if (failed)"),
+    ("SM the header outlives the code", CORE,
+     "    if (!sm->move || (sm->state != ORB_LINK_STARTING && sm->state != ORB_LINK_SHOWING)) return false;",
+     "    if (!sm->move) return false;"),
+    ("SM a turn-away says nothing", "main/net/orb_claim.c",
+     '            attempt("link decline", s_origin, LINK_DECLINE_PATH, dbody, dlen, NULL, ua, &tr, &status, &ra);\n', ""),
+    ("SM B gets A's token", "main/net/orb_claim.c",
+     'attempt("move code", from, MOVE_CODE_PATH', 'attempt("move code", to, MOVE_CODE_PATH'),
+    ("SM the token outlives the report", "main/net/orb_claim.c",
+     "    wipe(s_bearer, sizeof s_bearer);                   /* A's token: kept only until this report */\n", ""),
+    ("SM a stopped move reports a failure", "main/net/orb_claim.c",
+     "static void move_abandon(void)\n{\n    wipe(s_bearer, sizeof s_bearer);\n}",
+     'static void move_abandon(void)\n{\n    attempt("move done", s_origin, MOVE_DONE_PATH, NULL, 0, s_bearer, "", &tr, &status, &ra);\n    wipe(s_bearer, sizeof s_bearer);\n}'),
+    ("SM the takeover card on the move's road", "main/net/orb_claim.c", "    if (s_move_via) return word;\n", ""),
+    ("SM the press road dispatches to the move", "main/net/orb_claim.c", "    if (moved) { move_run(); return; }",
+     "    if (0) { move_run(); return; }"),
+    ("SM the claim at B taken over http", "main/net/orb_claim.c",
+     "orb_claim_core_take(&s_sm, s_lk.code, to, false, now_us())", "orb_claim_core_take(&s_sm, s_lk.code, to, CLAIM_ALLOW_HTTP, now_us())"),
+    ("SM a move begun from a busy orb", "main/net/orb_claim.c",
+     "    if (s_lk.state == ORB_LINK_IDLE && s_sm.state == ORB_CLAIM_IDLE && s_linked_origin[0] &&",
+     "    if (s_linked_origin[0] &&"),
+    ("SM the header word spelt on the glue", "main/net/orb_claim.c",
+     "orb_link_core_move_header(&s_lk, ORB_LINK_W_MOVE_TO, out, outsz)", 'orb_link_core_move_header(&s_lk, "Moving to %s", out, outsz)'),
 ]
 
 
@@ -858,7 +1067,11 @@ def main():
                 except RuntimeError:
                     print("mutant killed (no compile): %s" % name)
                     continue
-                mf = core_checks(mexe) + card_checks(mexe, words_of(files["main/net/orb_claim_words.h"]))
+                try:
+                    mf = core_checks(mexe) + card_checks(mexe, words_of(files["main/net/orb_claim_words.h"]))
+                except RuntimeError:               # a mutant a sanitizer stops is a killed mutant
+                    print("mutant killed (harness aborted): %s" % name)
+                    continue
             else:
                 f2 = dict(files)
                 c2 = dict(cfiles)

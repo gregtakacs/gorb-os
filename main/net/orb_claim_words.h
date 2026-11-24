@@ -43,6 +43,10 @@
 #define ORB_LINK_W_NO_SITE   "no site is set in this build"
 #define ORB_LINK_W_TYPE      "%s   id %s"                    /* the address to type, the id's tail */
 
+/* SM, the site move (docs/specs/sm-site-move-firmware.md §4): the page's header while a
+ * moved link runs — the code, its QR and the stop press are the page's own, unchanged. */
+#define ORB_LINK_W_MOVE_TO   "Moving to %s"                  /* the host */
+
 /* The last result, by the link's (or the claim's) word. */
 #define ORB_LINK_W_R_OK            "linked"
 #define ORB_LINK_W_R_NO_WIFI       "not on Wi-Fi: join a network first"

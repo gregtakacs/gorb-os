@@ -715,6 +715,41 @@ def lint_checks(files):
         r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
     ck("B12 the RAM copy changes only after the commit", re.search(
         r"wipe\(rec, sizeof rec\);\s*if \(e == ESP_OK\) \{\s*if \(s_mu\) xSemaphoreTake\(s_mu, portMAX_DELAY\);\s*s_cur = \*link;", glue) is not None)
+
+    # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md §3).
+    def body(sig):
+        m = re.search(re.escape(sig) + r"[^{;]*\{([\s\S]*?)\n\}", glue)
+        return m.group(1) if m else ""
+    move = body("static void move_run(void)")
+    mend = body("static void move_end(const char *from, const char *word, const char *ua)")
+    ck("SM the move's road runs and answers its own walk",
+       move != "" and "MOVE_CODE_PATH" in move and "LINK_POLL_PATH" in move)
+    ck("SM the road claims through the cable's machine, record and all",
+       re.search(r"orb_claim_core_take\(&s_sm, s_lk\.code, to, false, now_us\(\)\)[\s\S]*run_call\(\);", move) is not None)
+    ck("SM A's RAM token flows nowhere but the two reports' bearer",
+       not re.search(r"nvs_set_blob\([^)]*s_bearer|\.token[^;]*s_bearer|s_cur[^;]*s_bearer", glue))
+    ck("SM a move keeps its token only from the stored record, before any call",
+       re.search(r"if \(!load_bearer\(\)\) \{ link_end", move) is not None and
+       -1 < move.find("if (!load_bearer())") < move.find("LINK_START_PATH"))
+    ck("SM a move that went leaves the origin at the new site (the record's)",
+       re.search(r"if \(word\) \{[\s\S]{0,140}snprintf\(s_origin, sizeof s_origin, \"%s\", from\)", mend) is not None)
+    ck("SM the report's answer is unread (best-effort, once)",
+       mend.count("attempt(") == 1 and re.search(r"attempt\(\"move done\"[\s\S]*?&ra\);", mend) is not None and
+       "status ==" not in mend and "move_reported" not in mend)
+    ck("SM the report to A follows the record: run_call, then move_end",
+       -1 < move.find("run_call();") < move.rfind("move_end(from, word, ua)"))
+    ck("SM a 401 unlink wipes the RAM bearer with the record it erases",
+       re.search(r"s_linked_origin\[0\] = '\\0';\s*wipe\(s_bearer", glue) is not None)
+    ck("SM the move's claim bar is the flag, set only around the claim",
+       re.search(r"s_link_via = true;\s*s_move_via = true;\s*run_call\(\);\s*s_move_via = false;\s*s_link_via = false;", move) is not None)
+    # R5: the page's words belong to the words file, and the glue calls the core for them.
+    # Comments are not code: the rule is about what the C says, not what a note beside it quotes.
+    sm_c = ["main/net/orb_claim.c", "main/net/orb_link_core.c", "main/net/orb_studio.c",
+            "main/net/orb_studio_core.c", "main/menu/menu_view.c"]
+    ck("SM the move's header word lives in the words file alone (R5)",
+       re.search(r'#define ORB_LINK_W_MOVE_TO +"Moving to %s"', words) is not None and
+       not any("Moving to" in code_only(read(s)) for s in sm_c) and
+       "orb_link_core_move_header(&s_lk, ORB_LINK_W_MOVE_TO" in glue)
     return fails
 
 
@@ -806,6 +841,22 @@ MUTANTS = [
     ("the reset leaves home", "main/art/orb_theme.c", "had_home && orb_home_clear() == NULL", "had_home"),
     ("the relink before the commit", "main/net/orb_claim.c", "    wipe(rec, sizeof rec);\n    if (e == ESP_OK) {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; ",
      "    wipe(rec, sizeof rec);\n    {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; "),
+    # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md)
+    ("SM the gone move rewinds the origin anyway", "main/net/orb_claim.c",
+     "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n        xSemaphoreGive(s_mu);\n    }\n",
+     "    xSemaphoreTake(s_mu, portMAX_DELAY);\n    snprintf(s_origin, sizeof s_origin, \"%s\", from);\n    xSemaphoreGive(s_mu);\n"),
+    ("SM the road runs without A's token", "main/net/orb_claim.c",
+     "    if (!load_bearer()) { link_end(\"orb-error\"); return; }\n", ""),
+    ("SM the move's bar is left up after the claim", "main/net/orb_claim.c",
+     "    s_move_via = false;\n    s_link_via = false;", "    s_link_via = false;"),
+    ("SM A's token stored in the record", "main/net/orb_claim.c",
+     "    wipe(s_bearer, sizeof s_bearer);                   /* A's token: kept only until this report */",
+     "    memcpy(s_cur.token, s_bearer + 7, ORB_CLAIM_TOKEN_LEN);\n    wipe(s_bearer, sizeof s_bearer);"),
+    ("SM an unlink leaves the RAM bearer behind", "main/net/orb_claim.c",
+     "    wipe(s_bearer, sizeof s_bearer);   /* SM: the record is gone, so its RAM bearer is gone too */\n", ""),
+    ("SM the report's answer is read", "main/net/orb_claim.c",
+     "attempt(\"move done\", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);",
+     "attempt(\"move done\", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);\n        if (status == 404) { wipe(s_bearer, sizeof s_bearer); return; }"),
 ]
 
 
@@ -843,7 +894,13 @@ def main():
                 except RuntimeError:
                     print("mutant killed (no compile): %s" % name)
                     continue
-                mf = core_checks(mexe) + lint_checks(files)
+                try:
+                    mf = core_checks(mexe) + lint_checks(files)
+                except RuntimeError:
+                    # A mutant that trips a sanitizer or kills the harness is killed by the
+                    # suite itself: it cannot answer the checks at all.
+                    print("mutant killed (harness aborted): %s" % name)
+                    continue
             else:
                 f2 = dict(files)
                 f2[rel] = mutated

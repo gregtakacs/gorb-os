@@ -14,7 +14,11 @@
  *     failures in a row ending it, a hard deadline;
  *   - the approved answer: an O2 setup code for O1's claim machine, and the account to name on
  *     the glass before anything is claimed;
- *   - what the glass shows: the QR's text, the address to type, the card's body.
+ *   - what the glass shows: the QR's text, the address to type, the card's body;
+ *   - SM, the site move (docs/specs/sm-site-move-firmware.md): site A's authenticated answer
+ *     says move:{origin}, and this machine runs the same link against site B with no press
+ *     and no card — the body that reports the code to A, the judgement of that call, the
+ *     move/done body, and the header the page shows.
  *
  * The glue (orb_claim.c) owns the task, the HTTPS client and the log, and holds its mutex
  * around every call that takes an orb_link_sm_t.
@@ -22,6 +26,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include "orb_claim_core.h"   /* O1's origin grammar, which site B's origin must pass too */
 
 #define ORB_LINK_DEVICE_LEN    43         /* 256 bits as base64url                          */
 #define ORB_LINK_USER_LEN      9          /* "XXXX-XXXX"                                    */
@@ -75,6 +81,9 @@ typedef struct {
     uint32_t interval_s;
     int      fails;             /* transport failures / 5xx in a row                     */
     bool     start_retried;     /* the start's one retry (a connect or a 429) is spent   */
+    bool     report_retried;    /* SM: the move/code call's one retry is spent           */
+    bool     move;              /* SM: a site move, not a press; site B's link, no card  */
+    char     move_origin[ORB_CLAIM_ORIGIN_MAX + 1];   /* site B, grammar-checked at begin */
 } orb_link_sm_t;
 
 void orb_link_core_init(orb_link_sm_t *sm);
@@ -114,11 +123,13 @@ bool orb_link_core_expired(const orb_link_sm_t *sm, int64_t now_us);
 /** {deviceCode, hardwareId}; its length, or -1. */
 int orb_link_core_poll_body(const orb_link_sm_t *sm, char *out, size_t cap, const uint8_t mac[6]);
 
-enum { ORB_LINK_GO_WAIT = 0, ORB_LINK_GO_ASK, ORB_LINK_GO_END };
+enum { ORB_LINK_GO_WAIT = 0, ORB_LINK_GO_ASK, ORB_LINK_GO_END, ORB_LINK_GO_MOVE };
 
 /** One poll, judged. WAIT: next_us set. ASK: approved, sm->code and sm->account filled,
- *  state ASKING. END: *word says why ("declined", "expired", "server", "no-internet", "tls",
- *  "refused", "orb-error"). */
+ *  state ASKING. MOVE (a move, SM): approved, sm->code and sm->account filled, state
+ *  CLAIMING — a move is confirmed on the site, so no card goes up (docs/specs/
+ *  sm-site-move-firmware.md §3). END: *word says why ("declined", "expired", "server",
+ *  "no-internet", "tls", "refused", "orb-error"). */
 int orb_link_core_polled(orb_link_sm_t *sm, int transport, int status, const char *body,
                          size_t len, bool over, uint32_t retry_after_s, int64_t now_us,
                          const char **word);
@@ -129,6 +140,36 @@ int orb_link_core_polled(orb_link_sm_t *sm, int transport, int status, const cha
  *  sm->code to O1's claim machine. Anything else: false, the code wiped, and the glue ends
  *  the link "not-confirmed". */
 bool orb_link_core_answered(orb_link_sm_t *sm, bool yes);
+
+/* ---- SM: the site move (docs/specs/sm-site-move-firmware.md) ---------------------------- */
+
+/** Site A's answer said move: IDLE -> STARTING, sm->move and sm->move_origin set, the link
+ *  runs against site B with no hand and no card. False unless IDLE, and false unless
+ *  `origin` passes O1's grammar over https (never http, even in a dev build) — the same
+ *  origin the glue already links to is refused by the glue, not here. */
+bool orb_link_core_move_begin(orb_link_sm_t *sm, const char *origin, int64_t now_us);
+
+/** The move/code body: {"userCode":…,"expiresIn":<seconds left>}; its length, or -1 (not a
+ *  move, no code up, expired, or it does not fit cap). */
+int orb_link_core_move_code_body(const orb_link_sm_t *sm, char *out, size_t cap, int64_t now_us);
+
+/** One move/code call to site A, judged (its answer's body says nothing the orb reads).
+ *  NULL with *retry_ms 0: reported, the poll may go on. NULL with *retry_ms > 0: try again
+ *  after that long (the one budget: a connect failure, a 429's Retry-After capped to the
+ *  start's bound, or a 503). Else the word the move ends with, as the start's judgement words
+ *  it: "busy", "refused", "server", "no-internet", "tls", "orb-error". */
+const char *orb_link_core_move_reported(orb_link_sm_t *sm, int transport, int status,
+                                        uint32_t retry_after_s, uint32_t *retry_ms);
+
+/** The move/done body: {"origin":"<site B>"} when the move went, {"failed":"<word>"} when
+ *  it did not, `failed` outranking a moveTo captured at the last moment. 0 and out[0] == NUL
+ *  when there is nothing to say (not a move, a word off the claim's grammar, or no origin);
+ *  -1 when the body does not fit cap. */
+int orb_link_core_move_done_body(const orb_link_sm_t *sm, char *out, size_t cap, const char *failed);
+
+/** A move's page header: `fmt` (the words file's, one %s) filled with site B's host, while
+ *  STARTING or SHOWING. True when it wrote; false and out[0] == NUL otherwise. */
+bool orb_link_core_move_header(const orb_link_sm_t *sm, const char *fmt, char *out, size_t cap);
 
 /* ---- what the glass shows ---------------------------------------------------------- */
 

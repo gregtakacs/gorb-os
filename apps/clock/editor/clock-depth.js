@@ -19,7 +19,7 @@
   "light": { "look": ["clock.mood"],
              "fine": ["clock.strength", "clock.temperature"] },
   "case": { "look": ["clock.metal"],
-            "fine": ["clock.insert-colour", "clock.screen-lines"] },
+            "fine": ["clock.screen-lines", "clock.glare-photo"] },
   "sound": { "look": ["clock.voice", "clock.pattern", "clock.chime-hour"],
              "fine": ["clock.beat", "clock.chime-q1", "clock.chime-half", "clock.chime-q3"] },
   "subdial": { "look": ["clock.style", "clock.colour", "clock.radius"],

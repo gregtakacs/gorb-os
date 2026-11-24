@@ -194,9 +194,11 @@ typedef struct {
 int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t app_max,
                             uint32_t theme_max, orb_studio_updates_t *u);
 
-/** The check-in answer: A_WORK with u filled (no ids, sizes or hashes: notices only), or
- *  A_BAD. */
-int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u);
+/** The check-in answer: A_WORK with u filled (no ids, sizes or hashes in its updates: notices
+ *  only), or A_BAD. BF13 (bf-v191 firmware §13): it may carry `seed`, read exactly as the
+ *  session answer's (app_max, theme_max its ceilings); a broken seed drops the seed alone. */
+int orb_studio_core_checkin(const char *body, size_t len, bool over, uint32_t app_max,
+                            uint32_t theme_max, orb_studio_updates_t *u);
 
 /* ---- B8: the seed (docs/specs/o3-extras-firmware.md §1) ------------------------------------------ */
 
@@ -247,6 +249,9 @@ typedef struct {
 } orb_studio_dl_t;
 
 void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want);
+/** BF5: a download begun with want 0 takes its size from the declared Content-Length, which
+ *  must be 1..max; false (refuse it) otherwise. A download that knew its size: true, no-op. */
+bool orb_studio_dl_adopt(orb_studio_dl_t *dl, int64_t content_len, uint32_t max);
 /** B8: the next request asks for the rest (Range: bytes=<got>-); its body starts at `got`. */
 void orb_studio_dl_resume(orb_studio_dl_t *dl);
 /** The declared Content-Length (-1 = none): false when it is not exactly what is left of
@@ -374,6 +379,38 @@ int orb_studio_core_pct(uint32_t got, uint32_t want);
 
 /** TELEMETRY's operand: 0 or 1 exactly; -1 for anything else (absent, "2", "1 x"). */
 int orb_studio_core_telemetry_arg(const char *operand);
+
+/* BF5/BF13 (§5, §13): the seed order, kept in NVS so a chip reset does not lose it. linked: the
+ * next boot with a lease makes one check-in at once and runs the seed its answer carries;
+ * unlinked: the cable's SEED, fetched from origin's seed doors with no Authorization, the two
+ * hashes from the cable binding the bytes. tries counts the boots that acted on it. */
+enum { ORB_STUDIO_ORDER_NONE = 0, ORB_STUDIO_ORDER_LINKED, ORB_STUDIO_ORDER_UNLINKED };
+#define ORB_STUDIO_ORDER_TRIES 3        /* boots that act on one order, at most               */
+#define ORB_STUDIO_ORDER_REC_MAX 200    /* the NVS record's bytes, at most                    */
+#define ORB_STUDIO_ORDER_KEY "seedord"  /* storage / orb.site: the record (the claim writes it too) */
+typedef struct {
+    int     kind;
+    uint8_t tries;
+    char    origin[ORB_STUDIO_MOVE_MAX + 1];           /* unlinked: O1's origin grammar       */
+    char    sha_app[65], sha_theme[65];                /* unlinked: 64 lowercase hex          */
+} orb_studio_order_t;
+
+/** SEED's operand, "<hex-origin> <sha-app> <sha-theme>": NULL with *o an unlinked order (tries
+ *  0, the hashes lowercased), else the SEED-NAK word ("bad-origin" for any line that breaks the
+ *  grammar: non-hex, an origin past 63 bytes or outside O1's grammar, http: unless allow_http,
+ *  a hash that is not 64 hex digits, a missing or a fourth field). */
+const char *orb_studio_core_seed_line(const char *operand, bool allow_http, orb_studio_order_t *o);
+/** The order's NVS record: its length, 0 when it does not fit or the order is not one. */
+size_t orb_studio_core_order_write(const orb_studio_order_t *o, char *out, size_t cap);
+/** A record read back: true only for one order_write could have written (an unlinked one's
+ *  origin and hashes re-checked, allow_http as the build's). */
+bool orb_studio_core_order_read(const char *rec, size_t n, bool allow_http, orb_studio_order_t *o);
+/** This boot acts on the order: true with tries counted, false when ORB_STUDIO_ORDER_TRIES
+ *  boots already did (the order is given up: erase it, say so on the glass). */
+bool orb_studio_core_order_boot(orb_studio_order_t *o);
+/** An unlinked order as a seed: the clock (required) and its theme, sizes 0 (taken from each
+ *  answer's Content-Length, orb_studio_dl_adopt), the hashes the cable's. */
+void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s);
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 

@@ -181,7 +181,7 @@ int main(void)
             } else {
                 orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
                 const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, over, max, 0x00820000u, &u)
-                                          : orb_studio_core_checkin(body, (size_t)n, over, &u);
+                                          : orb_studio_core_checkin(body, (size_t)n, over, 3000000, 0x00820000u, &u);
                 print_upd(r, &u);
             }
         }
@@ -262,7 +262,7 @@ int main(void)
         else if (op == 'h') {                 /* h <hex check-in body>: the check-in's name */
             const int n = unhexb(a, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
             orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
-            const int r = orb_studio_core_checkin(body, (size_t)n, false, &u);
+            const int r = orb_studio_core_checkin(body, (size_t)n, false, 3000000, 0x00820000u, &u);
             printf("CNAME %d %d %s %d\n", r, u.has_name, u.has_name ? u.name : "-", u.seed.on);
         }
         else if (op == 'O') {                 /* O <hex work body>: the work answer's name */
@@ -285,7 +285,7 @@ int main(void)
             } else {
                 orb_studio_updates_t um; memset(&um, 0x5a, sizeof um);
                 const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &um)
-                                          : orb_studio_core_checkin(body, (size_t)n, false, &um);
+                                          : orb_studio_core_checkin(body, (size_t)n, false, 3000000, 0x00820000u, &um);
                 has = um.has_move; if (has) val = um.move;
                 printf("MOVE %d %d %s\n", r, has, has ? val : "-");
             }
@@ -357,6 +357,49 @@ int main(void)
                 if (!strcmp(rest, "-")) printf("TEL %d\n", orb_studio_core_telemetry_arg(NULL));
                 else if (!rest[0] || unhexb(rest, o, sizeof o) < 0) puts("BAD");
                 else printf("TEL %d\n", orb_studio_core_telemetry_arg(o)); }
+            else if (!strcmp(wd, "sline")) { static char opd[2000]; int allow = 0; char hx3[4200] = "";
+                if (sscanf(rest, "%d %4199s", &allow, hx3) < 1) { puts("BAD"); }
+                else if (strcmp(hx3, "-") && unhexb(hx3, opd, sizeof opd) < 0) { puts("BAD"); }
+                else { orb_studio_order_t o; memset(&o, 0x5a, sizeof o);
+                    const char *w = orb_studio_core_seed_line(strcmp(hx3, "-") ? opd : NULL, allow, &o);
+                    printf("SLINE %s %d %s %s %s\n", w ? w : "OK", o.kind, o.origin[0] ? o.origin : "-",
+                           o.sha_app[0] ? o.sha_app : "-", o.sha_theme[0] ? o.sha_theme : "-"); } }
+            else if (!strcmp(wd, "ordw")) { orb_studio_order_t o; memset(&o, 0, sizeof o); unsigned tr = 0;
+                char og[200] = "", sa[100] = "", st[100] = "";
+                sscanf(rest, "%d %u %199s %99s %99s", &o.kind, &tr, og, sa, st); o.tries = (uint8_t)tr;
+                snprintf(o.origin, sizeof o.origin, "%.63s", strcmp(og, "-") ? og : "");
+                snprintf(o.sha_app, sizeof o.sha_app, "%.64s", sa); snprintf(o.sha_theme, sizeof o.sha_theme, "%.64s", st);
+                char rec[400]; const size_t n = orb_studio_core_order_write(&o, rec, sizeof rec);
+                printf("ORDW %u ", (unsigned)n); for (size_t i = 0; i < n; i++) printf("%02x", (unsigned char)rec[i]); printf("-\n"); }
+            else if (!strcmp(wd, "ordr")) { int allow = 0; char hx4[1200] = ""; static char rec[600];
+                sscanf(rest, "%d %1199s", &allow, hx4);
+                const int n = unhexb(hx4, rec, sizeof rec);
+                orb_studio_order_t o; memset(&o, 0x5a, sizeof o);
+                const bool ok = n >= 0 && orb_studio_core_order_read(rec, (size_t)n, allow, &o);
+                printf("ORDR %d %d %u %s %s %s\n", ok, o.kind, (unsigned)o.tries, o.origin[0] ? o.origin : "-",
+                       o.sha_app[0] ? o.sha_app : "-", o.sha_theme[0] ? o.sha_theme : "-");
+                if (ok) { orb_studio_seed_t sd; orb_studio_core_order_seed(&o, &sd); (void)sd; } }
+            else if (!strcmp(wd, "ordb")) { orb_studio_order_t o; memset(&o, 0, sizeof o); unsigned tr = 0;
+                sscanf(rest, "%d %u", &o.kind, &tr); o.tries = (uint8_t)tr;
+                const bool ok = orb_studio_core_order_boot(&o); printf("ORDB %d %u\n", ok, (unsigned)o.tries); }
+            else if (!strcmp(wd, "oseed")) { orb_studio_order_t o; memset(&o, 0, sizeof o); char sa[100] = "", st[100] = "";
+                sscanf(rest, "%d %99s %99s", &o.kind, sa, st);
+                snprintf(o.sha_app, sizeof o.sha_app, "%.64s", sa); snprintf(o.sha_theme, sizeof o.sha_theme, "%.64s", st);
+                orb_studio_seed_t sd; memset(&sd, 0x5a, sizeof sd); orb_studio_core_order_seed(&o, &sd);
+                printf("OSEED %d %u %s %d %u %s %s\n", sd.on, sd.app_size, sd.on ? sd.app_sha256 : "-", sd.theme,
+                       sd.theme_size, sd.theme ? sd.theme_sha256 : "-", sd.theme && !sd.theme_name[0] ? "noname" : "?"); }
+            else if (!strcmp(wd, "adopt")) { unsigned want = 0, mx = 0; long long cl = 0;
+                sscanf(rest, "%u %lld %u", &want, &cl, &mx);
+                orb_studio_dl_t dl; orb_studio_dl_begin(&dl, want);
+                const bool ok = orb_studio_dl_adopt(&dl, cl, mx);
+                const bool dok = ok && orb_studio_dl_declared(&dl, cl);
+                printf("ADOPT %d %d %u %d\n", ok, dok, dl.want, dl.over); }
+            else if (!strcmp(wd, "cseed")) { const int n = unhexb(rest, body, sizeof body); if (n < 0) { puts("BAD"); }
+                else { orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                    const int r = orb_studio_core_checkin(body, (size_t)n, false, 3000000, 0x00820000u, &u);
+                    printf("CSEED %d %d %s %u %d %u %s\n", r, u.seed.on, u.seed.on ? u.seed.app_sha256 : "-",
+                           u.seed.on ? u.seed.app_size : 0, u.seed.on && u.seed.theme, u.seed.on && u.seed.theme ? u.seed.theme_size : 0,
+                           r == 2 && u.has_name ? u.name : "-"); } }
             /*@MORE@*/
             else puts("BAD");
         }
@@ -838,7 +881,7 @@ def core_checks(exe):
            seed('{"seed":{"app":{"slug":"clock"},"updates":null}').startswith("SEED -1 0 "))
         ck("S1 the answer past the read cap reads nothing", seed({"seed": {"app": APP}}, over=1).startswith("SEED -1 0 "))
         r = sess({"seed": {"app": APP}, "updates": UPD})
-        ck("S1 the check-in never reads a seed", c.op("h " + hx(json.dumps({"seed": {"app": APP}, "updates": None}))) == "CNAME 2 0 - 0")
+        ck("S1 BF13: the check-in reads a seed now (bf-v191 firmware §13)", c.op("h " + hx(json.dumps({"seed": {"app": APP}, "updates": None}))) == "CNAME 2 0 - 1")
 
         # the plan: never over a clock the seed did not bring
         NONE, SKIP, BOTH, THEME, DONE = range(5)
@@ -1094,6 +1137,89 @@ def bf_core_checks(exe):
         ck("A6.1 TELEMETRY 1 and 0 read", tel("1") == "TEL 1" and tel("0") == "TEL 0")
         for bad in (None, "", "2", "1 x", "01", "11", " 1", "1 ", "on", "-1", "\x00"):
             ck("A6.2 TELEMETRY %r is bad" % bad, tel(bad) == "TEL -1")
+        # ---- §5 / A5.3: SEED's line ----
+        SA, ST = "ab" * 32, "cd" * 32
+        def sline(text, allow=0):
+            return c.op("@ sline %d %s" % (allow, text.encode("latin-1").hex() if text is not None else "-"))
+        def op_(origin, a=SA, t=ST):
+            return origin.encode().hex() + " " + a + " " + t
+        ck("A5.1 a good SEED line orders an unlinked seed",
+           sline(op_("https://test.theorb.studio")) == "SLINE OK 2 https://test.theorb.studio %s %s" % (SA, ST))
+        ck("A5.1 the hashes are lowercased", sline(op_("https://a.example", SA.upper(), ST.upper())) == "SLINE OK 2 https://a.example %s %s" % (SA, ST))
+        ck("A5.1 an upper-case hex origin reads", sline("https://a.example".encode().hex().upper() + " " + SA + " " + ST).startswith("SLINE OK 2 https://a.example "))
+        BADO = "SLINE bad-origin 0 - - -"
+        ck("A5.3 a 64-byte origin is refused", sline(op_("https://" + "a" * 56)) == BADO)
+        ck("A5.3 a 63-byte origin is a name", sline(op_("https://" + "a" * 55)).startswith("SLINE OK 2 "))
+        ck("A5.3 http: in a release build is refused", sline(op_("http://a.example")) == BADO)
+        ck("A5.3 http: in a development build reads", sline(op_("http://a.example"), allow=1).startswith("SLINE OK 2 http://a.example "))
+        for name, text in (("non-hex", "zz " + SA + " " + ST), ("odd hex", "6 " + SA + " " + ST), ("no fields", None), ("empty", ""),
+                           ("origin only", "https://a.example".encode().hex()),
+                           ("one hash", "https://a.example".encode().hex() + " " + SA),
+                           ("a fourth field", op_("https://a.example") + " x"),
+                           ("a short hash", op_("https://a.example", SA[:-2])),
+                           ("a long hash", op_("https://a.example", SA + "ab")),
+                           ("a non-hex hash", op_("https://a.example", "g" * 64)),
+                           ("two spaces", "https://a.example".encode().hex() + "  " + SA + " " + ST),
+                           ("a NUL in the origin", "68747470733a2f2f00612e6578616d706c65 " + SA + " " + ST),
+                           ("a NUL after a good origin", "https://a.example".encode().hex() + "00" + "evil".encode().hex() + " " + SA + " " + ST),
+                           ("a path on the origin", op_("https://a.example/seed")),
+                           ("a space in the origin", op_("https://a.ex ample")),
+                           ("a newline in the origin", op_("https://a.example\n")),
+                           ("ftp", op_("ftp://a.example")),
+                           ("a trailing space", op_("https://a.example") + " ")):
+            ck("A5.3 SEED with %s -> bad-origin" % name, sline(text) == BADO)
+
+        # ---- §13: the order's record ----
+        def ordw(kind, tries, origin="-", a=SA, t=ST):
+            r = c.op("@ ordw %d %d %s %s %s" % (kind, tries, origin, a, t))
+            m = re.match(r"ORDW (\d+) ([0-9a-f]*)-$", r)
+            return bytes.fromhex(m.group(2)).decode("latin-1") if m and int(m.group(1)) else None
+        def ordr(rec, allow=0):
+            return c.op("@ ordr %d %s" % (allow, rec.encode("latin-1").hex() if rec else "00")).split()
+        ck("A13.1 a linked order's record", ordw(1, 0) == "L 0")
+        ck("A13.1 an unlinked order's record", ordw(2, 1, "https://a.example") == "U 1 https://a.example %s %s" % (SA, ST))
+        ck("§13 no record for no order, or a tries past 3", ordw(0, 0) is None and ordw(1, 4) is None)
+        ck("§13 no record for an unlinked order without its hashes", ordw(2, 0, "https://a.example", "x") is None)
+        ck("A13.1 a linked record reads back", ordr("L 0") == ["ORDR", "1", "1", "0", "-", "-", "-"])
+        ck("A13.1 tries read back", ordr("L 3")[1:4] == ["1", "1", "3"])
+        ck("A13.1 an unlinked record reads back",
+           ordr("U 2 https://a.example %s %s" % (SA, ST)) == ["ORDR", "1", "2", "2", "https://a.example", SA, ST])
+        for name, rec in (("tries past 3", "L 4"), ("no tries", "L "), ("a trailing byte", "L 0 "), ("another kind", "X 0"),
+                          ("http in a release build", "U 0 http://a.example %s %s" % (SA, ST)),
+                          ("a bad origin", "U 0 https://a.example/x %s %s" % (SA, ST)),
+                          ("a short hash", "U 0 https://a.example %s %s" % (SA[:-1], ST)),
+                          ("a missing hash", "U 0 https://a.example %s" % SA),
+                          ("a trailing field", "U 0 https://a.example %s %s x" % (SA, ST)),
+                          ("a NUL", "L\x000"), ("empty", ""), ("too long", "U 0 https://" + "a" * 300)):
+            ck("§13 a record with %s is not an order" % name, ordr(rec)[1:3] == ["0", "0"])
+        ck("§13 an http record in a development build reads", ordr("U 0 http://a.example %s %s" % (SA, ST), allow=1)[1] == "1")
+
+        # A13.4 / A13.2: tries per boot, three at most
+        ck("A13.2 a boot counts its try", c.op("@ ordb 1 0") == "ORDB 1 1" and c.op("@ ordb 2 2") == "ORDB 1 3")
+        ck("A13.2 after three boots the order is given up", c.op("@ ordb 1 3") == "ORDB 0 3" and c.op("@ ordb 2 3") == "ORDB 0 3")
+        ck("§13 no order, no try", c.op("@ ordb 0 0") == "ORDB 0 0")
+        ck("A5.1 an unlinked order is the clock and its theme, sizes from the answer, the cable's hashes",
+           c.op("@ oseed 2 %s %s" % (SA, ST)) == "OSEED 1 0 %s 1 0 %s noname" % (SA, ST))
+        ck("§13 a linked order is no seed of its own", c.op("@ oseed 1 %s %s" % (SA, ST)).startswith("OSEED 0 "))
+
+        # BF5: the size SEED's doors leave out is the answer's Content-Length, within the ceiling
+        ck("A5.1 the size is adopted from Content-Length", c.op("@ adopt 0 1268411 3000000") == "ADOPT 1 1 1268411 0")
+        ck("A5.2 no Content-Length or 0: refused", c.op("@ adopt 0 0 3000000") == "ADOPT 0 0 0 1" and c.op("@ adopt 0 -1 3000000") == "ADOPT 0 0 0 1")
+        ck("A5.2 past the door's ceiling: refused", c.op("@ adopt 0 3000001 3000000") == "ADOPT 0 0 0 1")
+        ck("§5 a known size is never replaced", c.op("@ adopt 100 999 3000000") == "ADOPT 1 0 100 1")
+
+        # ---- §13 / A13.1, A13.3: the check-in's seed ----
+        APPS = {"slug": "clock", "version": "v1.9.1", "size": 1268411, "sha256": SA}
+        THS = {"name": "Skeleton", "size": 3495144, "sha256": ST}
+        def cseed(doc):
+            return c.op("@ cseed " + hx(doc if isinstance(doc, str) else json.dumps(doc)))
+        ck("A13.1 a check-in answer's seed is read", cseed({"seed": {"app": APPS, "theme": THS}}) == "CSEED 2 1 %s 1268411 1 3495144 -" % SA)
+        ck("A13.1 a check-in seed with no theme", cseed({"seed": {"app": APPS, "theme": None}}) == "CSEED 2 1 %s 1268411 0 0 -" % SA)
+        ck("A13.3 a broken check-in seed drops the seed, not the answer",
+           cseed({"seed": {"app": dict(APPS, sha256="zz")}, "orb": {"name": "Kitchen orb"}}) == "CSEED 2 0 - 0 0 0 Kitchen orb")
+        ck("A13.3 a check-in seed for another app is no seed", cseed({"seed": {"app": dict(APPS, slug="weather")}}).startswith("CSEED 2 0 "))
+        ck("A13.3 two seeds in a check-in: neither", cseed('{"seed":{"app":%s},"seed":{"app":%s}}' % (json.dumps(APPS), json.dumps(APPS))).startswith("CSEED 2 0 "))
+        ck("A13.3 a check-in seed past the app ceiling is no seed", cseed({"seed": {"app": dict(APPS, size=3000001)}}).startswith("CSEED 2 0 "))
         #@BF-CORE@
     finally:
         c.close()
@@ -1184,6 +1310,70 @@ def bf_lint_checks(files):
        "if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);" in ts)
     ck("words: the toast lives in the words file", "#define ORB_STUDIO_W_TELEMETRY_ON " in files["main/net/orb_claim_words.h"])
     ck("§6 the setup boot has the note card too", "orb_link_badge_init()" in fn_body(code_only(files["main/main.c"]), "static void setup_boot(void)"))
+    # §5 / §13: SEED, the order, the check-in's seed
+    fns = functions(glue)
+    netc2 = code_only(files["main/net/orb_net.c"])
+    ck("A5.3 the serial door routes SEED to the studio with the boot's kind",
+       re.search(r'vlen == 4 && !memcmp\(line, "SEED", 4\)\)\s*\{\s*ESP_LOGI\(TAG, "%s", orb_studio_seed_serial\(vlen < strlen\(line\) \? operand : NULL, s_setup_boot\)\);', netc2) is not None and
+       netc2.count("orb_studio_seed_serial(") == 1)
+    ss = fns.get("orb_studio_seed_serial", "")
+    ck("A5.3/A5.4 SEED: the grammar, then the owner's clock, then the card, before anything is written",
+       'if (seed_has_clock()) return "SEED-NAK has-clock";' in ss and
+       -1 < ss.find('return "SEED-NAK bad-origin";') < ss.find('return "SEED-NAK has-clock";') <
+       ss.find('return "SEED-NAK no-card";') < ss.find("order_put(&o)"))
+    ck("A5.3 the origin grammar is the build's (http only in a development build)",
+       "orb_studio_core_seed_line(operand, ST_ALLOW_HTTP, &o)" in ss and "#if CONFIG_ORB_CLAIM_ALLOW_HTTP" in files["main/net/orb_studio.c"])
+    ck("§5 a setup boot never says no-card (it never mounts the card)", "if (!setup_boot && !orb_sd_mounted()) return \"SEED-NAK no-card\";" in ss)
+    ck("§13 SEED's ACK comes after the order is committed", -1 < ss.find("if (order_put(&o) != ESP_OK)") < ss.rfind('return "SEED-ACK";'))
+    ck("§13 a claim's order is never replaced by the cable's", ss.find("cur.kind == ORB_STUDIO_ORDER_LINKED") < ss.find("order_put(&o)"))
+    op = fns.get("order_put", "")
+    ck("§13 the order record commits", "if (e == ESP_OK) e = nvs_commit(h);" in op and "nvs_erase_key(h, ST_KEY_ORDER)" in op)
+    putters = sorted(n for n, b in fns.items() if "order_put(" in b)
+    ck("flash: the order is written only by the radio task's turn and the serial verb (radio task)",
+       putters == ["orb_studio_nvs_on_radio", "orb_studio_seed_serial"])
+    ck("flash: no order write from the PSRAM stack's functions",
+       all("order_put(" not in fns.get(f, "") and "nvs_" not in fns.get(f, "")
+           for f in ("run_order", "run_seed", "seed_alone", "order_clear", "checkin", "studio_task")))
+    ini = fns.get("orb_studio_init", "")
+    ck("A13.2 three boots tried: the order is erased and the glass says so",
+       re.search(r"if \(o\.tries >= ORB_STUDIO_ORDER_TRIES\) \{\s*if \(nvs_erase_key\(h, ST_KEY_ORDER\) == ESP_OK\) \(void\)nvs_commit\(h\);[\s\S]{0,200}orb_link_badge_note\(ORB_STUDIO_W_SEED_GAVE_UP, 10000\);", ini) is not None)
+    ck("A13.1 a kept order is acted on at this boot's lease (no RTC needed)", "s_order_due = true;" in ini and "esp_reset_reason" not in ini.split("s_order_due = true;")[0][-400:])
+    tk = fns.get("studio_task", "")
+    ck("A13.4 the order runs once a boot: cleared before it runs, with no session up",
+       re.search(r"if \(s_order_due && !session_on\(\) && s_hooks\.leased && s_hooks\.leased\(\)\) \{\s*s_order_due = false;[^\n]*\n\s*run_order\(\);", tk) is not None)
+    ck("A13.4 s_order_due is raised only by init and the cable's SEED",
+       sorted(n for n, b in fns.items() if "s_order_due = true" in b) == ["orb_studio_init", "orb_studio_seed_serial"])
+    ro = fns.get("run_order", "")
+    ck("A13.2 each acting boot counts its try first", -1 < ro.find("orb_studio_core_order_boot(&s_order)") < ro.find("s_pend_order = true;") < ro.find("checkin();"))
+    ck("A13.1 a linked order is one check-in now", re.search(r"s_order_checkin = true;\s*checkin\(\);\s*s_order_checkin = false;", ro) is not None)
+    ck("A5.1 an unlinked order fetches on a client with no key", "seed_alone(&sd, client_anon(o.origin), true)" in ro)
+    ci = fns.get("checkin", "")
+    ck("A13.1 the check-in's seed runs the seed (its plan guards the owner's clock)",
+       re.search(r"if \(s_cupd\.seed\.on\) \{[^}]*seed_alone\(&sd, client_new\(true\), false\);", ci) is not None)
+    ck("§13 an order whose check-in brought no seed ends", re.search(r"\} else if \(s_order_checkin\) \{\s*order_clear\(", ci) is not None)
+    rs = fns.get("run_seed", "")
+    ck("A13.1 success erases the order; a failure keeps it for the next boot",
+       re.search(r"if \(!why\) \{\s*seed_mark\(0\);\s*order_clear\(", rs) is not None and rs.count("order_clear(") == 1)
+    ck("A5.1 SEED's doors are never reported to (no key) and their seed owes no session",
+       re.search(r"if \(!s_anon\) \{\s*const orb_studio_report_t r", rs) is not None and "if (!s_anon) orb_studio_owe_session();" in rs)
+    ck("§13 a seed with no session leaves the idle timer alone", rs.count("if (!s_alone) {") == 2)
+    sa_ = fns.get("seed_alone", "")
+    ck("§13 a seed with no session holds s_cli only for itself", -1 < sa_.find("s_cli = cli;") < sa_.find("run_seed(sd)") < sa_.find("orb_https_free(s_cli);") < sa_.find("s_cli = NULL;"))
+    ck("§13 s_alone and s_anon are set only around that run",
+       sorted(n for n, b in fns.items() if re.search(r"s_anon = (?:anon|true)", b)) == ["seed_alone"] and
+       sorted(n for n, b in fns.items() if re.search(r"s_alone = true", b)) == ["seed_alone"])
+    sfb = fns.get("seed_fetch", "")
+    ck("A5.1 SEED's sizes are the answer's, within the doors' ceilings",
+       "d->adopt = size ? 0 : theme ? ORB_THEME_UPLOAD_MAX : ORB_APP_UPLOAD_MAX;" in sfb and
+       "if (d->adopt && !orb_studio_dl_adopt(&d->dl, (int64_t)len, d->adopt)) d->declared_bad = true;" in fns.get("dl_sink", ""))
+    ck("A5.2 no size learned: nothing is filed", "if (!d->dl.want) { seed_drop(d);" in sfb)
+    ck("A5.2 a hash mismatch says so in the log", 'ESP_LOGW(TAG, "seed: hash mismatch (%s); nothing installed", path);' in sfb)
+    ck("§13 the claim's commit carries the order (orb_claim.c)",
+       "nvs_set_blob(h, ORB_STUDIO_ORDER_KEY, ord, on)" in code_only(files["main/net/orb_claim.c"]))
+    ck("§13 the check-in reads the seed with the doors' ceilings",
+       "orb_studio_core_checkin(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX,\n                                               ORB_THEME_UPLOAD_MAX, &s_cupd);" in glue)
+    for w in ("ORB_STUDIO_W_SEED_GETTING", "ORB_STUDIO_W_SEED_GAVE_UP"):
+        ck("words: %s lives in the words file" % w, "#define %s " % w in files["main/net/orb_claim_words.h"])
     #@BF-LINT@
     return fails
 
@@ -1250,8 +1440,10 @@ def lint_checks(files):
     ck("F6 the link is read only through the claim module", "orb_claim_link_get" not in net and '"link"' not in glue)
 
     # F5: no record, no call.
-    ck("F5 one place makes a client, for the link's own origin",
-       glue.count("orb_https_new(") == 1 and "orb_https_new(s_link.origin," in fn_body(glue, "static orb_https_t *client_new(bool keep)"))
+    ck("F5 one place makes a client with the key, for the link's own origin (BF5: and one with none, for SEED's)",
+       glue.count("orb_https_new(") == 2 and "orb_https_new(s_link.origin," in fn_body(glue, "static orb_https_t *client_new(bool keep)") and
+       "return orb_https_new(origin, ua, true, ST_TIMEOUT_MS);" in fn_body(glue, "static orb_https_t *client_anon(const char *origin)") and
+       "set_header" not in fn_body(glue, "static orb_https_t *client_anon(const char *origin)"))
     fns = functions(glue)
     so = fn_body(glue, "static void session_open(void)")
     ci = fn_body(glue, "static void checkin(void)")
@@ -1346,8 +1538,9 @@ def lint_checks(files):
        "#define ORB_THEME_UPLOAD_MAX  (0x00800000u + 0x20000u)" in theme_h)
 
     # F4: 401 erases the record on the radio task and says so.
-    ck("F4 every judge of a 401 asks for the handover, else unlinks",
-       glue.count("if (v == ORB_STUDIO_V_UNLINK) (void)key_refused(true);") == 3 and
+    ck("F4 every judge of a 401 asks for the handover, else unlinks (BF5: never for SEED's key-less doors)",
+       glue.count("if (v == ORB_STUDIO_V_UNLINK) (void)key_refused(true);") == 1 and
+       glue.count("if (v == ORB_STUDIO_V_UNLINK && !s_anon) (void)key_refused(!s_alone);") == 2 and
        re.search(r"if \(v == ORB_STUDIO_V_UNLINK\) \{\s*wipe\(s_resp, sizeof s_resp\);\s*if \(key_refused\(false\)\) \{", ci) is not None and
        glue.count("unlink_now()") == 1)
     un = fn_body(glue, "static void unlink_now(void)")
@@ -1418,16 +1611,17 @@ def lint_checks(files):
     # B8: the seed (docs/specs/o3-extras-firmware.md §1).
     rs = fns.get("run_seed", "")
     ck("S2 the seed asks the card's registry for a clock before anything, and the core's plan decides",
-       "const bool has_clock = orb_app_card_has(ST_SEED_SLUG);" in rs and
+       "const bool has_clock = seed_has_clock();" in rs and "orb_app_card_has(ST_SEED_SLUG)" in fns.get("seed_has_clock", "") and
        "orb_studio_core_seed_plan(sd, has_clock, s_seed_mark)" in rs and
-       rs.find("orb_app_card_has(") < rs.find("seed_app(") and rs.find("orb_app_card_has(") < rs.find("seed_theme("))
+       rs.find("seed_has_clock(") < rs.find("seed_app(") and rs.find("seed_has_clock(") < rs.find("seed_theme("))
     ck("S2 the seed is the clock, by name", '#define ST_SEED_SLUG "clock"' in files["main/net/orb_studio.c"])
     ck("S2 a full card or no card fails before any fetch",
        rs.find('"there is no card in the orb"') < rs.find("seed_app(") and rs.find('"not enough room on the card"') < rs.find("seed_app("))
     ck("S2 the clock first, then its theme; the mark only after the clock installed",
-       rs.find("seed_app(") < rs.find("seed_mark(1)") < rs.find("seed_theme(") and "if (!why) seed_mark(0);" in rs)
+       rs.find("seed_app(") < rs.find("seed_mark(1)") < rs.find("seed_theme(") and
+       re.search(r"if \(!why\) \{\s*seed_mark\(0\);", rs) is not None)
     ck("S2 one report, after the work", rs.find("seed_theme(") < rs.find(".has_seed = true") and rs.count("report(&r)") == 1)
-    ck("S9 a seed the session lost is not reported", re.search(r"if \(end\) return;[^\n]*\n\s*if \(!why\) seed_mark\(0\);", rs) is not None)
+    ck("S9 a seed the session lost is not reported", re.search(r"if \(end\) return SEED_R_END;[^\n]*\n\s*if \(!why\) \{\s*seed_mark\(0\);", rs) is not None)
     sa = fns.get("seed_app", "")
     ck("S3/S4 the app is filed only after the hash, then installed through the installer (K1-3)",
        sa.find("seed_fetch(P_SEED_APP") < sa.find("if (got != DL_OK)") < sa.find("orb_app_upload_end(&d.aup, true, &door)") <
@@ -1443,11 +1637,11 @@ def lint_checks(files):
        len(bad) >= 8 and all(any("seed_drop(d)" in sfl[k] or "dl_cancel(d)" in sfl[k] for k in range(max(0, i - 3), i + 1)) for i in bad) and
        re.search(r"if \(v != ORB_STUDIO_V_ANSWER\) \{\s*seed_drop\(d\);", sf) is not None)
     ck("S5 the seed's verdict is the core's over the running hash, before DL_OK",
-       re.search(r"\*why = orb_studio_dl_verdict\(&d->dl, digest, sha_hex\);\s*if \(\*why\) \{ dl_cancel\(d\); return DL_DAMAGED; \}\s*return DL_OK;", sf) is not None)
+       re.search(r"\*why = orb_studio_dl_verdict\(&d->dl, digest, sha_hex\);\s*if \(\*why\) \{\s*ESP_LOGW\(TAG, \"seed: hash mismatch \(%s\); nothing installed\", path\);[^\n]*\n\s*dl_cancel\(d\);\s*return DL_DAMAGED;\s*\}\s*return DL_OK;", sf) is not None)
     ck("S6 Range only on a resume, from the byte count, and taken off after the call",
        re.search(r"const bool resuming = d->dl\.from > 0;[\s\S]*?if \(resuming\) \{\s*snprintf\(range, sizeof range, \"bytes=%u-\", \(unsigned\)d->dl\.from\);\s*\(void\)orb_https_set_header\(s_cli, \"Range\", range\);\s*\}\s*const call_t c = call\(s_cli, ORB_HTTPS_GET, path, NULL, 0, dl_sink, d\);\s*if \(resuming\) \(void\)orb_https_del_header\(s_cli, \"Range\"\);", sf) is not None)
     ck("S6 a break resumes with the core's wait, and gives up when it says so",
-       re.search(r"if \(d->dl\.got < size\) \{[^}]*orb_studio_core_resume_ms\(\+\+resumes\);\s*if \(!ms\) \{ seed_drop\(d\);", sf) is not None and
+       re.search(r"if \(d->dl\.got < d->dl\.want\) \{[^}]*orb_studio_core_resume_ms\(\+\+resumes\);\s*if \(!ms\) \{ seed_drop\(d\);", sf) is not None and
        "orb_studio_dl_resume(&d->dl);" in sf)
     ck("S8 a 200 to a resume starts the file again", re.search(r"if \(resuming && c\.status == 200\) \{\s*seed_drop\(d\);[\s\S]{0,300}fresh = true;", sf) is not None)
     ck("S5 a resume takes only a 206 with its range", "c.status != (resuming ? 206 : 200) || d->range_bad" in sf)
@@ -1521,8 +1715,22 @@ MUTANTS = [
     ("§7.2 the card after the downloads", G, "        if (orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card) > 0) {", "        if (0) {"),
     ("A6.2 TELEMETRY 1x read as 1", CORE, "(operand[0] != '0' && operand[0] != '1') || operand[1]) return -1;", "(operand[0] != '0' && operand[0] != '1')) return -1;"),
     ("A6.1 an unlinked orb's setting written", G, '    if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";\n', ""),
-    ("A6.1 the ACK before the commit", G, "    if (e == ESP_OK) e = nvs_commit(h);\n    nvs_close(h);\n    return e;", "    (void)nvs_commit(h);\n    nvs_close(h);\n    return e;"),
+    ("A6.1 the ACK before the commit", G, "    e = nvs_set_u8(h, k, v);\n    if (e == ESP_OK) e = nvs_commit(h);", "    e = nvs_set_u8(h, k, v);\n    (void)nvs_commit(h);"),
     ("§6 the toast never shown", G, "    if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);\n", ""),
+    ("A5.3 http always", CORE, "    if (!n || !orb_claim_origin_ok(o->origin, allow_http)) goto bad;\n    if (*p++ != ' ' || !(p = take_sha(p, o->sha_app))) goto bad;", "    if (!n || !orb_claim_origin_ok(o->origin, true)) goto bad;\n    if (*p++ != ' ' || !(p = take_sha(p, o->sha_app))) goto bad;"),
+    ("A5.3 a fourth field read", CORE, "    if (*p) goto bad;                                 /* nothing after the second hash */\n", ""),
+    ("A5.3 a NUL cuts the origin", CORE, "        if (!c) goto bad;                             /* a NUL would cut the origin short */\n", ""),
+    ("A13.2 tries never run out", CORE, "o->tries >= ORB_STUDIO_ORDER_TRIES) return false;\n    o->tries++;", "o->tries > 99) return false;\n    o->tries++;"),
+    ("§13 a record's origin unchecked", CORE, "    if (!orb_claim_origin_ok(o->origin, allow_http)) goto bad;\n    const char *p = sp + 1;", "    const char *p = sp + 1;"),
+    ("A5.2 any size adopted", CORE, "    if (content_len < 1 || content_len > (int64_t)max) {", "    if (content_len < 1) {"),
+    ("A13.3 the check-in seed ignored", CORE, '        } else if (key_is(&t, "seed")) {      /* BF13: the check-in\'s too */', '        } else if (!notice && key_is(&t, "seed")) {'),
+    ("A5.4 SEED over a clock", G, '    if (seed_has_clock()) return "SEED-NAK has-clock";', '    if (0) return "SEED-NAK has-clock";'),
+    ("A13.4 the order every pass", G, "            s_order_due = false;                     /* BF13: once a boot (A13.4) */\n", ""),
+    ("A13.2 a failed seed clears the order", G, "    if (!why) {\n        seed_mark(0);\n        order_clear(\"the seed is done\");\n    } else {\n        ESP_LOGW(TAG, \"seed: %s\", why);\n    }",
+     "    order_clear(\"the seed is done\");\n    if (!why) {\n        seed_mark(0);\n    } else {\n        ESP_LOGW(TAG, \"seed: %s\", why);\n    }"),
+    ("A5.1 SEED's 401 unlinks the orb", G, "            if (v == ORB_STUDIO_V_UNLINK && !s_anon) (void)key_refused(!s_alone);   /* as session_call */",
+     "            if (v == ORB_STUDIO_V_UNLINK) (void)key_refused(!s_alone);   /* as session_call */"),
+    ("A13.2 the given-up order kept", G, "                if (nvs_erase_key(h, ST_KEY_ORDER) == ESP_OK) (void)nvs_commit(h);\n                ESP_LOGW(TAG, \"seed order: %d boots", "                ESP_LOGW(TAG, \"seed order: %d boots"),
     ("A8.1 point B silent", TH, '            ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);\n', ""),
     ("§7.3 the router forgets the card drop", IR, "            watch_end((const orb_app_t *)s_requested, ORB_STUDIO_ROUTE_CARD_HELD);\n", ""),
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)
@@ -1540,8 +1748,8 @@ MUTANTS = [
     ("the same name applied again", CORE, "(!applied || strcmp(site, applied) != 0)", "true"),
     ("a seed report without a sentence on a failure", CORE, "        if (!r->seed_ok || r->seed_sentence) {", "        if (r->seed_sentence) {"),
     ("the seed over the owner's clock", G, "orb_studio_core_seed_plan(sd, has_clock, s_seed_mark)", "orb_studio_core_seed_plan(sd, false, s_seed_mark)"),
-    ("the seed app filed before the hash", G, "        *why = orb_studio_dl_verdict(&d->dl, digest, sha_hex);\n        if (*why) { dl_cancel(d); return DL_DAMAGED; }\n        return DL_OK;\n    }\n}\n\n/* Wait",
-     "        *why = NULL;\n        return DL_OK;\n    }\n}\n\n/* Wait"),
+    ("the seed app filed before the hash", G, "            ESP_LOGW(TAG, \"seed: hash mismatch (%s); nothing installed\", path);   /* A5.2 */\n            dl_cancel(d);\n            return DL_DAMAGED;",
+     "            ESP_LOGW(TAG, \"seed: hash mismatch (%s); nothing installed\", path);   /* A5.2 */"),
     ("a damaged seed kept", G, "            if (!ms) { seed_drop(d); *why = \"the download was damaged\"; return DL_DAMAGED; }",
      "            if (!ms) { *why = \"the download was damaged\"; return DL_DAMAGED; }"),
     ("a resume takes a 200", G, "            d->is200 = st == 206 &&", "            d->is200 = (st == 206 || st == 200) &&"),

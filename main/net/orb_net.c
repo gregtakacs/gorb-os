@@ -5284,6 +5284,13 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;
     }
 
+    if (vlen == 4 && !memcmp(line, "SEED", 4)) {
+        /* BF5/BF13 (bf-v191 firmware §5, §13): the first face without the account; the order
+         * goes to NVS from this radio task, so a reboot or a chip reset keeps it. */
+        ESP_LOGI(TAG, "%s", orb_studio_seed_serial(vlen < strlen(line) ? operand : NULL, s_setup_boot));
+        return true;
+    }
+
     if (vlen == 9 && !memcmp(line, "TELEMETRY", 9)) {
         /* BF5 (bf-v191 firmware §6): the usage-data opt-in from /setup, a linked orb only;
          * on this radio task, so the setting's NVS write is flash-safe. */

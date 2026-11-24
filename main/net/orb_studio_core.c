@@ -646,7 +646,7 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
                 memcpy(u->move, t.str, strlen(t.str) + 1);
                 u->has_move = true;
             }
-        } else if (!notice && key_is(&t, "seed")) {
+        } else if (key_is(&t, "seed")) {      /* BF13: the check-in's too */
             /* Skipped whole here and read alone after: a broken seed drops the seed, never the
              * answer (the prompt still comes). A second seed drops both. */
             if (seen & 4) seed_twice = true;
@@ -679,9 +679,10 @@ int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t ap
     return read_answer(body, len, over, false, app_max, theme_max, u);
 }
 
-int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u)
+int orb_studio_core_checkin(const char *body, size_t len, bool over, uint32_t app_max,
+                            uint32_t theme_max, orb_studio_updates_t *u)
 {
-    return read_answer(body, len, over, true, 0, 0, u);
+    return read_answer(body, len, over, true, app_max, theme_max, u);
 }
 
 int orb_studio_core_seed_plan(const orb_studio_seed_t *s, bool has_clock, int mark)
@@ -791,6 +792,17 @@ void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want)
     dl->got = 0;
     dl->from = 0;
     dl->over = false;
+}
+
+bool orb_studio_dl_adopt(orb_studio_dl_t *dl, int64_t content_len, uint32_t max)
+{
+    if (dl->want) return true;
+    if (content_len < 1 || content_len > (int64_t)max) {
+        dl->over = true;
+        return false;
+    }
+    dl->want = (uint32_t)content_len;
+    return true;
 }
 
 void orb_studio_dl_resume(orb_studio_dl_t *dl)
@@ -1166,6 +1178,113 @@ int orb_studio_core_telemetry_arg(const char *operand)
 {
     if (!operand || (operand[0] != '0' && operand[0] != '1') || operand[1]) return -1;
     return operand[0] - '0';
+}
+
+/* BF5/BF13: SEED and the order. */
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* One field of exactly 64 hex digits, lowercased into out[65]; its end, or NULL. */
+static const char *take_sha(const char *p, char *out)
+{
+    for (int i = 0; i < 64; i++) {
+        const int v = hexval(p[i]);
+        if (v < 0) return NULL;
+        out[i] = "0123456789abcdef"[v];
+    }
+    out[64] = '\0';
+    return p + 64;
+}
+
+const char *orb_studio_core_seed_line(const char *operand, bool allow_http, orb_studio_order_t *o)
+{
+    memset(o, 0, sizeof *o);
+    if (!operand) return "bad-origin";
+    const char *p = operand;
+    size_t n = 0;
+    while (p[0] && p[0] != ' ') {                     /* the origin, two hex digits a byte */
+        const int hi = hexval(p[0]), lo = p[1] ? hexval(p[1]) : -1;
+        if (hi < 0 || lo < 0 || n >= ORB_STUDIO_MOVE_MAX) goto bad;
+        const char c = (char)(hi << 4 | lo);
+        if (!c) goto bad;                             /* a NUL would cut the origin short */
+        o->origin[n++] = c;
+        p += 2;
+    }
+    o->origin[n] = '\0';
+    if (!n || !orb_claim_origin_ok(o->origin, allow_http)) goto bad;
+    if (*p++ != ' ' || !(p = take_sha(p, o->sha_app))) goto bad;
+    if (*p++ != ' ' || !(p = take_sha(p, o->sha_theme))) goto bad;
+    if (*p) goto bad;                                 /* nothing after the second hash */
+    o->kind = ORB_STUDIO_ORDER_UNLINKED;
+    return NULL;
+bad:
+    memset(o, 0, sizeof *o);
+    return "bad-origin";
+}
+
+/* "L <tries>" or "U <tries> <origin> <sha-app> <sha-theme>" */
+size_t orb_studio_core_order_write(const orb_studio_order_t *o, char *out, size_t cap)
+{
+    int n = -1;
+    if (!o || !out || !cap || o->tries > ORB_STUDIO_ORDER_TRIES) return 0;
+    if (o->kind == ORB_STUDIO_ORDER_LINKED)
+        n = snprintf(out, cap, "L %u", (unsigned)o->tries);
+    else if (o->kind == ORB_STUDIO_ORDER_UNLINKED && sha_ok(o->sha_app) && sha_ok(o->sha_theme) &&
+             o->origin[0] && !strchr(o->origin, ' '))
+        n = snprintf(out, cap, "U %u %s %s %s", (unsigned)o->tries, o->origin, o->sha_app, o->sha_theme);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+bool orb_studio_core_order_read(const char *rec, size_t n, bool allow_http, orb_studio_order_t *o)
+{
+    char b[ORB_STUDIO_ORDER_REC_MAX + 1];
+    memset(o, 0, sizeof *o);
+    if (!rec || n < 3 || n > ORB_STUDIO_ORDER_REC_MAX || memchr(rec, 0, n)) return false;
+    memcpy(b, rec, n);
+    b[n] = '\0';
+    if (b[1] != ' ' || b[2] < '0' || b[2] > '0' + ORB_STUDIO_ORDER_TRIES) return false;
+    o->tries = (uint8_t)(b[2] - '0');
+    if (b[0] == 'L' && n == 3) {
+        o->kind = ORB_STUDIO_ORDER_LINKED;
+        return true;
+    }
+    if (b[0] != 'U' || b[3] != ' ') goto bad;
+    char *sp = strchr(b + 4, ' ');
+    if (!sp || (size_t)(sp - (b + 4)) > ORB_STUDIO_MOVE_MAX) goto bad;
+    memcpy(o->origin, b + 4, (size_t)(sp - (b + 4)));
+    o->origin[sp - (b + 4)] = '\0';
+    if (!orb_claim_origin_ok(o->origin, allow_http)) goto bad;
+    const char *p = sp + 1;
+    if (!(p = take_sha(p, o->sha_app)) || *p++ != ' ') goto bad;
+    if (!(p = take_sha(p, o->sha_theme)) || *p) goto bad;
+    o->kind = ORB_STUDIO_ORDER_UNLINKED;
+    return true;
+bad:
+    memset(o, 0, sizeof *o);
+    return false;
+}
+
+bool orb_studio_core_order_boot(orb_studio_order_t *o)
+{
+    if (!o || o->kind == ORB_STUDIO_ORDER_NONE || o->tries >= ORB_STUDIO_ORDER_TRIES) return false;
+    o->tries++;
+    return true;
+}
+
+void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s)
+{
+    memset(s, 0, sizeof *s);
+    if (!o || o->kind != ORB_STUDIO_ORDER_UNLINKED) return;
+    s->on = true;
+    snprintf(s->app_sha256, sizeof s->app_sha256, "%s", o->sha_app);
+    s->theme = true;
+    snprintf(s->theme_sha256, sizeof s->theme_sha256, "%s", o->sha_theme);
 }
 
 /* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */

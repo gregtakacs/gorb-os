@@ -633,8 +633,10 @@ def lint_checks(files):
     # A13: one record, one commit, on the radio task.
     st = re.search(r"void orb_claim_store_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue)
     stb = st.group(1) if st else ""
-    ck("A13 the store writes one blob and commits it",
-       stb.count("nvs_set_blob(") == 1 and stb.count("nvs_commit(") == 1 and "nvs_set_str" not in stb)
+    ck("A13 the store writes the link (and BF13's seed order beside it) and commits them once",
+       stb.count("nvs_set_blob(") == 2 and stb.count("nvs_commit(") == 1 and "nvs_set_str" not in stb and
+       -1 < stb.find("nvs_set_blob(h, CLAIM_NVS_KEY, rec, n);") < stb.find("nvs_set_blob(h, ORB_STUDIO_ORDER_KEY, ord, on)") <
+       stb.find("if (e == ESP_OK) e = nvs_commit(h);"))
     ck("A13 the store runs on the radio task", re.search(r"case NET_CMD_CLAIM_STORE:\s*orb_claim_store_on_radio\(\);", net) is not None)
     ck("A13 CLAIM-OK is printed only after the commit answered",
        re.search(r"s_store_rc == ESP_OK[\s\S]{0,200}CLAIM-OK", glue) is not None)

@@ -67,5 +67,9 @@ void orb_studio_set_telemetry(bool on);
  *  radio task. Answers the one line to print: TELEMETRY-ACK <v>, TELEMETRY-NAK not-linked |
  *  bad | orb-error. */
 const char *orb_studio_telemetry_serial(const char *operand);
+/** BF5/BF13 (§5, §13): the serial verb SEED <hex-origin> <sha-app> <sha-theme>, on the radio
+ *  task. Answers the one line to print: SEED-ACK, SEED-NAK bad-origin | has-clock | no-card |
+ *  orb-error. */
+const char *orb_studio_seed_serial(const char *operand, bool setup_boot);
 /** The last check-in's notice ("weather v1.9.1 available"), "" when there is none. */
 void orb_studio_notice(char *out, unsigned outsz);

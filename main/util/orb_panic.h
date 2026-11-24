@@ -12,6 +12,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Count this boot and validate the record. Call once, early in app_main. */
 void orb_panic_boot(void);

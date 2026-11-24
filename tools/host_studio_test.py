@@ -1436,7 +1436,7 @@ def bf_lint_checks(files):
     ck("A13.1 success erases the order; a failure keeps it for the next boot",
        re.search(r"if \(!why\) \{\s*seed_mark\(0\);\s*order_clear\(", rs) is not None and rs.count("order_clear(") == 1)
     ck("A5.1 SEED's doors are never reported to (no key) and their seed owes no session",
-       re.search(r"if \(!s_anon\) \{\s*const orb_studio_report_t r", rs) is not None and "if (!s_anon) orb_studio_owe_session();" in rs)
+       re.search(r"if \(!s_anon\) \{(?:\s*(?:/\*[\s\S]*?\*/|orb_studio_holds_t hd;|holds_of\(&hd, true\);))*\s*const orb_studio_report_t r", rs) is not None and "if (!s_anon) orb_studio_owe_session();" in rs)
     ck("§13 a seed with no session leaves the idle timer alone", rs.count("if (!s_alone) {") == 2)
     sa_ = fns.get("seed_alone", "")
     ck("§13 a seed with no session holds s_cli only for itself", -1 < sa_.find("s_cli = cli;") < sa_.find("run_seed(sd)") < sa_.find("orb_https_free(s_cli);") < sa_.find("s_cli = NULL;"))

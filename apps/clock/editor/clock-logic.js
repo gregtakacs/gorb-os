@@ -70,7 +70,7 @@ class Component extends DCLogic {
     ['movement', '1', CW('layer.movement'), CW('clock.static-plate-inner-light')],
   ];
   base = null; gt = []; faces = {}; budgetStats = null; _artKey = null; _ftier = 15; _ftierKey = null; _ftierOcc = null; _rpDiag = null; _occCover = -1; _bk = null; _bp = 0; _Lk = null; _L = null; _mbc = null; _occ = null; _occKey = null; _bi = null; _biKey = null; _hbFps = 0; _rmTimer = 0; _rmAt = 0; _shLast = 0; _opLast = 0; _liveKey = null; _livePending = null; _liveTimer = 0; _liveBusy = false; _plan4 = null;
-  dialEls = {}; handEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; artEls = {}; cbs = {};
+  dialEls = {}; handEls = {}; styleEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; artEls = {}; cbs = {};
   mainRef = React.createRef();
   paneRef = React.createRef();
   cfg() {
@@ -1621,7 +1621,7 @@ class Component extends DCLogic {
       }
     }
     return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)', mechTag: 'R8',
-      stackCapShort: rc.rows + ' / ' + rc.cap, mechCls: d.mechanical ? 'on' : '', warnCount: (warns.length ? (warns.length === 1 ? CW('clock.warns-warning', { warns: warns.length }) : CW('clock.warns-warnings', { warns: warns.length })) : ''),
+      stackCapShort: rc.rows + ' / ' + rc.cap, stackMoving: CW('clock.rows-of-cap-moving', { rows: rc.rows, cap: rc.cap }), mechCls: d.mechanical ? 'on' : '', warnCount: (warns.length ? (warns.length === 1 ? CW('clock.warns-warning', { warns: warns.length }) : CW('clock.warns-warnings', { warns: warns.length })) : ''),
       mech: d.mechanical ? { bg: 'var(--prim)', bd: 'var(--prim)', fg: 'var(--prim-fg)' } : off.mech, toggleMech: off.toggleMech };
   }
   /* D43 §5.2: the Panel view. The stage is split the way the device stacks it (the plate
@@ -2085,7 +2085,13 @@ class Component extends DCLogic {
     const style = id === 'auto' ? this.preset().hands : id;
     WatchEngine.handPreview(el.getContext('2d'), style, fc.handFinish, el.width, fc.dialEn ? fc.dialEn.a : fc.en.a);
   }
-  drawHandOpts() { if (!this.ready) return; ['auto', ...Object.keys(WatchEngine.HAND_STYLES)].forEach((id) => this.drawHandOpt(id)); }
+  drawHandOpts() { if (!this.ready) return; ['auto', ...Object.keys(WatchEngine.HAND_STYLES)].forEach((id) => { this.drawHandOpt(id); this.drawStyleOpt(id); }); }
+  // a hand pane's style tile (P2-2): 'auto' is the hand set's style, the one the hand follows
+  drawStyleOpt(id) {
+    const el = this.styleEls[id], fc = this.face(); if (!el || !fc) return;
+    const style = id === 'auto' ? ((this.handDef ? this.handDef() : {}).style || this.preset().hands) : id;
+    WatchEngine.handPreview(el.getContext('2d'), style, fc.handFinish, el.width, fc.dialEn ? fc.dialEn.a : fc.en.a);
+  }
   /* The art-backed hand's own thumbnail: the exact canvas the kit will ship, on a checker
    * so "transparent" is visible rather than assumed, with a cross marking the pivot --
    * the point the device rotates about, sampled with antialiasing off. Click or drag to
@@ -2610,7 +2616,9 @@ class Component extends DCLogic {
     F.push(H(CW.label('clock.look')), mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.edit-the-hand-set'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' }) }] }),
       Nt('', CW('clock.the-hand-set-is-the-style-every-hand')));
     if (r.isSec) F.push(Sl(CW.label('clock.seconds-style'), selOf(r.secOpts, 'auto'), opts(r.secOpts), ev(r.onSec)));
-    else F.push(Sl(CW.label('clock.style'), selOf(r.styleOpts, 'auto'), opts(r.styleOpts), ev(r.onStyle)));
+    // Look as pictures (clock-bench-phase1 §5.1, P2-2): each hand style its own thumbnail, as the
+    // hand set's grid draws them; a marker or a generated hand has none and shows as a letter
+    else F.push(Sl(CW.label('clock.style'), selOf(r.styleOpts, 'auto'), opts(r.styleOpts).map((o) => (o.v === 'auto' || E.HAND_STYLES[o.v] ? Object.assign(o, { draw: this.cb('styleEls', o.v, (i) => this.drawStyleOpt(i)) }) : o)), ev(r.onStyle)));
     // owner, 2026-11-06: px, the same wherever the hand is aligned; an indicator's length is how
     // far out from the arbour it sits, its width its size
     F.push(Rg((r.isMarker ? CW.label('clock.distance') : CW.label('clock.length')), r.lenPx, 0, 240, 0.5, r.onLenPx, r.lenPx + 'px'),
@@ -2691,7 +2699,7 @@ class Component extends DCLogic {
         Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')));
       if (sc.figures !== 'none') {
         const plots = st === 'plots' || st === 'framed' || st === 'noir';
-        if (st !== 'batons') F.push(Co((plots ? CW.label('clock.plot-colour') : CW.label('clock.colour')), sc.color, put('color'), (plots ? CW('clock.lume') : CW('clock.ink'))));
+        if (st !== 'batons') F.push(Co((plots ? CW.label('clock.plot-colour') : CW.label('clock.scale-colour')), sc.color, put('color'), (plots ? CW('clock.lume') : CW('clock.ink'))));
         if (plots) F.push(Co(CW.label('clock.plot-rim'), sc.rim, put('rim'), CW('clock.silver')));
         F.push(Rg((plots ? CW.label('clock.plot-size') : (figs ? CW.label('clock.figure-size') : CW.label('clock.marker-size'))), sz('size'), 0.5, 2, 0.05, put('size'), sz('size').toFixed(2) + '×'));
         if (st !== 'batons') F.push(Sl(CW.label('clock.finish'), sc.finish || 'print', opt(E.COMP_STYLES.flare), put('finish')));
@@ -2704,9 +2712,9 @@ class Component extends DCLogic {
       if (!ticksOnly) F.push(Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')), Ch(CW.label('clock.weight'), sc.weight || 'bold', [{ v: 'bold', label: CW('clock.bold') }, { v: 'regular', label: CW('clock.regular') }, { v: 'italic', label: CW('clock.italic') }], (v) => this.setScale(id, { weight: v === 'bold' ? null : v })),
         Ch(CW.label('clock.orientation'), sc.orient || 'upright', [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
         Rg(CW.label('clock.figure-size'), sz('size'), 0.6, 1.6, 0.05, put('size'), Math.round(sz('size') * 100) + '%'));
-      F.push(Co(CW.label('clock.colour'), sc.color, put('color'), CW('clock.ink')));
+      F.push(Co(CW.label('clock.scale-colour'), sc.color, put('color'), CW('clock.ink')));
     } else {
-      F.push(Co(CW.label('clock.colour'), sc.color, put('color'), CW('clock.ink')), Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')),
+      F.push(Co(CW.label('clock.scale-colour'), sc.color, put('color'), CW('clock.ink')), Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')),
         Ch(CW.label('clock.orientation'), sc.orient || 'upright', [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
         Rg(CW.label('clock.label-size'), sz('size'), 0.6, 2.6, 0.05, put('size'), sz('size').toFixed(2) + '×'),
         Ch(CW.label('clock.labels'), sc.between ? 'between' : 'ontick', [{ v: 'ontick', label: CW('clock.on-the-lines') }, { v: 'between', label: CW('clock.between-the-lines') }], (v) => this.setScale(id, { between: v === 'between' ? true : null })));
@@ -3947,6 +3955,22 @@ class Component extends DCLogic {
     if (at && at[2].includes(tab)) return at;
     return this.STEPS.find((x) => x[0] !== 'start' && x[2].includes(tab)) || this.STEPS[2];
   }
+  /* The inspector's pane, as the depth table names it (clock-bench-phase1 §4.3): a selected hand
+   * or part by its kind, else the tab's own pane; '' for the parts catalogue and the gallery. */
+  PANE_OF_TAB = { dial: 'dial', hands: 'handset', timing: 'timing', move: 'geartrain', insides: 'movement', light: 'light', case: 'case', sound: 'sound' };
+  paneOf() {
+    const s = this.state, step = this.stepNow()[0];
+    if (s.selKind === 'hand' && s.sel != null && step === 'parts') return 'hand';
+    if (s.tab === 'comps') {
+      const c = s.selKind !== 'dial' && s.selKind !== 'move' && ((this.design() || {}).comps || []).find((q) => q.id === s.sel && q.type !== 'hand');
+      return c ? c.type : '';
+    }
+    return step === 'parts' || step === 'start' || step === 'render' ? '' : this.PANE_OF_TAB[s.tab] || '';
+  }
+  depthOf(pane) {
+    const T = pane && window.OrbStudio && window.OrbStudio.depthTable ? window.OrbStudio.depthTable('clock') : null;
+    return T && T[pane] && typeof T[pane] === 'object' ? T[pane] : null;
+  }
   goStep(id) { const st = this.STEPS.find((x) => x[0] === id); if (st) this.setState({ step: id, tab: st[2][0] }); }
   setDial(on) {
     this.upd((d) => { if (on) delete d.noDial; else d.noDial = true; });
@@ -3999,6 +4023,9 @@ class Component extends DCLogic {
     out.timeOpts = (v.timeOpts || []).map((c, i) => Object.assign({}, c, { label: [CW('clock.live'), '10:09', CW('clock.dates')][i] || c.label, tip: [CW('clock.the-time-now'), CW('clock.the-classic-10-09-pose'), CW('clock.step-through-dates-to-check-every')][i] || '' }));
     // Start shows the gallery alone; the dial's own fields belong to the Dial step
     let fields = v.fields;   // the Start view has no builder of its own: the gallery is its whole pane
+    // the pane's three depths (clock-bench-phase1 §4.3): its entry in clock-depth.js; a pane with
+    // one has no More chips and no accordion of its own, the depths fold it instead
+    const pane = ready ? this.paneOf() : '', depth = this.depthOf(pane);
     // Parts: the add catalogue, with what the dial can and cannot take, and why
     if (ready) {
       const inp = this.stackInput(), rc = inp && window.OrbStack ? window.OrbStack.rowCount(inp) : { rows: 0, cap: 24 };
@@ -4006,8 +4033,11 @@ class Component extends DCLogic {
       const BLURB = { wheel: CW('clock.a-printed-disc-under-the-dial-or-a'), cutout: CW('clock.another-window-onto-the-selected'), index: CW('clock.a-reading-line-on-the-glass-at-the'), hand: CW('clock.a-pointer-on-the-dial-or-a-sub-dial'), subdial: CW('clock.a-small-dial-of-its-own-seconds'), window: CW('clock.a-line-of-text-redrawn-for-each'),
         moon: CW('clock.the-moon-redrawn-for-each-phase-a'), flare: CW('clock.printed-or-applied-text-a-logo-or-a'), opening: CW('clock.a-cut-through-the-dial-that-shows') };
       const LIVE = { window: 1, moon: 1, hand: 1, wheel: 1 };
+      // change 7 (clock-bench-phase1 §5.2): the everyday parts first, then the Watchmaker group (the
+      // parts the prototype tucks away: turning wheels, cut-outs, reading lines, openings); none removed
+      const WM = { wheel: 1, cutout: 1, index: 1, opening: 1 }, kinds = [['hand', '']].concat(Object.entries(E.COMP_TYPES));
       const OWN = { hand: 'clock.hand' };   // the catalogue's first row is a hand, which the engine's table does not name: no grey tag
-      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', '']].concat(Object.entries(E.COMP_TYPES)).map(([t, engine]) => {
+      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat(kinds.filter(([t]) => !WM[t]).concat(kinds.filter(([t]) => WM[t])).map(([t, engine], i, all) => {
         const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 }) : '');
         // the card is the owner's word, the grey tag the engine's own (§3.4); a row R6 refuses says so in the tag
         const own = OWN[t] ? CW(OWN[t]) : CW('comp.' + t);
@@ -4015,8 +4045,16 @@ class Component extends DCLogic {
         // the card's grey tag: the engine's own name, and the rule's id where the cap refuses (§3.4)
         const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
         return { label: name, tag: tg, blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
+          wm: !!WM[t], group: WM[t] && !(i && WM[all[i - 1][0]]) ? CW('clock.watchmaker-parts') : '',
           op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => this.addComp(t) };
       }));
+      // change 7: For the whole watch, under the list: the settings that are no layer, each opening
+      // its own pane (the tab's), with no step tab pressed
+      out.wholeOpts = [['hands', 'dial', CW('clock.hand-set'), CW('clock.whole-hand-set-note'), '∠'], ['timing', 'dial', CW('clock.timing'), CW('clock.whole-timing-note'), '◔'],
+        ['light', 'finish', CW('clock.light'), CW('clock.whole-light-note'), '☼'], ['case', 'finish', CW('clock.case-glass'), CW('clock.whole-case-note'), '◎'],
+        ['sound', 'finish', CW('clock.sound'), CW('clock.whole-sound-note'), '♪']].map(([tab, stp, label, note, icon]) => ({ tab, label, note, icon,
+        on: s.tab === tab && step === stp && !(s.selKind === 'hand' && s.sel != null && step === 'parts'),
+        pick: () => { this._scrollTo = '#'; this.setState({ sel: null, selKind: null, step: stp, tab }); } }));
       // Render: does it fit the orb (the verdict is the OS's, theme@1/measure; the pace is
       // the clock's own device-pace model, _devPace, which prices a seconds sweep across plates)
       const b = this.budget ? this.budget() : null, want = b ? (b.dev && b.dev.need) || b.fps : 0, pace = b && b.dev && b.dev.pace ? b.dev.pace : want;
@@ -4039,7 +4077,7 @@ class Component extends DCLogic {
       const moodRow = Object.assign({}, proto, { key: 'clock.mood', tag: '', label: CW('clock.mood'), valText: '', isRange: false, isSelect: false, isSwatch: false, isColor: false, isText: false, isFile: false, isNote: false, hasLink: false, isChips: true,
         opts: this.MOODS.map(([id, label, vals]) => ({ label, bg: isMood(vals) ? 'var(--prim)' : 'var(--raise)', bd: isMood(vals) ? 'var(--prim)' : 'var(--line-2)', fg: isMood(vals) ? 'var(--prim-fg)' : 'var(--fg)', pick: () => this.setMood(vals) })) });
       const moodHead = Object.assign({}, fields.find(head) || proto, { key: 'clock.lighting', tag: '', label: CW('clock.lighting'), isHead: true, isRow: false });
-      fields = [moodHead, moodRow].concat(this.foldRows(fields, 'light', 0));
+      fields = [moodHead, moodRow].concat(depth ? fields : this.foldRows(fields, 'light', 0));
     }
     // Parts / Arrange: a complication's fields grouped by part — Placement, Shape, Paint
     if (ready && s.tab === 'comps' && fields.length && (d.comps || []).some((c) => c.id === s.sel)) {
@@ -4084,7 +4122,7 @@ class Component extends DCLogic {
     if (v.isHands && step === 'parts') fields = selHand && this._K ? this.handFields(selHand, this._K, this.handComp(s.sel) || {}) : [];
     // owner, 2026-11-05: a part's sections fold, all but the one last used (an accordion per
     // kind of part, so a sub-dial opens where the last sub-dial was left)
-    if ((selHand && step === 'parts') || (selComp && s.tab === 'comps')) fields = this.foldSections(fields, selHand ? 'hand' : selComp.type);
+    if (!depth && ((selHand && step === 'parts') || (selComp && s.tab === 'comps'))) fields = this.foldSections(fields, selHand ? 'hand' : selComp.type);
     out.hasSelAny = s.sel != null || s.selKind != null;
     if (s.selKind === 'comp' && selComp) { out.inspKind = (E.COMP_TYPES && E.COMP_TYPES[selComp.type] ? CW('comp.' + selComp.type) : '') || CW('clock.complication'); out.inspTitle = v.selTitle || out.inspKind; }
     else if (selHand) { out.inspKind = CW('clock.hand'); out.inspTitle = selHand.label; }
@@ -4097,6 +4135,9 @@ class Component extends DCLogic {
     out.delLabel = selComp ? ((E.COMP_TYPES && E.COMP_TYPES[selComp.type] ? CW('comp.' + selComp.type) : '') || CW('clock.part')).toLowerCase() : (selHand ? CW('clock.hand-2') : (selDial ? CW('clock.the-dial') : ''));
     out.delSel = () => { if (selComp) this.delComp(selComp.id); else if (selHand) this.delComp(s.sel); else if (selDial) this.setDial(false); };
     out.fields = fields.map((f) => (f && f.isRow ? Object.assign({}, f, { rowCls: f.isRange ? '' : 'wide' }) : f));
+    const more = s.more || {}, dk = (w) => 'depth:' + pane + ':' + w;
+    out.pane = pane; out.depth = depth;
+    out.depthFold = { fine: !!more[dk('fine')], wm: !!more[dk('wm')], toggle: (w) => this.setState((st) => ({ more: { ...(st.more || {}), [dk(w)]: !(st.more || {})[dk(w)] } })) };
     const R = Object.assign(v, out);
     return Object.assign(R, this.studioVals(R));
   }
@@ -4121,9 +4162,9 @@ class Component extends DCLogic {
       studioTool: { play: { icon: R.playIcon, label: R.playLabel, on: R.toggle }, time: R.timeOpts,
         render: R.renderOpts, wipe: R.isCompare ? { value: R.wipeVal, on: R.setWipe } : null },
       studioLayers: { title: CW('clock.layers'), rows: R.stackRows, warnings: R.stackWarns,
-        cap: { text: R.stackCapShort, color: R.stackCapFg, tip: CW('clock.r6-the-live-rows-the-bake-ships') },
+        cap: { text: R.stackMoving || R.stackCapShort, color: R.stackCapFg, tip: CW('clock.r6-the-live-rows-the-bake-ships') },
         add: { label: R.addLabel, on: R.toggleAdd, tip: CW('clock.open-the-parts-catalogue-on-the') } },
-      studioFields: { fields: R.fields },
+      studioFields: { fields: R.fields, depth: R.depth || null, fold: R.depthFold },
     };
   }
   renderVals0() {

@@ -58,6 +58,48 @@ function walk() {
   return { drawn, fields, rows };
 }
 
+// the depths (clock-bench-phase1 §4.3, §5.1, P2-1): every pane the inspector draws, every preset,
+// every kind of part (one of each added to Skeleton), each pane's rows sorted by the kit's own
+// OrbStudio.depthGroups with the pane's entry in clock-depth.js. Answers what each view drew and
+// how it was sorted, by key, so a reword can be held to the same sort.
+const PANE_VIEWS = [['dial', 'dial', { sel: 'dial', selKind: 'dial' }], ['dial', 'hands'], ['dial', 'timing'], ['movement', 'move'], ['movement', 'insides'], ['finish', 'light'], ['finish', 'case'], ['finish', 'sound']];
+function depthWalk() {
+  const out = { views: 0, lost: [], nopane: [], seen: {}, sig: [], looks: {} };
+  for (const dial of Object.keys(E.PRESETS)) {
+    const it = mount(dial);
+    if (dial === 'skeleton') for (const t of Object.keys(E.COMP_TYPES)) if (t !== 'cutout') it.addComp(t);
+    const comps = it.design().comps || [];
+    const views = PANE_VIEWS.map(([step, tab, x]) => Object.assign({ sel: null, selKind: null, step, tab }, x || {}))
+      .concat(comps.map((c) => (c.type === 'hand' ? { sel: c.id, selKind: 'hand', step: 'parts', tab: 'hands' } : { sel: c.id, selKind: 'comp', step: 'parts', tab: 'comps' })));
+    for (const x of views) {
+      Object.assign(it.state, x);
+      const v = it.renderVals(), pane = v.pane;
+      if (!pane) { out.nopane.push(dial + ' ' + x.tab + (x.sel ? ' ' + x.sel : '')); continue; }
+      out.views++;
+      const rows = v.fields.filter((f) => f && f.isRow), g = OrbStudio.depthGroups(v.fields, v.depth);
+      const sorted = g.look.concat(g.fine, g.wm).filter((f) => f.isRow);
+      // every row the pane drew is in exactly one group: nothing lost, nothing drawn twice
+      if (sorted.length !== rows.length || rows.some((r) => sorted.filter((q) => q === r).length !== 1)) out.lost.push(dial + '/' + pane + ': ' + rows.length + ' rows drawn, ' + sorted.length + ' sorted');
+      const keys = (a) => a.filter((f) => f.isRow && f.key).map((f) => f.key);
+      if (keys(rows).sort().join() !== keys(sorted).sort().join()) out.lost.push(dial + '/' + pane + ': the key set moved');
+      (out.seen[pane] = out.seen[pane] || new Set());
+      rows.forEach((f) => { if (f.key) out.seen[pane].add(f.key); });
+      out.looks[pane] = Math.max(out.looks[pane] || 0, g.look.filter((f) => f.isRow).length);
+      out.sig.push(dial + '/' + pane + ':' + ['look', 'fine', 'wm'].map((w) => keys(g[w]).sort().join(',')).join('|'));
+    }
+  }
+  return out;
+}
+const DA = depthWalk(), DT = D['depth:clock'] || {};
+ok(DA.views > 300 && !DA.nopane.length, 'the depth walk meets every pane of every preset and part kind (' + DA.views + ' views, ' + Object.keys(DA.seen).length + ' panes)', DA.nopane.slice(0, 4).join(', '));
+ok(!DA.lost.length, 'P2-1: every field each pane drew is in one depth, the key set before and after equal per pane', DA.lost.slice(0, 4).join(' | '));
+const unlisted = Object.keys(DA.seen).filter((p) => !DT[p]), stray = Object.keys(DT).filter((p) => !DA.seen[p]);
+ok(!unlisted.length && !stray.length, 'every pane the clock draws has its entry in clock-depth.js, and every entry is a pane it draws', 'no entry: ' + unlisted.join(',') + '; no pane: ' + stray.join(','));
+const nofield = [];
+for (const [pane, e] of Object.entries(DT)) for (const t of ['look', 'fine']) for (const k of (e[t] || [])) if (!(DA.seen[pane] && DA.seen[pane].has(k))) nofield.push(pane + '.' + t + ': ' + k);
+ok(!nofield.length, 'every key the depth table names is a field its pane draws', nofield.join(', '));
+ok(Object.keys(DT).every((p) => (DA.looks[p] || 0) >= 1), 'every pane shows at least one control in Look', Object.keys(DT).filter((p) => !(DA.looks[p] >= 1)).join(','));
+
 // ---- the words as they are
 const A = walk();
 const threw = A.drawn.filter((t) => /^THREW /.test(t));
@@ -177,6 +219,8 @@ ok([...linked].every((k) => linkedB.has(k.split(':')[0])), 'reworded: every row 
 const swA = new Set(A.fields.filter((f) => f.isSwatch && f.hasLink && f.key).map((f) => f.key));
 const swB = new Set(B.fields.filter((f) => f.isSwatch && f.hasLink && f.key).map((f) => f.key));
 ok(swA.size > 0 && [...swA].every((k) => swB.has(k)), 'reworded: the Match dial swatches still follow the dial (' + swA.size + ')', [...swA].filter((k) => !swB.has(k)).join(', '));
+const DB = depthWalk();
+ok(DB.sig.join('\n') === DA.sig.join('\n'), 'reworded: every pane sorts into the same depths, by key (' + DB.sig.length + ' views)', DB.sig.filter((x, i) => x !== DA.sig[i]).slice(0, 2).join(' || ') + ' WAS ' + DA.sig.filter((x, i) => x !== DB.sig[i]).slice(0, 2).join(' || '));
 for (const id of Object.keys(orig)) D[id] = orig[id];
 
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

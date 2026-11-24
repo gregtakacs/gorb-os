@@ -98,7 +98,7 @@
       h('button', { className: cx('st-fit', open ? 'on' : ''), title: fit.tip || '', onClick: function () { openS[1](!open); } }, dot, fit.text),
       open ? h('div', { className: 'st-fit-panel' }, rows.map(function (r, i) {
         return h('div', { key: i, className: 'st-fit-row' }, h('span', { className: 'ui-mut' }, r.label), h('span', null, r.text));
-      })) : null);
+      }), fit.go ? h('button', { key: 'go', className: 'ui-ghost st-sm st-fit-go', title: fit.go.tip || '', onClick: function () { openS[1](false); fit.go.on(); } }, fit.go.label) : null) : null);
   }
   S.FitButton = FitButton;
   S.TopBar = function (p) {
@@ -108,7 +108,10 @@
         p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
         h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
         nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange }) : null),
-      h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
+      p.goTo ? h('nav', { className: 'st-steps st-gonav' }, h('label', { className: 'st-goto', title: p.goTo.tip || '' }, h('span', null, p.goTo.label),
+        h('select', { value: String(p.goTo.value), 'aria-label': p.goTo.label, onChange: function (e) { p.goTo.pick(e.target.value); } },
+          list(p.goTo.opts).map(function (o) { return h('option', { key: o.v, value: o.v }, o.label); }))))
+      : h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
         return h('button', { key: i, className: t.cls || '', onClick: t.pick, title: t.tip || '' }, t.label);
       })),
       p.undo ? h('button', { className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null,
@@ -1232,12 +1235,15 @@
         on: function (e) { onv(snapV(+e.target.value, min, max, step)); },
         onNum: function (e) { var v = e.target.value; if (v === '' || !isFinite(+v)) return; onv(Math.max(min, Math.min(max, +v))); } });
     };
-    var Sl = function (label, value, opts, onv) { return mk(Object.assign({ label: label, isSelect: true, value: value, opts: mark(opts, value), on: function (e) { onv(e.target.value); } }, linkOf(opts, value, onv))); };
+    /* a choice whose options carry pictures (draw: a ref callback that paints the option's
+     * thumbnail canvas) is drawn as tiles, the prototype's Look (clock-bench-phase1 §5.1) */
+    var pics = function (opts) { return opts.some(function (x) { return x && typeof x.draw === 'function'; }); };
+    var Sl = function (label, value, opts, onv) { return mk(Object.assign({ label: label, isSelect: true, pics: pics(opts), value: value, opts: mark(opts, value), on: function (e) { onv(e.target.value); } }, linkOf(opts, value, onv))); };
     // a choice: pills for up to three, a dropdown past that (four pills wrap into a ragged row)
     var Ch = function (label, value, opts, onv) {
       // each option keeps its pick, as a pill's has, so code that drives the panel reads it alike
       var picks = opts.map(function (x) { return Object.assign({}, x, { pick: function () { onv(x.v); } }); });
-      if (opts.length > 3) return mk({ label: label, isSelect: true, value: value == null ? '' : value,
+      if (opts.length > 3) return mk({ label: label, isSelect: true, pics: pics(opts), value: value == null ? '' : value,
         opts: mark(String(value) === '' || !opts.some(function (x) { return String(x.v) === String(value); }) ? [{ v: '', label: '—' }].concat(picks) : picks, value),
         on: function (e) { if (e.target.value !== '') onv(e.target.value); } });
       return mk({ label: label, isChips: true, opts: opts.map(function (x) { return Object.assign({}, on(String(x.v) === String(value)), { label: x.label, pick: function () { onv(x.v); } }); }) });
@@ -1320,6 +1326,13 @@
     var ctl =
       f.isRange ? h('div', { className: 'st-rng' }, h('input', { type: 'range', min: f.min, max: f.max, step: f.step, value: f.value, onChange: f.on }),
         h('input', { className: 'st-num', type: 'number', min: f.min, max: f.max, step: f.step, value: f.value, onChange: f.onNum, title: (said ? W('studio.said-type-an-exact-value', { said: said }) : W('studio.type-an-exact-value')) }))
+      : f.isSelect && f.pics ? h('div', { className: 'st-tiles', role: 'group', 'aria-label': f.label }, list(f.opts).filter(function (x) { return x.v !== ''; }).map(function (x, i) {
+          // a tile per option: its picture (or its first letter, for one with none) and its name
+          return h('button', { key: String(x.v) + i, type: 'button', className: cx('st-tile', x.sel ? 'on' : ''), 'aria-pressed': x.sel ? 'true' : 'false', title: x.label,
+            onClick: function () { f.on({ target: { value: String(x.v) } }); } },
+            x.draw ? h('canvas', { ref: x.draw, width: 96, height: 96, 'aria-hidden': 'true' }) : h('span', { className: 'st-tile-x', 'aria-hidden': 'true' }, String(x.label || '').charAt(0)),
+            h('span', null, x.label));
+        }))
       : f.isSelect ? h('select', { onChange: f.on, value: String(f.value) }, list(f.opts).map(function (x, i) { return h('option', { key: i, value: x.v }, x.label); }))
       : f.isChips ? h('div', { className: 'ui-chips st-pills' }, list(f.opts).map(function (x, i) { return h('button', { key: i, onClick: x.pick, style: { background: x.bg, borderColor: x.bd, color: x.fg } }, x.label); }))
       : f.isSwatch ? h('div', { className: 'ui-chips' }, list(f.opts).map(sw))
@@ -1355,7 +1368,7 @@
         })()
       : f.isCanvas ? h('canvas', { ref: f.ref, width: f.w, height: f.h, onMouseDown: f.onDown, onMouseMove: f.onMove, title: f.tip, className: 'st-cv', style: { width: f.css + 'px', height: f.css + 'px' } })
       : f.isNote ? h('span', { className: 'st-tip', title: f.note }, 'ⓘ') : null;
-    return h('div', { className: cx('st-row', f.rowCls), 'data-a': f.anchor },
+    return h('div', { className: cx('st-row', f.rowCls, f.isSelect && f.pics ? 'st-tilerow' : ''), 'data-a': f.anchor },
       h('label', { title: f.tip || f.label }, f.label, tagShown(f.tag, f.label) ? h('small', { className: 'st-etag' }, tagShown(f.tag, f.label)) : null,
         f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null,
         f.hasLink ? h('span', { onClick: f.relink, title: f.linkTip, style: { color: f.linkFg, cursor: f.linkCursor } }, f.linkText) : null),
@@ -1380,15 +1393,66 @@
       out.push(f);
     });
     var shut = false;
-    return h('div', { className: 'st-fields' }, out.map(function (f, i) {
-      if (f.isHead) shut = !!(f.fold && !f.fold.open);
-      if (f.isHead) return h('div', { key: i, className: cx('st-sec', f.fold ? 'st-fold' : '', f.fold && !f.fold.open ? 'shut' : ''), 'data-a': f.anchor, title: f.tip || '',
-        onClick: f.fold ? f.fold.toggle : undefined }, f.fold ? h('i', null, f.fold.open ? '▾' : '▸') : null, f.label,
-        tagShown(f.tag, f.label) ? h('small', { className: 'st-etag' }, tagShown(f.tag, f.label)) : null, f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null);
-      if (shut) return null;
-      if (!f.isRow) return null;
-      return h(FieldRow, { key: i, f: Object.assign({}, f, { rowCls: f.isRange ? 'rng' : f.rowCls != null ? f.rowCls : 'wide' }) });
-    }));
+    var draw = function (pre) {
+      return function (f, i) {
+        if (f.isHead) shut = !!(f.fold && !f.fold.open);
+        if (f.isHead) return h('div', { key: pre + i, className: cx('st-sec', f.fold ? 'st-fold' : '', f.fold && !f.fold.open ? 'shut' : ''), 'data-a': f.anchor, title: f.tip || '',
+          onClick: f.fold ? f.fold.toggle : undefined }, f.fold ? h('i', null, f.fold.open ? '▾' : '▸') : null, f.label,
+          tagShown(f.tag, f.label) ? h('small', { className: 'st-etag' }, tagShown(f.tag, f.label)) : null, f.tip ? h('span', { className: 'st-tip' }, 'ⓘ') : null);
+        if (shut) return null;
+        if (!f.isRow) return null;
+        return h(FieldRow, { key: pre + i, f: Object.assign({}, f, { rowCls: f.isRange ? 'rng' : f.rowCls != null ? f.rowCls : 'wide' }) });
+      };
+    };
+    if (!p.depth) return h('div', { className: 'st-fields' }, out.map(draw('')));
+    /* three depths (clock-bench-phase1 §4.3, §5.1): Look open, Fine-tune folded until opened,
+     * Watchmaker a closed drawer; fold {fine, wm, toggle(which)} is the app's view state */
+    var g = S.depthGroups(out, p.depth), fold = p.fold || {};
+    var group = function (which, title, tip, cls) {
+      var rows = g[which], open = !!fold[which];
+      if (!rows.length) return null;
+      return h('section', { key: which, className: cx('st-depth', cls, open ? 'open' : '') },
+        h('button', { className: 'st-dhead', 'aria-expanded': open ? 'true' : 'false', title: tip,
+          onClick: function () { if (fold.toggle) fold.toggle(which); } },
+          h('span', null, title), h('small', null, W('studio.depth-count', { n: rows.filter(function (f) { return f.isRow; }).length })), h('i', { 'aria-hidden': 'true' }, open ? '▾' : '▸')),
+        open ? h('div', { className: 'st-fields' }, rows.map(draw(which))) : null);
+    };
+    return h('div', { className: 'st-fields st-depths' },
+      g.look.map(draw('look')),
+      group('fine', W('studio.depth-fine'), W('studio.depth-fine-tip'), 'st-dfine'),
+      group('wm', W('studio.depth-watchmaker'), W('studio.depth-watchmaker-tip'), 'st-drawer'));
+  };
+  /* A pane's depth entry {look: [keys], fine: [keys]} sorts its rows into {look, fine, wm}. A row
+   * whose key is listed takes that depth (a key in both, the shallower); a row with no key (a play
+   * chip, a button row) stands with the row before it in its section, else the next; every other
+   * row is Watchmaker, so no row is ever lost. A group keeps the code's order, each row under the
+   * section head it stood under (drawn open: the depths do the folding now). */
+  S.depthGroups = function (fields, depth) {
+    var tag = {};
+    ['look', 'fine'].forEach(function (t) { list(depth && depth[t]).forEach(function (k) { if (typeof k === 'string' && !(k in tag)) tag[k] = t; }); });
+    var rows = [], head = null;
+    list(fields).forEach(function (f) {
+      if (!f) return;
+      if (f.isHead) { head = f; return; }
+      rows.push({ f: f, head: head, t: f.key ? (tag[f.key] || 'wm') : null });
+    });
+    rows.forEach(function (r, i) {
+      if (r.t) return;
+      for (var j = i - 1; j >= 0 && rows[j].head === r.head; j--) if (rows[j].t) { r.t = rows[j].t; return; }
+      for (var k = i + 1; k < rows.length && rows[k].head === r.head; k++) if (rows[k].f.key) { r.t = tag[rows[k].f.key] || 'wm'; return; }
+      r.t = 'wm';
+    });
+    var g = { look: [], fine: [], wm: [] }, last = { look: null, fine: null, wm: null };
+    rows.forEach(function (r) {
+      if (r.head && last[r.t] !== r.head) { last[r.t] = r.head; g[r.t].push(Object.assign({}, r.head, { fold: null })); }
+      g[r.t].push(r.f);
+    });
+    return g;
+  };
+  // the app's depth table (clock-bench-phase1 §4.3): `depth:<app>`, one entry per pane; null: none
+  S.depthTable = function (app) {
+    var D = root.OrbData || {}, t = D['depth:' + app];
+    return t && typeof t === 'object' ? t : null;
   };
 
   /* ---- the layers panel (K7). The app decides what each layer is and how it may move; the

@@ -734,6 +734,28 @@ setTimeout(async () => {
 
   // the calibration and its wording (44.45 mm) are the host's: theme@1/preview's own suite
 
+  // ---- P2-2 (clock-bench-phase1 §5.1): Look as pictures. A hand's style is the kit's tiles,
+  // each hand style (and the hand set it follows) drawn by the engine's own hand preview
+  {
+    const hands = it.design().comps.filter((c) => c.type === 'hand').map((c) => c.id);
+    const paneOf = (id) => { Object.assign(it.state, { sel: id, selKind: 'hand', step: 'parts', tab: 'hands' }); return it.renderVals(); };
+    const id = hands.find((h) => paneOf(h).fields.some((f) => f.key === 'clock.style'));
+    const v = paneOf(id), st = v.fields.find((f) => f.key === 'clock.style');
+    ok(!!st && st.isSelect && st.pics === true, 'a hand\u2019s Style is a choice with pictures, so the kit draws it as tiles', st && st.opts.length + ' options');
+    const drawn = st.opts.filter((o) => typeof o.draw === 'function').map((o) => o.v);
+    ok(drawn.includes('auto') && Object.keys(E.HAND_STYLES).every((k) => drawn.includes(k)) && st.opts.filter((o) => !o.draw).every((o) => o.v !== 'auto' && !E.HAND_STYLES[o.v]),
+      'every hand style and the hand set carry a thumbnail; an indicator or a generated hand has none (a letter tile)', drawn.length + ' drawn of ' + st.opts.length);
+    ok(v.pane === 'hand' && v.depth && v.depth.look.includes('clock.style'), 'and the style sits in the hand\u2019s Look');
+    const want = Object.keys(E.HAND_STYLES).find((k) => k !== (it.handComp(id) || {}).style);
+    st.on({ target: { value: want } });
+    ok((it.handComp(id) || {}).style === want, 'a tile\u2019s press is the choice: the hand takes that style', want);
+    const cv = document.createElement('canvas'); cv.width = cv.height = 96;
+    let threw = '';
+    try { st.opts.find((o) => o.v === want).draw(cv); } catch (e) { threw = e.message; }
+    ok(!threw && it.styleEls[want] === cv, 'the tile\u2019s canvas is handed to the clock, which paints the style into it', threw);
+    ok(st.opts.find((o) => o.v === want).draw === paneOf(id).fields.find((f) => f.key === 'clock.style').opts.find((o) => o.v === want).draw, 'the same ref on every draw, so a thumbnail is painted once, not on every frame');
+  }
+
   console.log(fails ? '\n' + fails + ' FAILED' : '\nall green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 }, 15);

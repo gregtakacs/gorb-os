@@ -290,6 +290,27 @@ const last = () => draws[draws.length - 1];
     HOST.app = app; OrbStudio.words.app = '';
   }
 
+  // ---- nav 'list' (clock-bench-phase1 §5.2, P2-3): an app whose own list reaches every pane has its
+  // steps as a Go to menu; an app without nav keeps its step tabs
+  {
+    location.search = '?step=colour';
+    const T = mount(HOST.Editor, { app });
+    await T.settle(20);
+    const nav0 = by(by(T.tree, 'header')[0], 'nav')[0];
+    ok(nav0.kids.length === 4 && by(nav0, 'button').map(text).join() === 'Start,Colour,Shape,Render' && !by(nav0, 'select').length, 'an app without nav keeps its step tabs', by(nav0, 'button').map(text).join());
+    T.unmount();
+    const N = mount(HOST.Editor, { app: Object.assign({}, app, { nav: 'list' }) });
+    await N.settle(20);
+    const nav1 = by(by(N.tree, 'header')[0], 'nav')[0], sel = by(nav1, 'select')[0];
+    ok(!by(nav1, 'button').length && sel && sel.kids.map(text).join() === 'Start,Colour,Shape,Render' && sel.props.value === 'colour', 'nav \u2018list\u2019: the steps are one Go to menu, the step in it', sel && sel.props.value);
+    sel.props.onChange({ target: { value: 'shape' } }); N.render(); await N.settle();
+    ok(lastFields && lastFields.step === 'shape', 'and choosing in it is still a way to a step', lastFields && lastFields.step);
+    sel.props.onChange({ target: { value: 'nowhere' } }); N.render(); await N.settle();
+    ok(by(by(by(N.tree, 'header')[0], 'nav')[0], 'select')[0].props.value === 'shape', 'a value that is no step goes nowhere');
+    ok(button(N, 'Send to orb'), 'Send stays the primary action');
+    N.unmount(); location.search = '';
+  }
+
   // ---- the views: the address leads, then init, then the first option; show, active, captions
   {
     location.search = '?size=l&mood=storm&preset=sea&where=p3';

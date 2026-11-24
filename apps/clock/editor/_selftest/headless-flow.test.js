@@ -112,7 +112,13 @@ const stepOf = (it) => it.stepNow()[0];
   ok(mood && mood.opts.length === 6 && /As designed/.test(mood.opts[0].label) && mood.opts.some((o) => o.label === 'No light'), 'Light opens on its moods, No light among them', mood && mood.opts.map((o) => o.label).join());
   mood.opts.find((o) => o.label === 'No light').pick();
   ok(+it.cfg().glow === 0 && +it.cfg().outerLight === 0, 'No light turns the inner glow and the outer shine off');
-  ok(v6.fields.some((f) => f.isChips && f.opts && /More \(\d+\)/.test(f.opts[0].label)), 'and the sliders wait under More');
+  // change 6 (clock-bench-phase1 §5.1): with the depth table the sliders sit behind the depths
+  // (the mood is Look); without one, under More as before
+  ok(v6.depth && v6.depth.look.includes('clock.mood') && !v6.fields.some((f) => f.isChips && f.opts && /More \(\d+\)/.test(f.opts[0].label)) && v6.fields.some((f) => f.isRange),
+    'and the sliders wait behind the depths: Mood in Look, no More chip of its own');
+  { const T = window.OrbData['depth:clock']; delete window.OrbData['depth:clock'];
+    ok(!V().depth && V().fields.some((f) => f.isChips && f.opts && /More \(\d+\)/.test(f.opts[0].label)), 'an editor with no depth table: the sliders wait under More');
+    window.OrbData['depth:clock'] = T; }
   mood.opts.find((o) => o.label === 'Night').pick();
   ok(+it.cfg().glow === 1.4 && +it.cfg().outerTemp === 7000, 'a mood sets the light', it.cfg().glow + '/' + it.cfg().outerTemp);
   ok(V().fields.find((f) => f.label === 'Mood').opts.find((o) => o.label === 'Night').bd === 'var(--prim)', 'and is marked as the mood in use');
@@ -141,11 +147,22 @@ const stepOf = (it) => it.stepNow()[0];
   // shows, where it stands, how it moves, how it looks, and its artwork, each section folding
   const heads = () => V().fields.filter((f) => f.isHead).map((f) => f.label).join();
   ok(!V().handGrid && V().inspKind === 'Hand' && V().fields[0].label === 'Name' && heads() === 'Reading,Placement,Motion,Scale,Look,Artwork', 'a selected hand shows its own pane in the kit\u2019s rows: Name, Reading, Placement, Motion, Scale, Look, Artwork', heads());
-  ok(V().fields.filter((f) => f.isHead).every((f) => f.fold) && V().fields.filter((f) => f.isHead && f.fold.open).length === 1, 'its sections fold, one open at a time');
+  // change 6: the depths fold a hand's pane (its entry in clock-depth.js), so its sections do not
+  ok(V().pane === 'hand' && V().depth && V().fields.filter((f) => f.isHead).every((f) => !f.fold), 'with the depth table its sections stand open: the depths do the folding');
+  ok(!V().depthFold.fine && !V().depthFold.wm, 'Fine-tune and Watchmaker start closed');
+  V().depthFold.toggle('fine');
+  ok(V().depthFold.fine && !V().depthFold.wm, 'opening Fine-tune opens it alone');
+  it.setState({ sel: ids[1] || ids[0] });
+  ok(V().depthFold.fine, 'and the next hand opens where the last was left (the fold is the pane\u2019s)');
+  V().depthFold.toggle('fine'); it.setState({ sel: ids[0] });
+  // with no depth table: the accordion, one section open at a time (owner, 2026-11-05)
+  { const T = window.OrbData['depth:clock']; delete window.OrbData['depth:clock'];
+  ok(V().fields.filter((f) => f.isHead).every((f) => f.fold) && V().fields.filter((f) => f.isHead && f.fold.open).length === 1, 'an editor with no depth table: its sections fold, one open at a time');
   const look = V().fields.find((f) => f.isHead && f.label === 'Look'); look.fold.toggle();
   ok(V().fields.find((f) => f.isHead && f.label === 'Look').fold.open && !V().fields.find((f) => f.isHead && f.label === 'Reading').fold.open, 'opening Look closes the others');
   it.setState({ sel: ids[1] || ids[0] });
   ok(V().fields.find((f) => f.isHead && f.label === 'Look').fold.open, 'and the next hand opens where the last was left');
+  window.OrbData['depth:clock'] = T; }
   // the style every hand starts from is the dial's: the Dial step's Hand style view
   it.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' });
   ok(V().handGrid && !V().handRows.length && V().fields.some((f) => f.label === 'Cast shadows'), 'the Dial step\u2019s Hand style shows the default-style grid and the shared settings, and no hand panels');
@@ -154,6 +171,37 @@ const stepOf = (it) => it.stepNow()[0];
   // E7 Stage 2: the panes are clock-host.js's React
   const panes = fs.readFileSync(path.join(__dirname, '..', 'clock-host.js'), 'utf8');
   ok(panes.indexOf('handRows') < 0 && panes.indexOf('wc-row') < 0, 'no hand-written hand pane is left: one kind of element, one kind of pane');
+}
+
+// ---- change 7 (clock-bench-phase1 §5.2, P2-3): the list navigates. Every pane is reached from the
+// layer list, Add a part or For the whole watch alone: no step tab and no sub-tab is pressed
+{
+  const it = mount('skeleton'), V = () => it.renderVals();
+  it.setState({ step: 'start', tab: 'start', sel: null, selKind: null });
+  const reached = new Set(), seen = () => { const v = V(); reached.add(v.pane || (v.isComps && v.noSel ? 'catalogue' : '?')); return v; };
+  for (const r of V().stackRows.filter((x) => x.isRow)) { r.pick(); seen(); }
+  const whole = V().wholeOpts;
+  ok(whole.map((w) => w.label).join() === 'Hand set,Timing,Light,Case & glass,Sound', 'For the whole watch: Hand set, Timing, Light, Case & glass and Sound', whole.map((w) => w.label).join());
+  ok(whole.every((w) => w.note && w.icon), 'each with a line on what it holds');
+  for (const w of whole) {
+    w.pick(); const v = seen();
+    ok(v.pane === it.PANE_OF_TAB[w.tab] && v.wholeOpts.filter((x) => x.on).map((x) => x.tab).join() === w.tab && it.state.sel == null,
+      'For the whole watch \u203a ' + w.label + ' opens its own pane (' + v.pane + '), marked, nothing selected', v.pane);
+  }
+  V().toggleAdd(); const cat = seen().catOpts;
+  const firstWm = cat.findIndex((c) => c.wm);
+  ok(firstWm > 0 && cat.slice(firstWm).every((c) => c.wm) && cat.filter((c) => c.group).length === 1 && cat[firstWm].group === 'Watchmaker parts' && cat.filter((c) => c.wm).length === 4,
+    'Add a part: the everyday parts first, then the Watchmaker group (wheel, cutout, index, opening), nothing removed', cat.map((c) => (c.group ? '[' + c.group + '] ' : '') + c.label).join(', '));
+  for (const label of cat.map((c) => c.label)) {
+    it.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' });
+    const c = V().catOpts.find((x) => x.label === label); if (c) { c.go(); seen(); }
+  }
+  // a cutout and an index are read off a wheel: Add a part with the wheel selected
+  const wh = it.design().comps.find((c) => c.type === 'wheel');
+  for (const kind of [/Cutout/, /Index/]) { it.setState({ sel: wh.id, selKind: 'comp', step: 'parts', tab: 'comps' }); V().catOpts.find((x) => kind.test(x.label)).go(); seen(); }
+  const want = ['dial', 'handset', 'timing', 'geartrain', 'movement', 'light', 'case', 'sound', 'hand', 'catalogue'].concat(Object.keys(E.COMP_TYPES));
+  ok(want.every((p) => reached.has(p)) && !reached.has('?'), 'every pane is reachable from the list, Add a part or For the whole watch alone (' + reached.size + ')', want.filter((p) => !reached.has(p)).join(',') + ' | ' + [...reached].join(','));
+  ok(/^\d+ of 24 moving$/.test(V().stackMoving) && V().studioLayers.cap.text === V().stackMoving && /shadow/.test(V().studioLayers.cap.tip), 'the moving counter tops the list, "{rows} of {cap} moving", the shadow note in its tip', V().stackMoving);
 }
 
 // ---- from a preset ------------------------------------------------------------

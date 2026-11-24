@@ -318,7 +318,7 @@ typedef struct {
 int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t *r);
 
 typedef struct {
-    bool        on;                 /* the owner turned telemetry on (default off)          */
+    bool        on;                 /* the orb is linked (R1: usage data is the link's)        */
     uint32_t    uptime_s;
     uint32_t    resets;             /* since the last check-in, capped at 255               */
     const char *last_reset;         /* poweron panic brownout wdt sw other                  */
@@ -387,10 +387,7 @@ void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct);
 /** got of want as a whole percentage, 0..100, never above 100. */
 int orb_studio_core_pct(uint32_t got, uint32_t want);
 
-/* ---- BF5: the cable's verbs (§5, §6) ------------------------------------------------------------------- */
-
-/** TELEMETRY's operand: 0 or 1 exactly; -1 for anything else (absent, "2", "1 x"). */
-int orb_studio_core_telemetry_arg(const char *operand);
+/* ---- BF5: the cable's SEED verb (§5); TELEMETRY is gone (owner ruling R1: usage data is the link's) ---- */
 
 /* BF5/BF13 (§5, §13): the seed order, kept in NVS so a chip reset does not lose it. linked: the
  * next boot with a lease makes one check-in at once and runs the seed its answer carries;

@@ -614,7 +614,7 @@ static void orb_claim_describe(char *out, unsigned outsz) { snprintf(out, outsz,
 /* O3 STUDIO MODE: Studio Mode's doors, kept as the module keeps them — a session on or off
  * (only when linked), the two settings, the check-in's notice — so the walk below drives the
  * page's every row. */
-static bool g_st_linked = true, g_st_on, g_st_ask, g_st_checkin = true, g_st_tel;
+static bool g_st_linked = true, g_st_on, g_st_ask, g_st_checkin = true;
 static int  g_st_starts, g_st_stops;
 static char g_st_notice[64] = "";
 static bool orb_studio_on(void) { return g_st_on; }
@@ -631,8 +631,6 @@ static void orb_studio_describe(char *out, unsigned outsz)
 }
 static bool orb_studio_checkin_enabled(void) { return g_st_checkin; }
 static void orb_studio_set_checkin(bool on) { g_st_checkin = on; }
-static bool orb_studio_telemetry_enabled(void) { return g_st_tel; }
-static void orb_studio_set_telemetry(bool on) { g_st_tel = on; }
 static void orb_studio_notice(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_st_notice); }
 
 /* WL LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §5): the link's doors, kept as the
@@ -1444,19 +1442,19 @@ int main(void)
        s_pg == &s_pages[PG_TOP] && s_cur == 0);
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
 
-    /* ---- O3 STUDIO MODE: the session, the two settings, the notice -------------------------
+    /* ---- O3 STUDIO MODE: the session, the setting, the notice ------------------------------
      * docs/specs/o3-delivery-firmware.md: the first row turns Studio Mode on and off, the
-     * check for updates toggles, telemetry turns on only for a hand, and the notice row opens
-     * a session that asks for updates. */
+     * check for updates toggles, and the notice row opens a session that asks for updates.
+     * Usage data has no row: it is the link's (owner ruling R1, 2026-11-24). */
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 6; s_busy = false; g_phys = true;
-    g_st_linked = true; g_st_on = false; g_st_checkin = true; g_st_tel = false; g_st_starts = g_st_stops = 0;
+    g_st_linked = true; g_st_on = false; g_st_checkin = true; g_st_starts = g_st_stops = 0;
     g_st_notice[0] = 0;
     menu_view_apply_input(0, true);
     ck("the STUDIO MODE row opens its page at the session row", s_pg == &s_pages[PG_STUDIO] && s_cur == 0);
-    ck("the page is the session, the two settings, the notice and back",
-       page_rows() == 5 && !strcmp(rowline(0), "off - press to start") &&
-       !strcmp(rowline(1), "check for updates: on") && !strcmp(rowline(2), "telemetry: off") &&
-       !strcmp(rowline(3), "check for updates now") && !strcmp(rowline(4), "<- back"));
+    ck("R1: the page is the session, the setting, the notice and back: no usage-data row",
+       page_rows() == 4 && !strcmp(rowline(0), "off - press to start") &&
+       !strcmp(rowline(1), "check for updates: on") &&
+       !strcmp(rowline(2), "check for updates now") && !strcmp(rowline(3), "<- back"));
     ck("the page names itself", !strcmp(title_studio(), "STUDIO MODE") &&
        !strcmp(page_hint(), "push: designs from the site reach this orb"));
     menu_view_apply_input(0, true);
@@ -1468,22 +1466,15 @@ int main(void)
     ck("the check for updates toggles off", !g_st_checkin && !strcmp(rowline(1), "check for updates: off"));
     menu_view_apply_input(0, true);
     ck("and on", g_st_checkin);
-    s_cur = 2; g_phys = false; menu_view_apply_input(0, true);
-    ck("an injected press never turns telemetry on", !g_st_tel);
-    g_phys = true; menu_view_apply_input(0, true);
-    ck("a hand turns telemetry on", g_st_tel && !strcmp(rowline(2), "telemetry: on"));
-    g_phys = false; menu_view_apply_input(0, true);
-    ck("any press turns it off", !g_st_tel);
-    g_phys = true;
     snprintf(g_st_notice, sizeof g_st_notice, "weather v1.9.1 available");
-    ck("the check-in's notice shows on its row", !strcmp(rowline(3), "weather v1.9.1 available - update"));
-    s_cur = 3; menu_view_apply_input(0, true);
+    ck("the check-in's notice shows on its row", !strcmp(rowline(2), "weather v1.9.1 available - update"));
+    s_cur = 2; menu_view_apply_input(0, true);
     ck("its press opens a session that asks for updates", g_st_on && g_st_ask && g_st_starts == 2);
     g_st_on = false; g_st_linked = false; s_cur = 0;
     ck("not linked, the row says so", !strcmp(rowline(0), "not linked: set up at /setup"));
     menu_view_apply_input(0, true);
     ck("and a press starts nothing", !g_st_on && g_st_starts == 2);
-    s_cur = 4; menu_view_apply_input(0, true);
+    s_cur = 3; menu_view_apply_input(0, true);
     ck("back from STUDIO MODE lands on its top row", s_pg == &s_pages[PG_TOP] && s_cur == 6);
     g_st_linked = true; g_st_notice[0] = 0;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;

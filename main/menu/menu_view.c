@@ -48,7 +48,7 @@
 #include "orb_claim.h"           /* WL: LINK TO ACCOUNT; BF §3: the cable claim's row */
 #include "orb_claim_words.h"     /* WL: LINK TO ACCOUNT's words */
 #include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
-#include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates, telemetry */
+#include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates */
 #include "orb_sd.h"
 #include "orb_app.h"
 #include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
@@ -123,7 +123,7 @@ typedef enum {
                        * only hand that may move it. Also appended just before PG_N,
                        * for the stored page numbers' sake. */
     PG_STUDIO,        /* O3: STUDIO MODE — the site's delivery session on or off, the daily
-                       * check for updates, telemetry, and the check-in's notice
+                       * check for updates, and the check-in's notice
                        * (docs/specs/o3-delivery-firmware.md). Appended just before PG_N. */
     PG_LINK,          /* WL: LINK TO ACCOUNT — a physical press gets a code from the site and
                        * shows it with a QR (docs/specs/wl-wifi-link-firmware.md §5).
@@ -998,12 +998,11 @@ static void act_dev(int row)
 /* ---- O3: STUDIO MODE (orb-os-net docs/specs/o3-delivery-design.md §9) ----------------------
  *
  * The first row is the session: on with its idle timer counting down, off, or why it cannot be
- * (not linked; the last end). A press turns it on or off. Then the owner's two settings — the
- * daily check for updates (default on) and telemetry (default off, and only a hand turns it
- * on: an injected press never shares anything) — then the check-in's notice, whose press opens
- * a session that asks for updates whatever was declined before ("check for updates now" when
- * there is no notice). */
-static int rows_studio(void) { return 5; }        /* session, check, telemetry, notice, back */
+ * (not linked; the last end). A press turns it on or off. Then the owner's setting — the daily
+ * check for updates (default on) — then the check-in's notice, whose press opens a session that
+ * asks for updates whatever was declined before ("check for updates now" when there is no
+ * notice). Usage data has no row: it is the link's (owner ruling R1), on while linked. */
+static int rows_studio(void) { return 4; }        /* session, check, notice, back */
 
 static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
 {
@@ -1018,10 +1017,6 @@ static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
         return;
     }
     if (row == 2) {
-        snprintf(out, outsz, "telemetry: %s", orb_studio_telemetry_enabled() ? "on" : "off");
-        return;
-    }
-    if (row == 3) {
         char n[64];
         orb_studio_notice(n, sizeof n);
         if (n[0]) snprintf(out, outsz, "%s - update", n);
@@ -1042,9 +1037,6 @@ static void act_studio(int row)
     } else if (row == 1) {
         orb_studio_set_checkin(!orb_studio_checkin_enabled());
     } else if (row == 2) {
-        if (orb_studio_telemetry_enabled()) orb_studio_set_telemetry(false);
-        else if (input_router_press_physical()) orb_studio_set_telemetry(true);
-    } else if (row == 3) {
         (void)orb_studio_start(true);
     }
     repaint();

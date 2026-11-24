@@ -61,12 +61,10 @@ void orb_studio_describe(char *out, unsigned outsz);
 /** The owner's two settings (Settings -> STUDIO MODE), NVS `storage` / `orb.site`. */
 bool orb_studio_checkin_enabled(void);          /* "Check for updates", default on  */
 void orb_studio_set_checkin(bool on);
-bool orb_studio_telemetry_enabled(void);        /* "Telemetry", default off          */
-void orb_studio_set_telemetry(bool on);
-/** BF5 (docs/specs/bf-v191-bench-fixes-firmware.md §6): the serial verb TELEMETRY <0|1>, on the
- *  radio task. Answers the one line to print: TELEMETRY-ACK <v>, TELEMETRY-NAK not-linked |
- *  bad | orb-error. */
-const char *orb_studio_telemetry_serial(const char *operand);
+/** Owner ruling R1 (docs/specs/bf-v191-bench-fixes-firmware.md, 2026-11-24): usage data is the
+ *  link's. On exactly while the orb holds a link (a claim turns it on), off once it is released or
+ *  unlinked (the link record goes). No setting, no menu row, no serial verb. */
+bool orb_studio_telemetry_enabled(void);
 /** BF5/BF13 (§5, §13): the serial verb SEED <hex-origin> <sha-app> <sha-theme>, on the radio
  *  task. Answers the one line to print: SEED-ACK, SEED-NAK bad-origin | has-clock | no-card |
  *  orb-error. */

@@ -107,9 +107,6 @@
 /* the pill while it downloads: "receiving", "receiving 43%", "receiving 1/3 43%" */
 #define ORB_STUDIO_W_PILL_RECV     "receiving"
 
-/* §6: usage data switched on over the cable, so a program on the cable cannot do it unseen */
-#define ORB_STUDIO_W_TELEMETRY_ON  "Usage data: on (set over USB). Settings > Studio to change."
-
 /* §13: the seed on the glass while it runs, and when three boots could not get it */
 #define ORB_STUDIO_W_SEED_GETTING  "Getting the clock... %d/%d"
 #define ORB_STUDIO_W_SEED_GAVE_UP  "Couldn't get the clock: install it from Orb Manager"

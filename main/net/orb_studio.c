@@ -46,7 +46,7 @@ static const char *TAG = "orb_studio";
 #define ST_NVS_PARTITION "storage"     /* beside the link record (orb_claim.c) */
 #define ST_NVS_NAMESPACE "orb.site"
 #define ST_KEY_CHECKIN   "checkin"     /* u8: "Check for updates", default 1 */
-#define ST_KEY_TELEMETRY "telemetry"   /* u8: "Telemetry", default 0 */
+/* "telemetry" (u8) was the opt-in until R1 bound usage data to the link; nothing reads it now. */
 #define ST_KEY_RESETS    "resets"      /* u8: boots since the last check-in */
 #define ST_KEY_SEED      "seed"        /* u8 (B8): 1 = the seed installed the clock; its theme is owed */
 #define ST_KEY_SITENAME  "sitename"    /* str (B11): the last site name this orb applied */
@@ -89,7 +89,6 @@ static volatile bool      s_owed;          /* open one session at the next lease
 static volatile bool      s_pend_unlink;   /* the radio task erases the link */
 static volatile bool      s_pend_resets;   /* the radio task zeroes the reset count */
 static bool               s_checkin_on = true;
-static bool               s_telemetry_on;
 static uint8_t            s_resets;        /* boots since the last check-in, this one included */
 static int64_t            s_checkin_at;    /* the next check-in, uptime us; 0 = none planned */
 static volatile int       s_step_x, s_step_n;
@@ -1380,7 +1379,7 @@ static void checkin(void)
     orb_studio_holds_t hd;
     holds_of(&hd, false);
     const orb_studio_telemetry_t t = {
-        .on = s_telemetry_on,
+        .on = orb_studio_telemetry_enabled(),   /* R1: the link's, and this call holds one */
         .uptime_s = (uint32_t)(now / 1000000),
         .resets = s_resets,
         .last_reset = reset_word(),
@@ -1653,7 +1652,6 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
     nvs_handle_t h;
     if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
         s_checkin_on = nvs_u8(h, ST_KEY_CHECKIN, 1) != 0;
-        s_telemetry_on = nvs_u8(h, ST_KEY_TELEMETRY, 0) != 0;
         s_seed_mark = nvs_u8(h, ST_KEY_SEED, 0) == 1 ? 1 : 0;
         size_t sz = sizeof s_site_name;
         if (nvs_get_str(h, ST_KEY_SITENAME, s_site_name, &sz) != ESP_OK) s_site_name[0] = '\0';
@@ -1704,8 +1702,8 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
         ESP_LOGW(TAG, "the new owner's forgetWifi is owed from the last boot");
     }
     if (!task_up()) ESP_LOGE(TAG, "no memory for the studio task: no Studio Mode, no check-in");
-    ESP_LOGI(TAG, "check for updates: %s, telemetry: %s%s%s", s_checkin_on ? "on" : "off",
-             s_telemetry_on ? "on" : "off", s_owed ? "; a session is owed" : "",
+    ESP_LOGI(TAG, "check for updates: %s, usage data: %s%s%s", s_checkin_on ? "on" : "off",
+             orb_studio_linked() ? "on (linked)" : "off (not linked)", s_owed ? "; a session is owed" : "",
              s_order_due ? "; a seed order is held" : "");
 }
 
@@ -1809,31 +1807,8 @@ void orb_studio_set_checkin(bool on)
     nvs_put_u8(ST_KEY_CHECKIN, on ? 1 : 0);
 }
 
-bool orb_studio_telemetry_enabled(void) { return s_telemetry_on; }
-
-void orb_studio_set_telemetry(bool on)
-{
-    s_telemetry_on = on;
-    nvs_put_u8(ST_KEY_TELEMETRY, on ? 1 : 0);
-}
-
-/* §6: TELEMETRY <0|1> from the cable, on the radio task (its internal stack writes the flash).
- * Only a linked orb has anywhere to send it; the answer comes after the commit, and switching
- * it on says so on the glass for 5 s. */
-const char *orb_studio_telemetry_serial(const char *operand)
-{
-    const int v = orb_studio_core_telemetry_arg(operand);
-    if (v < 0) return "TELEMETRY-NAK bad";
-    if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";
-    if (nvs_put_u8(ST_KEY_TELEMETRY, (uint8_t)v) != ESP_OK) {
-        ESP_LOGW(TAG, "telemetry: the setting could not be written");
-        return "TELEMETRY-NAK orb-error";
-    }
-    s_telemetry_on = v == 1;
-    ESP_LOGI(TAG, "telemetry: %s, set over the cable", v ? "on" : "off");
-    if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);
-    return v ? "TELEMETRY-ACK 1" : "TELEMETRY-ACK 0";
-}
+/* R1: on while linked, off once released or unlinked; the link record is the only state. */
+bool orb_studio_telemetry_enabled(void) { return orb_studio_linked(); }
 
 /* §5/§13: SEED <hex-origin> <sha-app> <sha-theme> from the cable, on the radio task (flash-safe).
  * The order goes to NVS, so neither the setup boot's reboot nor a chip reset loses it; it is
@@ -1899,9 +1874,7 @@ void orb_studio_describe(char *out, unsigned outsz) { if (out && outsz) snprintf
 bool orb_studio_checkin_enabled(void) { return false; }
 void orb_studio_set_checkin(bool on) { (void)on; }
 bool orb_studio_telemetry_enabled(void) { return false; }
-void orb_studio_set_telemetry(bool on) { (void)on; }
 void orb_studio_notice(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
-const char *orb_studio_telemetry_serial(const char *operand) { (void)operand; return "TELEMETRY-NAK not-linked"; }
 const char *orb_studio_seed_serial(const char *operand, bool setup_boot) { (void)operand; (void)setup_boot; return "SEED-NAK bad-origin"; }
 
 #endif

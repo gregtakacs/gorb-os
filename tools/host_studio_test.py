@@ -13,7 +13,8 @@ hostile cases F1-F7 of orb-os-net docs/specs/o3-delivery-design.md §10 — no r
 The lints then pin what a host build cannot see: no call without the link; the token never
 reaches a log, a print or a LAN answer; nothing is filed on the card before the hash matched;
 the update run stops at its first failure and installs through the installer's own signature
-check; the 401 erase runs on the radio task; the menu's telemetry needs a hand. --mutations
+check; the 401 erase runs on the radio task; usage data is the link's (owner ruling R1): no
+setting, no serial verb, no menu row. --mutations
 proves the checks bite.
 
 Run:  python3 tools/host_studio_test.py              (rc 0 = pass)
@@ -356,10 +357,6 @@ int main(void)
                 orb_studio_core_pill(o, sizeof o, a1, a2, a3); printf("PILL %s\n", o); }
             else if (!strcmp(wd, "pct")) { unsigned g = 0, wn = 0; sscanf(rest, "%u %u", &g, &wn);
                 printf("PCT %d\n", orb_studio_core_pct(g, wn)); }
-            else if (!strcmp(wd, "tel")) { char o[64];
-                if (!strcmp(rest, "-")) printf("TEL %d\n", orb_studio_core_telemetry_arg(NULL));
-                else if (!rest[0] || unhexb(rest, o, sizeof o) < 0) puts("BAD");
-                else printf("TEL %d\n", orb_studio_core_telemetry_arg(o)); }
             else if (!strcmp(wd, "sline")) { static char opd[2000]; int allow = 0; char hx3[4200] = "";
                 if (sscanf(rest, "%d %4199s", &allow, hx3) < 1) { puts("BAD"); }
                 else if (strcmp(hx3, "-") && unhexb(hx3, opd, sizeof opd) < 0) { puts("BAD"); }
@@ -1053,7 +1050,7 @@ def core_checks(exe):
 # ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §5-§8, §13) ------------------------------
 
 BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c", "main/app/orb_link_badge.c",
-              "main/net/orb_claim_words.h", "main/main.c"]
+              "main/net/orb_claim_words.h", "main/main.c", "main/net/orb_studio.h"]
 
 # §7.3 fates, as orb_studio_core.h numbers them
 SHOW_NONE, SHOW_PENDING, SHOW_ON_GLASS, SHOW_NO_APP, SHOW_REQUESTED = range(5)
@@ -1197,12 +1194,6 @@ def bf_core_checks(exe):
         pcts = [int(c.op("@ pct %d 1000" % g).split()[1]) for g in (0, 1, 9, 10, 430, 999, 1000, 5000)]
         ck("A7.1 the percentage is whole, monotone, never past 100", pcts == [0, 0, 0, 1, 43, 99, 100, 100])
         ck("§7.2 no size: 0", c.op("@ pct 5 0") == "PCT 0")
-        # ---- §6 / A6.2: TELEMETRY's operand ----
-        def tel(op):
-            return c.op("@ tel " + ("-" if op is None else (op.encode().hex() or "-")))
-        ck("A6.1 TELEMETRY 1 and 0 read", tel("1") == "TEL 1" and tel("0") == "TEL 0")
-        for bad in (None, "", "2", "1 x", "01", "11", " 1", "1 ", "on", "-1", "\x00"):
-            ck("A6.2 TELEMETRY %r is bad" % bad, tel(bad) == "TEL -1")
         # ---- §5 / A5.3: SEED's line ----
         SA, ST = "ab" * 32, "cd" * 32
         def sline(text, allow=0):
@@ -1371,25 +1362,22 @@ def bf_lint_checks(files):
     for w in ("ORB_STUDIO_W_ARRIVING", "ORB_STUDIO_W_ARRIVING_ANON", "ORB_STUDIO_W_ARRIVING_N", "ORB_STUDIO_W_PILL_RECV"):
         ck("words: %s lives in the words file" % w, "#define %s " % w in words)
     ck("words: the core spells none of the card's English", "Arriving" not in core_src and "receiving" not in core_src)
-    # §6: the verb, the order of its answers, the toast
-    ck("A6.1 the serial door routes TELEMETRY to the studio",
-       re.search(r'vlen == 9 && !memcmp\(line, "TELEMETRY", 9\)\)\s*\{\s*ESP_LOGI\(TAG, "%s", orb_studio_telemetry_serial\(', code_only(files["main/net/orb_net.c"])) is not None)
-    ts = fn_body(glue, "const char *orb_studio_telemetry_serial(const char *operand)")
+    # Owner ruling R1 (2026-11-24): usage data is the link's. A claim stores the link, so it is on;
+    # a release (the 401 erase), an unlink or a move erases the link record, so it is off. No other state.
     netc = code_only(files["main/net/orb_net.c"])
-    ck("A6.1 the verb runs only from the serial dispatch (the radio task)",
-       netc.count("orb_studio_telemetry_serial(") == 1 and
-       "orb_studio_telemetry_serial(" in fn_body(netc, "static bool dispatch_serial_cmd(char *line, size_t vlen)") and
-       "dispatch_serial_cmd(s_serial_line" in netc)
-    ck("A6.2 a bad operand is refused before anything is read or written",
-       -1 < ts.find('if (v < 0) return "TELEMETRY-NAK bad";') < ts.find("orb_studio_linked()") < ts.find("nvs_put_u8("))
-    ck("A6.1 an unlinked orb: NAK, nothing written",
-       -1 < ts.find('if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";') < ts.find("nvs_put_u8("))
-    ck("A6.1 the ACK comes only after the commit",
-       -1 < ts.find("if (nvs_put_u8(ST_KEY_TELEMETRY, (uint8_t)v) != ESP_OK)") < ts.find("TELEMETRY-ACK 1"))
-    ck("A6.1 the setting is committed, not only set", "if (e == ESP_OK) e = nvs_commit(h);" in fn_body(glue, "static esp_err_t nvs_put_u8("))
-    ck("§6 switching it on shows the 5 s toast; off shows none",
-       "if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);" in ts)
-    ck("words: the toast lives in the words file", "#define ORB_STUDIO_W_TELEMETRY_ON " in files["main/net/orb_claim_words.h"])
+    ck("R1 the serial door has no TELEMETRY verb (a v1.9.1 orb calls it unknown)", "TELEMETRY" not in netc)
+    ck("R1 usage data is on exactly while linked",
+       re.search(r"bool orb_studio_telemetry_enabled\(void\)\s*\{\s*return orb_studio_linked\(\);\s*\}", glue) is not None)
+    ck("R1 the check-in's telemetry follows the link",
+       ".on = orb_studio_telemetry_enabled()," in fn_body(glue, "static void checkin(void)"))
+    ck("R1 the check-in still runs only with the link in hand (so off once released)",
+       -1 < fn_body(glue, "static void checkin(void)").find("!orb_claim_link_get(&s_link)") < fn_body(glue, "static void checkin(void)").find("orb_studio_core_checkin_body("))
+    ck("R1 no setting: the old key is neither read nor written, and no setter is left",
+       "ST_KEY_TELEMETRY" not in glue and "orb_studio_set_telemetry" not in glue + code_only(files["main/menu/menu_view.c"])
+       and "orb_studio_set_telemetry" not in files["main/net/orb_studio.h"] and "orb_studio_telemetry_serial" not in files["main/net/orb_studio.h"])
+    ck("R1 words: no usage toast left", "TELEMETRY" not in files["main/net/orb_claim_words.h"])
+    ck("R1 the core has no TELEMETRY operand parser", "telemetry_arg" not in core_src)
+    ck("the settings are committed, not only set", "if (e == ESP_OK) e = nvs_commit(h);" in fn_body(glue, "static esp_err_t nvs_put_u8("))
     ck("§6 the setup boot has the note card too", "orb_link_badge_init()" in fn_body(code_only(files["main/main.c"]), "static void setup_boot(void)"))
     # §5 / §13: SEED, the order, the check-in's seed
     fns = functions(glue)
@@ -1703,13 +1691,13 @@ def lint_checks(files):
         ck("flash: %s touches no NVS" % f.split("(")[0].split()[-1], "nvs_" not in fn_body(glue, f) and fn_body(glue, f) != "")
     puts = [n for n, b in fns.items() if "nvs_put_u8(" in b]
     ck("flash: the settings are written only by the menu's setters and the radio task",
-       sorted(puts) == ["orb_studio_nvs_on_radio", "orb_studio_set_checkin", "orb_studio_set_telemetry",
-                        "orb_studio_telemetry_serial"])   # BF5: the serial verb, on the radio task
+       sorted(puts) == ["orb_studio_nvs_on_radio", "orb_studio_set_checkin"])   # R1: no usage-data setting
 
-    # The menu: telemetry needs a hand; the row toggles the session.
+    # The menu: no usage-data row (R1); the row toggles the session.
     act = fn_body(menu, "static void act_studio(int row)")
-    ck("menu: telemetry turns on only for a physical press",
-       re.search(r"else if \(input_router_press_physical\(\)\) orb_studio_set_telemetry\(true\);", act) is not None)
+    ck("R1 menu: STUDIO MODE has no usage-data row (session, check, notice, back)",
+       "telemetry" not in fn_body(menu, "static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)") + act
+       and "static int rows_studio(void) { return 4; }" in menu)
     ck("menu: the session row toggles", re.search(r"if \(orb_studio_on\(\)\) orb_studio_stop\(\);\s*else \(void\)orb_studio_start\(false\);", act) is not None)
     ck("menu: the notice row opens a session that asks", "(void)orb_studio_start(true);" in act)
 
@@ -1846,10 +1834,9 @@ MUTANTS = [
      "    if (one->has_name)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, one->name);"),
     ("A7.1 the percentage past 100", CORE, "    if (got >= want) return 100;\n", ""),
     ("§7.2 the card after the downloads", G, "        if (orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card) > 0) {", "        if (0) {"),
-    ("A6.2 TELEMETRY 1x read as 1", CORE, "(operand[0] != '0' && operand[0] != '1') || operand[1]) return -1;", "(operand[0] != '0' && operand[0] != '1')) return -1;"),
-    ("A6.1 an unlinked orb's setting written", G, '    if (!orb_studio_linked()) return "TELEMETRY-NAK not-linked";\n', ""),
-    ("A6.1 the ACK before the commit", G, "    e = nvs_set_u8(h, k, v);\n    if (e == ESP_OK) e = nvs_commit(h);", "    e = nvs_set_u8(h, k, v);\n    (void)nvs_commit(h);"),
-    ("§6 the toast never shown", G, "    if (v) orb_link_badge_note(ORB_STUDIO_W_TELEMETRY_ON, 5000);\n", ""),
+    ("R1 usage data without a link", G, "bool orb_studio_telemetry_enabled(void) { return orb_studio_linked(); }", "bool orb_studio_telemetry_enabled(void) { return true; }"),
+    ("R1 the check-in sends usage data whatever the link", G, ".on = orb_studio_telemetry_enabled(),", ".on = true,"),
+    ("the setting before the commit", G, "    e = nvs_set_u8(h, k, v);\n    if (e == ESP_OK) e = nvs_commit(h);", "    e = nvs_set_u8(h, k, v);\n    (void)nvs_commit(h);"),
     ("A5.3 http always", CORE, "    if (!n || !orb_claim_origin_ok(o->origin, allow_http)) goto bad;\n    if (*p++ != ' ' || !(p = take_sha(p, o->sha_app))) goto bad;", "    if (!n || !orb_claim_origin_ok(o->origin, true)) goto bad;\n    if (*p++ != ' ' || !(p = take_sha(p, o->sha_app))) goto bad;"),
     ("A5.3 a fourth field read", CORE, "    if (*p) goto bad;                                 /* nothing after the second hash */\n", ""),
     ("A5.3 a NUL cuts the origin", CORE, "        if (!c) goto bad;                             /* a NUL would cut the origin short */\n", ""),
@@ -1980,8 +1967,7 @@ MUTANTS = [
      "        nvs_put_u8(ST_KEY_RESETS, 0);"),
     ("a kept client for the check-in", G, "orb_https_t *h = client_new(false);", "orb_https_t *h = client_new(true);"),
     ("an owed session on any boot", G, "s_rtc_owed == ST_OWED_MAGIC && esp_reset_reason() == ESP_RST_SW", "s_rtc_owed == ST_OWED_MAGIC"),
-    ("telemetry by injection", "main/menu/menu_view.c", "else if (input_router_press_physical()) orb_studio_set_telemetry(true);",
-     "else orb_studio_set_telemetry(true);"),
+    ("R1 a usage-data row is back", "main/menu/menu_view.c", "static int rows_studio(void) { return 4; }", "static int rows_studio(void) { return 5; }"),
     ("a LAN door reaches the studio", "main/net/orb_net.c", "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n",
      "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n    orb_studio_stop();\n"),
     ("the radio task never erases", "main/net/orb_net.c", "            orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */", ""),

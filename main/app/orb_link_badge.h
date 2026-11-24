@@ -17,7 +17,7 @@
 esp_err_t orb_link_badge_init(void);
 
 /* BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §6, §7.2, §8.4): a plain note card on
- * the glass for ms milliseconds ("Arriving: Kid's watch", the cable's telemetry toast, the held
+ * the glass for ms milliseconds ("Arriving: Kid's watch", the seed's note, the held
  * app's card). Any task: the text is copied (at most ORB_LINK_NOTE_MAX bytes, ASCII and the
  * menu font's glyphs; the caller has already cleaned anything untrusted), and the badge's own
  * timer shows it within 500 ms. A newer note replaces the one up. No card, no question: it

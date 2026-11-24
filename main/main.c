@@ -188,7 +188,7 @@ static void setup_boot(void)
     orb_boot_overlay_release();
     ESP_ERROR_CHECK(knob_init());
     ESP_ERROR_CHECK(setup_view_start());
-    /* BF5: the note card, so the cable's TELEMETRY 1 is never switched on unseen here either */
+    /* BF5: the note card on the glass (the seed's and the claim's notes) in a setup boot too */
     if (orb_link_badge_init() != ESP_OK)
         ESP_LOGW("linkbadge", "no note card on the glass this boot");
     xTaskCreatePinnedToCore(setup_lvgl_task, "lvgl", 8192, NULL, 5, NULL, DISPLAY_LCD_CORE);

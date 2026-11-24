@@ -119,6 +119,42 @@ int main(void)
     orb_sdw_card_answer(&c, true, ORB_SDW_ARM_MS);
     CHECK(strcmp(orb_sdw_serial(&c, 1, 9000), "SDWIPE-ACK confirmed") == 0, "serial after the yes: ACK confirmed");
 
+    /* ---- R6: SDWIPE fresh, the clean slate's erase with no press ---- */
+    {
+        const char *ln = NULL;
+        uint8_t blank[32], used[32];
+        memset(blank, 0xFF, sizeof blank);
+        memset(used, 0xFF, sizeof used);
+        used[31] = 0xFE;
+        CHECK(orb_sdw_blank(blank, sizeof blank), "R6 an all-0xFF page header is blank");
+        CHECK(!orb_sdw_blank(used, sizeof used), "R6 one formatted byte is not blank");
+        CHECK(!orb_sdw_blank(blank, 0) && !orb_sdw_blank(NULL, 4), "R6 nothing read is never blank");
+        orb_sdw_card_init(&c);
+        CHECK(orb_sdw_serial_op(&c, 1, 1, "fresh", 0, &ln) == 1 && strcmp(ln, "SDWIPE-ACK confirmed") == 0 &&
+              orb_sdw_card_state(&c, 0) == ORB_SDW_CONFIRMED, "R6 fresh, setup boot, first boot after a full erase: confirmed with no press");
+        CHECK(orb_sdw_serial_op(&c, 1, 1, "fresh", 5, &ln) == 0 && strcmp(ln, "SDWIPE-ACK confirmed") == 0,
+              "R6 fresh again: already confirmed, nothing stored twice");
+        orb_sdw_card_init(&c);
+        CHECK(orb_sdw_serial_op(&c, 1, 0, "fresh", 0, &ln) == 0 && strcmp(ln, "SDWIPE-WAIT") == 0 &&
+              orb_sdw_card_state(&c, 0) == ORB_SDW_WAITING, "R6 hostile: a forged fresh on a chip that was not just erased only raises the card");
+        CHECK(!orb_sdw_card_answer(&c, true, 10) && orb_sdw_card_state(&c, 10) == ORB_SDW_WAITING,
+              "R6 hostile: ... and the knob's arm rule still holds for it");
+        orb_sdw_card_init(&c);
+        CHECK(orb_sdw_serial_op(&c, 0, 1, "fresh", 0, &ln) == 0 && strcmp(ln, "SDWIPE-NAK not-setup") == 0 &&
+              orb_sdw_card_state(&c, 0) == ORB_SDW_NONE, "R6 hostile: fresh on a running (non-setup) boot is refused, even on a blank nvs");
+        CHECK(orb_sdw_serial_op(&c, 0, 0, "fresh", 0, &ln) == 0 && strcmp(ln, "SDWIPE-NAK not-setup") == 0,
+              "R6 hostile: fresh on an updated, running orb is refused");
+        orb_sdw_card_init(&c);
+        CHECK(orb_sdw_serial(&c, 1, 0) && orb_sdw_serial_op(&c, 1, 1, "fresh", 10, &ln) == 0 && strcmp(ln, "SDWIPE-NAK busy") == 0 &&
+              orb_sdw_card_state(&c, 10) == ORB_SDW_WAITING, "R6 a card already up is not confirmed by fresh");
+        orb_sdw_card_init(&c);
+        CHECK(orb_sdw_serial_op(&c, 1, 1, "FRESH", 0, &ln) == 0 && strcmp(ln, "SDWIPE-NAK bad") == 0 &&
+              orb_sdw_card_state(&c, 0) == ORB_SDW_NONE, "R6 hostile: any other operand is bad and raises nothing");
+        CHECK(orb_sdw_serial_op(&c, 1, 1, "fresh x", 0, &ln) == 0 && strcmp(ln, "SDWIPE-NAK bad") == 0, "R6 hostile: fresh with a tail is bad");
+        CHECK(orb_sdw_serial_op(&c, 1, 1, NULL, 0, &ln) == 0 && strcmp(ln, "SDWIPE-WAIT") == 0,
+              "R6 the plain ask on a fresh chip still raises the card (only the clean slate skips the press)");
+    }
+
     /* ---- the stored record ---- */
     orb_sdw_rec_t r, z;
     memset(&z, 0, sizeof z);
@@ -322,8 +358,26 @@ MUTATIONS = [
      "orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans)",
      "orb_sdw_door_answer(true, gate_is_json(req), body, n, &ans)"),
     ("the serial verb is told it is always a setup boot", "net",
-     'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));',
-     'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(true));'),
+     'orb_sdw_serial_answer(s_setup_boot, vlen',
+     'orb_sdw_serial_answer(true, vlen'),
+    ("R6 fresh skips the press on any boot", "core",
+     "    if (!fresh_chip) { *line = orb_sdw_serial(c, setup_boot, now); return 0; }\n", ""),
+    ("R6 fresh skips the press outside a setup boot", "core",
+     '    if (!setup_boot) { *line = "SDWIPE-NAK not-setup"; return 0; }\n    /* Not the boot', "    /* Not the boot"),
+    ("R6 any operand is fresh", "core",
+     '    if (strcmp(operand, "fresh") != 0) { *line = "SDWIPE-NAK bad"; return 0; }\n', ""),
+    ("R6 fresh overrides a card that is up", "core",
+     '    if (c->st == ORB_SDW_WAITING)   { *line = "SDWIPE-NAK busy"; return 0; }\n', ""),
+    ("R6 a formatted header reads blank", "core",
+     "        if (b[i] != 0xFF) return false;", "        if (b[i] == 0x00) return false;"),
+    ("R6 a failed store leaves the clean slate confirmed", "sdw",
+     "        orb_sdw_card_store_failed(&s_card);   /* R6: nothing stored, so nothing confirmed */\n", "\n"),
+    ("R6 only page 0 is looked at", "sdw",
+     "off += ORB_SDW_NVS_PAGE)", "off += p->size)"),
+    ("R6 the verb is always told fresh", "sdw",
+     "orb_sdw_serial_op(&s_card, setup_boot, s_fresh_chip, operand, t, &a)", "orb_sdw_serial_op(&s_card, setup_boot, true, operand, t, &a)"),
+    ("R6 the bit is read after nvs is formatted", "main",
+     "    orb_sdw_note_boot_flash();\n    esp_err_t ret = nvs_flash_init();", "    esp_err_t ret = nvs_flash_init();\n    orb_sdw_note_boot_flash();"),
     ("the erase door opens to everyone", "auth",
      '{ "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP }',
      '{ "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_OPEN }'),
@@ -497,8 +551,19 @@ def lints(t=None):
     door = fn_body(net, "static esp_err_t h_setup_sdwipe(httpd_req_t *req)") or ""
     if "orb_sdw_door_answer(s_setup_boot, gate_is_json(req), body, n, &ans)" not in door:
         print("FAIL h_setup_sdwipe must hand orb_sdw_door_answer the real s_setup_boot and Content-Type"); rc = 1
-    if 'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));' not in net:
-        print("FAIL the SDWIPE verb must hand orb_sdw_serial_answer the real s_setup_boot"); rc = 1
+    if 'ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot, vlen < strlen(line) ? operand : NULL));' not in net:
+        print("FAIL the SDWIPE verb must hand orb_sdw_serial_answer the real s_setup_boot and its operand"); rc = 1
+    # -- R6: the fresh-chip bit is read once, from the default nvs partition's page headers,
+    #    before app_main formats it; nothing else sets it --
+    sdw_code = re.sub(r"/\*.*?\*/", "", t["sdw"], flags=re.S)
+    nb = fn_body(t["sdw"], "void orb_sdw_note_boot_flash(void)") or ""
+    if sdw_code.count("s_fresh_chip =") != 1 or "s_fresh_chip = blank;" not in nb or \
+            'esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs")' not in nb or \
+            "off += ORB_SDW_NVS_PAGE" not in nb or "orb_sdw_blank(hdr, sizeof hdr)" not in nb:
+        print("FAIL R6: s_fresh_chip must be set only by orb_sdw_note_boot_flash, from every page header of `nvs`"); rc = 1
+    ia, ib = app.find("orb_sdw_note_boot_flash();"), app.find("nvs_flash_init()")
+    if ia < 0 or ib < 0 or ia > ib or main_tree_calls("orb_sdw_note_boot_flash") != ["main.c", "orb_sdw.c", "orb_sdw.h"]:
+        print("FAIL R6: orb_sdw_note_boot_flash() must run once, in app_main, before nvs_flash_init()"); rc = 1
     if '{ .uri = "/api/v1/setup/sdwipe", .method = HTTP_POST, .handler = h_setup_sdwipe },' not in net:
         print("FAIL orb_net.c does not register POST /api/v1/setup/sdwipe"); rc = 1
     if not re.search(r'\{\s*"/api/v1/setup/sdwipe",\s*ORB_AUTH_M_POST,\s*ORB_AUTH_WIFI_SETUP\s*\}', t["auth"]):
@@ -510,10 +575,16 @@ def lints(t=None):
     if [f for f in main_tree_calls("orb_sdw_glass_answer") if f not in ("orb_sdw.c", "orb_sdw.h")] != ["setup_view.c"]:
         print("FAIL orb_sdw_glass_answer is called from %s — the setup screen's knob is its one caller"
               % main_tree_calls("orb_sdw_glass_answer")); rc = 1
+    sa = fn_body(t["sdw"], "const char *orb_sdw_serial_answer(bool setup_boot, const char *operand)") or ""
     if main_tree_calls("orb_sdw_rec_requested") != ["orb_sdw.c", "orb_sdw_core.c", "orb_sdw_core.h"] or \
-            t["sdw"].count("orb_sdw_rec_requested(") != 1 or \
-            "orb_sdw_rec_requested(&rec);" not in (fn_body(t["sdw"], "bool orb_sdw_glass_answer(bool yes)") or ""):
-        print("FAIL a request may be stored only by orb_sdw_glass_answer's confirmed press"); rc = 1
+            t["sdw"].count("orb_sdw_rec_requested(") != 2 or \
+            "orb_sdw_rec_requested(&rec);" not in (fn_body(t["sdw"], "bool orb_sdw_glass_answer(bool yes)") or "") or \
+            not (-1 < sa.find("if (!store) return a;") < sa.find("orb_sdw_rec_requested(&rec);")):
+        print("FAIL a request may be stored only by the confirmed press or R6's confirmed clean slate"); rc = 1
+    if not (-1 < sa.find("if (e != ESP_OK) {") < sa.find("orb_sdw_card_store_failed(&s_card);   /* R6") < sa.find('return "SDWIPE-NAK store";')):
+        print("FAIL R6: a clean-slate yes that could not be stored must end the card failed and say NAK store"); rc = 1
+    if "s_fresh_chip, operand" not in sa:
+        print("FAIL R6: the serial answer must hand the core this boot's fresh-chip bit"); rc = 1
     ga = fn_body(t["sdw"], "bool orb_sdw_glass_answer(bool yes)") or ""
     if ga.find("if (!confirmed) return false;") < 0 or ga.find("if (!confirmed) return false;") > ga.find("orb_sdw_rec_requested(&rec);"):
         print("FAIL orb_sdw_glass_answer stores a request before (or without) the core's confirm"); rc = 1

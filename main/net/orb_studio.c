@@ -1364,8 +1364,8 @@ static void checkin(void)
 {
     orb_claim_move_report_kick();                    /* BF §16: and the check-in */
     const int64_t now = now_us();
-    /* the order's check-in is the person at /setup asking: it goes whatever the setting says */
-    if (!s_checkin_on && !s_order_checkin) { s_checkin_at = orb_studio_core_checkin_next(now, esp_random()); return; }
+    /* Owner ruling R8 (2026-11-24): a linked orb checks in once a day whatever "Check for
+     * updates" says (usage data rides it, R1); that setting only gates the update notice below. */
     if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) {
         s_checkin_at = now + ST_CHECKIN_RETRY_US;
         return;
@@ -1426,7 +1426,8 @@ static void checkin(void)
         }
         if (ca == ORB_STUDIO_A_WORK) {
             lock();
-            orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);
+            if (s_checkin_on) orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);
+            else s_notice[0] = '\0';                   /* R8: no update offer with the setting off */
             unlock();
             site_name(s_cupd.has_name, s_cupd.name);
             take_move(s_cupd.has_move, s_cupd.move);   /* SM: check-ins order it too */
@@ -1801,9 +1802,15 @@ void orb_studio_describe(char *out, unsigned outsz)
 
 bool orb_studio_checkin_enabled(void) { return s_checkin_on; }
 
+/* R8: the setting is the update notice's, not the check-in's; off clears the one showing. */
 void orb_studio_set_checkin(bool on)
 {
     s_checkin_on = on;
+    if (!on) {
+        lock();
+        s_notice[0] = '\0';
+        unlock();
+    }
     nvs_put_u8(ST_KEY_CHECKIN, on ? 1 : 0);
 }
 

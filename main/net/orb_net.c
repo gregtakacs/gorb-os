@@ -5279,8 +5279,9 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         /* sdw-design §2: the site's /setup and Orb Manager's erase ask, over the cable. The
          * same card as the setup page's button, and only in a setup boot; the cable alone
          * is not enough (ruling 6), so the answer here is WAIT and the knob decides — the
-         * glass prints SDWIPE-ACK confirmed / SDWIPE-NAK declined|expired when it does. */
-        ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot));
+         * glass prints SDWIPE-ACK confirmed / SDWIPE-NAK declined|expired when it does.
+         * R6: `SDWIPE fresh` needs no press only on the boot right after a full chip erase. */
+        ESP_LOGI(TAG, "%s", orb_sdw_serial_answer(s_setup_boot, vlen < strlen(line) ? operand : NULL));
         return true;
     }
 

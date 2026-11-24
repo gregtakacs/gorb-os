@@ -1541,3 +1541,39 @@ here so both halves cite them alike.
 - R2–R4 are the site's (the clean slate sends `SDWIPE` after the full install; the knob still
   confirms it, sdw ruling 6 unchanged).
 
+
+## Owner rulings, round 3 continued (greg, 2026-11-24): the answers to the build's questions
+
+6. **R6, the clean slate needs no press** (answers Q1). A clean-slate install erases the SD card
+   *without* a knob press, but only in the setup boot right after a clean-slate install over the
+   cable (the chip was just fully erased). Every other SD erase keeps the press. The firmware must
+   know it is that boot from a mark only the full-erase install path can produce, never from
+   anything a cable command can set on a running orb; a running or updated orb must still demand
+   the press, and a forged "fresh" ask over serial must not skip it.
+7. **R7, keep/wipe only on Wipe and install** (answers Q2): accepted as built.
+8. **R8, a linked orb checks in daily** (answers Q3). A linked orb sends usage data whatever
+   *Check for updates* says: it still dials in once a day. That setting only stops the automatic
+   update notice/offer. The privacy text and the Done/Link words say so.
+
+### As built (R6-R8)
+
+- **R6:** `app_main` calls `orb_sdw_note_boot_flash()` before `nvs_flash_init()`. It reads the
+  32-byte header of every page of the default `nvs` partition, and the boot counts as fresh only
+  when all of them are 0xFF. Only a full chip erase leaves them that way: every boot formats `nvs`,
+  a factory reset erases `storage` but not `nvs`, an update or OTA keeps it, and no serial verb
+  writes it. The bit lives in RAM for that boot. `SDWIPE fresh` (`orb_sdw_serial_op`) is confirmed
+  with no press, and its record stored from the radio task, only in a setup boot with that bit
+  set and no card already up. On any other boot it is the plain ask (`SDWIPE-WAIT`, the knob
+  decides). Outside a setup boot it gets `NAK not-setup`, and any other operand gets `NAK bad`.
+  A failed store ends the card failed with `NAK store`. The site sends `SDWIPE fresh` only for
+  the clean slate (install or erase-and-reinstall). If the orb raises the card instead, the page
+  switches to the press words. Residual: a power cut between the corrupt-`nvs` recovery's erase
+  and its re-init would leave `nvs` blank for one more boot, and getting there already needs
+  write access to the flash.
+- **R8:** `checkin()` no longer returns early when the setting is off. The setting gates only the
+  update notice, and switching it off clears the notice showing. The privacy policy's check-in
+  row and paragraph, and `docs/design.md`, now say a linked orb checks in daily.
+- **Q4:** `release/v1.9.1` (0a0f7d4c) is merged in. `host_release_bundle_test.py` judges only
+  release tags at or after `JUDGED_FROM = (1, 9, 1)`, each with the bundle committed at that tag.
+  A `judged()` table shows v1.9.1, v1.9.1-rc2, v1.10.0 and v2.0.0 are judged and v1.9.0 is not.
+  The checker itself is unchanged.

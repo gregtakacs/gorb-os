@@ -999,7 +999,7 @@ static void act_dev(int row)
  *
  * The first row is the session: on with its idle timer counting down, off, or why it cannot be
  * (not linked; the last end). A press turns it on or off. Then the owner's setting — the daily
- * check for updates (default on) — then the check-in's notice, whose press opens a session that
+ * check for updates (default on; it gates the update notice, the daily check-in runs while linked: R8) — then the check-in's notice, whose press opens a session that
  * asks for updates whatever was declined before ("check for updates now" when there is no
  * notice). Usage data has no row: it is the link's (owner ruling R1), on while linked. */
 static int rows_studio(void) { return 4; }        /* session, check, notice, back */

@@ -23,8 +23,13 @@ const char *orb_sdw_result(void);
 
 /** POST /api/v1/setup/sdwipe: the HTTP status, with the constant JSON answer in *ans. */
 int orb_sdw_door_answer(bool setup_boot, bool json_ct, const char *body, size_t n, const char **ans);
-/** The serial SDWIPE verb: the console line to print. */
-const char *orb_sdw_serial_answer(bool setup_boot);
+/** The serial SDWIPE verb with its operand (NULL: the plain ask): the console line to print.
+ *  `fresh` skips the press only on the boot orb_sdw_note_boot_flash() saw start on a fully
+ *  erased chip (owner ruling R6). Call from the radio task: a no-press yes writes NVS. */
+const char *orb_sdw_serial_answer(bool setup_boot, const char *operand);
+/** main.c, before anything formats the default `nvs` partition: remember whether this boot
+ *  started on a chip whose `nvs` no boot ever formatted (only a full erase leaves it so). */
+void orb_sdw_note_boot_flash(void);
 /** /api/v1/status sd.wipe_card: "none" "waiting" "confirmed" "declined" "expired" "failed". */
 const char *orb_sdw_card_word_now(void);
 

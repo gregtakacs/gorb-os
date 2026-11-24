@@ -117,6 +117,33 @@ const char *orb_sdw_serial(orb_sdw_card_t *c, bool setup_boot, int64_t now)
     return r < 0 ? "SDWIPE-NAK busy" : r == 1 ? "SDWIPE-ACK confirmed" : "SDWIPE-WAIT";
 }
 
+/* ---- 1b. the clean slate (R6) ---------------------------------------------------------- */
+
+bool orb_sdw_blank(const uint8_t *b, size_t n)
+{
+    if (!b || n == 0) return false;
+    for (size_t i = 0; i < n; i++)
+        if (b[i] != 0xFF) return false;
+    return true;
+}
+
+int orb_sdw_serial_op(orb_sdw_card_t *c, bool setup_boot, bool fresh_chip, const char *operand,
+                      int64_t now, const char **line)
+{
+    if (!operand || !operand[0]) { *line = orb_sdw_serial(c, setup_boot, now); return 0; }
+    if (strcmp(operand, "fresh") != 0) { *line = "SDWIPE-NAK bad"; return 0; }
+    if (!setup_boot) { *line = "SDWIPE-NAK not-setup"; return 0; }
+    /* Not the boot after a full erase: the cable alone is not enough (sdw ruling 6). */
+    if (!fresh_chip) { *line = orb_sdw_serial(c, setup_boot, now); return 0; }
+    prune(c, now);
+    if (c->st == ORB_SDW_CONFIRMED) { *line = "SDWIPE-ACK confirmed"; return 0; }
+    if (c->st == ORB_SDW_WAITING)   { *line = "SDWIPE-NAK busy"; return 0; }
+    c->st = ORB_SDW_CONFIRMED;
+    c->end = ORB_SDW_END_NONE;
+    *line = "SDWIPE-ACK confirmed";
+    return 1;
+}
+
 /* ---- 2. the boot plan ----------------------------------------------------------------- */
 
 void orb_sdw_rec_requested(orb_sdw_rec_t *r)

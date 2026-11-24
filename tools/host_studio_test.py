@@ -1377,6 +1377,14 @@ def bf_lint_checks(files):
        and "orb_studio_set_telemetry" not in files["main/net/orb_studio.h"] and "orb_studio_telemetry_serial" not in files["main/net/orb_studio.h"])
     ck("R1 words: no usage toast left", "TELEMETRY" not in files["main/net/orb_claim_words.h"])
     ck("R1 the core has no TELEMETRY operand parser", "telemetry_arg" not in core_src)
+    # Owner ruling R8: a linked orb checks in daily whatever "Check for updates" says; the
+    # setting gates only the update notice, and switching it off clears the one showing.
+    cbody = fn_body(glue, "static void checkin(void)")
+    ck("R8 the check-in is not skipped for the setting", "s_checkin_on" not in cbody.split("orb_studio_core_checkin(")[0])
+    ck("R8 the update notice is gated by the setting",
+       re.search(r"if \(s_checkin_on\) orb_studio_core_notice\(&s_cupd, s_notice, sizeof s_notice\);\s*else s_notice\[0\] = '\\0';", cbody) is not None)
+    sc = fn_body(glue, "void orb_studio_set_checkin(bool on)")
+    ck("R8 switching it off clears the notice showing", re.search(r"if \(!on\) \{\s*lock\(\);\s*s_notice\[0\] = '\\0';\s*unlock\(\);", sc) is not None)
     ck("the settings are committed, not only set", "if (e == ESP_OK) e = nvs_commit(h);" in fn_body(glue, "static esp_err_t nvs_put_u8("))
     ck("§6 the setup boot has the note card too", "orb_link_badge_init()" in fn_body(code_only(files["main/main.c"]), "static void setup_boot(void)"))
     # §5 / §13: SEED, the order, the check-in's seed
@@ -1967,6 +1975,11 @@ MUTANTS = [
      "        nvs_put_u8(ST_KEY_RESETS, 0);"),
     ("a kept client for the check-in", G, "orb_https_t *h = client_new(false);", "orb_https_t *h = client_new(true);"),
     ("an owed session on any boot", G, "s_rtc_owed == ST_OWED_MAGIC && esp_reset_reason() == ESP_RST_SW", "s_rtc_owed == ST_OWED_MAGIC"),
+    ("R8 the setting skips the check-in again", G, "    const int64_t now = now_us();\n    /* Owner ruling R8",
+     "    const int64_t now = now_us();\n    if (!s_checkin_on) { s_checkin_at = orb_studio_core_checkin_next(now, esp_random()); return; }\n    /* Owner ruling R8"),
+    ("R8 the notice ignores the setting", G, "            if (s_checkin_on) orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);",
+     "            orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);"),
+    ("R8 off keeps the old notice", G, "    if (!on) {\n        lock();\n        s_notice[0] = '\\0';", "    if (0) {\n        lock();\n        s_notice[0] = '\\0';"),
     ("R1 a usage-data row is back", "main/menu/menu_view.c", "static int rows_studio(void) { return 4; }", "static int rows_studio(void) { return 5; }"),
     ("a LAN door reaches the studio", "main/net/orb_net.c", "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n",
      "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n    orb_studio_stop();\n"),

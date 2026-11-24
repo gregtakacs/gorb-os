@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "esp_partition.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -54,12 +55,45 @@ int orb_sdw_door_answer(bool setup_boot, bool json_ct, const char *body, size_t 
     return st;
 }
 
-const char *orb_sdw_serial_answer(bool setup_boot)
+/* R6: set once in app_main before nvs_flash_init(), read only by the serial verb. A RAM bit:
+ * nothing stored can claim it, and it dies with this boot. */
+static bool s_fresh_chip;
+
+void orb_sdw_note_boot_flash(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    bool blank = p != NULL && p->size >= ORB_SDW_NVS_PAGE;
+    uint8_t hdr[ORB_SDW_NVS_HDR];
+    for (size_t off = 0; blank && p && off + ORB_SDW_NVS_PAGE <= p->size; off += ORB_SDW_NVS_PAGE)
+        blank = esp_partition_read(p, off, hdr, sizeof hdr) == ESP_OK && orb_sdw_blank(hdr, sizeof hdr);
+    s_fresh_chip = blank;
+    if (blank) ESP_LOGI(TAG, "first boot after a full chip erase: a clean-slate SD erase needs no press");
+}
+
+static esp_err_t rec_store(const orb_sdw_rec_t *rec);
+
+const char *orb_sdw_serial_answer(bool setup_boot, const char *operand)
 {
     const int64_t t = now_ms();
+    const char *a = NULL;
     taskENTER_CRITICAL(&s_mux);
-    const char *a = orb_sdw_serial(&s_card, setup_boot, t);
+    const int store = orb_sdw_serial_op(&s_card, setup_boot, s_fresh_chip, operand, t, &a);
+    s_glass_last = orb_sdw_card_state(&s_card, t);
     taskEXIT_CRITICAL(&s_mux);
+    if (!store) return a;
+    /* The clean slate's yes: stored like a press's, from this radio task (flash-safe). */
+    orb_sdw_rec_t rec;
+    orb_sdw_rec_requested(&rec);
+    const esp_err_t e = rec_store(&rec);
+    if (e != ESP_OK) {
+        taskENTER_CRITICAL(&s_mux);
+        orb_sdw_card_store_failed(&s_card);   /* R6: nothing stored, so nothing confirmed */
+        s_glass_last = ORB_SDW_NONE;
+        taskEXIT_CRITICAL(&s_mux);
+        ESP_LOGE(TAG, "the clean-slate erase could not be stored (%s): the card will NOT be erased", esp_err_to_name(e));
+        return "SDWIPE-NAK store";
+    }
+    ESP_LOGW(TAG, "SD card erase for a clean slate (no press: the chip was just fully erased): it runs when the orb restarts");
     return a;
 }
 
@@ -84,8 +118,6 @@ int orb_sdw_glass_poll(void)
     if (lapsed) ESP_LOGI(TAG, "SDWIPE-NAK expired");
     return st;
 }
-
-static esp_err_t rec_store(const orb_sdw_rec_t *rec);
 
 bool orb_sdw_glass_answer(bool yes)
 {

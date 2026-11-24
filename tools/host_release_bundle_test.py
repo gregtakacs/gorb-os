@@ -186,11 +186,25 @@ def check(files):
                         cwd=ROOT)
         need(r.returncode == 1 and "does not match" in r.stderr,
              "digest-check refuses one flipped hex digit")
-        if git("rev-parse", "--verify", "--quiet", "v1.9.0^{commit}"):
-            r = checker_run(tool, "--stamp-check", "--bundle", real, "--ref", "v1.9.0",
-                            cwd=ROOT)
-            need(r.returncode == 0,
-                 "the released v1.9.0 tag passes the stamp gate its own bundle carries")
+        # Every release tag from JUDGED_FROM on passes the stamp gate with the bundle committed
+        # at that tag. v1.9.0 and older were two-stamp releases cut before spec 21 (BF21)
+        # existed, so they are not judged; the gate itself is unchanged.
+        need(judged("v1.9.1") and judged("v1.9.1-rc2") and judged("v2.0.0") and judged("v1.10.0")
+             and not judged("v1.9.0") and not judged("v1.8.3-2") and not judged("release-x"),
+             "release tags from %s on are judged; the pre-BF21 ones are not" % ".".join(map(str, JUDGED_FROM)))
+        for tag in git("tag", "-l", "v*").split():
+            if not judged(tag):
+                continue
+            own = subprocess.run(["git", "show", "%s:tools/orb-manager/internal/firmware/bundle/orb-firmware.zip" % tag],
+                                 cwd=ROOT, capture_output=True)
+            if own.returncode != 0:
+                need(False, "release tag %s carries a committed bundle" % tag)
+                continue
+            tb = os.path.join(td, "tag.zip")
+            with open(tb, "wb") as f:
+                f.write(own.stdout)
+            r = checker_run(tool, "--stamp-check", "--bundle", tb, "--ref", tag, cwd=ROOT)
+            need(r.returncode == 0, "the released %s tag passes the stamp gate its own bundle carries" % tag)
 
     # 6 docs and laptop gates
     need("dev convenience" in mk or "Dev convenience" in mk,
@@ -202,6 +216,17 @@ def check(files):
          "RELEASING.md tells step 1 both halves of spec 21")
     need("`firmware` job runs first" in rel.replace("\n", " "),
          "RELEASING.md's now-runs paragraph puts firmware first")
+
+
+# The first release tag the stamp gate is held to over the real history (owner, 2026-11-24): the
+# releases before it carried two stamps, made before spec 21's one-build rule existed.
+JUDGED_FROM = (1, 9, 1)
+
+
+def judged(tag):
+    """True for a release tag vX.Y.Z[-...] at or after JUDGED_FROM."""
+    m = re.match(r"^v(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", tag)
+    return bool(m) and tuple(int(x) for x in m.groups()) >= JUDGED_FROM
 
 
 YML = ".github/workflows/release.yml"

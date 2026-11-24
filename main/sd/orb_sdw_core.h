@@ -67,6 +67,26 @@ int  orb_sdw_door(orb_sdw_card_t *c, bool setup_boot, bool json_ct, const char *
  * "SDWIPE-NAK busy" or "SDWIPE-NAK not-setup". */
 const char *orb_sdw_serial(orb_sdw_card_t *c, bool setup_boot, int64_t now_ms);
 
+/* ---- 1b. the clean slate (owner ruling R6, 2026-11-24) ----------------------------------
+ *
+ * `SDWIPE fresh` is the site's clean-slate install asking for the card's erase with no press.
+ * It is honoured only in the setup boot that runs right after the chip was fully erased over
+ * the cable: the glue reads the default `nvs` partition's page headers before anything formats
+ * it, and only a full chip erase leaves every one blank (a factory reset erases `storage`, an
+ * update or OTA keeps `nvs`, and no serial verb writes it). Anywhere else `fresh` is the plain
+ * ask: the card goes up and the knob decides. */
+#define ORB_SDW_NVS_PAGE    4096    /* the default nvs partition's page size */
+#define ORB_SDW_NVS_HDR     32      /* the page header read from each page */
+
+/* True when every byte is 0xFF: a page no boot has ever formatted. n == 0 is never blank. */
+bool orb_sdw_blank(const uint8_t *b, size_t n);
+/* The serial SDWIPE verb with its operand (NULL or "" = the plain ask). Returns 1 when the
+ * card was confirmed with no press (fresh, in a setup boot, nothing raised): the glue must
+ * store the record, and *line is the ACK to print once it is stored. Else 0 and *line is the
+ * answer: the plain ask's, "SDWIPE-NAK bad" for any other operand. */
+int orb_sdw_serial_op(orb_sdw_card_t *c, bool setup_boot, bool fresh_chip, const char *operand,
+                      int64_t now_ms, const char **line);
+
 /* ---- 2. the boot plan ----------------------------------------------------------------- */
 
 enum { ORB_SDW_REC_NONE = 0, ORB_SDW_REC_REQUESTED = 1, ORB_SDW_REC_STARTED = 2 };

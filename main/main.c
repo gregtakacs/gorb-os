@@ -235,6 +235,8 @@ void app_main(void)
      * worst a wipe here costs the driver's cached profile and PHY calibration,
      * both of which are re-derived; orb_net_start() re-pushes the stored SSID
      * and passphrase on every boot, so credentials survive it. */
+    /* R6 (sdw): before the first format of `nvs` — only a full chip erase leaves it blank. */
+    orb_sdw_note_boot_flash();
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "corrupt/unformatted NVS — erasing (WiFi creds are safe in `storage`)");

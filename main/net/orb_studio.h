@@ -59,7 +59,7 @@ bool orb_studio_receiving(char *out, unsigned outsz);
 void orb_studio_describe(char *out, unsigned outsz);
 
 /** The owner's two settings (Settings -> STUDIO MODE), NVS `storage` / `orb.site`. */
-bool orb_studio_checkin_enabled(void);          /* "Check for updates", default on  */
+bool orb_studio_checkin_enabled(void);          /* "Check for updates", default on: the update notice only; a linked orb checks in daily regardless (R8) */
 void orb_studio_set_checkin(bool on);
 /** Owner ruling R1 (docs/specs/bf-v191-bench-fixes-firmware.md, 2026-11-24): usage data is the
  *  link's. On exactly while the orb holds a link (a claim turns it on), off once it is released or

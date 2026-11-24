@@ -74,6 +74,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
 #include "orb_net.h"
 #include "orb_claim.h"   /* O1-claim: CLAIM / FLASHING on the serial door, the device token */
+#include "orb_info_core.h" /* BF §4: the INFO verb's line */
 #include "orb_studio.h"  /* O3: Studio Mode, the check-in; its NVS writes run on this task */
 #include "orb_claim_core.h"   /* O1-claim §1.1: the door's line guard */
 #include "input_router.h"
@@ -334,6 +335,9 @@ static volatile uint32_t s_ap_hold_s;
  * Set once by orb_net_start() before the radio runs; app_main reads the same answer
  * earlier through orb_net_setup_boot(). The AP exists only in such a boot. */
 static bool s_setup_boot;
+/* BF §4: credentials stored (INFO's wifi=). Set from the boot's read, a lease's commit and the
+ * forget; read by the INFO verb on this same radio task, so no flash read answers it. */
+static bool s_creds_stored;
 static volatile int  s_rssi = -999;
 static char          s_ip[16] = "";
 
@@ -1002,6 +1006,7 @@ void orb_net_forget_network_on_radio(void)
     const esp_err_t e1 = nvs_erase_key(s_nvs, "ssid");
     const esp_err_t e2 = nvs_erase_key(s_nvs, "pass");
     const esp_err_t ec = nvs_commit(s_nvs);
+    s_creds_stored = false;
     ESP_LOGW(TAG, "network forgotten (the orb's new owner asked for it): %s/%s/%s",
              esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(ec));
 }
@@ -1148,6 +1153,7 @@ static void creds_commit(const char *ssid, const char *pass)
     const esp_err_t e2 = creds_erase_key(pass) ? nvs_erase_key(s_nvs, "pass")
                                               : nvs_set_str(s_nvs, "pass", pass);
     nvs_commit(s_nvs);
+    if (e1 == ESP_OK) s_creds_stored = true;
     if (e1 != ESP_OK || (e2 != ESP_OK && e2 != ESP_ERR_NVS_NOT_FOUND))
         ESP_LOGE(TAG, "creds for \"%s\" NOT stored (%s/%s) — this lease will not "
                       "survive a reboot", ssid, esp_err_to_name(e1), esp_err_to_name(e2));
@@ -1224,6 +1230,7 @@ static esp_err_t net_factory_reset(void)
     s_nvs = 0;                          /* closed by the erase; never used again */
     s_joining = false;
     s_prov_recovery_session = false;    /* there is no fallback config to recover from now */
+    s_creds_stored = false;
     s_name[0] = '\0';
     s_tz[0] = '\0';
     s_mode[0] = '\0';
@@ -5187,6 +5194,23 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
          * that only grep'd the state token keeps working. */
         ESP_LOGI(TAG, "ORB-PING %s fw=%s", orb_state_token(),
                  esp_app_get_description()->version);
+        return true;
+    }
+
+    if (vlen == 4 && !memcmp(line, "INFO", 4)) {
+        /* BF §4: what is on this orb, so /setup can offer keep or wipe before it writes. RAM
+         * facts only (the boot already loaded each one): no flash read, no secret, no name. A
+         * setup boot never mounts the card, so sd=0 there and the reader treats it as unknown. */
+        uint8_t mac[6] = { 0 };
+        char info[ORB_INFO_LINE_MAX + 1];
+        const bool sd = !s_setup_boot && orb_sd_mounted();
+        const int themes = sd ? orb_theme_scan_counted() : 0;
+        if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK &&
+            orb_info_line(info, sizeof info, s_creds_stored, orb_claim_linked(),
+                          themes > 0 ? (uint32_t)themes : 0, (uint32_t)orb_app_rows(), sd, mac) > 0)
+            ESP_LOGI(TAG, "%s", info);
+        else
+            ESP_LOGW(TAG, "info: the line could not be made");
         return true;
     }
 
@@ -11300,6 +11324,7 @@ esp_err_t orb_net_start(void)
      * intent flag forces the provisioning branch anyway, and is by definition a
      * recovery session with a network to go back to, so it gets the deadline. */
     const bool creds_in_flash = (ssid[0] != '\0');
+    s_creds_stored = creds_in_flash;
 #if CONFIG_ORB_NET_AP_FALLBACK
     const bool prov_forced = prov_intent_consume();
 #else

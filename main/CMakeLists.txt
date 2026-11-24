@@ -140,6 +140,7 @@ idf_component_register(
         # O1-claim (docs/specs/o1-claim-design.md): the cable CLAIM, its call and the device
         # token; the core is pure C, compiled verbatim by tools/host_claim_test.py.
         "net/orb_claim_core.c"
+        "net/orb_info_core.c"
         # WL (docs/specs/wl-wifi-link-firmware.md): the Wi-Fi link's decisions, pure C, compiled
         # verbatim by tools/host_link_test.py; its glue is in orb_claim.c.
         "net/orb_link_core.c"

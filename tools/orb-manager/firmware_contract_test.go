@@ -313,6 +313,22 @@ func TestFirmwarePingAnswerCarriesTheStampTheHubParses(t *testing.T) {
 	}
 }
 
+// BF §4 (A4.3): /setup reads ORB-INFO to offer keep or wipe before it writes anything. The
+// line's key order is the contract (readers skip unknown keys but rely on the fixed order of
+// the known ones), so the formatter's printf is pinned here as PING's is, and the verb must
+// answer from the formatter, not from a hand-rolled line.
+func TestFirmwareInfoAnswerKeepsItsKeyOrder(t *testing.T) {
+	src := firmwareFile(t, filepath.Join("main", "net", "orb_info_core.c"))
+	if !strings.Contains(src, "\"ORB-INFO v=1 wifi=%d link=%d themes=%lu apps=%lu sd=%d \"\n"+
+		"                           \"hw=%02x:%02x:%02x:%02x:%02x:%02x\"") {
+		t.Error("orb_info_core.c no longer prints ORB-INFO v=1 wifi= link= themes= apps= sd= hw=<mac> in that order")
+	}
+	net := firmwareFile(t, filepath.Join("main", "net", "orb_net.c"))
+	if !strings.Contains(net, "vlen == 4 && !memcmp(line, \"INFO\", 4)") || !strings.Contains(net, "orb_info_line(info, sizeof info,") {
+		t.Error("orb_net.c no longer answers the INFO verb through orb_info_line")
+	}
+}
+
 // TestThemeDoorsAnswerWithoutTheClocksBoot is the firmware-side pin for the join-time
 // theme death (bench, Bronze, 2026-10-29; docs/history/bugfix-batch-2026-10-29.md #19). The hub
 // installs and enables the clock over the wire on a board that booted without one, then

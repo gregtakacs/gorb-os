@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""host_info_test.py — the INFO verb's line (docs/specs/bf-v191-bench-fixes-firmware.md §4), on host gcc.
+
+main/net/orb_info_core.c makes the one line INFO answers:
+
+    ORB-INFO v=1 wifi=<0|1> link=<0|1> themes=<n> apps=<n> sd=<0|1> hw=<mac>
+
+It is compiled VERBATIM beside a small harness under ASan/UBSan and driven for A4.1 (the fixed key
+order, at most 120 bytes, hw lowercase with colons, a buffer too small refused whole). The lints
+then pin A4.2 and the glue: the formatter names neither the token, nor the SSID, nor the origin,
+nor the orb's name; the verb in orb_net.c answers from the formatter with RAM facts only (no NVS
+read on the radio task's turn), reports the card as unknown in a setup boot, and the link fact
+comes from the claim module's yes/no, never its origin. --mutations proves the checks bite.
+
+Run:  python3 tools/host_info_test.py              (rc 0 = pass)
+      python3 tools/host_info_test.py --mutations  (also prove the checks bite)
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+NET = os.path.join(ROOT, "main", "net")
+CORE = os.path.join(NET, "orb_info_core.c")
+
+HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include "orb_info_core.h"
+
+/* I <cap> <wifi> <link> <themes> <apps> <sd> <mac hex | -> : one answer line. */
+int main(void)
+{
+    char ln[256];
+    while (fgets(ln, sizeof ln, stdin)) {
+        unsigned cap, w, l, sd; unsigned long th, ap; char mh[32];
+        if (sscanf(ln, "I %u %u %u %lu %lu %u %31s", &cap, &w, &l, &th, &ap, &sd, mh) != 7 || cap > 200) {
+            puts("BAD"); fflush(stdout); continue;
+        }
+        unsigned char mac[6];
+        const unsigned char *mp = NULL;
+        if (strcmp(mh, "-")) {
+            for (int i = 0; i < 6; i++) { unsigned v; sscanf(mh + 2 * i, "%2x", &v); mac[i] = (unsigned char)v; }
+            mp = mac;
+        }
+        char out[200];
+        memset(out, 'x', sizeof out);
+        const int n = orb_info_line(out, cap, w != 0, l != 0, (uint32_t)th, (uint32_t)ap, sd != 0, mp);
+        printf("%d|%s\n", n, cap ? out : "");
+        fflush(stdout);
+    }
+    return 0;
+}
+"""
+
+MAC = "3485180aBBc1".lower()
+
+
+def build(core_src=None):
+    d = tempfile.mkdtemp(prefix="info-")
+    core = os.path.join(d, "orb_info_core.c")
+    with open(core, "w") as f:
+        f.write(core_src if core_src is not None else open(CORE).read())
+    h = os.path.join(d, "harness.c")
+    with open(h, "w") as f:
+        f.write(HARNESS)
+    exe = os.path.join(d, "info")
+    strict = core_src is None
+    cmd = ["gcc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra"] + (["-Werror"] if strict else []) + [
+        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", NET, "-o", exe, h, core]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("COMPILE failed:\n" + r.stderr[-2000:])
+    return exe
+
+
+def run(exe, lines):
+    r = subprocess.run([exe], input="".join(l + "\n" for l in lines), capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError("harness exited %d: %s" % (r.returncode, r.stderr[-800:]))
+    return r.stdout.splitlines()
+
+
+LINE_RE = re.compile(r"^ORB-INFO v=1 wifi=[01] link=[01] themes=\d+ apps=\d+ sd=[01] hw=([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+
+
+def core_checks(exe):
+    fails = []
+
+    def ck(name, ok):
+        if not ok:
+            fails.append(name)
+
+    cases = [
+        ("I 121 1 1 3 7 1 %s" % MAC, "ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1"),
+        ("I 121 0 0 0 0 0 %s" % MAC, "ORB-INFO v=1 wifi=0 link=0 themes=0 apps=0 sd=0 hw=34:85:18:0a:bb:c1"),
+        ("I 121 1 0 0 2 0 ffffffffffff", "ORB-INFO v=1 wifi=1 link=0 themes=0 apps=2 sd=0 hw=ff:ff:ff:ff:ff:ff"),
+        ("I 121 5 9 1 1 7 000000000001", "ORB-INFO v=1 wifi=1 link=1 themes=1 apps=1 sd=1 hw=00:00:00:00:00:01"),
+    ]
+    out = run(exe, [c for c, _ in cases])
+    for (c, want), got in zip(cases, out):
+        ck("A4.1 %s -> %s" % (c, want), got == "%d|%s" % (len(want), want))
+        ck("A4.1 the line has the contract's shape: %s" % c, LINE_RE.match(got.split("|", 1)[1]) is not None)
+    big = run(exe, ["I 121 1 1 4294967295 4294967295 1 %s" % MAC])[0]
+    n, line = big.split("|", 1)
+    ck("A4.1 the longest line (every count at its max) fits 120 bytes", 0 < int(n) <= 120 and len(line) == int(n))
+    ck("A4.1 the key order is fixed", [k.split("=")[0] for k in line.split()[1:]] == ["v", "wifi", "link", "themes", "apps", "sd", "hw"])
+    ck("A4.1 hw is lowercase with colons", re.search(r"hw=34:85:18:0a:bb:c1$", line) is not None)
+    small = run(exe, ["I 40 1 1 3 7 1 %s" % MAC, "I 68 1 1 3 7 1 %s" % MAC, "I 69 1 1 3 7 1 %s" % MAC, "I 1 1 1 3 7 1 %s" % MAC])
+    ck("A4.1 a buffer too small is refused whole (no cut line)", small[0] == "-1|" and small[3] == "-1|")
+    ck("A4.1 one byte short of the line is refused", small[1] == "-1|")
+    ck("A4.1 exactly the line and its NUL fits", small[2] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1")
+    ck("A4.1 no MAC, no line", run(exe, ["I 121 1 1 3 7 1 -"])[0] == "-1|")
+    return fails
+
+
+def code_only(src):
+    src = re.sub(r"/\*[\s\S]*?\*/", "", src)
+    return re.sub(r"//[^\n]*", "", src)
+
+
+def lint_checks(files):
+    fails = []
+
+    def ck(name, ok):
+        if not ok:
+            fails.append(name)
+
+    core = code_only(files["main/net/orb_info_core.c"]).lower()
+    ck("A4.2 the formatter names neither the token, nor the SSID, nor the origin, nor a name",
+       not re.search(r"token|ssid|origin|name|pass|bearer", core))
+    net = code_only(files["main/net/orb_net.c"])
+    m = re.search(r'if \(vlen == 4 && !memcmp\(line, "INFO", 4\)\) \{([\s\S]*?)\n        return true;\n    \}', net)
+    blk = m.group(1) if m else ""
+    ck("glue: the serial door routes INFO", bool(m))
+    ck("glue: the verb answers from the formatter", "orb_info_line(info, sizeof info," in blk and 'ESP_LOGI(TAG, "%s", info);' in blk)
+    ck("glue: RAM facts only, no flash read on the verb's turn",
+       blk != "" and not re.search(r"nvs_|fopen|orb_theme_scan\(|stat\(", blk))
+    ck("glue: wifi= is the RAM credentials flag", "s_creds_stored" in blk)
+    ck("glue: link= is the claim module's yes/no, never its origin",
+       "orb_claim_linked()" in blk and not re.search(r"origin|token|ssid|s_name", blk))
+    ck("glue: a setup boot reports the card as unknown (sd=0)", "const bool sd = !s_setup_boot && orb_sd_mounted();" in blk)
+    ck("glue: hw is the base MAC, the id the claim call sends", "esp_read_mac(mac, ESP_MAC_BASE)" in blk)
+    ck("glue: the credentials flag follows the boot read, the commit, the forget and the reset",
+       "s_creds_stored = creds_in_flash;" in net and "if (e1 == ESP_OK) s_creds_stored = true;" in net and
+       net.count("s_creds_stored = false;") >= 2)
+    claim = code_only(files["main/net/orb_claim.c"])
+    ck("glue: orb_claim_linked answers only whether a record is held",
+       re.search(r"bool orb_claim_linked\(void\) \{ return s_linked_origin\[0\] != '\\0'; \}", claim) is not None)
+    ck("build: the formatter is in the component", '"net/orb_info_core.c"' in files["main/CMakeLists.txt"])
+    return fails
+
+
+SOURCES = ["main/net/orb_info_core.c", "main/net/orb_net.c", "main/net/orb_claim.c", "main/CMakeLists.txt"]
+
+MUTANTS = [
+    ("the key order swapped", CORE, "wifi=%d link=%d", "link=%d wifi=%d"),
+    ("hw in upper case", CORE, '"hw=%02x:%02x:%02x:%02x:%02x:%02x"', '"hw=%02X:%02X:%02X:%02X:%02X:%02X"'),
+    ("a cut line handed out", CORE, "    if (n < 0 || (size_t)n >= cap || n > ORB_INFO_LINE_MAX) {\n        out[0] = '\\0';\n        return -1;\n    }\n", ""),
+    ("no MAC still answers", CORE, "    if (!mac) return -1;\n", "    static const uint8_t z[6];\n    if (!mac) mac = z;\n"),
+    ("the origin on the line", "main/net/orb_net.c", "orb_claim_linked(),", "orb_claim_linked() && s_name[0],"),
+    ("the card read in a setup boot", "main/net/orb_net.c", "const bool sd = !s_setup_boot && orb_sd_mounted();", "const bool sd = orb_sd_mounted();"),
+    ("the forget leaves wifi=1", "main/net/orb_net.c", "    const esp_err_t ec = nvs_commit(s_nvs);\n    s_creds_stored = false;\n",
+     "    const esp_err_t ec = nvs_commit(s_nvs);\n"),
+]
+
+
+def main():
+    files = {p: open(os.path.join(ROOT, p)).read() for p in SOURCES}
+    try:
+        exe = build()
+    except RuntimeError as e:
+        print(e)
+        return 1
+    fails = core_checks(exe) + lint_checks(files)
+    for f in fails:
+        print("FAIL", f)
+    if fails:
+        print("host_info_test: %d FAILED" % len(fails))
+        return 1
+    print("host_info_test: all checks pass")
+    if "--mutations" in sys.argv:
+        survived = []
+        for name, path, old, new in MUTANTS:
+            rel = os.path.relpath(path, ROOT) if os.path.isabs(path) else path
+            src = open(os.path.join(ROOT, rel)).read()
+            if src.count(old) != 1:
+                print("MUTANT %r: its anchor is not unique in %s (%d)" % (name, rel, src.count(old)))
+                survived.append(name)
+                continue
+            mutated = src.replace(old, new)
+            try:
+                if rel == "main/net/orb_info_core.c":
+                    mf = core_checks(build(core_src=mutated)) + lint_checks(dict(files, **{rel: mutated}))
+                else:
+                    mf = core_checks(exe) + lint_checks(dict(files, **{rel: mutated}))
+            except RuntimeError:
+                print("mutant killed (no compile or harness aborted): %s" % name)
+                continue
+            if mf:
+                print("mutant killed: %s (%d checks)" % (name, len(mf)))
+            else:
+                print("MUTANT SURVIVED: %s" % name)
+                survived.append(name)
+        if survived:
+            print("host_info_test: %d mutants survived" % len(survived))
+            return 1
+        print("host_info_test: all %d mutants killed" % len(MUTANTS))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

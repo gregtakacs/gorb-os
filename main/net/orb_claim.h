@@ -59,6 +59,9 @@ void orb_claim_usb_window(bool open);
 /** Seconds left in the window, 0 when it is closed. */
 int  orb_claim_usb_window_left_s(void);
 
+/** BF §4: a link record is held (INFO's link=). Says nothing of which account or origin. */
+bool orb_claim_linked(void);
+
 /** The page's words for the claim (LVGL task): linked to a site, a claim going, or the
  *  last result. Copies at most outsz bytes; never the token. */
 void orb_claim_describe(char *out, unsigned outsz);

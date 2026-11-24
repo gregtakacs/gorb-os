@@ -1029,6 +1029,8 @@ void orb_claim_on_lease(void)
 
 bool orb_claim_busy(void) { return orb_claim_core_busy(&s_sm); }
 
+bool orb_claim_linked(void) { return s_linked_origin[0] != '\0'; }
+
 void orb_claim_describe(char *out, unsigned outsz)
 {
     if (!out || !outsz) return;
@@ -1152,6 +1154,7 @@ void orb_claim_serial(const char *operand) { (void)operand; }
 void orb_claim_flashing(bool setup_boot) { (void)setup_boot; }
 void orb_claim_on_lease(void) {}
 bool orb_claim_busy(void) { return false; }
+bool orb_claim_linked(void) { return false; }
 void orb_claim_store_on_radio(void) {}
 void orb_claim_load_on_radio(void) {}
 void orb_claim_set_setup_boot(bool setup_boot) { (void)setup_boot; }

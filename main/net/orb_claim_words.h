@@ -95,3 +95,26 @@
 #define ORB_LINK_W_R_ORB_ERROR     "the orb couldn't finish; restart it"
 #define ORB_LINK_W_R_STOPPED       "stopped"
 #define ORB_LINK_W_R_OTHER         "didn't link (%s)"            /* any other claim word */
+
+/* ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md): the glass's notes and the link
+ * pill. The notes are plain cards (orb_link_badge_note), ASCII, at most 160 bytes; the pill is
+ * at most 23. {n} is the design's name as orb_studio_core_glass_name cleaned it. */
+
+/* §7.2: a delivery is arriving (one with its name, one without, several) */
+#define ORB_STUDIO_W_ARRIVING      "Arriving: %s"
+#define ORB_STUDIO_W_ARRIVING_ANON "A design is arriving"
+#define ORB_STUDIO_W_ARRIVING_N    "Arriving: %d designs"
+/* the pill while it downloads: "receiving", "receiving 43%", "receiving 1/3 43%" */
+#define ORB_STUDIO_W_PILL_RECV     "receiving"
+
+/* §6: usage data switched on over the cable, so a program on the cable cannot do it unseen */
+#define ORB_STUDIO_W_TELEMETRY_ON  "Usage data: on (set over USB). Settings > Studio to change."
+
+/* §13: the seed on the glass while it runs, and when three boots could not get it */
+#define ORB_STUDIO_W_SEED_GETTING  "Getting the clock... %d/%d"
+#define ORB_STUDIO_W_SEED_GAVE_UP  "Couldn't get the clock: install it from Orb Manager"
+
+/* §8.4: a held (unsigned) app on the glass, once a boot and on a refused switch to it. {%s} the
+ * app's title (cleaned), twice; the second form adds how many more are held. */
+#define ORB_APP_W_HELD      "%s can't start: it isn't signed. Turn on Developer Mode to run it, or install the signed %s from Orb Manager or the site."
+#define ORB_APP_W_HELD_MORE "%s can't start: it isn't signed (+%d more). Turn on Developer Mode to run it, or install the signed %s from Orb Manager or the site."

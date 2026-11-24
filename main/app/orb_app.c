@@ -445,6 +445,12 @@ int orb_app_card_upsert(const orb_app_t *row)
 
 bool orb_app_card_has(const char *slug) { return card_find(slug) != NULL; }
 
+bool orb_app_card_held(const char *slug)
+{
+    const card_entry_t *e = card_find(slug);
+    return e && e->app.sig_state == ORB_APP_SIG_HELD && e->app.sig_replaceable;
+}
+
 int orb_app_card_count(void)
 {
     if (!s_card) return 0;                              /* no block = nothing installed */

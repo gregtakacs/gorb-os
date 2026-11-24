@@ -361,6 +361,12 @@ bool orb_theme_store_torn(void);
  * from the bank the store is unmapping. */
 bool orb_theme_glass_held(void);
 
+/** BF7/BF8 (docs/specs/bf-v191-bench-fixes-firmware.md §7.3): what became of the switch to the
+ *  app of the last theme a store chose — an ORB_STUDIO_SHOW_* value (orb_studio_core.h), the
+ *  app's slug into slug, and a count that moves on with every such store (so a caller that read
+ *  it before posting a store knows when the answer is about its own). Any task. */
+int orb_theme_show_fate(char *slug, size_t cap, uint32_t *gen);
+
 /** The last streaming bundle store (P6.4): milliseconds of the fused card-to-slot
  *  pass and the bytes of art it moved. Both 0 until a bundle installs. The page
  *  reads the pair so the §20.5(1) copy rate needs no serial cable. */

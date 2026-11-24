@@ -7,7 +7,10 @@
 #include <string.h>
 
 #include "orb_claim_core.h"   /* SM: O1's origin grammar, which site B's origin must pass */
+#include "orb_claim_words.h"  /* BF v1.9.1: the glass's words */
 #include "orb_json.h"
+
+_Static_assert(ORB_STUDIO_DNAME_RAW == ORB_JSON_STR_MAX, "a delivery's name is one orb_json string");
 
 _Static_assert(ORB_STUDIO_MOVE_MAX == ORB_CLAIM_ORIGIN_MAX, "the move's origin is O1's bound");
 
@@ -351,11 +354,21 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, orb_studio_d
         } else if (key_is(&t, "overwrite")) {
             if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) return false;
             o->overwrite = r == ORB_JSON_TRUE;
+        } else if (key_is(&t, "name")) {
+            /* BF7: optional and only ever shown, so a bad one costs the name, never the item:
+             * anything but one whole string of 1..95 bytes is dropped, and so is a name sent
+             * twice (which one would the glass believe?). */
+            if (!skip_value(j, r)) return false;
+            const bool first = !(seen & 32);
+            seen |= 32;
+            o->has_name = first && r == ORB_JSON_STR && !t.str_trunc && t.str[0];
+            if (o->has_name) memcpy(o->name, t.str, strlen(t.str) + 1);
+            else o->name[0] = '\0';
         } else if (!skip_value(j, r)) {
             return false;
         }
     }
-    if (seen != 31) return false;                  /* every one of the five, each once */
+    if ((seen & 31) != 31) return false;           /* every one of the five, each once */
     o->takeable = !strcmp(o->kind, "theme");
     return true;
 }
@@ -633,7 +646,7 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
                 memcpy(u->move, t.str, strlen(t.str) + 1);
                 u->has_move = true;
             }
-        } else if (!notice && key_is(&t, "seed")) {
+        } else if (key_is(&t, "seed")) {      /* BF13: the check-in's too */
             /* Skipped whole here and read alone after: a broken seed drops the seed, never the
              * answer (the prompt still comes). A second seed drops both. */
             if (seen & 4) seed_twice = true;
@@ -666,9 +679,10 @@ int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t ap
     return read_answer(body, len, over, false, app_max, theme_max, u);
 }
 
-int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u)
+int orb_studio_core_checkin(const char *body, size_t len, bool over, uint32_t app_max,
+                            uint32_t theme_max, orb_studio_updates_t *u)
 {
-    return read_answer(body, len, over, true, 0, 0, u);
+    return read_answer(body, len, over, true, app_max, theme_max, u);
 }
 
 int orb_studio_core_seed_plan(const orb_studio_seed_t *s, bool has_clock, int mark)
@@ -780,6 +794,17 @@ void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want)
     dl->over = false;
 }
 
+bool orb_studio_dl_adopt(orb_studio_dl_t *dl, int64_t content_len, uint32_t max)
+{
+    if (dl->want) return true;
+    if (content_len < 1 || content_len > (int64_t)max) {
+        dl->over = true;
+        return false;
+    }
+    dl->want = (uint32_t)content_len;
+    return true;
+}
+
 void orb_studio_dl_resume(orb_studio_dl_t *dl)
 {
     dl->from = dl->got;
@@ -879,7 +904,7 @@ static void put_apps(wr_t *w, const orb_studio_app_t *apps, int n)
         put_str(w, apps[i].slug);
         put(w, ",\"version\":");
         put_str(w, apps[i].version);
-        put(w, "}");
+        put(w, apps[i].held ? ",\"held\":true}" : "}");   /* BF8: true or absent, never false */
     }
     put(w, "]");
 }
@@ -938,6 +963,10 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
         put_str(&w, r->dl_id);
         put(&w, r->dl_ok ? ",\"ok\":true" : ",\"ok\":false,\"sentence\":");
         if (!r->dl_ok) put_sentence(&w, r->dl_sentence);
+        if (r->has_worn && (r->worn || orb_studio_core_worn_why_ok(r->worn_why))) {
+            put(&w, r->worn ? ",\"worn\":true" : ",\"worn\":false,\"wornWhy\":");
+            if (!r->worn) put_str(&w, r->worn_why);
+        }
         put(&w, "}");
     }
     if (r->app_slug) {
@@ -1001,6 +1030,308 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
     }
     put(&w, "}");
     return (w.bad || parts == 0) ? -1 : (int)w.n;
+}
+
+/* ---- BF7: the arriving card (§7.2) ----------------------------------------------------------------------- */
+
+#define RUNE_BAD 0xFFFFFFFFu
+
+/* One UTF-8 rune at s: its bytes (>= 1) and its code point, RUNE_BAD for any malformed,
+ * overlong, surrogate or out-of-range sequence (one byte consumed, so the walk resyncs). */
+static int rune_at(const unsigned char *s, uint32_t *cp)
+{
+    const unsigned c = s[0];
+    int n;
+    uint32_t v, min;
+    if (c < 0x80) { *cp = c; return 1; }
+    if (c >= 0xC2 && c <= 0xDF)      { n = 2; v = c & 0x1F; min = 0x80; }
+    else if (c >= 0xE0 && c <= 0xEF) { n = 3; v = c & 0x0F; min = 0x800; }
+    else if (c >= 0xF0 && c <= 0xF4) { n = 4; v = c & 0x07; min = 0x10000; }
+    else { *cp = RUNE_BAD; return 1; }
+    for (int i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) { *cp = RUNE_BAD; return 1; }   /* a NUL stops here too */
+        v = v << 6 | (s[i] & 0x3Fu);
+    }
+    if (v < min || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) { *cp = RUNE_BAD; return 1; }
+    *cp = v;
+    return n;
+}
+
+/* Nothing on the glass at all: controls, bidi controls, zero-widths, joiners, fillers, tags. */
+static bool rune_invisible(uint32_t c)
+{
+    return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0xAD || c == 0x34F || c == 0x61C ||
+           c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F) ||
+           (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
+           c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || c == 0xFFA0 ||
+           (c >= 0xFFF0 && c <= 0xFFFB) || (c >= 0x1D173 && c <= 0x1D17A) || (c >= 0xE0000 && c <= 0xE0FFF);
+}
+
+/* An escape sequence's tail after ESC (or C1 CSI, csi true): CSI to its final byte, OSC to BEL
+ * or ST, else one byte. The bytes consumed. */
+static size_t esc_tail(const unsigned char *s, bool csi)
+{
+    size_t i = 0;
+    if (!csi) {
+        if (s[0] == '[') { csi = true; i = 1; }
+        else if (s[0] == ']') {
+            for (i = 1; s[i]; i++) {
+                if (s[i] == 0x07) return i + 1;
+                if (s[i] == 0x1B && s[i + 1] == '\\') return i + 2;
+            }
+            return i;
+        } else {
+            return s[0] >= 0x20 && s[0] < 0x7F ? 1 : 0;
+        }
+    }
+    for (; s[i]; i++)
+        if (s[i] >= 0x40 && s[i] <= 0x7E) return i + 1;      /* the final byte */
+        else if (s[i] < 0x20 || s[i] > 0x3F) return i;       /* not a CSI byte: it ends here */
+    return i;
+}
+
+int orb_studio_core_glass_name(const char *in, char *out, size_t cap)
+{
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+    if (!in) return 0;
+    const unsigned char *s = (const unsigned char *)in;
+    size_t n = 0;
+    int glyphs = 0;
+    bool space = false;                                 /* a blank is owed before the next glyph */
+    while (*s && glyphs < ORB_STUDIO_GLASS_GLYPHS) {
+        uint32_t c;
+        s += rune_at(s, &c);
+        if (c == 0x1B || c == 0x9B) { s += esc_tail(s, c == 0x9B); continue; }
+        if (c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c == ' ' ||
+            c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000) {
+            space = glyphs > 0;                         /* leading blanks dropped, runs made one */
+            continue;
+        }
+        if (c != RUNE_BAD && rune_invisible(c)) continue;
+        const char *g;
+        char one[2] = { 0, 0 };
+        if (c >= 0x20 && c < 0x7F) { one[0] = (char)c; g = one; }
+        else if (c == 0xB0) g = "\xC2\xB0";             /* the menu font's two non-ASCII glyphs */
+        else if (c == 0x2022) g = "\xE2\x80\xA2";
+        else g = "?";
+        const size_t gl = strlen(g) + (space ? 1 : 0);
+        if (space && glyphs + 1 >= ORB_STUDIO_GLASS_GLYPHS) break;   /* no room for blank + glyph */
+        if (n + gl + 1 > cap) break;                    /* never a cut rune */
+        if (space) { out[n++] = ' '; glyphs++; space = false; }
+        memcpy(out + n, g, strlen(g));
+        n += strlen(g);
+        glyphs++;
+    }
+    out[n] = '\0';
+    return glyphs;
+}
+
+int orb_studio_core_arrivals(orb_studio_arrive_t *a, const orb_studio_work_t *w, char *card, size_t cap)
+{
+    if (card && cap) card[0] = '\0';
+    if (!a || !w) return 0;
+    int fresh = 0;
+    const orb_studio_delivery_t *one = NULL;
+    for (int i = 0; i < w->n && i < ORB_STUDIO_DELIV_MAX; i++) {
+        const orb_studio_delivery_t *d = &w->d[i];
+        if (!d->takeable) continue;
+        bool seen = false;
+        for (int k = 0; k < ORB_STUDIO_SEEN_MAX && !seen; k++) seen = !strcmp(a->seen[k], d->id);
+        if (seen) continue;
+        snprintf(a->seen[a->next], sizeof a->seen[a->next], "%s", d->id);
+        a->next = (a->next + 1) % ORB_STUDIO_SEEN_MAX;
+        if (!fresh++) one = d;
+    }
+    if (!fresh || !card || !cap) return fresh;
+    if (fresh > 1) {
+        snprintf(card, cap, ORB_STUDIO_W_ARRIVING_N, fresh);
+        return fresh;
+    }
+    char nm[3 * ORB_STUDIO_GLASS_GLYPHS + 1];
+    if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)
+        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, nm);
+    else
+        snprintf(card, cap, "%s", ORB_STUDIO_W_ARRIVING_ANON);
+    return fresh;
+}
+
+int orb_studio_core_pct(uint32_t got, uint32_t want)
+{
+    if (!want) return 0;
+    if (got >= want) return 100;
+    return (int)((uint64_t)got * 100u / want);
+}
+
+void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct)
+{
+    if (!out || !cap) return;
+    char cnt[24] = "", pc[8] = "";
+    if (n > 1 && n <= ORB_STUDIO_DELIV_MAX && x >= 1 && x <= n) snprintf(cnt, sizeof cnt, " %d/%d", x, n);
+    if (pct >= 0) snprintf(pc, sizeof pc, " %d%%", pct > 100 ? 100 : pct);
+    snprintf(out, cap, "%s%s%s", ORB_STUDIO_W_PILL_RECV, cnt, pc);
+}
+
+/* ---- BF5: the cable's verbs ------------------------------------------------------------------------------ */
+
+int orb_studio_core_telemetry_arg(const char *operand)
+{
+    if (!operand || (operand[0] != '0' && operand[0] != '1') || operand[1]) return -1;
+    return operand[0] - '0';
+}
+
+/* BF5/BF13: SEED and the order. */
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* One field of exactly 64 hex digits, lowercased into out[65]; its end, or NULL. */
+static const char *take_sha(const char *p, char *out)
+{
+    for (int i = 0; i < 64; i++) {
+        const int v = hexval(p[i]);
+        if (v < 0) return NULL;
+        out[i] = "0123456789abcdef"[v];
+    }
+    out[64] = '\0';
+    return p + 64;
+}
+
+const char *orb_studio_core_seed_line(const char *operand, bool allow_http, orb_studio_order_t *o)
+{
+    memset(o, 0, sizeof *o);
+    if (!operand) return "bad-origin";
+    const char *p = operand;
+    size_t n = 0;
+    while (p[0] && p[0] != ' ') {                     /* the origin, two hex digits a byte */
+        const int hi = hexval(p[0]), lo = p[1] ? hexval(p[1]) : -1;
+        if (hi < 0 || lo < 0 || n >= ORB_STUDIO_MOVE_MAX) goto bad;
+        const char c = (char)(hi << 4 | lo);
+        if (!c) goto bad;                             /* a NUL would cut the origin short */
+        o->origin[n++] = c;
+        p += 2;
+    }
+    o->origin[n] = '\0';
+    if (!n || !orb_claim_origin_ok(o->origin, allow_http)) goto bad;
+    if (*p++ != ' ' || !(p = take_sha(p, o->sha_app))) goto bad;
+    if (*p++ != ' ' || !(p = take_sha(p, o->sha_theme))) goto bad;
+    if (*p) goto bad;                                 /* nothing after the second hash */
+    o->kind = ORB_STUDIO_ORDER_UNLINKED;
+    return NULL;
+bad:
+    memset(o, 0, sizeof *o);
+    return "bad-origin";
+}
+
+/* "L <tries>" or "U <tries> <origin> <sha-app> <sha-theme>" */
+size_t orb_studio_core_order_write(const orb_studio_order_t *o, char *out, size_t cap)
+{
+    int n = -1;
+    if (!o || !out || !cap || o->tries > ORB_STUDIO_ORDER_TRIES) return 0;
+    if (o->kind == ORB_STUDIO_ORDER_LINKED)
+        n = snprintf(out, cap, "L %u", (unsigned)o->tries);
+    else if (o->kind == ORB_STUDIO_ORDER_UNLINKED && sha_ok(o->sha_app) && sha_ok(o->sha_theme) &&
+             o->origin[0] && !strchr(o->origin, ' '))
+        n = snprintf(out, cap, "U %u %s %s %s", (unsigned)o->tries, o->origin, o->sha_app, o->sha_theme);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+bool orb_studio_core_order_read(const char *rec, size_t n, bool allow_http, orb_studio_order_t *o)
+{
+    char b[ORB_STUDIO_ORDER_REC_MAX + 1];
+    memset(o, 0, sizeof *o);
+    if (!rec || n < 3 || n > ORB_STUDIO_ORDER_REC_MAX || memchr(rec, 0, n)) return false;
+    memcpy(b, rec, n);
+    b[n] = '\0';
+    if (b[1] != ' ' || b[2] < '0' || b[2] > '0' + ORB_STUDIO_ORDER_TRIES) return false;
+    o->tries = (uint8_t)(b[2] - '0');
+    if (b[0] == 'L' && n == 3) {
+        o->kind = ORB_STUDIO_ORDER_LINKED;
+        return true;
+    }
+    if (b[0] != 'U' || b[3] != ' ') goto bad;
+    char *sp = strchr(b + 4, ' ');
+    if (!sp || (size_t)(sp - (b + 4)) > ORB_STUDIO_MOVE_MAX) goto bad;
+    memcpy(o->origin, b + 4, (size_t)(sp - (b + 4)));
+    o->origin[sp - (b + 4)] = '\0';
+    if (!orb_claim_origin_ok(o->origin, allow_http)) goto bad;
+    const char *p = sp + 1;
+    if (!(p = take_sha(p, o->sha_app)) || *p++ != ' ') goto bad;
+    if (!(p = take_sha(p, o->sha_theme)) || *p) goto bad;
+    o->kind = ORB_STUDIO_ORDER_UNLINKED;
+    return true;
+bad:
+    memset(o, 0, sizeof *o);
+    return false;
+}
+
+bool orb_studio_core_order_boot(orb_studio_order_t *o)
+{
+    if (!o || o->kind == ORB_STUDIO_ORDER_NONE || o->tries >= ORB_STUDIO_ORDER_TRIES) return false;
+    o->tries++;
+    return true;
+}
+
+void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s)
+{
+    memset(s, 0, sizeof *s);
+    if (!o || o->kind != ORB_STUDIO_ORDER_UNLINKED) return;
+    s->on = true;
+    snprintf(s->app_sha256, sizeof s->app_sha256, "%s", o->sha_app);
+    s->theme = true;
+    snprintf(s->theme_sha256, sizeof s->theme_sha256, "%s", o->sha_theme);
+}
+
+/* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */
+
+static const char *const WORN_WHYS[] = { "no-app", "app-refused", "card-held", "overtaken", "glass-held",
+                                         "timeout", "app-held" };
+
+bool orb_studio_core_worn_why_ok(const char *w)
+{
+    for (size_t i = 0; w && i < sizeof WORN_WHYS / sizeof WORN_WHYS[0]; i++)
+        if (!strcmp(w, WORN_WHYS[i])) return true;
+    return false;
+}
+
+static int worn_verdict(int show, int route, bool timed_out, const char **why)
+{
+    *why = NULL;
+    if (show == ORB_STUDIO_SHOW_ON_GLASS) return 1;
+    if (show == ORB_STUDIO_SHOW_NO_APP) { *why = "no-app"; return 0; }
+    if (show == ORB_STUDIO_SHOW_REQUESTED) {
+        switch (route) {
+        case ORB_STUDIO_ROUTE_SHOWN:      return 1;
+        case ORB_STUDIO_ROUTE_REFUSED:    *why = "app-refused"; return 0;
+        case ORB_STUDIO_ROUTE_GLASS_HELD: *why = "glass-held";  return 0;
+        case ORB_STUDIO_ROUTE_CARD_HELD:  *why = "card-held";   return 0;
+        case ORB_STUDIO_ROUTE_OVERTAKEN:  *why = "overtaken";   return 0;
+        default: break;
+        }
+    }
+    if (!timed_out) return -1;
+    *why = "timeout";
+    return 0;
+}
+
+int orb_studio_core_worn(int show, int route, bool app_held, bool timed_out, const char **why)
+{
+    const int v = worn_verdict(show, route, timed_out, why);
+    if (v == 0 && app_held) *why = "app-held";        /* BF8 §8.4: one word for the true cause */
+    return v;
+}
+
+const char *orb_studio_core_show_row(bool found, bool installed, bool is_app)
+{
+    if (!found) return "missing";
+    if (!installed) return "not-installed";
+    if (!is_app) return "not-app";
+    return NULL;
 }
 
 static const char *const RESET_WORDS[] = { "poweron", "panic", "brownout", "wdt", "sw", "other" };

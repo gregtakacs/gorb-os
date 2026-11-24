@@ -152,19 +152,22 @@ int main(void)
 
 
 def build_and_run(src_c, work):
+    # BF7/BF8 (v1.9.1): the watched switch's statics follow s_card_held when the tree has them
     statics = lift(src_c, r"static volatile const orb_app_t \*s_requested;\n"
-                          r"static bool s_card_held;[^\n]*", "input_router.c")
+                          r"static bool s_card_held;[^\n]*(?:\n/\* BF7/BF8: the one switch[\s\S]*?\n\}\n)?", "input_router.c")
     req = lift(src_c, r"void input_router_request\(const orb_app_t \*app\)\n\{[\s\S]*?\n\}",
                "input_router.c")
     body = lift(src_c, r"    if \(orb_app_share_gate\(pressed \|\| lpress\)\) return;[\s\S]*?"
                        r"return;\s+/\* this poll is spent on the switch \*/\n    \}", "input_router.c")
-    src = HAR_PRE + statics + "\n" + req + "\n" + HAR_MID + body + HAR_POST
+    src = HAR_PRE + ('#include "orb_studio_core.h"\n' if "ORB_STUDIO_ROUTE" in statics else "") + \
+        statics + "\n" + req + "\n" + HAR_MID + body + HAR_POST
     c = os.path.join(work, "card_request.c")
     exe = os.path.join(work, "card_request")
     open(c, "w", encoding="utf-8").write(src)
     r = subprocess.run(["gcc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-Wno-unused-variable",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-I", os.path.join(HERE, "..", "main", "net"),
                         "-o", exe, c], capture_output=True, text=True)
     if r.returncode:
         return 1, "build failed:\n" + r.stderr[-3000:]

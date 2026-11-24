@@ -23,6 +23,7 @@
 #include "nvs.h"
 
 #include "orb_claim_core.h"
+#include "orb_studio_core.h"   /* BF13: the seed order the claim writes with its link */
 #include "orb_link_core.h"    /* WL: the Wi-Fi link's every decision */
 #include "orb_claim_words.h"  /* O4: the takeover card's words */
 #include "orb_confirm.h"      /* O4: K1's knob card asks the takeover on the glass */
@@ -321,6 +322,14 @@ void orb_claim_store_on_radio(void)
         /* One entry, one commit: NVS writes an entry whole, so a power cut leaves the old
          * record or the new one — never one claim's origin beside another's token. */
         e = nvs_set_blob(h, CLAIM_NVS_KEY, rec, n);
+        /* BF13 (bf-v191 firmware §13): the seed order rides the same commit: the next boot with
+         * a lease checks in at once and takes the seed the site holds for this claim (none when
+         * /setup's box was unticked: the order then just ends). It replaces a cable SEED order. */
+        char ord[ORB_STUDIO_ORDER_REC_MAX + 1];
+        const orb_studio_order_t lk = { .kind = ORB_STUDIO_ORDER_LINKED };
+        const size_t on = orb_studio_core_order_write(&lk, ord, sizeof ord);
+        if (e == ESP_OK && on && nvs_set_blob(h, ORB_STUDIO_ORDER_KEY, ord, on) != ESP_OK)
+            ESP_LOGW(TAG, "claim: the seed order was not kept; the seed waits for a session");
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }

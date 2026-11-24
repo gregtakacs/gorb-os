@@ -244,6 +244,14 @@ static int shim_fatfs_rename(const char *from, const char *to)
     return rename(from, to);
 }
 #define rename shim_fatfs_rename
+
+/* BF8 (bf-v191 firmware §8.4): the registry's one answer the door asks — is this slug's row
+ * held for want of a signature — set by the HELD verb; and the seal module's .held keep,
+ * lifted verbatim from main/app/orb_app_seal.c (it renames through the FatFs shim above). */
+#define ORB_SEAL_HELD_EXT ".held"
+static bool g_held;
+bool orb_app_card_held(const char *slug) { (void)slug; return g_held; }
+int orb_seal_keep_held(const char *final_path, char *held, size_t cap);
 """
 
 # HAR_POST: the card-layer shims (counting the locks so every path's pairing is
@@ -466,6 +474,17 @@ int main(void)
             for (int i = 0; i < 32; i++) printf("%02x", d[i]);
             printf(" %zu\n", n);
             fflush(stdout);
+        } else if (!strcmp(verb, "HELD")) {
+            g_held = rest && rest[0] == '1';
+            printf("HELD %d\n", g_held ? 1 : 0);
+            fflush(stdout);
+        } else if (!strcmp(verb, "HELDF")) {
+            /* the kept file beside the card file: its size, -1 when there is none */
+            char hp[200];
+            struct stat st;
+            snprintf(hp, sizeof hp, "%s.held", g_oldfile);
+            printf("HELDF %ld\n", stat(hp, &st) == 0 ? (long)st.st_size : -1L);
+            fflush(stdout);
         } else if (!strcmp(verb, "STATUS")) {
             struct stat st;
             printf("STATUS locks=%d inflight=%d busy=%d allocs=%d frees=%d heapbal=%d "
@@ -509,6 +528,10 @@ def fixtures(root, work):
 
 # ---- mutants: named defects planted into the LIFTED shipping text ---------------
 MUTANTS = {
+    # BF8 §8.4: any row replaced without overwrite, the held file not kept, the old .held kept
+    "any-row-replaced": ("if (!overwrite && !held_row) {", "if (!overwrite && !held_row && 0) {"),
+    "held-not-kept": ("    if (replace && held_row) {", "    if (0) {"),
+    "held-kept-twice": ("    (void)unlink(held);", "    (void)held;"),
     # a byte compare that always says yes: every tuple match becomes a quiet KEPT
     "always-identical": ("static bool app_upload_bytes_identical(const char *path_new, "
                          "const char *path_old)\n{",
@@ -525,7 +548,7 @@ MUTANTS = {
     # F3 reborn: a tuple match is the verdict, no byte comparison runs at all
     "old-tuple-rule": ("if (app_upload_bytes_identical(up->tmp, final)) {", "if (1) {"),
     # an overwrite that forgets to clear the slot, which f_rename never allows
-    "overwrite-skips-unlink": ("if (replace) unlink(final);", "if (replace && 0) unlink(final);"),
+    "overwrite-skips-unlink": ("if (replace && !kept_held) unlink(final);", "if (replace && !kept_held && 0) unlink(final);"),
     # F27: the data door keeps the card past its slice (the pre-fix whole-body hold)
     "data-holds-the-card": ("u->got += (uint32_t)w;\n    }\n    orb_sd_unlock();\n    return ESP_OK;",
                             "u->got += (uint32_t)w;\n    }\n    return ESP_OK;"),
@@ -686,6 +709,38 @@ class Runner:
                    "locks after begin/each slice=%s end=0x%x" % (held, ee & 0xFFFFFFFF))
         self.invariants("case11")
 
+        # 12: BF8 §8.4 — a held row is replaced without ?overwrite=1, the old file kept as .held
+        def heldf():
+            return int(h.cmd("HELDF").split()[1])
+        self.check("case12 no .held before", heldf() == -1)
+        h.cmd("HELD 0")
+        ee, why, _ = h.upload(signed)
+        self.check("case12a a row that is not held is never replaced without overwrite, nor renamed",
+                   ee == E_DUP and self.card_is(self.plain) and heldf() == -1,
+                   "rc=0x%x why=%s" % (ee & 0xFFFFFFFF, why))
+        ee, why, _ = h.upload(signed, overwrite=True)
+        self.check("case12b ... and an overwrite of it keeps no .held",
+                   ee == E_OK and self.card_is(signed) and heldf() == -1, "rc=0x%x why=%s" % (ee & 0xFFFFFFFF, why))
+        h.cmd("HELD 1")
+        ee, why, _ = h.upload(self.plain)
+        self.check("case12c a held row is replaced without overwrite, the old file kept as .held",
+                   ee == E_OK and self.card_is(self.plain) and heldf() == len(signed),
+                   "rc=0x%x why=%s heldf=%d" % (ee & 0xFFFFFFFF, why, heldf()))
+        self.invariants("case12c")
+        ee, why, _ = h.upload(signed)
+        self.check("case12d a second replace keeps only the newest .held (through FatFs's rename)",
+                   ee == E_OK and self.card_is(signed) and heldf() == len(self.plain),
+                   "rc=0x%x why=%s heldf=%d" % (ee & 0xFFFFFFFF, why, heldf()))
+        ee, why, _ = h.upload(signed)
+        self.check("case12e byte-identical to the held row's file: kept as is, the .held untouched",
+                   ee == E_KEPT and heldf() == len(self.plain), "rc=0x%x" % (ee & 0xFFFFFFFF))
+        ee, why, _ = h.upload(bytes((i * 5 + 1) & 0xFF for i in range(300)))
+        self.check("case12f a junk replacement for a held row is refused; nothing moves",
+                   ee == E_INVAL_ARG and self.card_is(signed) and heldf() == len(self.plain),
+                   "rc=0x%x" % (ee & 0xFFFFFFFF))
+        h.cmd("HELD 0")
+        self.invariants("case12")
+
         h.stop()
         return self.failed
 
@@ -811,6 +866,11 @@ def main(argv):
     work = tempfile.mkdtemp(prefix="upt-")     # short: the door's own path bound
     plain, signed = fixtures(root, work)
     lifted, missing = lift(open(src, encoding="utf-8").read())
+    seal_c = open(os.path.join(root, "main", "app", "orb_app_seal.c"), encoding="utf-8").read()
+    if "int orb_seal_keep_held(" in seal_c:
+        lifted += "\n" + brace_fn(seal_c, "int orb_seal_keep_held(") + "\n"
+    else:
+        missing.append("held-keep")
     if missing:
         print("lift-missing: " + ", ".join(missing)
               + "  (a pre-fix tree: the byte compare does not exist there)")

@@ -728,3 +728,38 @@ func TestFaceFloorNamesTheReleaseThatShipsTheDoor(t *testing.T) {
 		t.Error("faceMinFW claims the door ships, and orb_net.c's uri table has no such row")
 	}
 }
+
+// BF8 (bf-v191 firmware §8.4): the bench's board — the clock row held for want of a signature
+// (the unsigned container the cable update kept), its file on the card. The gate counted that
+// file as the owner's shelf and the seed stood down, so the signed clock never came. A held
+// row is not the owner's app: the gate must answer false and let the seed replace it.
+const heldApps = `{"mounted":true,"apps":[{"stem":"clock","ok":true}],"installed":[` +
+	`{"slug":"menu","title":"Menu","failed":false,"compiled":true},` +
+	`{"slug":"clock","title":"Clock","failed":true,"version":"v1.8.5","sig":"held","held":"held: needs developer mode"}]}`
+
+func TestShelfGateDoesNotCountAHeldApp(t *testing.T) {
+	for _, why := range []string{"held: needs developer mode", "held: no recorded signature check", "held: seal does not match the app"} {
+		s, _ := deviceHub(t, strings.Replace(heldApps, "held: needs developer mode", why, 1), goodSD)
+		held, err := s.shelfHoldsOwnersContent("127.0.0.1")
+		if err != nil {
+			t.Fatalf("asking the shelf: %v", err)
+		}
+		if held {
+			t.Fatalf("a clock held for %q counted as the owner's shelf; the signed seed would never replace it", why)
+		}
+	}
+}
+
+// The rule's edges: a damaged seal is not one of the three holds (the firmware will not replace
+// it either), and a held row beside another app's real container still leaves a real shelf.
+func TestShelfGateHeldEdges(t *testing.T) {
+	s, _ := deviceHub(t, strings.Replace(heldApps, "held: needs developer mode", "held: damaged seal", 1), goodSD)
+	if held, err := s.shelfHoldsOwnersContent("127.0.0.1"); err != nil || !held {
+		t.Fatalf("a damaged-seal row's container must still count (got %v, %v)", held, err)
+	}
+	other := strings.Replace(heldApps, `"apps":[{"stem":"clock","ok":true}]`, `"apps":[{"stem":"clock","ok":true},{"stem":"weather","ok":true}]`, 1)
+	s, _ = deviceHub(t, other, goodSD)
+	if held, err := s.shelfHoldsOwnersContent("127.0.0.1"); err != nil || !held {
+		t.Fatalf("the owner's weather container beside a held clock is still a shelf (got %v, %v)", held, err)
+	}
+}

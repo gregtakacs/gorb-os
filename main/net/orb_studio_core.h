@@ -120,6 +120,9 @@ void orb_studio_core_fetch_done(orb_studio_sm_t *sm, const char *id);
 
 enum { ORB_STUDIO_A_BAD = -1, ORB_STUDIO_A_NONE = 0, ORB_STUDIO_A_END, ORB_STUDIO_A_WORK };
 
+#define ORB_STUDIO_DNAME_RAW    95      /* BF7: a delivery's name as sent (orb_json's string cap) */
+#define ORB_STUDIO_GLASS_GLYPHS 24      /* BF7: the most of it the glass shows                  */
+
 typedef struct {
     char     id[ORB_STUDIO_ID_MAX + 1];
     char     kind[ORB_STUDIO_KIND_MAX + 1];
@@ -127,6 +130,11 @@ typedef struct {
     char     sha256[65];        /* 64 lowercase hex                                        */
     bool     overwrite;
     bool     takeable;          /* kind "theme" (the one kind this orb takes)              */
+    /* BF7 (bf-v191 firmware §1.2, §7.2): the design's display name, untrusted UTF-8 as the
+     * site sent it. Optional; a name that is not one string of 1..95 bytes, or that comes
+     * twice, is dropped and the item kept. Only orb_studio_core_glass_name may show it. */
+    bool     has_name;
+    char     name[ORB_STUDIO_DNAME_RAW + 1];
 } orb_studio_delivery_t;
 
 typedef struct {
@@ -186,9 +194,11 @@ typedef struct {
 int orb_studio_core_session(const char *body, size_t len, bool over, uint32_t app_max,
                             uint32_t theme_max, orb_studio_updates_t *u);
 
-/** The check-in answer: A_WORK with u filled (no ids, sizes or hashes: notices only), or
- *  A_BAD. */
-int orb_studio_core_checkin(const char *body, size_t len, bool over, orb_studio_updates_t *u);
+/** The check-in answer: A_WORK with u filled (no ids, sizes or hashes in its updates: notices
+ *  only), or A_BAD. BF13 (bf-v191 firmware §13): it may carry `seed`, read exactly as the
+ *  session answer's (app_max, theme_max its ceilings); a broken seed drops the seed alone. */
+int orb_studio_core_checkin(const char *body, size_t len, bool over, uint32_t app_max,
+                            uint32_t theme_max, orb_studio_updates_t *u);
 
 /* ---- B8: the seed (docs/specs/o3-extras-firmware.md §1) ------------------------------------------ */
 
@@ -239,6 +249,9 @@ typedef struct {
 } orb_studio_dl_t;
 
 void orb_studio_dl_begin(orb_studio_dl_t *dl, uint32_t want);
+/** BF5: a download begun with want 0 takes its size from the declared Content-Length, which
+ *  must be 1..max; false (refuse it) otherwise. A download that knew its size: true, no-op. */
+bool orb_studio_dl_adopt(orb_studio_dl_t *dl, int64_t content_len, uint32_t max);
 /** B8: the next request asks for the rest (Range: bytes=<got>-); its body starts at `got`. */
 void orb_studio_dl_resume(orb_studio_dl_t *dl);
 /** The declared Content-Length (-1 = none): false when it is not exactly what is left of
@@ -253,7 +266,7 @@ const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t diges
 
 /* ---- the bodies (§3.1, §3.5, §3.6) -------------------------------------------------------- */
 
-typedef struct { const char *slug; const char *version; } orb_studio_app_t;
+typedef struct { const char *slug; const char *version; bool held; } orb_studio_app_t;   /* BF8: held */
 typedef struct { const char *id; uint32_t serial; } orb_studio_theme_t;
 
 typedef struct {
@@ -282,6 +295,9 @@ typedef struct {
     bool        has_seed;   bool seed_ok; const char *seed_sentence;   /* a sentence rides ok too */
     /* holds: NULL = absent */
     const orb_studio_holds_t *holds;
+    /* BF7/BF8 (bf-v191 firmware §7.3): the delivery's worn, false = absent. worn_why is one
+     * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body. */
+    bool        has_worn;   bool worn;    const char *worn_why;
 } orb_studio_report_t;
 
 /** The report body: only the parts present, in §3.5's order; its length, or -1 when the
@@ -301,6 +317,102 @@ typedef struct {
 /** {"firmware","apps","freeKb","telemetry"}: telemetry false, or exactly §3.6's four fields. */
 int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *h,
                                  const orb_studio_telemetry_t *t);
+
+/* ---- BF7/BF8: was the delivery worn (docs/specs/bf-v191-bench-fixes-firmware.md §7.3, §8) ------ */
+
+/* What orb_theme_service did with the app of the theme just stored (orb_theme_show_fate). */
+enum {
+    ORB_STUDIO_SHOW_NONE = 0,   /* no store chose a theme since the count was read              */
+    ORB_STUDIO_SHOW_PENDING,    /* stored; the service has not acted yet                         */
+    ORB_STUDIO_SHOW_ON_GLASS,   /* its app was on the glass already: it fills there             */
+    ORB_STUDIO_SHOW_NO_APP,     /* point B: no installed APP row wears it                       */
+    ORB_STUDIO_SHOW_REQUESTED,  /* the switch was asked of the router                            */
+};
+/* What the router did with that one watched switch (input_router_watch_fate). */
+enum {
+    ORB_STUDIO_ROUTE_NONE = 0,  /* not the app the router watches                                */
+    ORB_STUDIO_ROUTE_PENDING,   /* asked, not applied yet                                        */
+    ORB_STUDIO_ROUTE_SHOWN,     /* it is on the glass                                            */
+    ORB_STUDIO_ROUTE_REFUSED,   /* point D: its activation was refused                           */
+    ORB_STUDIO_ROUTE_GLASS_HELD,/* point C: a theme store held the glass                         */
+    ORB_STUDIO_ROUTE_CARD_HELD, /* point E: asked under a question card, dropped                 */
+    ORB_STUDIO_ROUTE_OVERTAKEN, /* point F: a later request took the single slot                 */
+};
+
+#define ORB_STUDIO_WORN_WAIT_MS 10000u  /* the report waits this long for the switch (§7.3)  */
+
+/** The §7.3 verdict from the two fates: 1 worn, 0 not worn (*why its word), -1 not known yet
+ *  (wait on). timed_out: the 10 s are up, so "not known" becomes timeout. app_held (BF8 §8.4):
+ *  the app that wears it is held by the load rule, so any not-worn verdict is app-held. */
+int orb_studio_core_worn(int show, int route, bool app_held, bool timed_out, const char **why);
+/** True for one of the report's wornWhy words. */
+bool orb_studio_core_worn_why_ok(const char *w);
+/** §8.3 step 6, point B: why a stored theme has no app to show it — NULL when the row is an
+ *  installed APP, else "missing", "not-installed" or "not-app" (the log line's row word). */
+const char *orb_studio_core_show_row(bool found, bool installed, bool is_app);
+
+/* ---- BF7: the glass says a design is arriving (§7.2) ------------------------------------------------ */
+
+/** The site's name made safe for the glass: control characters, ESC/CSI sequences, bidi
+ *  controls and zero-widths stripped; any other glyph the menu font lacks (all but printable
+ *  ASCII, U+00B0 and U+2022) becomes '?'; blanks trimmed; cut to ORB_STUDIO_GLASS_GLYPHS glyphs
+ *  on a rune boundary. Answers the glyphs kept; 0 (out "") means no name. out holds at least
+ *  3 * 24 + 1 bytes for a full name; a smaller cap cuts sooner, never mid-rune. */
+int orb_studio_core_glass_name(const char *in, char *out, size_t cap);
+
+#define ORB_STUDIO_SEEN_MAX 8
+typedef struct {
+    char seen[ORB_STUDIO_SEEN_MAX][ORB_STUDIO_ID_MAX + 1];   /* the ids already announced (a ring) */
+    int  next;
+} orb_studio_arrive_t;
+
+/** A work answer came: the card for its takeable deliveries not announced before, into card
+ *  ("Arriving: Kid's watch", "A design is arriving", "Arriving: 3 designs"); the count of new
+ *  ones (0: no card, card ""). Each id is announced once, however many polls list it. */
+int orb_studio_core_arrivals(orb_studio_arrive_t *a, const orb_studio_work_t *w, char *card, size_t cap);
+
+/** The pill while delivery x of n downloads: pct < 0 before the first byte. */
+void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct);
+/** got of want as a whole percentage, 0..100, never above 100. */
+int orb_studio_core_pct(uint32_t got, uint32_t want);
+
+/* ---- BF5: the cable's verbs (§5, §6) ------------------------------------------------------------------- */
+
+/** TELEMETRY's operand: 0 or 1 exactly; -1 for anything else (absent, "2", "1 x"). */
+int orb_studio_core_telemetry_arg(const char *operand);
+
+/* BF5/BF13 (§5, §13): the seed order, kept in NVS so a chip reset does not lose it. linked: the
+ * next boot with a lease makes one check-in at once and runs the seed its answer carries;
+ * unlinked: the cable's SEED, fetched from origin's seed doors with no Authorization, the two
+ * hashes from the cable binding the bytes. tries counts the boots that acted on it. */
+enum { ORB_STUDIO_ORDER_NONE = 0, ORB_STUDIO_ORDER_LINKED, ORB_STUDIO_ORDER_UNLINKED };
+#define ORB_STUDIO_ORDER_TRIES 3        /* boots that act on one order, at most               */
+#define ORB_STUDIO_ORDER_REC_MAX 200    /* the NVS record's bytes, at most                    */
+#define ORB_STUDIO_SEED_FW_HEADER "x-orb-firmware"   /* the key-less seed fetch names its firmware */
+#define ORB_STUDIO_ORDER_KEY "seedord"  /* storage / orb.site: the record (the claim writes it too) */
+typedef struct {
+    int     kind;
+    uint8_t tries;
+    char    origin[ORB_STUDIO_MOVE_MAX + 1];           /* unlinked: O1's origin grammar       */
+    char    sha_app[65], sha_theme[65];                /* unlinked: 64 lowercase hex          */
+} orb_studio_order_t;
+
+/** SEED's operand, "<hex-origin> <sha-app> <sha-theme>": NULL with *o an unlinked order (tries
+ *  0, the hashes lowercased), else the SEED-NAK word ("bad-origin" for any line that breaks the
+ *  grammar: non-hex, an origin past 63 bytes or outside O1's grammar, http: unless allow_http,
+ *  a hash that is not 64 hex digits, a missing or a fourth field). */
+const char *orb_studio_core_seed_line(const char *operand, bool allow_http, orb_studio_order_t *o);
+/** The order's NVS record: its length, 0 when it does not fit or the order is not one. */
+size_t orb_studio_core_order_write(const orb_studio_order_t *o, char *out, size_t cap);
+/** A record read back: true only for one order_write could have written (an unlinked one's
+ *  origin and hashes re-checked, allow_http as the build's). */
+bool orb_studio_core_order_read(const char *rec, size_t n, bool allow_http, orb_studio_order_t *o);
+/** This boot acts on the order: true with tries counted, false when ORB_STUDIO_ORDER_TRIES
+ *  boots already did (the order is given up: erase it, say so on the glass). */
+bool orb_studio_core_order_boot(orb_studio_order_t *o);
+/** An unlinked order as a seed: the clock (required) and its theme, sizes 0 (taken from each
+ *  answer's Content-Length, orb_studio_dl_adopt), the hashes the cable's. */
+void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s);
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 

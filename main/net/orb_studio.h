@@ -51,6 +51,10 @@ bool orb_studio_linked(void);
 int  orb_studio_left_s(void);
 /** An update's step on the glass: x of n, false when none runs. */
 bool orb_studio_step(int *x, int *n);
+/** BF7 (docs/specs/bf-v191-bench-fixes-firmware.md §7.2): while a delivery downloads, the
+ *  pill's words ("receiving", "receiving 43%", "receiving 1/3 43%") into out; false when none
+ *  does. Any task. */
+bool orb_studio_receiving(char *out, unsigned outsz);
 /** The STUDIO MODE row's words: on and its time left, off, not linked, or the last end. */
 void orb_studio_describe(char *out, unsigned outsz);
 
@@ -59,5 +63,13 @@ bool orb_studio_checkin_enabled(void);          /* "Check for updates", default 
 void orb_studio_set_checkin(bool on);
 bool orb_studio_telemetry_enabled(void);        /* "Telemetry", default off          */
 void orb_studio_set_telemetry(bool on);
+/** BF5 (docs/specs/bf-v191-bench-fixes-firmware.md §6): the serial verb TELEMETRY <0|1>, on the
+ *  radio task. Answers the one line to print: TELEMETRY-ACK <v>, TELEMETRY-NAK not-linked |
+ *  bad | orb-error. */
+const char *orb_studio_telemetry_serial(const char *operand);
+/** BF5/BF13 (§5, §13): the serial verb SEED <hex-origin> <sha-app> <sha-theme>, on the radio
+ *  task. Answers the one line to print: SEED-ACK, SEED-NAK bad-origin | has-clock | no-card |
+ *  orb-error. */
+const char *orb_studio_seed_serial(const char *operand, bool setup_boot);
 /** The last check-in's notice ("weather v1.9.1 available"), "" when there is none. */
 void orb_studio_notice(char *out, unsigned outsz);

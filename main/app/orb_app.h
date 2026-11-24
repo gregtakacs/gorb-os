@@ -288,6 +288,8 @@ struct orb_app {
            ORB_APP_SIG_HELD    = 4    /* a seal the boot did not allow to run; see reason */
     }                       sig_state;
     uint8_t                 sig_role;
+    bool                    sig_replaceable;   /* BF8: HELD for a reason that makes it not the owner's
+                                                  (orb_seal_held_replaceable): seeds replace it */
 
     const orb_app_iface_t *iface;
 
@@ -385,6 +387,10 @@ bool orb_app_is_menu_only(const orb_app_t *app);
  *  decides whether this is a new install (B5 counts it) or a re-use (it does
  *  not). Scans the card table only; the compiled tier's slugs never collide. */
 bool orb_app_card_has(const char *slug);
+/** BF8 (bf-v191 firmware §8.4): a card row named slug that the load rule holds for a reason
+ *  that makes it not the owner's app (orb_seal_held_replaceable): absent for every seed and
+ *  shelf rule, and the signed copy replaces it. */
+bool orb_app_card_held(const char *slug);
 
 /** How many installed card apps there are — the B5 tally the installer reads
  *  before it spends an erase on a ninth. */

@@ -1863,6 +1863,7 @@ int orb_app_install_resolve_boot(void)
                                                            : ORB_APP_SIG_LEGACY;
         } else {
             row.sig_state = ORB_APP_SIG_HELD;
+            row.sig_replaceable = orb_seal_held_replaceable(rule);   /* BF8: not the owner's */
             row.failed    = true;                  /* listed, never run: the walk skips it */
             held_why = orb_seal_held_reason(rule);
         }
@@ -2565,6 +2566,12 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
      * collision: refuse without ?overwrite=1, because silently replacing an app
      * the owner installed is the surprise this whole rule exists to prevent. */
     bool replace = false;
+    /* BF8 (bf-v191 firmware §8.4, owner Q8): a held app — unsigned under developer mode off,
+     * no recorded check, a stale seal — is not the owner's: it cannot run, so a new container
+     * of its slug replaces it without ?overwrite=1, and the old one is kept as .held. The new
+     * bytes still face the install's own signature check and the boot's load rule, so a
+     * forged or unsigned replacement is held in its turn: it never runs either. */
+    const bool held_row = !r && orb_app_card_held(h.slug);
     if (!r) {
         const int efd = open(final, O_RDONLY);
         if (efd >= 0) {
@@ -2611,7 +2618,7 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
                     return ORB_APP_UPLOAD_KEPT;
                 }
             }
-            if (!overwrite) {
+            if (!overwrite && !held_row) {
                 unlink(up->tmp); orb_sd_unlock(); orb_sd_write_end(); free(up);
                 *why = "a different app with that name is already on the card";
                 ESP_LOGW(TAG, "app upload \"%s\" collides with a different file of that name", h.slug);
@@ -2639,7 +2646,14 @@ esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why)
      * a rename, not a replace — the theme's reasoning verbatim (orb_theme.c:2008).
      * Nothing is renamed until this point has verified the whole container, so the
      * window between them never exposes a half-written app. */
-    if (replace) unlink(final);
+    bool kept_held = false;
+    if (replace && held_row) {
+        char held[ORB_SD_PATH_MAX + sizeof ORB_SEAL_HELD_EXT];
+        kept_held = orb_seal_keep_held(final, held, sizeof held) == 0;
+        if (kept_held) ESP_LOGI(TAG, "app upload: the held \"%s\" is kept as %s", h.slug, held);
+        else ESP_LOGW(TAG, "app upload: the held \"%s\" could not be kept; it is replaced", h.slug);
+    }
+    if (replace && !kept_held) unlink(final);
     const int rr = rename(up->tmp, final);
     const int re = errno;
     orb_sd_unlock();

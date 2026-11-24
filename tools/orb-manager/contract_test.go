@@ -579,7 +579,9 @@ var hostUrlCall = regexp.MustCompile(`OrbTheme\.hostUrl\('(/[^'?]+)`)
 // bytes in a journal (the site), to write only while the library holds every picture it names
 // (ruling 42: there is no upload from an editor there); the hub takes the bytes in the journal
 // itself and never asks it.
-var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true}
+// BF9 (owner ruling Q5): the site keeps one bake per design, so an explicit save on a `web` host
+// posts its bake to /theme/bake (session.js postBake); a hub has no such door and is never asked.
+var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true, "/theme/bake": true}
 
 // hubOnly is the mirror case (H1 step h1-2): the hub's own import doors, which only the
 // hub serves and only an import page asks. A scenario cannot record them — the ticket one

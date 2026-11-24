@@ -1175,3 +1175,15 @@ Second round (2026-11-24, from the full v1.9.0 bench):
 - **Q5 bake:** the editor bakes on save and the site keeps one bake per design. **Q5b: yes**, bakes are kept for shared designs too, so anyone can Send a shared design without the editor. Overturns ruling 27. The design must now cover who bakes a shared design: the owner's save, with no server-side baking, and what happens to a shared design that has no bake yet.
 - **Q6:** yes. Install and Wi-Fi work without signing in; only Link needs an account.
 - **Q7:** yes. The usage-data question is asked once, after Link, and is off by default.
+
+## Owner rulings, round 2 (greg, 2026-11-24)
+
+Q8 through Q13 are accepted as recommended:
+- **Q8:** a held unsigned shelf app is replaced automatically by the signed one, and the old file is kept as `.held`.
+- **Q9:** paired devices are cleared on every owner change, Orb Manager included, unless the site says `sameOwner`. A release alone clears nothing; the next claim does.
+- **Q10:** an unticked seed box also stops the seed the site queues after a claim.
+- **Q11:** installing at /setup makes that site the orb's home, even without a claim.
+- **Q12:** the release builds the firmware once and Orb Manager embeds that same build.
+- **Q13:** the Gallery pane in Orb Manager stays out of v1.9.1.
+
+**Q14: yes, device doors only.** On orb.takacsfamily.com, `/api/orb/v1/*` comes out from behind authentik through its own router, with the beta's rate limit. It is done at the v1.9.1 deploy.

@@ -988,6 +988,17 @@
   // Presets are just starting designs. angle: degrees clockwise from 12 · dist: px from the host's centre · rot: degrees.
   // Every hand is a comp of type 'hand' on its host's arbour, listed bottom to top (D43 P5c).
   const PRESETS = {
+    /* The starter design (spec §3.1, P1-6): the clock New opens — the default enamel dial,
+     * twelve hours in arabic numerals, hour, minute and seconds hands, nothing else. No
+     * finish keys at all: it carries the engine's defaults (cream enamel, polished steel,
+     * domed sapphire) on purpose, so it reads as "nothing preset" while still telling the
+     * time. The sound that comes with it is the sound engine's own `plain` preset. */
+    plain: { name: 'Plain', blurb: 'Enamel dial · Arabic chapter · three hands', hands: 'baton', handFinish: 'blued', design: {
+      comps: [
+        { id: 'h1', type: 'hand', host: 'dial', shows: 'hour', length: 135.3, width: 10.25, cap: 6.97, scale: { style: 'numerals', gap: 80.7 } },
+        { id: 'h2', type: 'hand', host: 'dial', shows: 'minute', length: 196.8, width: 7.79, cap: 6.97 },
+        { id: 'h3', type: 'hand', host: 'dial', shows: 'second', length: 196, width: 2.4, cap: 6.8 },
+      ] } },
     skeleton: { name: 'Skeleton', blurb: 'Open centre · Roman chapter · small seconds', hands: 'breguet', handFinish: 'blued', design: {
       comps: [
         { id: 'c1', type: 'opening', host: 'dial', angle: 0, dist: 0, rot: 0, size: 160, style: 'lip', show: 'free', hour: 12 },

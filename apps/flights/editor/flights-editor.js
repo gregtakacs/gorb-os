@@ -708,7 +708,7 @@
     // schema 1 -> 2 (the background's numbers), 2 -> 3 (the arm's picture, hub, strength, width)
     migrate: { 1: function (o) { o.design = B.upgrade1(o.design); return o; }, 2: function (o) { o.design = B.upgrade2(o.design); return o; } },
     check: checkDesign, complete: B.complete,
-    blank: { note: 'Plain greys, nothing preset', make: function () { return B.preset('blank'); } },
+    blank: { note: FW('flights.blank-note'), make: function () { return B.preset('blank'); } },
     templates: B.STARTS.map(function (k) {
       var f = B.startInfo(k), pd = B.preset(k);
       return { key: k, name: f.title, note: B.GROUND_TITLES[pd.scope.ground] + ' · ' + (B.ARMS.find(function (r) { return r[0] === pd.arm.kind; }) || [0, pd.arm.kind])[1],

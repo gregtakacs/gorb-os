@@ -804,6 +804,9 @@
     return o;
   }
   var PRESETS = {
+    /* The starter's sound (spec §3.1, P1-6): a mantel tick, no chime — the plain clock is
+     * heard as a quiet wooden room, not as one of the gallery's tuned pieces. */
+    plain:     { tick: 'mantel', pattern: 'none', slots: {} },
     skeleton:  { tick: 'classic', pattern: 'count', slots: W4() },
     calendar:  { tick: 'mantel', pattern: 'count', slots: W4({ jump_date: 'teacup_clink' }) },
     modern:    { tick: 'wrist', pattern: 'none', slots: { chime_hour: 'glass_dingdong' } },

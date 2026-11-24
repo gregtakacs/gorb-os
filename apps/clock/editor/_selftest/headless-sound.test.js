@@ -118,8 +118,8 @@ for (const [preset, m] of Object.entries(S.PRESETS)) {
   }
   if ((m.pattern === 'count' || m.pattern === 'ships_bells') && !m.slots.strike_hour) mapBad.push(preset + ': strikes with no stroke');
 }
-ok(!mapBad.length, 'all 17 presets map to sounds that exist and fit their slots', mapBad.join('; ') || Object.keys(S.PRESETS).length + ' presets');
-ok(Object.keys(S.PRESETS).length === 17, 'the mapping covers seventeen of the composer’s presets');
+ok(!mapBad.length, 'all 18 presets map to sounds that exist and fit their slots', mapBad.join('; ') || Object.keys(S.PRESETS).length + ' presets');
+ok(Object.keys(S.PRESETS).length === 18, 'the mapping covers eighteen of the composer’s presets');
 
 // ---- an uploaded tick, made into a loop at each rate ----
 const clickT = S.renderSound('sine_blip');

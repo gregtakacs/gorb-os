@@ -121,6 +121,17 @@
   }
   // what a colour row offers back as its preset, and what Reset returns to: the design's start
   function baseOf(A, d) { return made(A, tmpl(A, d.base) ? d.base : 'blank'); }
+  /* The start sheet's gallery (spec §3.2.4, for an app registered with `recommend`): every current
+   * preset but the recommended one, shuffled, first START_GALLERY shown (the prototype's grid holds
+   * about six to a row). The shuffle is the host's, on Math.random, and is not stored: a fresh
+   * handful each time the sheet opens, and a suite can seed it. */
+  var START_GALLERY = 6;
+  H.START_GALLERY = START_GALLERY;
+  function galleryOf(A) {
+    var ts = list(A.templates).filter(function (t) { return t.key !== A.recommend; });
+    for (var i = ts.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), x = ts[i]; ts[i] = ts[j]; ts[j] = x; }
+    return ts.slice(0, START_GALLERY);
+  }
   // a view's options, fixed or of the design and what setup loaded
   var optsOf = function (w, d, env, geo) {
     if (w.kind === 'place') {
@@ -624,11 +635,35 @@
         .then(function (yes) { if (yes) go(); });
     };
     var pick = function (k, what) { fresh(function () { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(W('host.starting-from-what-continue-when-you', { what: what })); }); };
-    // the start (§8.10): four ways, one at a time; New goes straight to editing
+    // the start (§8.10): four ways, one at a time; New goes straight to editing. An app that
+    // registers a `recommend` gets the prototype's sheet instead (§3.2): three cards, a gallery
+    // of six presets drawn at random, and the experts line.
+    var recT = A.recommend ? tmpl(A, A.recommend) : null;
     var sheet = step === 'start' ? h(S.StartFlow, {
       title: W('host.start-a-title-theme', { title: A.title.toLowerCase() }),
       pick: startPick, setPick: setStartPick,
-      fresh: { note: (A.blank.note ? W('host.note-a-blank-design-every-part', { note: A.blank.note }) : W('host.a-blank-design-every-part-present')),
+      sheet: recT ? {
+        eyebrow: W('host.sheet-eyebrow', { title: A.title.toLowerCase() }),
+        heading: W('host.sheet-heading'),
+        line: W('host.sheet-line', { title: A.title.toLowerCase() }),
+        reco: { key: recT.key, name: recT.name, tag: W('host.sheet-recommended'), note: recT.note,
+          tip: W('host.start-from-name-note', { name: recT.name, note: recT.note }),
+          draw: function (c) { drawThumb(recT.key, c); },
+          on: function () { fresh(function () { setD(made(A, recT.key)); ses.restart({ from: 'template:' + recT.key }); say(W('host.starting-from-what-continue-when-you', { what: recT.name })); setChosen(true); setStep(first); }); } },
+        myDesigns: { title: W('host.sheet-my-designs'), note: W('host.sheet-my-designs-note', { title: A.title.toLowerCase() }), on: function () { setStartPick('library'); } },
+        openFile: { title: W('host.sheet-open-file'), note: W('host.sheet-open-file-note') },
+        galleryLine: W('host.sheet-gallery', { title: A.title.toLowerCase() }),
+        gallery: galleryOf(A).map(function (t) {
+          // one press starts from that template, straight to editing (the sheet has no Continue)
+          return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
+            draw: function (c) { drawThumb(t.key, c); },
+            on: function () { fresh(function () { setD(made(A, t.key)); ses.restart({ from: 'template:' + t.key }); say(W('host.starting-from-what-continue-when-you', { what: t.name })); setChosen(true); setStep(first); }); } };
+        }),
+        experts: { lead: W('host.sheet-experts'), label: W('host.sheet-empty-case'), note: A.blank.note || '',
+          on: function () { fresh(function () { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(W('host.a-new-blank-design')); setChosen(true); setStep(first); }); } },
+        keep: chosen ? { label: W('host.sheet-keep'), on: function () { setChosen(true); setStep(first); } } : null
+      } : null,
+      fresh: { note: A.blank.note || W('host.a-blank-design-every-part-present'),
         on: function () { fresh(function () { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(W('host.a-new-blank-design')); setChosen(true); setStep(first); }); } },
       tiles: list(A.templates).map(function (t) {
         return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
@@ -643,7 +678,7 @@
           open: function (nm) { ses.openEntry(nm); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
         empty: W('host.nothing-saved-yet-this-list-holds') },
       importFile: { accept: '.orbtheme,.orbdesign,.json', on: function (e) { var fl = e.target.files[0]; e.target.value = ''; if (fl) importFile(fl); } },
-      foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)),
+      foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)), carry: true,
         on: function () { ses.carryOn(false).then(function (okd) { if (okd) { setChosen(true); setStep(first); } }); } }] : [])
         .concat([{ label: W('host.continue-with-name', { name: d.name }), primary: true, on: function () { setChosen(true); setStep(first); } }]),
     }) : null;

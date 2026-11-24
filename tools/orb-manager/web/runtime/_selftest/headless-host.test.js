@@ -158,6 +158,8 @@ const last = () => draws[draws.length - 1];
     ok(by(H.tree, 'button', 'st-choice').map((b) => text(by(b, 'b')[0])).join('|') === 'New|From a template|From my library|Import a file' &&
        !by(H.tree, 'div', 'st-gc').length, 'the editor opens on four ways to start, no previews under them');
     ok(/2 looks/.test(text(way('From a template'))) && /Nothing saved yet|saved design/.test(text(way('From my library'))), 'each says what it holds');
+    ok(/Plain grey/.test(text(way('New'))) && !/every part present/.test(text(way('New'))),
+       'the New card says the app’s own blank note, unwrapped', text(way('New')));
     ok(last().color === 'gold' && !button(H, 'Reset to Sun'), 'the design under it is the app’s start (Sun), and the start step has no Reset', last().color);
     // nothing chosen yet: the start is all there is (owner, 2026-11-08: Scope was shown, its
     // steps and layers, before anything was picked)
@@ -194,6 +196,81 @@ const last = () => draws[draws.length - 1];
     await L.settle(20);
     ok(by(L.tree, 'h2').map(text).join() === 'From my library' && !by(L.tree, 'div', 'st-gc').length, '?start=library opens on the library alone', by(L.tree, 'h2').map(text).join());
     L.unmount(); location.search = '';
+  }
+
+  // ---- the sheet mode (clock-bench-phase1-design §3.2, P1-6): an app registered with a
+  // `recommend` gets the prototype's sheet instead of the four choices. A made-up app with eight
+  // templates, one of them the recommended, and its own words for the sheet's one line.
+  {
+    global.OrbData['words:reco@en'] = { 'host.sheet-line': { text: 'Every choice gives you a reco that already hums. Change anything afterwards.' } };
+    const others = ['Alpha', 'Bravo', 'Cedar', 'Delta', 'Echo', 'Foxtrot', 'Golf'].map((n) => ({
+      key: n.toLowerCase(), name: n, note: 'note ' + n, make: () => tint(n, 'teal') }));
+    const recoApp = {
+      slug: 'reco', title: 'Reco', schema: 1,
+      check: (d) => (d && d.color ? null : 'that design has no tint in it'),
+      blank: { note: 'Nothing preset. You add every part yourself.', make: () => tint('Blank', 'grey') },
+      templates: [{ key: 'plain', name: 'A plain reco', note: 'A reco and three dots.', make: () => tint('Untitled reco', 'plain') }].concat(others),
+      recommend: 'plain',
+      start: 'plain',
+      picture: async () => fakeCanvas(),
+      steps: [['colour', 'Colour']],
+      parts: [{ id: 'colour', label: 'Colour', icon: 'C', note: (d) => d.color }],
+      fields: (step, c) => { lastFields = { step, c }; return [c.K.Nt('', 'the ' + step + ' step')]; },
+      draw: app.draw, bake: async () => ({ bytes: new Uint8Array(4096) }), fit: (d) => ({ rows: 3, cap: 64 }),
+    };
+    const realRandom = Math.random;
+    let rseed = 20261122;
+    Math.random = () => { rseed = (rseed * 1664525 + 1013904223) >>> 0; return rseed / 4294967296; };
+    HOST.register(recoApp);   // the registering is what names the app its words file draws for
+    const H = mount(HOST.Editor, { app: recoApp });
+    await H.settle(20);
+    const cards = by(H.tree, 'button', 'st-start');
+    ok(text(by(H.tree, 'div', 'st-sheet-eyebrow')[0]) === 'New reco' && by(H.tree, 'h2').map(text).join() === 'What should we start from?',
+       'the sheet wears the eyebrow and the heading the prototype gives it', by(H.tree, 'h2').map(text).join());
+    ok(/already hums/.test(text(by(H.tree, 'div', 'st-cap')[0])), 'and the app’s own words for the sheet’s line', text(by(H.tree, 'div', 'st-cap')[0]));
+    ok(cards.length === 3 && by(cards[0], 'b').map(text).join() === 'A plain reco' && by(cards[1], 'b').map(text).join() === 'From my designs' && by(cards[2], 'b').map(text).join() === 'Open a file',
+       'three cards in a row: Recommended, From my designs, Open a file', cards.map((c) => by(c, 'b').map(text).join()).join(' | '));
+    ok(text(by(cards[0], 'small')[0]) === 'Recommended' && /A reco and three dots/.test(text(cards[0])) && !by(H.tree, 'button', 'st-choice').length,
+       'the first card carries the Recommended tag and the plain template’s own note, and the four choices are gone');
+    const gal0 = by(H.tree, 'div', 'st-tpls')[0];
+    const keys0 = by(gal0, 'div', 'st-gc').map((t) => by(t, 'b').map(text).join());
+    ok(by(gal0, 'div', 'st-gc').length === 6 && HOST.START_GALLERY === 6 && keys0.indexOf('A plain reco') < 0 && new Set(keys0).size === 6,
+       'the gallery shows six presets, never the recommended one, none twice', keys0.join(','));
+    ok(/Or start from a finished reco/.test(text(by(H.tree, 'div', 'st-sheet-line')[0])),
+       'the gallery line says what the sheet’s gallery is', text(by(H.tree, 'div', 'st-sheet-line')[0]));
+    const seen = new Set();
+    for (let k = 0; k < 40; k++) { H.render(); by(by(H.tree, 'div', 'st-tpls')[0], 'div', 'st-gc').forEach((t) => seen.add(by(t, 'b').map(text).join())); }
+    ok(others.every((t) => seen.has(t.name)), 'every preset appears across enough draws', [...seen].join(','));
+    const expert = by(H.tree, 'div', 'st-expert')[0];
+    ok(/For experts:/.test(text(expert)) && text(by(expert, 'button')[0]).includes('Start with an empty case') && text(by(expert, 'button')[0]).includes('Nothing preset. You add every part yourself.'),
+       'the experts line names the empty case in the app’s own blank words', text(expert));
+    ok(!by(expert, 'button').map(text).join().includes('Keep what I have'), 'and on the very first start, Keep what I have is not drawn');
+    cards[0].props.onClick({}); H.render(); await H.settle(20);
+    ok(last().color === 'plain' && lastFields.step === 'colour' && !by(H.tree, 'button', 'st-start').length,
+       'one press on the recommended card starts from it and goes straight to editing', last().color);
+    ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Untitled reco', 'the design it started is named Untitled reco, not the template’s name', by(by(H.tree, 'header')[0], 'input')[0].props.value);
+    await press(H, 'Start');
+    const cards2 = by(H.tree, 'button', 'st-start');
+    const expert2 = by(H.tree, 'div', 'st-expert')[0];
+    ok(cards2.length === 3 && /Keep what I have/.test(text(expert2)), 'from Start over, the sheet comes back and Keep what I have is drawn with it', text(expert2));
+    const keepB = by(expert2, 'button').filter((x) => text(x).trim() === 'Keep what I have')[0];
+    keepB.props.onClick({}); H.render(); await H.settle();
+    ok(last().color === 'plain' && !by(H.tree, 'button', 'st-start').length, 'Keep what I have closes the sheet and changes nothing', last().color);
+    await press(H, 'Start');
+    by(H.tree, 'div', 'st-expert')[0].kids[1].props.onClick({}); H.render(); await H.settle(20);
+    ok(last().color === 'grey' && !by(H.tree, 'button', 'st-start').length, 'the empty-case button in the experts line starts the blank and goes straight to editing', last().color);
+    await press(H, 'Start');
+    const tile = by(H.tree, 'div', 'st-tpls')[0];
+    const tk = by(tile, 'div', 'st-gc').map((t) => by(t, 'b').map(text).join());
+    by(tile, 'div', 'st-gc')[0].props.onClick(); H.render(); await H.settle(20);
+    ok(last().color === 'teal' && by(by(H.tree, 'header')[0], 'input')[0].props.value === tk[0], 'one press on a gallery tile starts from that template', last().color + ' ' + tk[0]);
+    await press(H, 'Start');
+    const lib = by(H.tree, 'button', 'st-start')[1];
+    lib.props.onClick({}); H.render(); await H.settle();
+    ok(by(H.tree, 'h2').map(text).join() === 'From my library', 'From my designs opens the library list', by(H.tree, 'h2').map(text).join());
+    H.unmount();
+    Math.random = realRandom;
+    HOST.app = app; OrbStudio.words.app = '';
   }
 
   // ---- the views: the address leads, then init, then the first option; show, active, captions

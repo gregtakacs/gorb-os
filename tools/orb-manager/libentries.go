@@ -360,6 +360,13 @@ func (s *Server) handleLibForget(w http.ResponseWriter, r *http.Request) {
 		s.jsonErrOf(w, refuse("hub.refuse.unsaved-changes-not-removed", "why", err.Error()))
 		return
 	}
+	// Y1a: forgetting the whole entry takes its versions with it; Discard changes leaves them
+	if what == "all" {
+		if err := removeVersions(dir, name); err != nil {
+			s.jsonErrOf(w, refuse("hub.refuse.version-not-written", "why", err.Error()))
+			return
+		}
+	}
 	if e.Draft != nil {
 		if err := os.Remove(filepath.Join(dir, designFile(name))); err != nil && !errors.Is(err, os.ErrNotExist) {
 			s.jsonRefuse(w, refuse("hub.refuse.the-draft-could-not-be-removed", "why", err.Error()), nil)

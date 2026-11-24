@@ -475,6 +475,13 @@ func TestEditorAPIOnlyTheListedRoutes(t *testing.T) {
 		{http.MethodGet, "/api/library/journal", http.MethodPost},
 		{http.MethodPost, "/api/library/journal/put", http.MethodGet},
 		{http.MethodPost, "/api/library/journal/clear", http.MethodGet},
+		// Y1a: the named versions' six doors
+		{http.MethodGet, "/api/library/versions", http.MethodPost},
+		{http.MethodPost, "/api/library/version/save", http.MethodGet},
+		{http.MethodGet, "/api/library/version/get", http.MethodPost},
+		{http.MethodPost, "/api/library/version/label", http.MethodGet},
+		{http.MethodPost, "/api/library/version/put", http.MethodGet},
+		{http.MethodPost, "/api/library/version/delete", http.MethodGet},
 		{http.MethodGet, "/api/theme/design", http.MethodPost},
 		{http.MethodGet, "/api/theme/stem", http.MethodPost},
 		{http.MethodGet, "/api/editor/source", http.MethodPost},

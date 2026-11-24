@@ -743,14 +743,17 @@ func (l *Library) writableThemesDir() string {
 // dirWritable asks the only question that answers the thing: create a file and remove it.
 // A mode-bit check lies on a read-only mount, on Windows ACLs, and across a network share,
 // all three of which are exactly how an operator ends up with a library they cannot keep.
+//
+// Y1a: the probe's name is a fresh one each time. A fixed name made two requests asking at once
+// (two windows saving) see each other's probe, answer "not writable", and fall through to the
+// user's config folder, so one save landed in another library.
 func dirWritable(dir string) bool {
-	probe := filepath.Join(dir, ".orb-writable-probe")
-	f, err := os.OpenFile(probe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.CreateTemp(dir, ".orb-writable-probe-*")
 	if err != nil {
 		return false
 	}
 	_ = f.Close()
-	_ = os.Remove(probe)
+	_ = os.Remove(f.Name())
 	return true
 }
 

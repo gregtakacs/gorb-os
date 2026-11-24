@@ -202,5 +202,59 @@ const fit = (h, S) => { const f = E.faceFit(h, S); Object.keys(f).forEach((k) =>
   ok(before.indexOf('glow') >= 0 && !/glow/.test(JSON.stringify(it.handComp('hh'))), 'a part reset takes the glow with the scale it resets', before);
 }
 
+// ---- picture adjustments (clock-yes 21): rows at the art section's foot, one field ----------
+{
+  const DCLogic = function () { };
+  DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
+  const Comp = global.ClockLogic(DCLogic), it = new Comp({});
+  it.ready = true; it.rendering = false; it.budget = () => ({ fps: 8, dev: { pace: 8, cross: 0, cov: 0, why: '' } });
+  it.state.dial = 'plain'; it.state.playing = false; it.state.hidden = {};
+  it.state.designs = { plain: E.canonDesign({ comps: [], sfArt: 'alpha-1' }) };
+  it.setState({ step: 'dial', tab: 'dial' });
+  const rows = it.renderVals().fields, lab = (l) => rows.find((x) => x.label === l);
+  ok(lab('Darken') && lab('Darken').isRange && lab('Darken').min === 0 && lab('Darken').max === 1
+      && lab('Blur') && lab('Blur').min === 0 && lab('Blur').max === 8 && lab('Blur').step === 0.5
+      && lab('Colourise') && lab('Colourise').isColor && lab('Colourise').valText === 'None'
+      && lab('Wash from') && lab('Wash from').valText === 'None'
+      && !lab('Colourise strength') && !lab('Wash to') && !lab('Wash strength'),
+    'an adjusted slot offers Darken and Blur at their zero, Colourise and the wash reading None, and no strength rows yet');
+  lab('Darken').on({ target: { value: 0.4 } });
+  const A = () => it.state.designs.plain.sfAdj;
+  ok(A() && A().darken === 0.4, 'the darken dial lands on the one Adj field', JSON.stringify(A()));
+  it.renderVals().fields.find((x) => x.label === 'Blur').on({ target: { value: 2 } });
+  ok(A().darken === 0.4 && A().blur === 2, 'blur joins it on the same field, both together', JSON.stringify(A()));
+  const r2 = it.renderVals().fields;
+  r2.find((x) => x.label === 'Colourise').on({ target: { value: '#ff8000' } });
+  const r3 = it.renderVals().fields;
+  ok(A().tint && A().tint.color === '#ff8000' && A().tint.amount == null && !!r3.find((x) => x.label === 'Colourise strength'),
+    'a picked colourise colour lands with its strength left off the record (the engine reads full) and grows its dial', JSON.stringify(A()));
+  r3.find((x) => x.label === 'Colourise strength').on({ target: { value: 0.6 } });
+  ok(A().tint.amount === 0.6, 'and the strength rides the same tint object', JSON.stringify(A().tint));
+  const r4 = it.renderVals().fields;
+  r4.find((x) => x.label === 'Wash from').on({ target: { value: '#203040' } });
+  const r5 = it.renderVals().fields;
+  ok(A().grad && A().grad.from === '#203040' && A().grad.to == null && !!r5.find((x) => x.label === 'Wash to') && !r5.find((x) => x.label === 'Wash strength'),
+    'a first wash colour alone is kept as a draft the engine ignores, no strength rows yet: it grows the second colour', JSON.stringify(A().grad));
+  r5.find((x) => x.label === 'Wash to').on({ target: { value: '#f0e0c0' } });
+  const r6 = it.renderVals().fields;
+  const toAt = r6.findIndex((x) => x.label === 'Wash to');
+  const ang = r6.slice(toAt).find((x) => x.label === 'Angle' && x.isRange && x.max === 359);
+  ok(A().grad && A().grad.from === '#203040' && A().grad.to === '#f0e0c0' && A().grad.angle == null && !!ang && !!r6.find((x) => x.label === 'Wash strength'),
+    'the pair is a wash: its angle and strength rows come up, the angle at zero left off the record', JSON.stringify(A().grad));
+  ang.on({ target: { value: 45 } });
+  it.renderVals().fields.find((x) => x.label === 'Wash strength').on({ target: { value: 0.5 } });
+  ok(A().grad.angle === 45 && A().grad.amount === 0.5, 'and both land on the grad', JSON.stringify(A().grad));
+  it.renderVals().fields.find((x) => x.label === 'Colourise').opts.filter((o) => o.text === '∅')[0].pick();
+  it.renderVals().fields.find((x) => x.label === 'Wash from').opts.filter((o) => o.text === '∅')[0].pick();
+  it.renderVals().fields.find((x) => x.label === 'Darken').on({ target: { value: 0 } });
+  it.renderVals().fields.find((x) => x.label === 'Blur').on({ target: { value: 0 } });
+  ok(A() === undefined, 'None and zero on everything takes the whole field off again, the picture as plain as it was', JSON.stringify(A()));
+  // and the whole block goes with the picture it adjusted
+  it.renderVals().fields.find((x) => x.label === 'Darken').on({ target: { value: 0.5 } });
+  const chip = it.renderVals().fields.find((x) => x.isChips && x.opts.some((o) => o.v === 'x'));
+  chip.opts.filter((o) => o.v === 'x')[0].pick();
+  ok(!it.state.designs.plain.sfArt && !it.state.designs.plain.sfAdj, 'removing the image takes its adjustments with it');
+}
+
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

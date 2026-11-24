@@ -227,11 +227,14 @@
     });
   }
 
-  // clock-yes 20 (Y2): the disc a glowing print is clipped to, in dial space (the host face's own
-  // disc; a transparent sub-dial is carried by the dial, so the dial's is its clip)
+  // clock-yes 20 (Y2) and 21 (Y3): the disc the moved texels must lie inside, in dial space. A
+  // glowing print is clipped to its host face's own disc (a transparent sub-dial is carried by
+  // the dial, so the dial's is its clip); an adjusted picture is clipped to the art's clip, which
+  // under a case of "none" opens to the whole panel — the author's picture carries the device.
   function glowDisc(doc, fc) {
     const h = (doc.design.comps || []).find((q) => q.type === 'hand' && q.scale && q.scale.glow && q.scale.glow.color);
     const dial = { x: C, y: C, r: E.DIAL_R };
+    if (['wd', 'sf', 'mk', 'bg'].some((p) => doc.design[p + 'Adj'])) return doc.caseStyle === 'none' ? { x: C, y: C, r: E.PANEL_R } : dial;
     const host = !h ? 'dial' : (h.host || 'dial');
     if (host === 'dial') return dial;
     const hs = (fc.lay.subs || []).find((q) => String(q.id) === String(host));

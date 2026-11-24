@@ -430,7 +430,7 @@ class Component extends DCLogic {
     // the backdrop travels with the dial, but it is drawn at the plate slot, so it has to
     // reach movement() through the movement options -- and mvKey() must see it, because
     // swapping the art swaps the base frames the whole budget is priced against
-    const bg = {}; ['bgArt', 'bgFit', 'bgZoom', 'bgX', 'bgY', 'bgSize', 'bgOpacity', 'bgRot', 'bgFinishBlend', 'bgFinishColor', 'bgFinishKey', 'bgFinishKeyTol'].forEach((k) => { if (dsg[k] != null && dsg[k] !== '') bg[k] = dsg[k]; });
+    const bg = {}; ['bgArt', 'bgFit', 'bgZoom', 'bgX', 'bgY', 'bgSize', 'bgOpacity', 'bgRot', 'bgAdj', 'bgFinishBlend', 'bgFinishColor', 'bgFinishKey', 'bgFinishKeyTol'].forEach((k) => { if (dsg[k] != null && dsg[k] !== '') bg[k] = dsg[k]; });
     // the finish blended onto the plate-slot art is the DIAL's, so the surface that owns
     // the texture has to travel with it: changing Surface re-bakes these base frames
     if (bg.bgFinishBlend && bg.bgFinishBlend !== 'off') { bg.bgSurface = dsg.surface || 'enamel'; if (dsg.texture != null) bg.bgTexture = dsg.texture; if (dsg.weaveAngle != null) bg.bgWeaveAngle = dsg.weaveAngle; if (dsg.weaveScale != null) bg.bgWeaveScale = dsg.weaveScale; }
@@ -4505,7 +4505,7 @@ class Component extends DCLogic {
       const rot = Math.round(+D[p + 'Rot'] || 0);
       const bm = D[p + 'FinishBlend'] || 'off';
       const fits = id ? E.assetFits(id, box, box, D[p + 'Fit'] || 'cover', 1) : null;
-      const drop = () => { this.upd((d) => { [p + 'Art', p + 'Fit', p + 'Zoom', p + 'X', p + 'Y', p + 'Size', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'].forEach((k) => delete d[k]); }); if (this.state.artSlot === p || this.state.pickKey === p) this.setState({ artSlot: null, pickKey: null }); };
+      const drop = () => { this.upd((d) => { [p + 'Art', p + 'Fit', p + 'Zoom', p + 'X', p + 'Y', p + 'Size', p + 'Opacity', p + 'Rot', p + 'Adj', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'].forEach((k) => delete d[k]); }); if (this.state.artSlot === p || this.state.pickKey === p) this.setState({ artSlot: null, pickKey: null }); };
       const out = [H(title, 'art-' + p),
         Fi(CW.label('clock.image'), (e) => {
           const file = e.target.files && e.target.files[0]; if (!file) return;
@@ -4571,6 +4571,32 @@ class Component extends DCLogic {
           Co(CW.label('clock.key-colour'), D[p + 'FinishKey'], (v) => this.upd((d) => { d[p + 'FinishKey'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p, { none: true, noAuto: true }),
           Nt('', (isHexColor(D[p + 'FinishKey']) ? CW('clock.only-the-pixels-already-within-tv-of', { tv: tv, d: D[p + 'FinishKey'], surfaces: optName(E.SURFACES, surf) || surf }) : CW('clock.optional-pick-a-colour-off-the-art'))));
         if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance', { tag: 'Key tolerance' }), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
+      }
+      /* clock-yes 21 (Y3): the picture adjustments -- darken, blur, colourise and a
+       * two-colour wash, run on the picture before it is baked into the plate, at this
+       * section's foot (Fine-tune depth; the plumbing that folds tiers is P2-1, unlanded).
+       * The engine reads every default itself (adjOf, canonDesign): a slot nobody adjusted
+       * carries no Adj field at all. */
+      {
+        const ad = D[p + 'Adj'] || {}, tn0 = ad.tint && isHexColor(ad.tint.color) ? ad.tint : null;
+        const gr0 = ad.grad && isHexColor(ad.grad.from) && isHexColor(ad.grad.to) ? ad.grad : null;
+        const putA = (patch) => this.upd((d) => {
+          const q = Object.assign({}, d[p + 'Adj'] || {}, patch);
+          Object.keys(q).forEach((k) => { if (q[k] == null || q[k] === 0) delete q[k]; });
+          if (q.tint && !q.tint.color) delete q.tint;
+          if (q.grad && !isHexColor(q.grad.from)) delete q.grad;
+          if (q.darken || q.blur || q.tint || q.grad) d[p + 'Adj'] = q; else delete d[p + 'Adj'];
+        });
+        const hexv = (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v : null);
+        out.push(Rg(CW.label('clock.darken'), +ad.darken || 0, 0, 1, 0.05, (v) => putA({ darken: +v }), Math.round((+ad.darken || 0) * 100) + '%'),
+          Rg(CW.label('clock.blur'), +ad.blur || 0, 0, 8, 0.5, (v) => putA({ blur: +v }), CW('clock.value-px', { value: +ad.blur || 0 })),
+          Co(CW.label('clock.colourise'), tn0 ? tn0.color : 'none', (v) => putA({ tint: hexv(v) ? { color: hexv(v) } : null }), CW('clock.none'), 'adj-tint', { none: true, noAuto: true }));
+        if (tn0) out.push(Rg(CW.label('clock.colourise-strength'), tn0.amount == null ? 1 : +tn0.amount, 0, 1, 0.05, (v) => putA({ tint: Object.assign({}, tn0, { amount: +v }) }), Math.round((tn0.amount == null ? 1 : +tn0.amount) * 100) + '%'));
+        out.push(Co(CW.label('clock.gradient-from'), ad.grad && ad.grad.from ? ad.grad.from : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { from: hexv(v) }) : null }), CW('clock.none'), 'adj-from', { none: true, noAuto: true }));
+        if (ad.grad && ad.grad.from) out.push(Co(CW.label('clock.gradient-to'), isHexColor(ad.grad.to) ? ad.grad.to : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { to: hexv(v) }) : null }), CW('clock.none'), 'adj-to', { none: true, noAuto: true }));
+        if (gr0) out.push(Rg(CW.label('clock.angle'), Math.round(+gr0.angle || 0), 0, 359, 1, (v) => putA({ grad: Object.assign({}, gr0, { angle: Math.round(+v) }) }), Math.round(+gr0.angle || 0) + '\u00b0'),
+          Rg(CW.label('clock.gradient-strength'), gr0.amount == null ? 1 : +gr0.amount, 0, 1, 0.05, (v) => putA({ grad: Object.assign({}, gr0, { amount: +v }) }), Math.round((gr0.amount == null ? 1 : +gr0.amount) * 100) + '%'));
+        out.push(Nt('', CW('clock.adjustments-run-on-the-picture-before')));
       }
       const line = !E.assetReady(id) ? CW('clock.no-bytes-for-id-in-this-browser-open', { id: id })
         : fits && fits.ok ? price : fits.why;

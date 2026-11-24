@@ -385,6 +385,30 @@ crisp print with soft light, which compresses smaller. No-glow bakes are byte-id
   identical, sizes reported
 - `make check-editor`, `make check-apps`
 
+As built (Y3): every static art slot (`wd`, `sf`, `mk`, `bg`) gains `<p>Adj`, canon-clamped in
+`stripArt` — darken 0–1 at two decimals, blur 0–8 px on half-pixel steps, strengths 0–1 at two
+decimals, the wash's angle rounded mod 360 — with every default left off the record (full strength
+and angle 0 are not written; a record of all-defaults is no field; no picture means no adjustments,
+so an untouched design still serialises byte-identically). A colourise colour or a wash colour that
+is not a hex drops that adjustment, and a half-chosen wash survives as a draft the engine ignores so
+the pane can grow its second colour. `artInDial` lays the picture on its own layer whenever an Adj
+arrives, and runs the order the spec names on that layer: see-through key, then `adjPicture` — the
+keyed alpha restored texel for texel, darken toward black, colourise carrying each texel's luminance
+in the tint — then blur as `ctx.filter` on a copy whose keyed alpha is put back after, then
+`gradWash` as a linear gradient laid `source-atop` at its strength, then the finish and the layer
+onto the face. A canvas whose pixels are refused (a foreign SVG tainting it) skips the pixel passes
+and draws the picture unadjusted, under the same promise the key already keeps. The pane grows the
+rows at the art section's foot, one `Adj` field per slot, reusing the words' Angle row. The engine
+suite pin the clamp set, the defensive re-read, the exact pixels of darken and colourise, and the
+keyed alpha (a hole stays a hole, an edge keeps its coverage) under the blur; the forms suite drives
+the rows, the draft wash, and None taking the field off. In `bake-parity` the whole-dial picture
+with all four at once paints as the engine renders it (0.007 % of the dial off, mean 0.67), its row
+table is the plain pictures' row for row, its pace the twin's, its 161143 moved texels all inside
+the panel the picture carries (0 outside), and the bank shrinks 1148987 → 1118291 B (−2.7 %) — blur
+and wash smooth the plate's noise, which compresses smaller; the Skeleton's washed plate backdrop
+likewise moves 14309 texels inside r=221, 0 outside, and the bank 3524033 → 3493432 B (−0.9 %).
+No-adjustment bakes are byte-identical to before, and every bake is the same bytes twice.
+
 **Y4a Your colours, live.** The envelope's `palette` (on, slots with their roles, links) kept
 beside the app's design in the host's history, `fieldKit({palette})`, `Co`'s first row and its
 link, field addresses with `colourAt`/`setColour`, the slot editor, on/off, the clock's seed.

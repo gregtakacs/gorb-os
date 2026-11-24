@@ -686,6 +686,79 @@ setTimeout(() => {
         const sTape = CANVASES.slice(n2).map((c) => c._ctx || c.getContext('2d')).filter((x) => x.draws.some((d) => d.sh && d.sh.c === '#7fd4ff'))[0];
         const sArc = sTape && sTape.geom.filter((e) => e.op === 'arc')[0];
         ok(!!sTape && !!sArc && Math.abs(sArc.a[2] - 60) < 1e-9, 'a scale on a sub-dial glows inside that plate, not the dial', sArc && String(sArc.a && sArc.a[2]));
+        // clock-yes 21 (Y3): picture adjustments. The canon clamps the record; adjOf re-reads it
+        // defensively; adjPicture is the pipeline's pixel work as data -- the keyed alpha back on
+        // texel for texel, then darken, then colourise -- and the pipeline's own order is asserted
+        // off the tape the stub canvas records (the wash rides as a source-atop fill after them).
+        const ha = (ad) => E.canonDesign({ wdArt: 'alpha-1', wdAdj: ad }).wdAdj;
+        ok(JSON.stringify(ha({ darken: 4, blur: 30, tint: { color: '#ff8000', amount: 9 }, grad: { from: '#0000ff', to: '#ffffff', angle: 370, amount: 0.555 } }))
+            === JSON.stringify({ darken: 1, blur: 8, tint: { color: '#ff8000' }, grad: { from: '#0000ff', to: '#ffffff', angle: 10, amount: 0.56 } }),
+          'the adjustments keep darken to 0-1, blur to half-pixel steps under 8, strengths to 0-1 and the angle mod 360',
+          JSON.stringify(ha({ darken: 4, blur: 30, tint: { color: '#ff8000', amount: 9 }, grad: { from: '#0000ff', to: '#ffffff', angle: 370, amount: 0.555 } })));
+        ok(JSON.stringify(ha({ darken: 0.5, grad: { from: '#0000ff', to: 'white', angle: 10 } })) === JSON.stringify({ darken: 0.5, grad: { from: '#0000ff' } })
+            && E.adjOf({ grad: { from: '#0000ff', angle: 10 } }) === null,
+          'a wash colour that is not a hex is dropped and the wash stays a draft the engine ignores: the record keeps what the author chose', JSON.stringify(ha({ darken: 0.5, grad: { from: '#0000ff', to: 'white', angle: 10 } })));
+        ok(ha({ darken: 0, blur: 0, tint: { color: '#ff8000', amount: 0 } }) === undefined
+            && JSON.stringify(ha({ darken: 0.5, blur: 2, tint: { color: '#ff8000', amount: 1 } })) === JSON.stringify({ darken: 0.5, blur: 2, tint: { color: '#ff8000' } })
+            && JSON.stringify(ha({ blur: 2.7 })) === JSON.stringify({ blur: 2.5 })
+            && !('wdAdj' in E.canonDesign({ wdFit: 'contain', wdAdj: { darken: 0.5 } }))
+            && !('wdAdj' in E.canonDesign({ wdArt: 'alpha-1', wdAdj: 'dark' })),
+          'every default stays off the record -- full strength and angle 0 are not written, a record of all-defaults is no field, and no picture means no adjustments',
+          JSON.stringify([ha({ darken: 0, blur: 0, tint: { color: '#ff8000', amount: 0 } }), ha({ darken: 0.5, blur: 2, tint: { color: '#ff8000', amount: 1 } }), ha({ blur: 2.7 })]));
+        const ao = E.adjOf;
+        ok(ao(null) === null && ao('x') === null && ao({}) === null && ao({ darken: 0, tint: { color: 'red' }, grad: { from: 'red', to: '#000000' } }) === null
+            && ao({ darken: -3 }) === null && ao({ tint: { color: '#0f0f0f', amount: 0 } }) === null
+            && JSON.stringify(ao({ blur: 9 })) === JSON.stringify({ blur: 8 }) && JSON.stringify(ao({ darken: 0.4, tint: { color: '#0f0f0f' } })) === JSON.stringify({ darken: 0.4, tint: { color: '#0f0f0f', amount: 1 } }),
+          'the engine re-reads an Adj defensively: junk, dropped colours and zero strengths are no adjustment, and an amount left off means full strength',
+          JSON.stringify([ao({ blur: 9 }), ao({ darken: 0.4, tint: { color: '#0f0f0f' } })]));
+        // the pixel work: blur's copy took near-white spread into a keyed hole's texels; the
+        // keyed alpha (hole 0, ink 255) must come back exactly, and a half-alpha edge stays half
+        const bx4 = new Uint8ClampedArray([200, 200, 200, 255, 250, 250, 250, 255, 10, 10, 10, 255, 10, 10, 10, 128]);
+        E.adjPicture(bx4, new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128]), { darken: 0.5, tint: { color: '#ff8000', amount: 1 } });
+        ok(bx4[3] === 255 && bx4[7] === 0 && bx4[11] === 255 && bx4[15] === 128
+            && bx4[0] === 100 && bx4[1] === 50 && bx4[2] === 0 && bx4[4] === 250 && bx4[5] === 250 && bx4[6] === 250
+            && bx4[8] === 5 && bx4[9] === 3 && bx4[10] === 0 && bx4[12] === 5 && bx4[13] === 3 && bx4[14] === 0,
+          'the keyed alpha returns texel for texel (a hole stays a hole, an edge keeps its coverage), then darken halves and colourise carries the luminance in the tint',
+          Array.from(bx4).join(','));
+        const dk1 = new Uint8ClampedArray([200, 100, 50, 255]);
+        E.adjPicture(dk1, null, { darken: 0.25 });
+        const tn1 = new Uint8ClampedArray([200, 100, 50, 255]);
+        E.adjPicture(tn1, null, { tint: { color: '#ff8000', amount: 0.5 } });
+        ok(dk1[0] === 150 && dk1[1] === 75 && dk1[2] === 38 && tn1[0] > 150 && tn1[1] > 75 && tn1[2] < 50
+            && tn1[0] === 162 && tn1[1] === 81 && tn1[2] === 25,
+          'darken multiplies toward black; colourise pulls each channel halfway to its tint shade at that texel\u2019s luminance', [dk1.join(','), tn1.join(',')].join(' | '));
+        // the pipeline as tape: an adjusted picture always draws on its own layer (a fresh
+        // canvas takes the picture, the face gets one canvas draw over it); a blur runs through
+        // the canvas filter on a COPY of that layer, whose keyed alpha is then put back texel
+        // for texel; the wash is a source-atop fill over the whole layer, laid last.
+        const { ALPHAS: AL3, FakeCanvas: FCV } = require('./headless-stub.js');
+        AL3[urlA] = new Uint8ClampedArray([10, 10, 10, 0, 99, 99, 99, 128, 200, 200, 200, 255, 200, 200, 200, 255]);
+        const aCall = (adj, see) => { const n = CANVASES.length; const fcv = new FCV(); const fx = fcv.getContext('2d');
+          const drew = E.artInDial(fx, 'alpha-1', { adj: adj, see: see, finish: null });
+          return { drew: drew, face: fx, fresh: CANVASES.slice(n).map((c) => c._ctx || c.getContext('2d')) }; };
+        const aPlain = aCall(null), aAdj = aCall({ darken: 0.5 });
+        const l0 = aPlain.fresh.find((x) => x.draws.some((d) => d.src === urlA));
+        const l1 = aAdj.fresh.find((x) => x.draws.some((d) => d.src === urlA));
+        ok(aPlain.drew === true && aAdj.drew === true && !!l0 && !!l1 && aPlain.face.draws.some((d) => d.src === urlA)
+            && l1 !== aAdj.face && !aAdj.face.draws.some((d) => d.src === urlA)
+            && aAdj.face.draws.some((d) => d.src == null && d.args.length === 2),
+          'no adjustments lay the picture straight on the face; any adjustment lays it on a layer and the face gets that layer as one draw', JSON.stringify([!!l0, !!l1]));
+        const aBlur = aCall({ blur: 3, darken: 0.5 }, { color: '#0b0b0b', tol: 4, edge: 8 });
+        const bLay = aBlur.fresh.find((x) => x.draws.some((d) => d.src === urlA));
+        const bCopy = aBlur.fresh.find((x) => x !== bLay && x.draws.some((d) => d.fl));
+        const bDraw = bCopy && bCopy.draws.find((d) => d.fl);
+        ok(!!bLay && !!bCopy && bDraw.args.length === 2 && bDraw.fl === 'blur(3px)',
+          'the blur rides the canvas filter on a copy of the keyed layer, drawn from its corner', JSON.stringify(bDraw && bDraw.fl));
+        ok(!!bLay.canvas._alpha && !!bCopy && !!bCopy.canvas._alpha
+            && bCopy.canvas._alpha[3] === 0 && bCopy.canvas._alpha[7] === 128 && bCopy.canvas._alpha[11] === 255 && bCopy.canvas._alpha[15] === 255,
+          'the keyed alpha comes back texel for texel under the blur: a hole stays a hole, an edge keeps its coverage', bCopy && Array.from(bCopy.canvas._alpha.slice(0, 16)).join(','));
+        const aWash = aCall({ grad: { from: '#203040', to: '#f0e0c0', angle: 90, amount: 0.5 } });
+        const wLay = aWash.fresh.find((x) => x.geom.some((g0) => g0.op === 'fillRect' && g0.a[2] >= 466));
+        ok(!!wLay && wLay.globalCompositeOperation === 'source-atop' && wLay.globalAlpha === 0.5
+            && !!wLay.fillStyle && wLay.fillStyle.cs.join('|') === '#203040|#f0e0c0'
+            && Math.abs(wLay.fillStyle.ax[0] - wLay.fillStyle.ax[2]) < 1e-6 && wLay.fillStyle.ax[1] < wLay.fillStyle.ax[3],
+          'the wash is a linear gradient from the first colour to the second, laid source-atop at its strength over the whole layer, running down the slot at 90 degrees', JSON.stringify(wLay && wLay.fillStyle && wLay.fillStyle.cs));
+        AL3[urlA] = null;
         ok(gW.py - gNone.py >= 150 + 10 - 120 - 1 && gW.c.width >= 2 * 10, 'a weight placed past the point grows the plane to hold it', [gNone.py, gW.py, gW.c.width].join(','));
 
       }

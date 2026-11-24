@@ -440,23 +440,54 @@
    * o.see: {color, tol, soft} -- a see-through colour. The art is drawn on a layer of its
    * own first and the key erases from that layer alone, so what it opens shows whatever
    * lies under the art (the surface, a painted surface, or the movement under a whole dial),
-   * never a hole punched through them. */
+   * never a hole punched through them.
+   * o.adj: {darken, blur, tint:{color, amount}, grad:{from, to, angle, amount}} -- the
+   * picture adjustments (clock-yes 21): the layer always exists with one, and the pipeline
+   * runs key, blur, darken, colourise, wash, in that order, before the layer is laid down. */
   function artInDial(ctx, id, o) {
     if (!id || !assetReady(id)) return false;
     ctx.save();
     const r = o.clipR == null ? DR : +o.clipR;
     if (r > 0) { ctx.beginPath(); ctx.arc(C, C, r, 0, TAU); ctx.clip(); }
-    const see = o.see && isHex(o.see.color) ? o.see : null, lay = see ? cv(S) : null, dst = lay ? lay.getContext('2d') : ctx;
+    const see = o.see && isHex(o.see.color) ? o.see : null, adj = adjOf(o.adj);
+    // an adjusted picture always draws on a layer of its own: the pipeline works on its pixels
+    const lay = (see || adj) ? cv(S) : null, dst = lay ? lay.getContext('2d') : ctx;
     const drew = drawAsset(dst, id, { x: C + (+o.x || 0), y: C + (+o.y || 0), w: o.size == null ? 2 * DR : +o.size, h: o.size == null ? 2 * DR : +o.size,
       fit: o.fit || 'cover', zoom: o.zoom, alpha: o.opacity == null ? 1 : +o.opacity, rot: o.rot });
     if (drew && lay) {
-      const kn = parseInt(String(see.color).slice(1), 16);
-      try {
-        const im = dst.getImageData(0, 0, S, S);
-        seeThrough(im.data, kn >> 16, (kn >> 8) & 255, kn & 255, see.tol == null ? SEE_TOL_DEF : +see.tol, see.edge == null ? SEE_EDGE_DEF : +see.edge);
-        dst.putImageData(im, 0, 0);
-      } catch (e) { /* a tainted canvas keeps the art whole: drawn, just not keyed */ }
-      ctx.drawImage(lay, 0, 0);
+      let use = lay;
+      if (see) {
+        const kn = parseInt(String(see.color).slice(1), 16);
+        try {
+          const im = dst.getImageData(0, 0, S, S);
+          seeThrough(im.data, kn >> 16, (kn >> 8) & 255, kn & 255, see.tol == null ? SEE_TOL_DEF : +see.tol, see.edge == null ? SEE_EDGE_DEF : +see.edge);
+          dst.putImageData(im, 0, 0);
+        } catch (e) { /* a tainted canvas keeps the art whole: drawn, just not keyed */ }
+      }
+      /* clock-yes 21 (Y3): the picture adjustments in their one order -- the key above on
+       * the picture's own colours, then blur, darken, colourise, then the wash. Blur is a
+       * canvas filter on a COPY of the keyed layer with that layer's own alpha put back
+       * texel for texel (adjPicture): colour may spread, edges may not, and a keyed hole
+       * stays a hole. A canvas that will not answer getImageData yields no pixel adjustment
+       * at all, the key's promise repeated: drawn, not adjusted; the wash reads no pixels
+       * and so rides a tainted canvas with the art as it is. */
+      if (adj) {
+        try {
+          if (adj.blur) {
+            const bc = cv(S), bx = bc.getContext('2d');
+            bx.filter = 'blur(' + adj.blur + 'px)'; bx.drawImage(lay, 0, 0); bx.filter = 'none';
+            const bl = bx.getImageData(0, 0, S, S);
+            adjPicture(bl.data, dst.getImageData(0, 0, S, S).data, adj);
+            bx.putImageData(bl, 0, 0);
+            if (adj.grad) gradWash(bx, adj.grad);
+            use = bc;
+          } else {
+            if (adj.darken || adj.tint) { const im = dst.getImageData(0, 0, S, S); adjPicture(im.data, null, adj); dst.putImageData(im, 0, 0); }
+            if (adj.grad) gradWash(dst, adj.grad);
+          }
+        } catch (e) { /* as above: drawn, not adjusted */ }
+      }
+      ctx.drawImage(use, 0, 0);
     }
     // The surface finish the dial would have worn without the art, laid back over it.
     // surface() prints UNDER the art, so an opaque image buries the texture; this is the
@@ -489,6 +520,59 @@
       px[i + 3] = Math.round(px[i + 3] * t);
     }
     return px;
+  }
+  /* The picture adjustments (clock-yes 21, Y3) as the engine reads them: canonDesign keeps
+   * the record clamped, this re-reads it defensively the way wordGlow does a design that
+   * never met canon. Every field off its default, no adjustment; a colour that is not a
+   * hex drops its adjustment, not the record. Blur keeps to half-pixel steps like a glow's
+   * softness; the wash's angle is degrees from the right, running clockwise, as a hand's is. */
+  function adjOf(a) {
+    if (!a || typeof a !== 'object') return null;
+    const o = {};
+    if (numOk(a.darken) && +a.darken > 0) o.darken = Math.min(1, +a.darken);
+    if (numOk(a.blur) && +a.blur > 0) o.blur = Math.min(8, Math.round(+a.blur * 2) / 2);
+    const tn = a.tint;
+    if (tn && typeof tn === 'object' && isHex(tn.color)) {
+      const am = numOk(tn.amount) ? Math.max(0, Math.min(1, +tn.amount)) : 1;
+      if (am > 0) o.tint = { color: tn.color, amount: am };
+    }
+    const gr = a.grad;
+    if (gr && typeof gr === 'object' && isHex(gr.from) && isHex(gr.to)) {
+      const am = numOk(gr.amount) ? Math.max(0, Math.min(1, +gr.amount)) : 1;
+      if (am > 0) o.grad = { from: gr.from, to: gr.to, angle: numOk(gr.angle) ? (((+gr.angle % 360) + 360) % 360) : 0, amount: am };
+    }
+    return o.darken || o.blur || o.tint || o.grad ? o : null;
+  }
+  /* The blur pass's promise as data: the blurred texels (px, off the filter copy) take the
+   * layer's own alpha (keyed) back texel for texel -- colour spread, edges did not, a keyed
+   * hole stays a hole -- and then darken (multiply toward black) and colourise (the texel's
+   * luminance carried in the tint colour, mixed toward it by amount), in that order, as the
+   * pipeline runs them. The wash is not here: gradWash is pure canvas work. Kept out of the
+   * canvas like seeThrough, so the suite can assert the pixels themselves. */
+  function adjPicture(px, keyed, a) {
+    const dk = a.darken ? 1 - Math.min(1, +a.darken) : 0;
+    const tn = a.tint && isHex(a.tint.color) ? a.tint : null;
+    const tc = tn && [1, 3, 5].map((i) => parseInt(tn.color.slice(i, i + 2), 16));
+    const ta = tn ? (tn.amount == null || tn.amount === '' || !isFinite(+tn.amount) ? 1 : Math.max(0, Math.min(1, +tn.amount))) : 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (keyed && keyed !== px) px[i + 3] = keyed[i + 3];
+      if (!px[i + 3]) continue;
+      if (dk) { px[i] = Math.round(px[i] * dk); px[i + 1] = Math.round(px[i + 1] * dk); px[i + 2] = Math.round(px[i + 2] * dk); }
+      if (tn && ta) {
+        const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        for (let c = 0; c < 3; c++) px[i + c] = Math.round(px[i + c] + (Math.round(tc[c] * lum / 255) - px[i + c]) * ta);
+      }
+    }
+    return px;
+  }
+  /* The two-colour wash: a linear gradient across the slot at its angle, laid source-atop
+   * so it covers the picture's texels and nothing beside them, at its strength. */
+  function gradWash(x, g) {
+    const a = (+g.angle || 0) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), L = S * Math.SQRT2 / 2;
+    const gr = x.createLinearGradient(C - ux * L, C - uy * L, C + ux * L, C + uy * L);
+    gr.addColorStop(0, g.from); gr.addColorStop(1, g.to);
+    x.save(); x.globalCompositeOperation = 'source-atop'; x.globalAlpha = g.amount == null ? 1 : +g.amount;
+    x.fillStyle = gr; x.fillRect(0, 0, S, S); x.restore();
   }
   /* Per-channel window, in 8-bit units, that a colour-key default opens: wide enough to
    * take the antialiased rim of the keyed region, narrow enough to leave a neighbouring
@@ -2993,10 +3077,11 @@
     });
     return () => undo.forEach((u) => u());
   }
-  /* One art slot's placement as artInDial takes it, the see-through key included. */
+  /* One art slot's placement as artInDial takes it, the see-through key and the picture
+   * adjustments (clock-yes 21) included. */
   function slotArt(D, p, clipR) {
     return { x: D[p + 'X'], y: D[p + 'Y'], size: D[p + 'Size'], fit: D[p + 'Fit'], zoom: D[p + 'Zoom'], opacity: D[p + 'Opacity'], clipR: clipR,
-      rot: +D[p + 'Rot'] ? +D[p + 'Rot'] * Math.PI / 180 : 0, see: { color: D[p + 'Key'], tol: D[p + 'KeyTol'], edge: D[p + 'KeyEdge'] } };
+      rot: +D[p + 'Rot'] ? +D[p + 'Rot'] * Math.PI / 180 : 0, see: { color: D[p + 'Key'], tol: D[p + 'KeyTol'], edge: D[p + 'KeyEdge'] }, adj: D[p + 'Adj'] };
   }
   /* The whole-dial slot: the author's image IS the dial. The surface, the painted surface
    * and markings slots, the chapter print, numerals, applied markers and the perimeter ring
@@ -5078,7 +5163,7 @@
      * reason: that canvas is already blended every tick with or without the art. Under
      * "no case" the backdrop is NOT baked here at all — the face carries it as F.bgL and
      * compose() blends it untransformed, so the opening can move without resampling it. */
-    if (o.caseStyle !== 'none') artInDial(plate.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o),
+    if (o.caseStyle !== 'none') artInDial(plate.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o), adj: o.bgAdj,
       rot: +o.bgRot ? +o.bgRot * Math.PI / 180 : 0, finish: { style: o.bgSurface, tex: o.bgTexture, blend: o.bgFinishBlend, color: o.bgFinishColor, keyColor: o.bgFinishKey, keyTol: o.bgFinishKeyTol, seed: 11, weave: { ang: o.bgWeaveAngle, sc: o.bgWeaveScale } } });
     const hz = cv(S); hz.getContext('2d').globalCompositeOperation = 'lighter';
     _.sideWash(hz.getContext('2d'), 0.5, 200, '255,150,60', 0.55 * G, DR);
@@ -5212,7 +5297,7 @@
      * one promise of the option is that the author's own image is never resampled. So the
      * face carries it as its own layer and compose() blends it untransformed. */
     F.bgL = null;
-    if (o.caseStyle === 'none') { const g = cv(S); if (artInDial(g.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o),
+    if (o.caseStyle === 'none') { const g = cv(S); if (artInDial(g.getContext('2d'), o.bgArt, { x: o.bgX, y: o.bgY, size: o.bgSize, fit: o.bgFit, zoom: o.bgZoom, opacity: o.bgOpacity, clipR: artClipR(o), adj: o.bgAdj,
       rot: +o.bgRot ? +o.bgRot * Math.PI / 180 : 0, finish: { style: o.bgSurface, tex: o.bgTexture, blend: o.bgFinishBlend, color: o.bgFinishColor, keyColor: o.bgFinishKey, keyTol: o.bgFinishKeyTol, seed: 11, weave: { ang: o.bgWeaveAngle, sc: o.bgWeaveScale } } })) F.bgL = g; }
     const pf = lay.flares.filter((f) => f.host === 'plate' && f.icon !== 'datetext');
     const DF = lay.flares.filter((f) => f.icon === 'datetext' && f.host !== 'plate');
@@ -5801,7 +5886,7 @@
      * deleted on purpose, so an untouched watch serialises to the same design. */
     const blank = (v) => v == null || v === '';
     const stripArt = (p, defSize) => {
-      const keys = [p + 'Art', p + 'Fit', p + 'X', p + 'Y', p + 'Size', p + 'Zoom', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge'];
+      const keys = [p + 'Art', p + 'Fit', p + 'X', p + 'Y', p + 'Size', p + 'Zoom', p + 'Opacity', p + 'Rot', p + 'FinishBlend', p + 'FinishColor', p + 'FinishKey', p + 'FinishKeyTol', p + 'Key', p + 'KeyTol', p + 'KeyEdge', p + 'Adj'];
       if (blank(d[p + 'Art'])) { keys.forEach((k) => delete d[k]); return; }
       if (!d[p + 'Fit'] || d[p + 'Fit'] === 'cover') delete d[p + 'Fit'];
       [p + 'X', p + 'Y'].forEach((k) => { if (+d[k] === 0 || blank(d[k])) delete d[k]; });
@@ -5830,6 +5915,35 @@
         if (!d[p + 'Key'] || v === '' || v == null || !(+v >= 0) || +v > 255) delete d[k];
         else d[k] = Math.round(+v);
       });
+      /* clock-yes 21 (Y3): the picture adjustments. Clamped here; a colour that is not a hex
+       * drops its adjustment, not the record; and every default (darken 0, blur 0, full
+       * strength, angle 0) stays off the record, so a picture nobody touched canonicalises
+       * to no Adj field at all -- as little changed as a default can be. */
+      const A = d[p + 'Adj'];
+      delete d[p + 'Adj'];
+      if (A && typeof A === 'object') {
+        const q = {}, r2 = (v) => Math.round(v * 100) / 100;
+        const dk = numOk(A.darken) && +A.darken > 0 ? Math.min(1, r2(+A.darken)) : 0;
+        if (dk > 0) q.darken = dk;
+        const bl = numOk(A.blur) && +A.blur > 0 ? Math.min(8, Math.round(+A.blur * 2) / 2) : 0;
+        if (bl > 0) q.blur = bl;
+        const tn = A.tint;
+        if (tn && typeof tn === 'object' && isHex(tn.color)) {
+          const am = numOk(tn.amount) ? Math.max(0, Math.min(1, r2(+tn.amount))) : 1;
+          if (am > 0) q.tint = am < 1 ? { color: tn.color, amount: am } : { color: tn.color };
+        }
+        const gr = A.grad;
+        if (gr && typeof gr === 'object' && isHex(gr.from)) {
+          q.grad = { from: gr.from };
+          if (isHex(gr.to)) {
+            q.grad.to = gr.to;
+            const am = numOk(gr.amount) ? Math.max(0, Math.min(1, r2(gr.amount))) : 1;
+            const an = numOk(gr.angle) ? Math.round((((+gr.angle % 360) + 360) % 360)) : 0;
+            if (an) q.grad.angle = an; if (am < 1) q.grad.amount = am;
+          }
+        }
+        if (Object.keys(q).length) d[p + 'Adj'] = q;
+      }
     };
     stripArt('bg', 442);
     stripArt('sf', 442);
@@ -6018,5 +6132,5 @@
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,
-    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
+    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
 })();

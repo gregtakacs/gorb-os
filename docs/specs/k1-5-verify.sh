@@ -71,12 +71,22 @@ v "$T/sig-ab" fw "$T/flip.bin" | grep -q '^tampered' || fail "a flipped image by
   echo "espsecure: agrees"
 }
 
-# The built-in bundle, signed in place of the committed one, through the hub's own tests.
-python3 tools/orbsign.py sign-bundle --key $K/private/TEST-ONLY-release-a.pem "$BUNDLE" "$T/builtin.zip" || fail "sign the built-in bundle"
-cp "$T/builtin.zip" "$BUNDLE"
-(cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE" >"$T/signed-check.log" 2>&1) || true
-(cd tools/orb-manager && go test -count=1 ./internal/firmware/ >"$T/go.log" 2>&1) || { tail -30 "$T/go.log"; fail "internal/firmware tests on the signed built-in bundle"; }
-git checkout -q -- "$BUNDLE"
+# The built-in bundle through the hub's own tests. A release tree (v1.9.0 on) commits the bundle
+# already signed with the pinned release key, and the hub's tests require exactly that
+# (TestShippedBundleIsSignedWithTheReleaseKey): verify it against the real keys/ and test it as
+# committed. A tree whose bundle is not yet release-signed is signed here with the test key, as
+# before, so the signing path itself is still exercised.
+if python3 tools/orbsign.py verify-bundle "$BUNDLE" --keys-dir keys >"$T/release-verify.log" 2>&1; then
+  echo "built-in bundle: release-signed ($(cat "$T/release-verify.log")), tested as committed"
+  (cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE" >"$T/signed-check.log" 2>&1) || true
+  (cd tools/orb-manager && go test -count=1 ./internal/firmware/ >"$T/go.log" 2>&1) || { tail -30 "$T/go.log"; fail "internal/firmware tests on the release-signed built-in bundle"; }
+else
+  python3 tools/orbsign.py sign-bundle --key $K/private/TEST-ONLY-release-a.pem "$BUNDLE" "$T/builtin.zip" || fail "sign the built-in bundle"
+  cp "$T/builtin.zip" "$BUNDLE"
+  (cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE" >"$T/signed-check.log" 2>&1) || true
+  (cd tools/orb-manager && go test -count=1 ./internal/firmware/ >"$T/go.log" 2>&1) || { tail -30 "$T/go.log"; fail "internal/firmware tests on the signed built-in bundle"; }
+  git checkout -q -- "$BUNDLE"
+fi
 (cd tools/orb-manager && packaging/orb-firmware.sh --check "$ROOT/$BUNDLE" >"$T/plain-check.log" 2>&1) || true
 # The built-in bundle carries no flash.json (TestReleasePlanBuiltInBundleHasNoFile below
 # keeps it that way), so the checker refuses it and must keep refusing it for exactly that

@@ -1,6 +1,6 @@
 # BF (v1.9.1): fixes for the v1.9.0 bench findings — the firmware half
 
-Status: **design only, for review** (2026-11-23). Base `release/v1.9.0-full` at 70252f0c. The site
+Status: **design only, for review** (2026-11-23; second round §10-§22 added 2026-11-24). Base `release/v1.9.0-full` at 70252f0c. The site
 half is orb-os-net `docs/specs/bf-v191-bench-fixes-design.md` (branch `bench-fixes-spec` off
 `beta`): the page flow, the words, the doors. **The shared wire contract is §1 of this file**, and
 the site spec points here for it. The doors the site alone owns (the ownership lookup, the
@@ -18,6 +18,26 @@ Findings (greg's bench, `/setup` on a v1.8.5 orb with Wi-Fi, night log 2026-11-2
 | BF7 | "sent", but the glass showed nothing | §7: an arriving card and progress, the name on `/work`, `worn` in the report | the states |
 | BF8 | the theme arrived, and the glass went to (or stayed on) Settings | §8: the diagnosis plan and the missing log line, not a fix | read the report |
 | BF9 | Send needs the editor page open to bake | none (the bake format is unchanged) | owner question (it overturns ruling 27) |
+
+Second round: the full v1.9.0 bench (Bronze against test.theorb.studio, 2026-11-23/24,
+`~/orb-bench/bench-v190/orb-bench-v190/findings.md`, logs in `logs/`). It confirms BF8's cause
+(§8.4) and adds:
+
+| # | Finding | Firmware work here | Site work |
+|---|---|---|---|
+| BF10 | with the seven shelf apps, every HTTPS fetch fails after ~30 min, then the card read fails | §10: the app fetcher's TLS goes back to PSRAM; a full table says so; the card's reads never meet the general heap; a soak | none |
+| BF11 | every shelf theme with label rows draws without them | §11: the element reader learns the clear label; a bind check of the whole shelf | none |
+| BF12 | **SECURITY:** an owner change leaves the old owner's paired devices in control | §12: every owner change clears the pairings, crash-safe | words |
+| BF13 | the starter clock comes only inside a Studio Mode session | §13: the seed rides the check-in and survives a reboot | `seed` on the check-in answer |
+| BF14 | a released orb links to production, not to the site it came from | §14: a kept home origin, `HOME` over the cable | `/setup` sends `HOME` |
+| BF15 | the takeover page waits for a restart that never comes | §15: a refused claim in a setup boot restarts into the dial | the page carries on by itself |
+| BF16 | a failed move is never told to the home site or the glass | §16: `move/done` failed is sent; a card on the glass | the outcome on `/me/orbs`; a far site behind a login proxy |
+| BF17 | the ring stays grey during Studio downloads | §17 | none |
+| BF18 | Flights' "set home" line is clipped and names a tab that does not exist | §18 | none |
+| BF19 | Orb Manager's firmware tab never says the firmware is signed | §19 | none |
+| BF20 | the site's picture of the orb is stale (holdings, Studio Mode, "Installed" for a queued send) | §20: holdings on every report | most of it (site §16) |
+| BF21 | one release carries two version stamps (Orb Manager's bundle 49cd7b1, the release 70252f0) | §21: one build, stamped once | none |
+| BF22 | the smaller ODDs | §22 | §17 |
 
 ---
 
@@ -50,6 +70,9 @@ new fields on an old line.
 | page → orb | `TELEMETRY <0\|1>\r\n` | **new** | §6 |
 | orb → page | `TELEMETRY-ACK <0\|1>` / `TELEMETRY-NAK not-linked` | **new** | |
 | page → orb | `SDWIPE\r\n` | as sdw-design | used by the site's erase (site §5) |
+| page → orb | `HOME <hex-origin>\r\n` | **new, BF14** | §14: the site that installed this orb. Kept in NVS as the fallback link origin |
+| orb → page | `HOME-ACK` / `HOME-NAK bad-origin` | **new** | |
+| page → orb | `SEED …` | **changed, BF13** | §13: the order is kept in NVS, not RAM, so a chip reset does not lose it |
 
 An older firmware answers each new verb with `serial cmd: unknown verb "<verb>"`
 (`main/net/orb_net.c:4919` per O2 §2.2). The page reads that as "v1.9.0 or older" (site §3.1).
@@ -61,6 +84,12 @@ An older firmware answers each new verb with `serial cmd: unknown verb "<verb>"`
 | `GET /work` item | gains `"name"`: the design's display name, 1–55 bytes of UTF-8. It is optional, and the orb skips the item's other unknown keys as before (O3 §3.2) |
 | `POST /report` `delivery` | gains `"worn"`: `true`, or `false` with a `"wornWhy"` word from §7.3. It is optional. The v1.9.0 site **refuses unknown keys** (orb-os-net `src/lib/orb-delivery.ts:197-203`, `onlyKeys`), so **the site ships first** (site §8) |
 | `GET /seed/app`, `/seed/theme` | owner Q1: served to an **unlinked** orb as well, with no token, for the orb that the page's `SEED` named (§5) |
+| `POST /checkin` answer | **BF13:** may carry `"seed"`, the same object as the session answer's. A v1.9.0 orb skips it (`orb_studio_core.c:636`) |
+| `holds.apps[]` (session, check-in, report) | **BF8:** gains `"held": true` on a row the load rule holds. The v1.9.0 site refuses unknown keys (`asApp`), so **the site ships first** |
+| `POST /report` `delivery.wornWhy` | **BF8:** a seventh word, `app-held` (§8.4) |
+| `POST /report` `seed` | **BF20:** carries `holds` (with themes), as the delivery report does |
+| session-open body | **BF20:** gains `themes` (the same rows as `holds.themes`). Site first: `parseSessionBody` allows only `firmware`, `apps`, `freeKb`, `ask` (orb-os-net `src/lib/orb-delivery.ts:167-169`) |
+| `POST /move/done` | **BF16:** now actually sent on a failed move, with the new word `redirect` for a 3xx from the far site |
 
 ---
 
@@ -422,6 +451,77 @@ Line numbers were read from `bench-fixes-spec` at 70252f0c.
 
 Size: S for the instrumentation. The fix is sized once the logs name the point.
 
+### 8.4 Confirmed on the v1.9.0 bench: point D, a held clock (the fix)
+
+**Evidence.** `logs/20261123-222238.log:89-131`: `W appinstall: app slot 0 ("clock"): held — needs
+developer mode`, then `boot: the carousel's first app, weather`. `:253-278`: the Kids Watch
+delivery is fetched, `stored … for clock: chosen`, `E input: switch to clock refused
+(ESP_ERR_INVALID_STATE) — staying on menu`, then `delivery <id> installed`. Screenshot
+`me-orbs-2230-bf8.png` (the site says *installed*). The held file is
+`evidence/bronze-card-clock.orbapp` (unsigned, dated Nov 22). After a card wipe and an erase, the
+seeded signed clock installs and the same send lands (`logs/20261123-223742.log`, 22:43:56 and
+22:47:39). So BF8 is point D. The orb carried the pre-signing clock from its v1.8.5 life, because
+the cable update keeps the `apps` partition and the card (O2 §1 step 3).
+
+**Cause, in three parts (V = read in code):**
+
+1. **Nothing replaces a held shelf app.** The boot resolver marks the row `ORB_APP_SIG_HELD` and
+   `failed` (`main/app/orb_app_install.c:1864-1885`). The rule is `orb_seal_load_rule`
+   (`main/app/orb_app_seal.c:69-87`). Then every path that could bring the signed copy stands
+   down because "a clock is there":
+   - the site's seed: `has_clock = orb_app_card_has("clock")` (`main/net/orb_studio.c:957`), and
+     `orb_studio_core_seed_plan` skips when it is set and the seed mark is not 1
+     (`orb_studio_core.c:677-678`, "the owner's own clock: never touched");
+   - Orb Manager's seed: `shelfHoldsOwnersContent` stands down for a shelf that verifies
+     (`tools/orb-manager/installflow.go:600-625`). A held row is not checked for (V, read; that a
+     held row passes `verifySeedRun` is inferred).
+2. **The report says `installed`.** The delivery is reported from `delivered()` before the switch
+   (§8.1). The switch refusal is not in the report (§8.2 D).
+3. **The glass says nothing.** The refusal logs and stays on the menu (`input_router.c:356-361`).
+   The held row's sentence goes only to the LAN page (`orb_svc_note_refused`, `orb_app_install.c:1881`).
+
+**Fix:**
+
+- **A held app is not the owner's app.** A row that is `HELD` for `needs developer mode`, `no
+  recorded signature check` or `seal does not match` counts as *absent* for every seed and shelf
+  rule. In `run_seed`, `has_clock` becomes "a clock row that is not held". Orb Manager's
+  `shelfHoldsOwnersContent` skips held rows; it reads `sig: "held"` from the status `apps[]`
+  (`main/net/orb_net.c:8819-8823`).
+- **Replace, keep the old file.** Installing the signed copy over a held row first renames the
+  card's container to `/sd/apps/<slug>.orbapp.held`. The scanner lists only `*.orbapp` ("named the
+  extension"), so the kept file never loads. Only one `.held` is kept per slug, and the newest
+  replaces it. A developer who wants their unsigned build back turns on Developer Mode and
+  installs it again. Owner question Q8.
+- **On the cable update path.** The first boot after an update that finds a held app with a shelf
+  slug (`clock`, `flights`, `gallery`, `color_picker`, `pomodoro`, `radar`, `weather`) sets the
+  NVS seed mark for it. So on a linked orb the next check-in (§13) brings the signed clock. On an
+  unlinked orb, the glass card below says where to get it.
+- **Say so on the glass.** Once per boot, after the dial is up, a notice card: *Clock can't start:
+  it isn't signed. Turn on Developer Mode to run it, or install the signed Clock from Orb Manager
+  or the site.* It names the first held app, and adds "+N more" when there are others. Words go
+  in `main/net/words.en.json`. A refused switch to a held app (point D with a held row) raises the
+  same card instead of staying silent on the menu.
+- **The site hears the truth.**
+  - The report waits for the switch (§7.3). When the app that wears the theme is held, it reports
+    `worn:false, wornWhy:"app-held"`, a seventh word.
+  - The session, check-in and report `holds.apps[]` rows gain `"held": true`. So `/me/orbs`
+    says *Clock (not signed: it can't run)*, and the send panel's "the orb will refuse it" warning
+    is right when it fires (site §10).
+
+| # | Test | Expect |
+|---|---|---|
+| A8.3 | `tools/host_studio_test.py`, seed plan | `has_clock` with a held row → `SEED_BOTH`. With a signed row and mark 0 → `SKIP`, as today |
+| A8.4 | host fake of the install path | a held `clock.orbapp` is renamed `.held` before the signed write. A second replace keeps only the newest `.held`. A non-held row is never renamed |
+| A8.5 | hostile: a card that carries `clock.orbapp.held` plus a forged `clock.orbapp` with a bad seal | the forged one is held too, and nothing ever loads the `.held` |
+| A8.6 | hostile: Developer Mode on, an unsigned clock that runs | not held, not replaced: the owner's dev build stands |
+| A8.7 | `worn` | a delivery for a held clock reports `worn:false, wornWhy:"app-held"`, and the site shows its sentence |
+| A8.8 | bench | copy `evidence/bronze-card-clock.orbapp` onto a clean orb's card and reboot: the card appears; a site or Orb Manager seed replaces the file and the clock runs; `/me/orbs` reads right before and after |
+
+Size: M. Files: `main/app/orb_app_install.c`, `main/net/orb_studio.c`, `orb_studio_core.c`,
+`main/input/input_router.c`, `main/net/words.en.json`, `tools/orb-manager/installflow.go`,
+`tools/host_studio_test.py`, `tools/orb-manager/installflow_test.go`. Build order: step 11
+(§9), after site step 8.
+
 ---
 
 ## 9. Step order (firmware)
@@ -437,10 +537,583 @@ Each step is its own branch off `release/v1.9.0-full`, merged into `release/v1.9
 5. **Arriving** (§7), M. Needs site step 1 (`name` on `/work`); without it the orb shows the
    nameless card.
 6. **TELEMETRY** (§6), S.
-7. **SEED** (§5), M, only if Q1 says yes.
+7. **SEED** (§5), M. Q1 said yes. It goes together with step 12 (§13), which changes where the order is kept.
+
+The second round (§10-§22), in this order. The product-breaking and security steps come first:
+
+8. **BF12 pairings on an owner change** (§12), M, `hard`. Needs site step 9 (`sameOwner` on
+   the claim answers) first. Without it, every claim clears the pairings, which is safe and
+   costs one press.
+9. **BF10 TLS placement and the card's reads** (§10), M, `hard` (`idf.py build` plus the bench soak A10.5).
+10. **BF11 the clear label in the element reader, and the shelf bind check** (§11), S.
+11. **BF8 held apps** (§8.4), M. Needs site step 8 (`held`, `app-held`) deployed first.
+12. **BF13 the seed on the check-in** (§13), M. Needs site step 10. Goes with step 7.
+13. **BF14 home origin and `HOME`** (§14), S–M, with site step 11.
+14. **BF16 the failed move** (§16), S. Its `redirect` word passes the v1.9.0 site's word rule, so no site step is needed first.
+15. **BF15 restart after a refused claim in a setup boot** (§15), S, with site step 12.
+16. **BF17 ring, BF18 Flights line, BF20 holdings, BF22 ODDs** (§17, §18, §20, §22), S each. §20 needs site step 13 first.
+17. **BF19 Orb Manager's signed line** (§19), S–M.
+18. **BF21 one build per release** (§21), S, last before the v1.9.1 tag. It changes the release workflow.
 
 Every `tools/host_*_test.py` (each with `--mutations`), `go test ./...` in `tools/orb-manager` and an `idf.py build` run at steps 3, 5 and the last
 one; the others run their own host tests plus the contract test.
+
+---
+
+# Second round: the full v1.9.0 bench
+
+Evidence paths are relative to `~/orb-bench/bench-v190/orb-bench-v190/`. Code lines were read at
+`bench-fixes-spec` (b7fc4437, which differs from 70252f0c only in this file). "V" marks a cause
+read in the code. "I" marks an inference, which comes with the step that confirms it.
+
+## 10. BF10 — HTTPS and then the card fail with the full shelf
+
+**Evidence.**
+- `logs/20261123-234353.log:3736,3743` (00:00:46): `mbedtls_ssl_setup returned -0x7F00`
+  (MBEDTLS_ERR_SSL_ALLOC_FAILED). It was the first app fetch of that boot. Every flights GET after
+  it fails (`ESP_ERR_HTTP_CONNECT` at :4399, :5012, :6449, :7498, :8474) while the laptop reaches
+  both services in 0.2 s.
+- `:8436` (00:13:54): `heapmin: internal free 1871 min 164 largest 1280`. Then `:8458-8461`
+  (00:13:56): `sdmmc_cmd: allocate_dma_buf: not enough mem` → `orb_sd: mkdir /sd/themes: I/O
+  error — theme uploads will fail`.
+- After the reboot, `logs/20261124-001416.log`: every flights GET answers 200 (:335, :1246, …,
+  :6471), **with an internal largest block of 11776**, smaller than the 17408 under which it
+  failed.
+
+Internal heap over time (heapmin, `main/util/orb_panic.c:174`, once a minute):
+
+| When | Internal free / min / largest | PSRAM free (KB) | Event |
+|---|---|---|---|
+| 23:44 | 39875 / 33288 / 28672 | 6605 | boot, clock only |
+| 23:45 | 39003 / 27668 / 25600 | 3525 | Studio Mode, **site move** (the claim task starts) |
+| 23:50:54 | 33947 / 17328 / 17408 | 3261 | flights installed |
+| 23:56:54 | 31147 / 17132 / 17408 | 1813 | all seven installed |
+| 00:00:54 | 29951 / 16016 / 17408 | 1752 | first TLS failure at 00:00:46 |
+| 00:09:54 | 31959 / 164 / 17408 | 1455 | a connect timeout with internal TLS |
+| 00:13:54 | 1871 / 164 / 1280 | 1454 | an internal handshake in flight; the card fails 2 s later |
+| 00:16 (after the reboot) | 33347 / 21108 / 11776 | 1580 | every fetch works |
+
+**Cause (V, except where marked):** it is placement first and fragmentation second.
+
+- mbedTLS uses the custom allocator (`CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y`, `sdkconfig.defaults:338-349`).
+  It gives PSRAM only to tasks that called `orb_tls_mem_psram_for_me()`
+  (`main/net/orb_tls_mem.c:102-109`, `:122-139`). Everything else lands in internal RAM.
+- That table holds **two** tasks (`ORB_TLS_PSRAM_TASKS 2`, `orb_tls_mem.c:36`). Three tasks ask:
+  - studio (`main/net/orb_studio.c:1243`), at boot;
+  - claim (`main/net/orb_claim.c:919`), started by the site move at 23:45:23 (`234353.log:229`);
+  - appnet (`main/app/orb_app_net.c:299`), started on the first app fetch, so it comes third.
+- The third caller is dropped **silently**. Compare the scope table, which warns (`:83-86`).
+  appnet's 16 KB IN and 4 KB OUT record buffers and its handshake then go to internal RAM, and
+  ssl_setup fails.
+- After the reboot no move ran, so the claim task never took a slot. appnet got one, and every
+  fetch worked even with a smaller largest block. **This pair is the proof of placement.** The
+  confirming log line is in the fix.
+- Slots are never given back. A task that ends keeps its slot, and a new task can reuse its
+  handle (I: whether `orbclaim` ever ends was not traced; it is static, `orb_claim.c:947`).
+- The card's DMA arena is 3072 B, and it serves only asks of 1024 B or less from the card-lock
+  holder (`main/sd/orb_sd_dma.c:61-63, 74-91, 140-146`). Any other ask falls through to the
+  general heap. At 00:13:56 that heap had a 1280 B largest block, during an internal handshake.
+  I: the `mkdir` came from a task that did not hold the card lock, or the arena was busy. The
+  fix's log line names which.
+- Fragmentation, secondary (I): free stays ~30 KB while the largest block is stuck at 17408 (or
+  11776). Long-lived internal pieces are created at runtime, between per-fetch churn: task TCBs
+  (appnet `orb_app_net.c:327`, blob `orb_app_blob.c:551`), esp_http_client rx/tx buffers
+  (`main/net/orb_https.c:84-92`), the install chunk (`orb_app_install.c:262`), lwIP, Wi-Fi and
+  httpd sockets. wasm3 itself is all PSRAM (`components/wasm3/source/m3_core.c:159-177`), so the
+  apps' own memory is not the cause, and an app memory budget would not help.
+
+**Fix:**
+
+1. **A per-task mark, not a table.** `orb_tls_mem_psram_for_me()` sets a FreeRTOS thread-local
+   storage pointer on the calling task (`vTaskSetThreadLocalStoragePointer`, one index reserved
+   in `orb_tls_mem.h`). `tls_calloc` reads it. There is no limit and nothing to give back, and the
+   mark dies with the task. Fallback, if a TLS index cannot be spared: the table goes to 6, a
+   freed slot is cleared from the task's exit path, and a full table logs `W tls_mem: task "%s"
+   gets no PSRAM slot (table full)` once.
+2. **Say when an opted-in task's TLS lands internal.** If PSRAM refuses (it is never expected to,
+   with 1.4 MB free), log once per minute `W tls_mem: PSRAM refused <n> B for "<task>"; internal
+   instead`.
+3. **Every outbound TLS task opts in.** studio, claim, appnet and the OTA/check-in path are all
+   listed in `orb_tls_mem.h`'s comment. A host test fails when a new `esp_http_client_init` or
+   `orb_https_new` caller's task does not opt in (grep-based, like `check_closed_paths.py`).
+4. **The card never meets the general heap.** The arena serves any card ask up to 4096 B from
+   any task, under the arena's own mutex, not only the lock holder's. It is sized at boot to
+   4608 B internal DMA (+1536 B against today). An ask the arena cannot serve logs
+   `W sd_dma: <n> B from "<task>" fell through (arena busy|too big)`.
+5. **Pre-create the long-lived pieces at boot.** The appnet task and its TCB start at boot
+   (`orb_app_net.c:333`), before the first app runs, so they sit low in the heap and not between
+   fetches. The same goes for the blob task's TCB.
+6. **A largest-block watch.** orb_panic's minute timer (`orb_panic.c:191-212`) already tracks
+   `s_hlargest`. When the internal largest block stays under 8 KB for 3 minutes, it logs `W
+   heapmin: internal largest <n> B for 3 min (owner of the last big alloc: <task>)` and puts
+   `heap_low:true` on `/api/v1/status`. It does not reboot.
+
+| # | Test | Expect |
+|---|---|---|
+| A10.1 | new `tools/host_tls_mem_test.py` (host-gcc `orb_tls_mem.c` with a fake FreeRTOS TLS pointer and `heap_caps`) | five tasks opt in: all five get PSRAM. A task that never opted in gets internal. A dead task's handle reused by a new task does not inherit PSRAM |
+| A10.2 | same, PSRAM refusal | the internal fallback logs once per minute, not per call |
+| A10.3 | `tools/host_sd_test.py` (extend) | a 1024 B and a 4096 B ask from a task without the card lock are served from the arena. A 4097 B ask falls through and logs |
+| A10.4 | opt-in guard | a fixture caller of `orb_https_new` in a task without the opt-in fails the check |
+| A10.5 | bench soak, `tools/bench/heap_soak.py` with a new `--apps-fetch` mode | seven shelf apps, home set, Orb Manager paired, plus one site move at minute 5 (the bench's trigger). Run 2 h and read `status tls.internal_live` every 60 s. Pass: no `-0x7F00`, no `allocate_dma_buf`, `internal_live == 0` between fetches, and every flights/weather fetch 200 |
+| A10.6 | bench, the pair | the bench's own order (move first, then install the apps): fetches work. On 70252f0 the same order fails, which confirms the cause |
+
+Size: M. Files: `main/net/orb_tls_mem.{c,h}`, `main/app/orb_app_net.c`, `main/sd/orb_sd_dma.c`,
+`main/util/orb_panic.c`, `main/net/orb_net.c` (status key), `tools/host_tls_mem_test.py` (new),
+`tools/host_sd_test.py`, `tools/bench/heap_soak.py`, `tools/host_heap_soak_test.py`. Order: step 9.
+
+## 11. BF11 — shelf themes draw without their labels
+
+**Evidence.** `logs/20261123-234353.log:389-399` (flights: `layer table: 29 rows, 0 hidden, 9
+refused`, `aux slot 20..23 is 240x23 in the table and 0x0 in the bank`, `render path: l4=no
+src=lvgl`). It has 85 such lines across flights (9), radar (9), weather (9) and pomodoro (4).
+Skeleton, Kids Watch and Swiss RAILWAY bind with `refused=0`.
+
+**The owner's suspicion does not hold (V).** The shelf themes are not stale. They were re-baked in
+the *new* format, and the firmware's generic reader was never taught that format's exception.
+
+- b0abeb4b (2026-11-22 09:15, "a glyph label with a clear panel ships no panel") made the bakers
+  emit an **empty frame (0x0, 0 B)** for a label whose panel draws nothing (`B.label` in
+  `tools/orb-manager/web/runtime/baker@1/orbtheme-baker.js`). It taught `main/art/orb_clock3.c`
+  (~1060, `CLK_FLAG_LABEL_CLEAR` at :1270-1271) and `orb_label.c:168`. **It did not touch
+  `main/art/orb_elems.c`.**
+- cb6bedb7 (2026-11-22 10:28) moved weather, flights, radar and pomodoro to `B.label` and re-baked
+  them, saying "no firmware reader changes". d7546542 and 1bd967f9 re-baked and re-vendored them
+  after that. So the themes carry clear labels.
+- The stage's layer build calls `orb_elems_at` (`main/stage/orb_stage.c:2072-2082`). Its
+  `seat()` refuses any row whose table extent differs from the bank's
+  (`main/art/orb_elems.c:143-149`). A clear label is 240x23 against 0x0, so it is refused. The
+  clear-label branch right below it (`orb_stage.c:2110-2119`) is never reached. Any refusal
+  vetoes L4 (`main/gfx/orb_sched.c:285-288`).
+- The site's bakes refuse nothing because their labels draw panels (I: not checked byte by byte).
+- **Why `rebake_shelf.py --check` passed:** it checks versions and hashes, not binding. It
+  rebakes only clock and flights (`DEFAULTS`, `tools/rebake_shelf.py:47`). `--check`
+  (`:139-152`) compares `appVersion` with `version.txt` (`:66-74`) and the vendored rows' sha256,
+  slug and version (`tools/vendored_apps.py:411-474`). It never parses a theme with the
+  firmware's C. The only bind-like shelf check, `shelf_label_battery`
+  (`tools/host_clock3_test.py:1362-1380`), runs `orb_clock3.c`, which was taught the exception.
+
+**Fix:**
+
+- `seat()` gets orb_clock3.c's exception: on a `CLS_AUX` text row, a bank frame with `w == h ==
+  0` and size 0 is accepted as a clear label (the panel draws nothing, the glyphs draw). Every
+  other mismatch stays torn. One rule, written once in `orb_elems.c` and called by both readers,
+  so they cannot drift again.
+- Not a rollback of the themes: shipping drawn panels again would only hide the reader gap.
+
+**The check that would have caught it:**
+
+- `tools/host_orbelems_test.py` (which host-gccs the shipped `orb_elems.c`, driver :161-240)
+  gains a **shelf battery**. For every `.orbtheme` in `tools/orb-manager/themes/`, every element
+  row through `orb_elems_at` must be OK. A second pass replays `orb_stage.c`'s pick loop and
+  asserts `refused == 0` for each theme.
+- `rebake_shelf.py --check` runs that battery, so the release's own gate (RELEASING.md step 1)
+  binds the shelf, not only its versions.
+- The same battery runs on a fixture of today's site bake (one theme per baker feature), so a
+  baker feature that the firmware cannot read fails at the gorb-os gate.
+
+| # | Test | Expect |
+|---|---|---|
+| A11.1 | `host_orbelems_test.py` shelf battery on 70252f0's themes, with today's `orb_elems.c` | fails, naming flights, radar, weather and pomodoro (this proves the check) |
+| A11.2 | same, with the fix | every shelf theme passes, `refused == 0` |
+| A11.3 | hostile: an AUX **image** row (not text) with a 0x0 frame; a text row with a 0x0 frame but size 12; a non-AUX row with 0x0 | all still torn |
+| A11.4 | bench | flights, radar, weather and pomodoro from the shelf: `refused=0`, `l4=yes`, and the labels show (greg) |
+
+Size: S (the fix) + S (the battery). Files: `main/art/orb_elems.c`, `main/stage/orb_stage.c`
+(calls the shared rule), `tools/host_orbelems_test.py`, `tools/rebake_shelf.py`, `RELEASING.md`
+(one line). Order: step 10.
+
+## 12. BF12 — SECURITY: an owner change leaves the old owner's devices in control
+
+**Evidence.** findings 4.1. After the claimable claim at 23:31-23:32
+(`logs/20261123-232512.log:3079-3107`: `reset content: 3 theme file(s) removed …`), the old
+owner's paired browser ("Phone · this phone, used today") still read and changed the new
+owner's settings from the LAN.
+
+**Cause (V):**
+
+- Pairings live in one blob, NVS namespace `orb.pair`, key `callers`
+  (`main/net/orb_net.c:3201-3246`, `orb_auth.h:127-156`). Phones, SDK callers and Orb Manager
+  (`ORB_KIND_MANAGER`, `orb_auth.h:88`) share it.
+- `orb_auth_may` lets a phone or manager do every class, settings included
+  (`main/net/orb_auth.c:363-374`, classes :248-281).
+- The list is cleared only by `gate_auth_clear_locked` (`orb_net.c:3224`), and its only caller
+  is factory reset (`:1220`).
+- Every owner change runs `orb_claim_reset_content()` (`main/net/orb_claim.c:374`):
+  - the handover, `orb_studio.c:391`;
+  - the cable claim and takeover, LINK TO ACCOUNT and the move, all via `run_call` (`orb_claim.c:417`).
+  That reset is themes, places and home only (`main/art/orb_theme.c:4220-4269`).
+- Not crash-safe either: the link is committed first (`orb_claim.c:1060-1083`), and the reset is
+  a job retried from a RAM timer (`orb_claim.c:351-366`). It has no owed mark, so a power cut
+  between the two leaves the new owner linked with the old owner's content, for good.
+
+**Design:**
+
+- **What counts as an owner change.** These do: every handover, every takeover, and every claim,
+  link or move that ends in a new link record. The exception is when the site's answer says
+  `"sameOwner": true`. Only a re-claim by the account that already owns the orb (Q2) gets it
+  (site §11). A missing key means *changed*, so a v1.9.0 site's answers clear the pairings.
+  That fails safe, and the cost is one press to pair again.
+- **An owner epoch makes it atomic.**
+  - A `u32` epoch is kept in the same NVS namespace and **the same commit** as the link record
+    (`storage`/`orb.site`, key `epoch`). Each owner change increments it.
+  - Each caller record stores the epoch it was paired in. That is a blob format bump; old
+    records load as epoch 0, and an orb that upgrades starts at epoch 0, so nothing changes until
+    the first owner change.
+  - `orb_auth_check` (`orb_auth.c:781`) refuses a caller whose epoch is not current, with 401
+    `paired-before-owner-change`.
+  - So the old owner's devices lose access **the moment the new link commits**, whatever happens next.
+- **The list is purged as cleanup.** Right after the commit, on the radio task and before
+  CLAIM-OK or the first call with the new token, `gate_auth_purge_epoch()` drops every caller
+  whose epoch is not current, and writes `orb.pair`. Then the content reset job runs, as today.
+- **Owed marks for the content reset.** The same commit writes `reset_owed` (bits: content,
+  forget-Wi-Fi). The job clears each bit when it finishes. On boot, a set bit re-posts the job
+  before the dial starts. A purge interrupted by a crash needs no mark, because the epoch check
+  already refuses the stale callers and the next boot's load runs the purge again.
+- **What clears:** every caller kind (phone, manager, SDK), every bearer control key, and every
+  signed key the old owner's devices minted. Not cleared: Wi-Fi (that is `forgetWifi`'s choice),
+  Developer Mode, units and time zone.
+- **The glass.** The owner-change card that already shows ("linked to the new owner") gains a
+  line: *Phones and computers paired before are signed out.*
+- **Not an owner change:** a release on its own. The orb learns of it on a 401
+  (`orb_studio.c:398`, `unlink_now`). The owner may keep using the orb on the LAN without the
+  site, so the pairings stay until the next claim clears them. Owner question Q9.
+
+| # | Hostile case | Expect |
+|---|---|---|
+| H12.1 | after a handover, the old owner's phone: `GET /api/v1/paired`, `POST /api/v1/name`, a settings write, `control/knob` | 401 `paired-before-owner-change`, nothing changed |
+| H12.2 | the old owner's Orb Manager after a takeover | 401, and Orb Manager says *This orb no longer knows this computer: pair again* |
+| H12.3 | a bearer control key and a signed key minted before the change | refused |
+| H12.4 | power cut injected (host fake) after the link commit, before the purge | the next boot refuses the old callers from its first request (epoch), purges, and `reset_owed` re-runs the content reset |
+| H12.5 | power cut during the content job | the next boot finishes it once; the log shows `reset content: owed from the last boot` |
+| H12.6 | a request from an old phone racing the commit (host: request between commit and purge) | refused (the epoch is read under the auth mutex) |
+| H12.7 | the new owner pairs a phone before the purge has finished | the new phone stays (current epoch) |
+| H12.8 | a same-account re-claim with `sameOwner:true` | the pairings and content stay; epoch unchanged |
+| H12.9 | `sameOwner:true` on a **takeover** or **handover** answer (a confused or hostile site) | ignored: those are owner changes by definition |
+| H12.10 | released, then claimed over the cable by another account (v1.9.0 site, no key) | cleared |
+| H12.11 | a site move to another site | cleared (the far site cannot vouch for the same person) |
+| H12.12 | a caller blob from v1.9.0 (no epochs) | loads as epoch 0 and works until the first owner change |
+
+Size: M. Files: `main/net/orb_auth.{c,h}` (epoch on the record, the check, blob version),
+`main/net/orb_net.c` (purge, load), `main/net/orb_claim.c` (commit epoch + `reset_owed`, the
+`sameOwner` read), `orb_claim_core.c`, `main/net/orb_studio.c` (handover), `main/art/orb_theme.c`
+(clear the owed bit), `tools/host_claim_test.py`, `tools/host_auth_test.py`, `tools/host_auth_gate_test.py`, Orb Manager's 401 sentence. Order: step 8 (`hard`).
+
+## 13. BF13 — the starter clock comes only inside a Studio Mode session (with Q1)
+
+**Evidence.** findings 1.4: the claim at 22:37:14, then a chip reset at 22:37:42
+(`logs/20261123-223742.log:1-190`): `site link: linked`, and then nothing for 6 minutes. The seed
+ran only when Studio Mode was turned on by hand at 22:43:40 (1.4b).
+
+**Cause (V):**
+
+- The seed is read only from the session answer (`orb_studio.c:1074`, `run_seed` :955-1011).
+- `seed_fetch` ends when the session is off (`:623`, `:665`).
+- The check-in reader drops `seed` (`orb_studio_core.c:636`, `notice = true` :669-672).
+- The session after a claim is owed only through RTC memory (`orb_net.c:1795-1800`,
+  `orb_studio.c:1406-1410`, read only after `ESP_RST_SW` :1371-1372). The bench's
+  `USB_UART_CHIP_RESET` cleared it.
+- The first check-in comes 1 h + rand(0..24 h) after boot (`orb_studio_core.c:1042-1050`).
+- Q1's own §5 design keeps the `SEED` order "only in RAM", so it would have been lost the same way.
+
+**Design (one seed, two sources; it amends §5):**
+
+- **The order is kept in NVS.** The key is `storage`/`orb.studio`/`seed`, and it holds one of:
+  - `{kind: linked}`, written in the same commit as a claim's link record when the claim answer
+    says the site holds a seed (site §12: the box was ticked);
+  - `{kind: unlinked, origin, sha_app, sha_theme}`, written by `SEED` (§5).
+  Both carry `tries`, 3 at most, counted per boot as today. The key is erased on success, after
+  3 tries, or by a factory reset.
+- **On any boot with a lease and an order**, the studio task acts within 10 s, with no session:
+  - a linked order makes one check-in at once, not on the 1 h+ schedule, and that answer may
+    carry `seed` (contract §1.2);
+  - an unlinked order uses the token-less doors (§5).
+  `seed_fetch` keys its end on "a seed run is in progress", not on the session. The rest of the
+  machinery (streams, hashes, the NVS seed mark, `run_seed`'s plan) is as built.
+- **The owed session stays in RTC.** It is a convenience (the page's "in Studio Mode"), and the
+  seed no longer depends on it.
+- **The glass:** the §7 arriving card, *Getting the clock… 1/2*, with the ring (§17).
+- **The two seeds meet:** a ticked box with a claim writes `linked`, and the token-less order is
+  dropped. A ticked box with no claim writes `unlinked`. An unticked box writes neither, and the
+  site holds no seed for that claim either (site §12, owner question Q10).
+
+| # | Test | Expect |
+|---|---|---|
+| A13.1 | `tools/host_studio_test.py` | a claim with seed → NVS `linked`; a fake boot with no RTC → one check-in within 10 s; its `seed` runs `run_seed`; success erases the key |
+| A13.2 | hostile: a check-in answer `seed` with a hash that does not match the bytes | dropped, `tries` +1; after 3 boots the key is gone and the glass says *Couldn't get the clock: install it from Orb Manager* |
+| A13.3 | hostile: `seed` in a check-in answer with **no** order in NVS (a site that offers it unasked) | runs only under o3-extras §1.2's rules (no clock, or the seed mark is 1). It never overwrites a signed clock |
+| A13.4 | a check-in storm guard | the immediate check-in happens at most once per boot. After it, the normal schedule |
+| A13.5 | bench, the bench's own case | claim, then pull the cable within 30 s: after the next boot the clock and Skeleton arrive without Studio Mode |
+
+Size: M. Files: `main/net/orb_studio.c`, `orb_studio_core.{c,h}`, `main/net/orb_claim.c`
+(write the order with the link), `main/net/orb_net.c` (`SEED` writes NVS),
+`tools/host_studio_test.py`. Order: step 12, with step 7.
+
+## 14. BF14 — a released orb links to production, not to the site it came from
+
+**Evidence.** findings 3.1, `logs/20261123-223742.log:9518`: `link call: POST
+https://theorb.studio/api/orb/v1/link/start` after the release on the beta, then `link: ended
+(no-internet)`, though the internet was fine.
+
+**Cause (V):**
+
+- `link_origin()` takes the linked origin, else `CONFIG_ORB_LINK_DEFAULT_ORIGIN`
+  (`main/net/orb_claim.c:426-429`, `main/Kconfig:192-195`).
+- A release's 401 → `unlink_now` (`orb_studio.c:178-185`) → `orb_claim_unlink_on_radio`
+  (`orb_claim.c:1085-1102`), which erases the record **and** `s_linked_origin`. No origin
+  survives.
+- The wrong word: `classify()` maps `ESP_ERR_HTTP_FETCH_HEADER` (a timeout) to LOST
+  (`orb_claim.c:216-227`), and `judge_start`'s `default:` turns it into `no-internet`
+  (`orb_link_core.c:321-324`).
+
+**Design (the owner's rule: an orb belongs to whichever site installed or paired it):**
+
+- **A home origin**, kept in NVS (`storage`/`orb.site`/`home`), separate from the link record:
+  - written by `HOME <hex-origin>` over the cable. `/setup` sends it after every install and
+    after Wi-Fi, so an install alone makes the site its home (site §13, owner question Q11);
+  - rewritten by every successful claim, link or move to that link's origin;
+  - **never** erased by an unlink or a release. Only a factory reset or "Blank the chip" erases it.
+- `link_origin()` becomes: linked origin → home → the Kconfig default. LINK TO ACCOUNT's page on
+  the glass names the host it will use: *Link to test.theorb.studio*.
+- `HOME`'s validation is CLAIM's origin rule: https only in a release build, at most 63 bytes,
+  scheme + host (+ port), no path. Otherwise `HOME-NAK bad-origin`. A linked orb stores it too,
+  but its link still wins. There is no LAN door for it: it needs the cable, like `CLAIM`.
+- Orb Manager flashing does not send `HOME`, so a hub-flashed orb keeps whatever home it had.
+- **The word:** a timeout or no answer from the site becomes `site-silent`. `no-internet` is kept
+  for no lease, no DNS or no route. The glass words stay as they are (*Can't connect to site*,
+  correct).
+
+| # | Test | Expect |
+|---|---|---|
+| A14.1 | `tools/host_claim_test.py` | after unlink, `link_origin()` = home; with no home, the Kconfig default |
+| A14.2 | hostile: `HOME http://x` in a release build, `HOME` with a path, 64 bytes, non-hex | `HOME-NAK bad-origin`, nothing stored |
+| A14.3 | hostile: a site's link answer naming another origin | it cannot: home is written from the origin the orb called, never from a body field |
+| A14.4 | a header timeout from the site | the log word is `site-silent`, the glass says *Can't connect to site* |
+| A14.5 | bench | install and claim on the beta, release, then LINK TO ACCOUNT: the call goes to test.theorb.studio |
+
+Size: S–M. Files: `main/net/orb_claim.c`, `orb_link_core.c`, `main/net/orb_net.c` (verb),
+`main/menu/menu_view.c` (the host on the LINK page), `main/net/words.en.json`,
+`tools/host_claim_test.py`. Order: step 13.
+
+## 15. BF15 — the takeover in a setup boot waits for a restart that never comes
+
+**Evidence.** findings 4.3a (23:38:5x, page console only; the logger was off): `claim call:
+POST …/claim: status 409` → `CLAIM-FAIL owned`, then it stays in the setup boot with the AP QR.
+The page says *Once it has restarted into its dial…*.
+
+**Cause (V):**
+
+- In a setup boot the claim core refuses to ask (`orb_claim_core.c:226`), because no menu runs to
+  paint the card (`orb_claim.c:75`). So `takeover()` returns `owned` (`orb_claim.c:322-324`) and
+  `run_call` prints `CLAIM-FAIL owned` (`:414`).
+- A claim result never asks for a reboot. `NET_CMD_CLAIM_DONE` (`orb_net.c:2033-2038`) only
+  releases a reboot that `ap_close()` had deferred (`:1490-1513`).
+- I: the 120 s AP hold (`:2465`, `:1942`) should then have closed the AP, which did not happen
+  in the 3 minutes greg watched. A1 below pins it.
+
+**Design:**
+
+- In a setup boot with the station up and the credentials stored, `CLAIM-FAIL owned` is followed
+  by a new line, `SETUP-RESTART dial`, and a reboot into the dial 1.5 s later. It goes through
+  `setup_reboot` (`orb_net.c:1480`), the same path as a successful claim.
+- The page waits for the next `ORB-PING` with the dial state and sends `CLAIM` again. In the dial
+  boot, with §3's gate (no window), the 409 with `takeover:true` raises CLAIM-CONFIRM, and the
+  owner presses (site §14).
+- With no station up, there is no restart. The orb stays in setup, and the page says to check the
+  Wi-Fi first.
+
+| # | Test | Expect |
+|---|---|---|
+| A15.1 | `tools/host_claim_test.py` | a setup boot + 409 `owned` + station up → `CLAIM-FAIL owned`, `SETUP-RESTART dial`, reboot posted. Station down → no restart |
+| A15.2 | hostile: repeated CLAIMs that each get `owned` | one restart per setup boot; a dial boot never restarts on `owned` (it asks) |
+| A15.3 | bench | 4.3a again: the orb restarts within 3 s, the page re-sends, the card asks, a press → *Bronze is yours* |
+| A15.4 | bench | why the AP hold did not close: read `ap_close` and `AP_EXPIRED` around the refused claim |
+
+Size: S. Files: `main/net/orb_claim.c`, `main/net/orb_net.c`, `tools/host_claim_test.py`.
+Order: step 15.
+
+## 16. BF16 — a failed move is never told to the home site or the glass
+
+**Evidence.** `logs/20261123-234353.log:229-234`: `the site moved this orb: to
+orb.takacsfamily.com` → `move: POST https://orb.takacsfamily.com/api/orb/v1/link/start` → `link
+call: status 302` → `link: ended (server)`. No `move done` line after it. 35 minutes later,
+`/me/orbs` still said *hasn't come back from there yet*. The 302 is the far site's login proxy
+(authentik), a deployment fault (site §15).
+
+**Cause (V):**
+
+- On a start failure, `orb_link_core_started` calls `orb_link_core_init(sm)`
+  (`main/net/orb_link_core.c:355-363`), which wipes `sm->move`.
+- `move_end` then builds the body with `orb_link_core_move_done_body`, which returns 0 when
+  `!sm->move` (`:609-611`). So no `POST /move/done` is ever made for a failure that ends in
+  `started`.
+- A 302 maps to the generic `server` (`:350`).
+- The glass: no card. The `Moving to …` row (`orb_claim_words.h:48`, `orb_claim.c:873-889`)
+  shows only on the menu's LINK page.
+
+**Design:**
+
+- `move_run` (`orb_claim.c:633-755`) keeps its own copy of the move fields (the far origin, the
+  flag) in its frame. `move_end` builds the body from that copy, not from the state machine, so no
+  ending can lose it.
+- **Every** ending of a move that does not link at B sends `POST <home>/api/orb/v1/move/done
+  {"failed":"<word>"}` with the home token (still in NVS). If the post fails, it retries on the
+  next poll or check-in. The word is held in RAM, at most 3 tries.
+- New word `redirect` for any 3xx from the far site (no redirect is followed). The other words are
+  as built: `tls`, `no_reply`, `server`, `site-silent` (§14) and so on.
+- **The glass:** a notice card for 8 s: *Couldn't move to orb.takacsfamily.com: <reason>. Bronze
+  stays with test.theorb.studio.* `redirect` reads *it sent the orb to a sign-in page*.
+
+| # | Test | Expect |
+|---|---|---|
+| A16.1 | `tools/host_link_test.py` | the far site answers 302, 401, an HTML 200, a TLS failure or no DNS: each sends `move/done` with its word, once |
+| A16.2 | hostile: a far site that 302s to a host that would answer | not followed: `redirect` |
+| A16.3 | hostile: the far site answers with a 1 MB body | read is capped, `server` |
+| A16.4 | the home post fails once | sent at the next poll; at most 3 tries |
+| A16.5 | after a failed move | the home token still works (work 200) |
+| A16.6 | bench | the 5.2 run again: the glass card, and `/me/orbs` says why within a poll |
+
+Size: S. Files: `main/net/orb_claim.c`, `orb_link_core.{c,h}`, `main/net/orb_claim_words.h`,
+`main/net/words.en.json`, the host tests. Order: step 14.
+
+## 17. BF17 — the ring stays grey during Studio downloads
+
+**Evidence.** findings 1.4c (greg, during the seed downloads, 22:43:41-22:44:34).
+
+**Cause (V):** `orb_net_copy_quiet(true)` sets the arc to 0 and pauses the dial
+(`main/net/orb_net.c:9960-9978`). Only the LAN upload loops advance it (`:10188`, `:10346`).
+`orb_studio.c` never calls `orb_edge_arc_set` (`main/display/orb_edge_arc.h:22`).
+
+**Fix:** in the shared `dl_sink` (`main/net/orb_studio.c:475-506`), after a successful
+`orb_*_upload_data` (`:502-505`), call `orb_edge_arc_set(d->dl.got * 1000 / d->dl.size)` when the
+value moves by 5 permille or more. A size of 0 leaves it at 0. A resume keeps `got` (`:621`), so
+the ring does not jump back. This covers `download()` and `seed_fetch()`.
+
+| # | Test | Expect |
+|---|---|---|
+| A17.1 | `tools/host_studio_test.py` (fake arc) | monotone from 0 to 1000 in at most 201 calls; size 0 → no call above 0; a resume continues |
+| A17.2 | bench | the ring fills during a delivery and a seed |
+
+Size: S. Order: step 16.
+
+## 18. BF18 — Flights' "set home" line is clipped and points at a missing tab
+
+**Evidence.** findings 6.0b (greg: "…et home to the hub (Orb tab…").
+
+**Cause (V):** `apps/flights/main.c:938` prints `set home in the hub (Orb tab)` in amber whenever
+no home is set. It is wider than the glass's chord at that height. Orb Manager v1.9.0 has no
+Orb tab: home is set under **Location**.
+
+**Fix:**
+- The line becomes `No home set`.
+- A second, smaller line below it reads `Orb Manager › Location`. Each line is checked against
+  the chord at its own y, with 12 px of margin.
+- The words are the app's string table, so a later rename of the tab is one edit.
+- A host check measures each status string Flights can print (with the SDK's text width)
+  against the chord at its row.
+
+| # | Test | Expect |
+|---|---|---|
+| A18.1 | flights' host build or `tools/fbgrab.py` screenshot | both lines whole, inside the glass |
+| A18.2 | a long place name on that row | ellipsized inside the chord, never clipped at both ends |
+
+Size: XS. Files: `apps/flights/main.c`, the app's version bump and its shelf rebuild (§21's one
+build). Order: step 16.
+
+## 19. BF19 — Orb Manager's firmware tab never says the firmware is signed
+
+**Evidence.** `om-firmware-tab.png`; findings 7.2.
+
+**Cause (V):** `/api/build` (`tools/orb-manager/firmware.go:119`) returns `present, images,
+source, version, project, sha256, …`, and `refreshBuild` (`tools/orb-manager/web/app.js:430-455`)
+prints only those. Orb Manager never reads the app image's SBv2 signature sector. Only
+`tools/orbsign.py verify-bundle` does (RELEASING.md:205-211). No Go parser was found.
+
+**Fix:**
+- A new `tools/orb-manager/internal/firmware/sbv2.go` reads the app image's signature sector. It
+  digests the public key and compares that with the release key's digest, which is embedded from
+  `keys/release` at build time.
+- `/api/build` gains `signature: {"state": "release"|"other-key"|"unsigned"|"damaged", "key":
+  "6f4d9937…a513d1"}`.
+- The tab shows one of:
+  - *Signed with the release key (6f4d9937…a513d1)*;
+  - *Signed, but not with the release key: an orb takes it over USB only*;
+  - *Not signed: an orb takes it over USB only*;
+  - *Its signature is damaged*.
+- The same applies to a file the user picks (`handleFirmwareUpload`).
+- `TestBuildPanelFieldsMatchBetweenClientAndHandler` gets the new key.
+
+| # | Test | Expect |
+|---|---|---|
+| A19.1 | `go test ./internal/firmware` | the shipped bundle → `release` with the right key digest |
+| A19.2 | hostile: a bundle signed by a fresh key; a truncated sector; a zeroed sector; a sector whose digest field was edited | `other-key`, `damaged`, `unsigned`, `damaged` |
+| A19.3 | UI | each state's line shows, escaped |
+
+Size: S–M. Files: `tools/orb-manager/firmware.go`, `internal/firmware/sbv2.go` (new) and its
+test, `web/app.js`, `web/words.en.js`, `api_test.go`. Order: step 17.
+
+## 20. BF20 — the site's picture of the orb is stale (the firmware's part)
+
+**Evidence.** findings 2.x (holdings: *Holds 0 apps · 2 themes · 16384.0 MB free* after a wipe,
+and a false "replace it?") and 2.3 (*Installed* for a queued send). Screenshots
+`swiss-send-panel-2302.png`, `swiss-editor-installed-2303.png`, `me-orbs-2303.png`.
+
+**Cause (V):** `holds_of(h, themes)` (`main/net/orb_studio.c:231-242`) carries themes only on a
+delivery report (`:691`) and the last app-update report (`:828`). The session open (`:1047`) and
+the check-in (`:1160`) send apps only, and the seed report (`:1004`) sends nothing. The site
+keeps the old themes (site §16). `free_kb` caps at `ORB_STUDIO_FREEKB_MAX` (`:189-194`), which
+is the site's `FREE_KB_MAX`, 16 GB. So the cap is honest; the site's words are what is wrong.
+The rest of 2.3 is site-only (site §16).
+
+**Fix:** the session open and the seed report carry `holds_of(h, true)` (contract §1.2: site
+first). Nothing else changes.
+
+| # | Test | Expect |
+|---|---|---|
+| A20.1 | `tools/host_studio_test.py` | a session-open body and a seed report both hold `themes`, within the body cap at the maximum theme count |
+
+Size: S. Order: step 16, after site step 13.
+
+## 21. BF21 — one release carries two version stamps
+
+**Evidence.** findings 0 and 7.2: the orb runs `v1.9.0+70252f0`, and Orb Manager v1.9.0 carries
+`v1.9.0+49cd7b1`. `git log 49cd7b1..70252f0c`: e185a25d built the embedded bundle (at 49cd7b1),
+and 70252f0c signed that bundle and the shelf apps. The release workflow then built the
+firmware again at the tag. So the same source went out as two builds with two stamps. They are
+identical by source (greg), but not by bytes, and nothing proves it.
+
+**Cause (V):** RELEASING.md step 1 has the bundle committed ahead of the tag (`make firmware`,
+"the firmware bundle must be at the OS version", `RELEASING.md:26-30`). The stamp is
+`git describe`'s commit (`CMakeLists.txt:36-55`), so the signing commit changes it.
+
+**Fix:**
+- The release workflow builds the firmware **once**, in its `build` job. That one artifact is
+  signed, published as the release firmware, and embedded in Orb Manager, which is built after
+  it in the same run.
+- The committed bundle becomes a development convenience. The release overwrites it with the
+  run's own build before Orb Manager compiles, and a check refuses a hub whose embedded bundle
+  sha256 differs from the release asset's.
+- Until that lands, a release check refuses the tag when the bundle's stamp commit and the tag
+  differ in any firmware source path
+  (`git diff --quiet <stamp>..<tag> -- main components sdkconfig.defaults partitions.csv CMakeLists.txt version.txt`).
+
+| # | Test | Expect |
+|---|---|---|
+| A21.1 | release dry run (workflow on a test tag) | the release asset's sha256 equals Orb Manager's `/api/build` sha256 |
+| A21.2 | hostile: a firmware source edit after the bundle commit | the tag is refused |
+
+Size: S. Files: `.github/workflows/release.yml`, `release-check.yml`, `RELEASING.md`, `tools/orb-manager/Makefile`.
+Owner question Q12. Order: step 18.
+
+## 22. BF22 — the smaller ODDs
+
+| Finding | Evidence | Cause | Fix | Size |
+|---|---|---|---|---|
+| "1 app(s) let go" while the clock stays | `logs/20261123-232512.log:3107` | it counts the apps whose stored theme choice was cleared (`main/art/orb_theme.c:4241-4267`), not uninstalls (V) | the word becomes `N app(s) back on their plain face` | XS |
+| every Orb Manager app install ends with `parse_block: incomplete (0/5) … 400 Bad Request` | `logs/20261123-234353.log:334-335`, `:1246` | I: after the bulk lane takes the body off the httpd task (`orb_net: bulk lane`, :331), the socket's next bytes are parsed as a new request. Harmless today (the install lands), but every install leaves a 400 | diagnose first: the same install against `internal/orbfake` and a real orb with a pcap. Then either the lane hands back a drained socket, or Orb Manager closes after the upload | S |
+| the Orb Manager Apps row keeps its Install button and the "6 apps" count until a reload | findings 6.0 | I: the install-done handler in `tools/orb-manager/web/app.js` does not refresh the apps list | refresh the list on `install done`; disable the row's button while it installs | XS |
+| one 0.66 s display flush after the Kids Watch landing | findings 2.x (`lvgl 597 ms/s` at 22:47:41) | I: the first frame of a fresh L4 theme | note only. Measure it again in A10.5's soak; act if greg saw a hitch | — |
+| `httpd_accept_conn: error in accept (128)`, once | findings 6.0 | I: socket exhaustion while Orb Manager polls (LWIP_MAX_SOCKETS 16) | watched by A10.5; no change | — |
+| the Gallery pane was not found in Orb Manager | findings 6.3 (NOT TESTED), `gallery.localhost:3780` 404 | unknown | owner question Q13 | — |
 
 ## Owner questions
 
@@ -461,6 +1134,37 @@ repeated there.
 3. **Q3 (BF6): accept the residual risk H3.1** (software on a computer can claim an unclaimed orb
    unattended). It is your ruling as stated. Recorded so it is a decision, not an accident.
    **Recommend accept**, with the site's words saying an unclaimed orb links without a press.
+
+Second round (2026-11-24, from the full v1.9.0 bench):
+
+8. **Q8 (BF8, §8.4): replace a held (unsigned, Developer Mode off) shelf app with the signed one
+   automatically, keeping the old file as `/sd/apps/<slug>.orbapp.held`?** The other choice is
+   to ask on the glass first. **Recommend automatic.** A held app cannot run, so nothing the owner
+   uses is lost, the old file stays on the card, and with Developer Mode on nothing is held or
+   replaced.
+9. **Q9 (BF12, §12): which events clear the paired devices?** **Recommend:** every handover,
+   takeover, claim, link or move that ends in a new link, unless the site says `sameOwner`
+   (Orb Manager pairings included, one press to pair again). A release on its own does **not**
+   clear them, because the owner may keep using the orb on the LAN without the site; the next
+   claim clears them. Alternative: clear on release too, which is safer for an orb that is
+   given away without a claim, but signs the owner's own phone out.
+10. **Q10 (BF13, §13 with Q1): does an unticked seed box at `/setup` also stop the seed the site
+    queues after a claim?** Today every claim queues one. **Recommend yes**: one box, one
+    meaning.
+11. **Q11 (BF14, §14): does an install at `/setup` alone, with no claim, make that site the orb's
+    home for a later LINK TO ACCOUNT?** **Recommend yes.** It is your rule ("whichever site
+    installed or paired it"). An orb flashed by Orb Manager keeps the home it had, else the
+    production default.
+12. **Q12 (BF21, §21): build the firmware once per release, in the release workflow, and embed
+    that build in Orb Manager** (the committed bundle becomes a dev convenience)? **Recommend
+    yes.** It ends the two-stamp releases and proves the hub flashes the published bytes.
+13. **Q13 (BF22): where should the Gallery pane live in Orb Manager?** v1.9.0 shows no Open
+    control and `gallery.localhost:3780` answers 404 (findings 6.3, not tested). **Recommend:** a
+    pointer from you, then a small slice of its own, outside v1.9.1 unless it is a regression.
+14. **Q14 (BF16, site §15): exempt `/api/orb/v1/*` on orb.takacsfamily.com from its authentik
+    proxy?** That is a change to a live deployment outside these repos, so it needs your word.
+    **Recommend yes, those device doors only.** The user pages (`/link` included) stay behind the
+    proxy, so a person still signs in there.
 
 ## Owner rulings (greg, 2026-11-24)
 

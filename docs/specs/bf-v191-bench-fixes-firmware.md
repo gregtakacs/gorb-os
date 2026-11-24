@@ -1304,6 +1304,39 @@ identical by source (greg), but not by bytes, and nothing proves it.
 Size: S. Files: `.github/workflows/release.yml`, `release-check.yml`, `RELEASING.md`, `tools/orb-manager/Makefile`.
 Owner question Q12. Order: step 18.
 
+**As built (step 18, 2026-11-24).** The release now builds its firmware once. Where it landed
+against the sketch:
+
+- The one build lives in the existing `firmware` job, not inside `build` — that job exists because
+  the asset needs ESP-IDF and `ubuntu-latest` carries none, and it is already the pack-and-sign
+  site. The dependency graph inverted to match the intent: `firmware` runs first with no needs;
+  `build` needs `firmware` and, before `make release` compiles, downloads the `dist-firmware`
+  artifact into `embed-staging/`, overwrites `internal/firmware/bundle/orb-firmware.zip` with it,
+  and refuses the pair unless `tools/release_bundle_check.py --digest-check` confirms the embedded
+  bytes hash to the artifact's sha256 (A21.1 — `/api/build` reports sha256 of the embedded zip
+  bytes, `digestOf` in `internal/firmware`, so the hub's number is the asset's number by
+  construction); `sign` follows `build` and still signs the shelf apps and the committed-bundle
+  copy a manual build from the tag would embed; `publish` gained `sign` in its needs so unsigned
+  embeds can never draft. The asset upload path did not move: publish still merges `dist-*` and
+  its checksums still name exactly one firmware file.
+- The committed bundle is a dev convenience: RELEASING.md step 1 and the Makefile's `firmware`
+  comment say so, and both say the tag must still carry a current one, because a manual
+  `make release` from a checkout embeds it. The refusal is `tools/release_bundle_check.py
+  --stamp-check`, the spec's exact `git diff --quiet <stamp>..<tag>` over the six firmware source
+  paths, the stamp read from the bundle's own `images/gorb-os.bin` (`esp_app_desc_t.version`,
+  image byte 48, `v1.9.0+49cd7b1` form; a `-N` suffix does not hide the commit). It runs on the
+  tag path of `release.yml` before the IDF build, as a new `bundle-stamp` job in
+  `release-check.yml` on every published or hand-picked tag, and on a laptop via
+  `make -C tools/orb-manager firmware-check` (A21.2's hostile row is its scenario suite).
+- A21.1's dry-run row cannot be run from this sandbox (no tag push, no idf.py), so the equality is
+  enforced where it becomes true: the embed step's digest check, asserted live by
+  `tools/host_release_bundle_test.py` against the real committed bundle and the real history —
+  29 checks and 18 mutants, covering the job-order relapse, a deleted overwrite, a digest gate
+  wired to nothing, a stamp gate deleted or inverted, and the version field moved off byte 48.
+- Today's committed bundle (stamped 49cd7b1) is older than HEAD on firmware sources — the
+  bf-15..18 work — so `firmware-check` and any tag refusal on this slice are honest interim
+  state: the next release follows RELEASING.md step 1 as written and passes.
+
 ## 22. BF22 — the smaller ODDs
 
 | Finding | Evidence | Cause | Fix | Size |

@@ -129,6 +129,19 @@ bool orb_claim_core_answered(orb_claim_sm_t *sm, bool yes, int64_t now_us);
  *  else (absent, another type, a NUL escape, malformed). */
 bool orb_claim_core_flag(const char *body, size_t len, const char *key);
 
+/* ---- BF §14: the home origin (docs/specs/bf-v191-bench-fixes-firmware.md §14) ---------- */
+
+/** The HOME verb's operand: the hex of an origin, CLAIM's own rule (https only unless
+ *  allow_http, at most 63 bytes, scheme + host (+ port), no path), lowercased into out (cap at
+ *  least ORB_CLAIM_ORIGIN_MAX + 1). NULL when it passed; else "HOME-NAK bad-origin" and out "". */
+const char *orb_claim_core_home_line(const char *operand, bool allow_http, char *out, size_t cap);
+
+/** Where LINK TO ACCOUNT calls: the stored link's origin, else the home (the site that
+ *  installed or last linked this orb), else the build's default. NULL when the one chosen fails
+ *  the grammar (a linked orb never falls through to another server). */
+const char *orb_claim_core_link_origin(const char *linked, const char *home, const char *def,
+                                       bool allow_http);
+
 /* ---- grammar ----------------------------------------------------------------------- */
 
 /** §4.1: https://host[:port], at most 63 bytes; http:// only when allow_http. */

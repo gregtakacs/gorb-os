@@ -384,7 +384,8 @@ def core_checks(exe):
         fresh()
         ck("F3 a TLS failure ends tls, no retry", start("", tr=T_TLS, st=0) == "START tls 0 0")
         fresh()
-        ck("F3 a lost request is never re-sent", start("", tr=T_LOST, st=0) == "START no-internet 0 0")
+        ck("F3/A14.4 a lost request (a header timeout) is never re-sent, and is site-silent, not no-internet",
+           start("", tr=T_LOST, st=0) == "START site-silent 0 0")
         fresh()
         ck("F3 no memory ends orb-error", start("", tr=T_NOMEM, st=0) == "START orb-error 0 0")
         c.op("I")
@@ -440,6 +441,16 @@ def core_checks(exe):
         poll("", now=31 * S, tr=T_LOST, st=0)
         r = poll("", now=41 * S, tr=T_NOMEM, st=0)
         ck("F4 three transport failures in a row end the link", r[0] == GO_END and r[1] == "orb-error")
+        showing()
+        poll("", now=6 * S, tr=T_LOST, st=0)
+        poll("", now=16 * S, tr=T_LOST, st=0)
+        r = poll("", now=26 * S, tr=T_LOST, st=0)
+        ck("A14.4 three polls the site never answered end site-silent", r[0] == GO_END and r[1] == "site-silent")
+        showing()
+        poll("", now=6 * S, tr=T_CONNECT, st=0)
+        poll("", now=16 * S, tr=T_CONNECT, st=0)
+        r = poll("", now=26 * S, tr=T_CONNECT, st=0)
+        ck("A14.4 three polls with no route (or no lease) end no-internet", r[0] == GO_END and r[1] == "no-internet")
         showing()
         r = poll("", now=6 * S, tr=T_CONNECT, st=0)
         ck("F4 a transport failure ends nothing alone", r[0] == GO_WAIT)
@@ -643,7 +654,7 @@ def core_checks(exe):
            (start(start_ok(), now=1 * S, st=429, ra=7) == "START - 7000 1" and
             start(start_ok(), now=9 * S) == "START - 0 2" and c.op("MR 0 429 3") == "MREP - 3000"))
         c.op("I"); mb(B_EX)
-        ck("SM a lost report is never re-sent blind", c.op("MR %d 0 0" % T_LOST) == "MREP no-internet 0")
+        ck("SM a lost report is never re-sent blind (BF §14: site-silent)", c.op("MR %d 0 0" % T_LOST) == "MREP site-silent 0")
         ck("SM a TLS report fails clean", c.op("MR %d 0 0" % T_TLS) == "MREP tls 0")
         ck("SM a 429 without a wait hint waits the default", c.op("MR 0 429 0") == "MREP - 5000")
         ck("SM a 204 on the report is the answer", c.op("MR 0 204 0") == "MREP - 0")
@@ -815,8 +826,13 @@ def lint_checks(files, cfiles):
                for lit in re.findall(r"\"((?:[^\"\\\n]|\\.)*)\"", re.sub(r"/\*[\s\S]*?\*/", "", t))))
     ck("F8 the glue reads the default from Kconfig", "#define LINK_DEFAULT_ORIGIN CONFIG_ORB_LINK_DEFAULT_ORIGIN" in glue_raw)
     lo = fn_body(glue, "link_origin")
-    ck("F8 the stored origin comes first", "s_linked_origin[0] ? s_linked_origin : LINK_DEFAULT_ORIGIN" in lo)
-    ck("F8 the origin passes O1's grammar before anything is called", "orb_claim_origin_ok(o, CLAIM_ALLOW_HTTP)" in lo)
+    ck("F8/A14.1 the stored origin comes first, then the home, then the build's default",
+       "orb_claim_core_link_origin(s_linked_origin, s_home, LINK_DEFAULT_ORIGIN, CLAIM_ALLOW_HTTP)" in lo)
+    ck("F8 the origin passes O1's grammar before anything is called", "if (o) snprintf(out, cap" in lo and "return o != NULL;" in lo)
+    ck("A14.4 a poll with no lease is no-internet (nothing was sent), never site-silent",
+       glue.count("int tr = ORB_LINK_T_CONNECT, status = 0;") == 2 and "int tr = ORB_LINK_T_LOST" not in glue)
+    ck("A14.4 site-silent says the glass's own can't-reach words",
+       'if (!strcmp(w, "site-silent"))   return ORB_LINK_W_R_NO_INTERNET;' in glue)
     run = fn_body(glue, "link_run")
     i_origin = run.find("link_origin(s_origin")
     i_call = run.find("attempt(")
@@ -967,8 +983,8 @@ MUTANTS = [
     ("the user code logged", "main/net/orb_claim.c", 'ESP_LOGI(TAG, "link: a code is on the glass; waiting for the site (every %u s)", (unsigned)s_lk.interval_s);',
      'ESP_LOGI(TAG, "link: code %s on the glass (every %u s)", s_lk.user, (unsigned)s_lk.interval_s);'),
     ("a host literal in the glue", "main/net/orb_claim.c", "#define LINK_DEFAULT_ORIGIN \"\"\n", "#define LINK_DEFAULT_ORIGIN \"https://theorb.studio\"\n"),
-    ("the default before the stored origin", "main/net/orb_claim.c", "s_linked_origin[0] ? s_linked_origin : LINK_DEFAULT_ORIGIN",
-     "LINK_DEFAULT_ORIGIN[0] ? LINK_DEFAULT_ORIGIN : s_linked_origin"),
+    ("the default before the stored origin", "main/net/orb_claim.c", "orb_claim_core_link_origin(s_linked_origin, s_home, LINK_DEFAULT_ORIGIN,",
+     "orb_claim_core_link_origin(LINK_DEFAULT_ORIGIN, s_home, s_linked_origin,"),
     ("the claim taken without the yes", "main/net/orb_claim.c", "const bool took = yes && orb_claim_core_take(",
      "const bool took = orb_claim_core_take("),
     ("the takeover card says USB on this road", "main/net/orb_claim.c", "ORB_LINK_W_TAKEOVER_BODY, s_lk.account,", "ORB_CLAIM_W_TAKEOVER_BODY, s_lk.account,"),
@@ -995,8 +1011,11 @@ MUTANTS = [
     ("SM the report retries forever", CORE, "        if (!sm->report_retried) {\n            uint32_t s = retry_after_s",
      "        if (true) {\n            uint32_t s = retry_after_s"),
     ("SM a lost report re-sent blind", CORE,
-     '    default:               return "no-internet";   /* LOST: a report is never re-sent blind */',
-     '    default:               if (!sm->report_retried) { sm->report_retried = true; *retry_ms = 3000; return NULL; } return "no-internet";'),
+     '    default:               return "site-silent";   /* BF §14, LOST: a report is never re-sent blind */',
+     '    default:               if (!sm->report_retried) { sm->report_retried = true; *retry_ms = 3000; return NULL; } return "site-silent";'),
+    ("A14.4 a lost start read as no-internet", CORE, '    default:               return "site-silent";     /* BF §14, LOST',
+     '    default:               return "no-internet";     /* BF §14, LOST'),
+    ("A14.4 a poll with no route read as silence", CORE, '    case ORB_LINK_T_CONNECT: return failed(sm, now_us, "no-internet", word);  /* no lease, DNS, route */\n', ""),
     ("SM the done body ignores the verdict", CORE, "    if (failed) {\n        if (!report_word_ok(failed)) return 0;",
      "    if (0) {\n        if (!report_word_ok(failed)) return 0;"),
     ("SM the done body speaks after the move", CORE, "    if (!sm->move) return 0;\n    int at = 0;\n    if (failed)",

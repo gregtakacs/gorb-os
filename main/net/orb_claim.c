@@ -45,6 +45,7 @@ static const char *TAG = "orb_site";   /* the tag the site's fake orb prints the
 #define CLAIM_NVS_NAMESPACE "orb.site"
 #define CLAIM_NVS_KEY       "link"
 #define CLAIM_NVS_OWNER_KEY "epoch"    /* BF §12: the owner epoch and the owed marks, one blob */
+#define CLAIM_NVS_HOME_KEY  "home"     /* BF §14: the site that installed or last linked this orb */
 #define CLAIM_PATH          "/api/orb/v1/claim"
 #define TAKEOVER_PATH       "/api/orb/v1/takeover"   /* O4 §3.2: the bearer goes here alone */
 #define LINK_START_PATH     "/api/orb/v1/link/start" /* WL §2.1 */
@@ -101,6 +102,9 @@ static size_t                    s_resp_n;
 static bool                      s_resp_over;
 /* The page's words: the stored link's origin (never its token), and the last result. */
 EXT_RAM_BSS_ATTR static char     s_linked_origin[ORB_CLAIM_ORIGIN_MAX + 1];
+/* BF §14: the home origin, never erased by an unlink (only a factory reset or a blank chip). The
+ * radio task writes it (HOME, every committed link); s_mu guards the RAM copy. */
+EXT_RAM_BSS_ATTR static char     s_home[ORB_CLAIM_ORIGIN_MAX + 1];
 /* O3: the stored link whole, for Studio Mode's calls (orb_claim_link_get); s_mu guards it. */
 EXT_RAM_BSS_ATTR static orb_claim_link_t s_cur;
 static bool                      s_cur_ok;
@@ -140,8 +144,13 @@ static void load_link(void)
     size_t n = sizeof rec;
     orb_claim_link_t l;
     s_linked_origin[0] = '\0';
+    s_home[0] = '\0';
     if (nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK)
         return;                                    /* never claimed: nothing stored */
+    /* BF §14: a home that fails this build's grammar (an http one from a dev build) is none. */
+    size_t hn = sizeof s_home;
+    if (nvs_get_str(h, CLAIM_NVS_HOME_KEY, s_home, &hn) != ESP_OK || !orb_claim_origin_ok(s_home, CLAIM_ALLOW_HTTP))
+        s_home[0] = '\0';
     if (nvs_get_blob(h, CLAIM_NVS_KEY, rec, &n) == ESP_OK && orb_claim_rec_read(rec, n, &l)) {
         snprintf(s_linked_origin, sizeof s_linked_origin, "%s", l.origin);
         s_cur = l;
@@ -151,6 +160,46 @@ static void load_link(void)
     nvs_close(h);
     wipe(&l, sizeof l);
     wipe(rec, sizeof rec);
+}
+
+/* ---- BF §14: the home origin --------------------------------------------------------------- */
+
+/* Radio task (internal stack). `origin` passed O1's grammar already. The same value is not
+ * written twice: every committed link rewrites it, and most are the home already. */
+static esp_err_t home_store(const char *origin)
+{
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool same = !strcmp(s_home, origin);
+    if (s_mu) xSemaphoreGive(s_mu);
+    if (same) return ESP_OK;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_str(h, CLAIM_NVS_HOME_KEY, origin);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (e == ESP_OK) {
+        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+        snprintf(s_home, sizeof s_home, "%s", origin);
+        if (s_mu) xSemaphoreGive(s_mu);
+        const char *host = strstr(origin, "://");
+        ESP_LOGI(TAG, "home: %s", host ? host + 3 : origin);   /* public: the site's own host */
+    }
+    return e;
+}
+
+void orb_claim_home_serial(const char *operand)
+{
+    char o[ORB_CLAIM_ORIGIN_MAX + 1];
+    const char *nak = orb_claim_core_home_line(operand, CLAIM_ALLOW_HTTP, o, sizeof o);
+    if (nak) {
+        ESP_LOGI(TAG, "%s", nak);
+        return;
+    }
+    const esp_err_t e = home_store(o);
+    if (e != ESP_OK) ESP_LOGW(TAG, "home: not stored (%s)", esp_err_to_name(e));
+    ESP_LOGI(TAG, "%s", e == ESP_OK ? "HOME-ACK" : "HOME-NAK orb-error");
 }
 
 /* ---- BF §12: the owner record -------------------------------------------------------------- */
@@ -276,6 +325,8 @@ void orb_claim_store_on_radio(void)
      * every caller of another epoch leaves the paired list (a crash here is fine: the epoch
      * already refuses them, and the next boot's load purges again). */
     if (e == ESP_OK && change && s_hooks.owner_purge) s_hooks.owner_purge();
+    /* BF §14: the origin the orb called (the held one, never a body field) is the new home. */
+    if (e == ESP_OK && home_store(s_link->origin) != ESP_OK) ESP_LOGW(TAG, "home: the new link's origin was not stored");
     s_store_rc = e;
     if (s_store_sem) xSemaphoreGive(s_store_sem);
 }
@@ -561,10 +612,13 @@ static bool task_up(void);
  * default. False when neither passes O1's grammar: nothing is called. */
 static bool link_origin(char *out, size_t cap)
 {
-    const char *o = s_linked_origin[0] ? s_linked_origin : LINK_DEFAULT_ORIGIN;
-    if (!orb_claim_origin_ok(o, CLAIM_ALLOW_HTTP)) { out[0] = '\0'; return false; }
-    snprintf(out, cap, "%s", o);
-    return true;
+    if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);
+    /* BF §14: linked origin, else home, else the build's default */
+    const char *o = orb_claim_core_link_origin(s_linked_origin, s_home, LINK_DEFAULT_ORIGIN, CLAIM_ALLOW_HTTP);
+    if (o) snprintf(out, cap, "%s", o);
+    else out[0] = '\0';
+    if (s_mu) xSemaphoreGive(s_mu);
+    return o != NULL;
 }
 
 static void link_end(const char *word)
@@ -656,7 +710,7 @@ static void link_run(void)
             if (!link_wait(ORB_LINK_SHOWING, next)) return;
             continue;
         }
-        int tr = ORB_LINK_T_LOST, status = 0;
+        int tr = ORB_LINK_T_CONNECT, status = 0;        /* BF §14: no lease is no-internet, not silence */
         uint32_t ra = 0;
         xSemaphoreTake(s_mu, portMAX_DELAY);
         const int plen = orb_link_core_poll_body(&s_lk, s_link_body, sizeof s_link_body, mac);
@@ -847,7 +901,7 @@ static void move_run(void)
             if (!link_wait(ORB_LINK_SHOWING, next)) { move_abandon(); return; }
             continue;
         }
-        int tr = ORB_LINK_T_LOST, status = 0;
+        int tr = ORB_LINK_T_CONNECT, status = 0;        /* BF §14: no lease is no-internet, not silence */
         uint32_t ra = 0;
         xSemaphoreTake(s_mu, portMAX_DELAY);
         const int plen = orb_link_core_poll_body(&s_lk, s_link_body, sizeof s_link_body, mac);
@@ -992,6 +1046,7 @@ static const char *link_result(const char *w)
     if (!strcmp(w, "no-wifi"))       return ORB_LINK_W_R_NO_WIFI;
     if (!strcmp(w, "no-site"))       return ORB_LINK_W_NO_SITE;
     if (!strcmp(w, "no-internet"))   return ORB_LINK_W_R_NO_INTERNET;
+    if (!strcmp(w, "site-silent"))   return ORB_LINK_W_R_NO_INTERNET;   /* BF §14: the same glass words */
     if (!strcmp(w, "tls"))           return ORB_LINK_W_R_TLS;
     if (!strcmp(w, "server"))        return ORB_LINK_W_R_SERVER;
     if (!strcmp(w, "refused"))       return ORB_LINK_W_R_REFUSED;
@@ -1222,6 +1277,7 @@ esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed)
         snprintf(s_linked_origin, sizeof s_linked_origin, "%s", link->origin);
         if (s_mu) xSemaphoreGive(s_mu);
         if (s_hooks.owner_purge) s_hooks.owner_purge();   /* BF §12: before the new token's first call */
+        (void)home_store(link->origin);                   /* BF §14: the server that answered */
     }
     ESP_LOGI(TAG, "site link: the handover's new link %s (%s)", e == ESP_OK ? "is stored" : "was NOT stored",
              esp_err_to_name(e));
@@ -1322,6 +1378,7 @@ bool orb_claim_link_glass(char *qr, size_t qrcap, char *user, size_t usercap, ch
 void orb_claim_link_row(char *out, unsigned outsz, bool qr_rested) { (void)qr_rested; if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 void orb_claim_link_site(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
 void orb_claim_link_move(const char *origin) { (void)origin; }
+void orb_claim_home_serial(const char *operand) { (void)operand; }
 bool orb_claim_link_moving(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; return false; }
 
 #endif

@@ -201,6 +201,23 @@ int main(void)
             uint32_t e = 77; uint8_t o = 77;
             const bool ok = orb_owner_rec_read(buf, (size_t)n, &e, &o);
             printf("OREAD %d %lu %u\n", ok, (unsigned long)e, (unsigned)o);
+        } else if (op == 'T') {                           /* T <http> <operand>: BF §14, the HOME verb */
+            int http = 0, off = 0;
+            if (sscanf(a, "%d%n", &http, &off) < 1) { puts("BAD"); continue; }
+            const char *opnd = a + off + (a[off] == ' ');
+            char o[ORB_CLAIM_ORIGIN_MAX + 1];
+            memset(o, 'x', sizeof o);
+            const char *r = orb_claim_core_home_line(opnd, http, o, sizeof o);
+            printf("HOME %s|%s\n", r ? r : "OK", o);
+        } else if (op == 'D') {                           /* D <http> <hex linked|-> <hex home|-> <hex default|-> */
+            int http = 0; char h1[200], h2[200], h3[200];
+            if (sscanf(a, "%d %199s %199s %199s", &http, h1, h2, h3) != 4) { puts("BAD"); continue; }
+            static char l1[100], l2[100], l3[100];
+            int n1 = unhexb(h1, (unsigned char *)l1, 99), n2 = unhexb(h2, (unsigned char *)l2, 99), n3 = unhexb(h3, (unsigned char *)l3, 99);
+            if (n1 < 0 || n2 < 0 || n3 < 0) { puts("BAD"); continue; }
+            l1[n1] = l2[n2] = l3[n3] = 0;
+            const char *r = orb_claim_core_link_origin(l1, l2, l3, http);
+            printf("LO %s\n", r ? r : "-");
         } else if (op == 'P') {                           /* P: BF §3, the press and the quiet time */
             printf("PRESS %d %d %lld %lld\n", sm.pressed, sm.declined, (long long)sm.declined_us, (long long)sm.call_us);
         } else {
@@ -662,6 +679,32 @@ def core_checks(exe):
                           ("empty", "-")]:
             ck("BF12 an owner record %s reads as nothing (fail closed in the glue)" % name, c.op("V " + rec) == "OREAD 0 77 77")
 
+        # ---- BF §14: the home origin and HOME ----
+        def home(o, http=0):
+            return c.op("T %d %s" % (http, o if o.startswith("!") is False else o[1:]))
+        ck("BF14 HOME takes CLAIM's origin, lowercased", home(hx("https://Test.TheOrb.Studio")) == "HOME OK|https://test.theorb.studio")
+        ck("BF14 HOME with a port", home(hx("https://orb.example:8443")) == "HOME OK|https://orb.example:8443")
+        for name, operand, http in [
+            ("http in a release build", hx("http://x.example"), 0), ("http://x (A14.2's own)", hx("http://x"), 0),
+            ("a path", hx("https://x.example/setup"), 0), ("a trailing slash", hx("https://x.example/"), 0),
+            ("64 bytes", hx("https://" + "a" * 56), 0), ("non-hex", "zz" + hx("https://x.example")[2:], 0),
+            ("odd hex", hx("https://x.example")[:-1], 0), ("a NUL byte", hx(b"https://a\x00b.example"), 0),
+            ("two fields", hx("https://x.example") + " 00", 0), ("empty", "", 0), ("a dash", "-", 0),
+            ("a user", hx("https://u@x.example"), 0), ("a query", hx("https://x.example?a"), 0),
+            ("another scheme", hx("ftp://x.example"), 1),
+        ]:
+            ck("A14.2 HOME %s -> bad-origin, nothing kept" % name, home(operand, http) == "HOME HOME-NAK bad-origin|")
+        ck("BF14 HOME takes http only in a dev build", home(hx("http://dev.local:3000"), 1) == "HOME OK|http://dev.local:3000")
+        def lo(linked, homeo, default=ORIGIN, http=0):
+            return c.op("D %d %s %s %s" % (http, hx(linked), hx(homeo), hx(default)))
+        ck("A14.1 linked: the record's origin", lo("https://a.example", "https://b.example") == "LO https://a.example")
+        ck("A14.1 after an unlink (no record): the home", lo("", "https://b.example") == "LO https://b.example")
+        ck("A14.1 no record, no home: the build's default", lo("", "") == "LO " + ORIGIN)
+        ck("A14.1 no default in the build either: nothing is called", lo("", "", default="") == "LO -")
+        ck("BF14 a linked orb never falls through to the home (its record fails the grammar here)",
+           lo("http://a.example", "https://b.example") == "LO -")
+        ck("BF14 a home that fails the grammar is not called", lo("", "http://b.example") == "LO -")
+
         # ---- A13: the record ----
         r = c.op("W %s cm3x9k2l40000abcd %s" % (ORIGIN, TOKEN))
         m = re.match(r"REC (\d+) ([0-9a-f]+)$", r)
@@ -890,7 +933,7 @@ def lint_checks(files):
        re.search(r"if \(n\) e = owner_commit\(change, s_store_owed\);\s*if \(n && e == ESP_OK &&", sb) is not None and
        -1 < sb.find("owner_commit(") < sb.find("nvs_set_blob(h, CLAIM_NVS_KEY"))
     ck("BF12 the purge follows the committed link, before the waiter (CLAIM-OK) is let go",
-       re.search(r"if \(e == ESP_OK && change && s_hooks\.owner_purge\) s_hooks\.owner_purge\(\);\s*s_store_rc = e;\s*if \(s_store_sem\) xSemaphoreGive", sb) is not None)
+       re.search(r"if \(e == ESP_OK && change && s_hooks\.owner_purge\) s_hooks\.owner_purge\(\);[^;]*;\s*s_store_rc = e;\s*if \(s_store_sem\) xSemaphoreGive", sb) is not None)
     oc = re.search(r"static esp_err_t owner_commit\(bool change, uint8_t owed\)\n\{([\s\S]*?)\n\}", glue)
     ob = oc.group(1) if oc else ""
     ck("BF12 the gate's epoch moves before the owner record is written (refused from before the commit)",
@@ -932,6 +975,27 @@ def lint_checks(files):
        re.search(r"static void claim_owner_epoch\(uint32_t epoch\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*s_auth\.epoch = epoch;\s*xSemaphoreGive\(s_auth_mu\);", net) is not None and
        re.search(r"static void claim_owner_purge\(void\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*const int purged = orb_auth_purge_epoch\(&s_auth\);\s*if \(purged\) gate_store_save_locked\(\);", net) is not None and
        ".owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge," in net)
+
+    # BF §14: the home origin.
+    ck("BF14 the door routes HOME to the claim module (the cable only)",
+       re.search(r'vlen == 4 && !memcmp\(line, "HOME", 4\)\) \{\s*orb_claim_home_serial\(operand\);', net) is not None)
+    hs = re.search(r"void orb_claim_home_serial\(const char \*operand\)\n\{([\s\S]*?)\n\}", glue)
+    hsb = hs.group(1) if hs else ""
+    ck("BF14 HOME is CLAIM's rule with the build's http option, and answers HOME-ACK only once stored",
+       "orb_claim_core_home_line(operand, CLAIM_ALLOW_HTTP, o, sizeof o)" in hsb and
+       re.search(r'const esp_err_t e = home_store\(o\);[\s\S]*e == ESP_OK \? "HOME-ACK"', hsb) is not None)
+    ck("A14.3 the home is written only from the origin the orb called or the cable named, never a body field",
+       sorted(re.findall(r"home_store\(([^)]*)\)", glue)) == sorted(["const char *origin", "o", "s_link->origin", "link->origin"]))
+    ck("A14.3 a committed link rewrites the home, after the commit",
+       re.search(r"if \(e == ESP_OK && home_store\(s_link->origin\) != ESP_OK\)", sb) is not None and
+       sb.find("nvs_set_blob(h, CLAIM_NVS_KEY") < sb.find("home_store(s_link->origin)"))
+    un = re.search(r"void orb_claim_unlink_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue)
+    ck("BF14 an unlink or a release never erases the home",
+       un is not None and "CLAIM_NVS_HOME_KEY" not in un.group(1) and "s_home" not in un.group(1) and
+       glue.count("nvs_erase_key(") == 1)
+    ck("BF14 the home lives beside the link in orb.site, and a stored one this build refuses is none",
+       '#define CLAIM_NVS_HOME_KEY  "home"' in files["main/net/orb_claim.c"] and
+       "nvs_get_str(h, CLAIM_NVS_HOME_KEY, s_home, &hn) != ESP_OK || !orb_claim_origin_ok(s_home, CLAIM_ALLOW_HTTP)" in glue)
 
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md §3).
     def body(sig):
@@ -1100,6 +1164,22 @@ MUTANTS = [
     ("BF12 the boot loads the list before the epoch", "main/net/orb_net.c", "    s_auth.epoch = epoch;\n    gate_store_load_locked();", "    gate_store_load_locked();\n    s_auth.epoch = epoch;"),
     ("BF12 the boot never purges", "main/net/orb_net.c", "    const int purged = orb_auth_purge_epoch(&s_auth);\n    if (purged) gate_store_save_locked();\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n",
      "    const int purged = 0;\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n"),
+    # BF §14
+    ("BF14 HOME takes http in a release build", CORE, "    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, allow_http)) {",
+     "    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, true)) {"),
+    ("BF14 a refused HOME keeps its bytes", CORE, "        out[0] = '\\0';\n        return \"HOME-NAK bad-origin\";\n    }", "        return \"HOME-NAK bad-origin\";\n    }"),
+    ("BF14 the home before the record", CORE, "    const char *o = linked && linked[0] ? linked : home && home[0] ? home : def;",
+     "    const char *o = home && home[0] ? home : linked && linked[0] ? linked : def;"),
+    ("BF14 the home skipped", CORE, "    const char *o = linked && linked[0] ? linked : home && home[0] ? home : def;",
+     "    const char *o = linked && linked[0] ? linked : def;"),
+    ("BF14 a linked orb falls through", CORE, "    return o && orb_claim_origin_ok(o, allow_http) ? o : NULL;",
+     "    return o && orb_claim_origin_ok(o, allow_http) ? o : (home && home[0] ? home : def);"),
+    ("BF14 HOME ignores the build's http option", "main/net/orb_claim.c", "orb_claim_core_home_line(operand, CLAIM_ALLOW_HTTP, o, sizeof o)",
+     "orb_claim_core_home_line(operand, true, o, sizeof o)"),
+    ("BF14 the release erases the home", "main/net/orb_claim.c", "        e = nvs_erase_key(h, CLAIM_NVS_KEY);\n",
+     "        e = nvs_erase_key(h, CLAIM_NVS_KEY);\n        (void)nvs_erase_key(h, CLAIM_NVS_HOME_KEY);\n"),
+    ("BF14 a link never moves the home", "main/net/orb_claim.c",
+     "    if (e == ESP_OK && home_store(s_link->origin) != ESP_OK) ESP_LOGW(TAG, \"home: the new link's origin was not stored\");\n", ""),
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md)
     ("SM the gone move rewinds the origin anyway", "main/net/orb_claim.c",
      "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n        xSemaphoreGive(s_mu);\n    }\n",

@@ -5337,6 +5337,14 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;
     }
 
+    if (vlen == 4 && !memcmp(line, "HOME", 4)) {
+        /* BF §14: the site that installed this orb (/setup sends it after every install and
+         * after Wi-Fi). CLAIM's origin rule; kept as the link's fallback origin, never erased
+         * by a release. The cable only: no LAN door reaches it. */
+        orb_claim_home_serial(operand);
+        return true;
+    }
+
     if (vlen == 8 && !memcmp(line, "FLASHING", 8)) {
         /* O1-claim §6: /setup is about to write an update; the glass says so. */
         orb_claim_flashing(s_setup_boot);

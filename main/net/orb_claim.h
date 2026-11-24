@@ -57,6 +57,11 @@ void orb_claim_store_on_radio(void);
  *  origin being called. */
 void orb_claim_load_on_radio(void);
 
+/** BF §14: HOME's operand (radio task): the site that installed this orb, kept in NVS as the
+ *  link's fallback origin. Prints HOME-ACK, or HOME-NAK bad-origin (HOME-NAK orb-error when
+ *  the flash write failed). */
+void orb_claim_home_serial(const char *operand);
+
 /** BF §4: a link record is held (INFO's link=). Says nothing of which account or origin. */
 bool orb_claim_linked(void);
 

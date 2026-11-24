@@ -321,7 +321,8 @@ static const char *judge_start(orb_link_sm_t *sm, int transport, int status, con
         return "no-internet";
     case ORB_LINK_T_TLS:   return "tls";
     case ORB_LINK_T_NOMEM: return "orb-error";
-    default:               return "no-internet";     /* LOST: a start is never re-sent blind */
+    default:               return "site-silent";     /* BF §14, LOST: the request went, no answer
+                                                      * came; a start is never re-sent blind */
     }
     if (status == 200) {
         long life = 0, interval = 0;
@@ -398,7 +399,8 @@ static int judge_poll(orb_link_sm_t *sm, int transport, int status, const char *
     case ORB_LINK_T_STATUS: break;
     case ORB_LINK_T_TLS:   *word = "tls"; return ORB_LINK_GO_END;   /* a certificate won't heal */
     case ORB_LINK_T_NOMEM: return failed(sm, now_us, "orb-error", word);
-    default:               return failed(sm, now_us, "no-internet", word);
+    case ORB_LINK_T_CONNECT: return failed(sm, now_us, "no-internet", word);  /* no lease, DNS, route */
+    default:               return failed(sm, now_us, "site-silent", word);    /* BF §14: no answer */
     }
     if (status == 200) {
         if (!readable(body, len, over) || !parse_approved(body, len, sm)) {
@@ -576,7 +578,7 @@ const char *orb_link_core_move_reported(orb_link_sm_t *sm, int transport, int st
         return "no-internet";
     case ORB_LINK_T_TLS:   return "tls";
     case ORB_LINK_T_NOMEM: return "orb-error";
-    default:               return "no-internet";   /* LOST: a report is never re-sent blind */
+    default:               return "site-silent";   /* BF §14, LOST: a report is never re-sent blind */
     }
     if (status == 200 || status == 204) return NULL;
     if (status == 429) {

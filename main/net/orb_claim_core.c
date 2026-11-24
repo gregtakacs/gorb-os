@@ -540,6 +540,29 @@ bool orb_owner_rec_read(const uint8_t *b, size_t n, uint32_t *epoch, uint8_t *ow
     return true;
 }
 
+/* ---- BF §14: the home origin --------------------------------------------------------------------- */
+
+const char *orb_claim_core_home_line(const char *operand, bool allow_http, char *out, size_t cap)
+{
+    if (!out || cap < ORB_CLAIM_ORIGIN_MAX + 1) return "HOME-NAK bad-origin";
+    out[0] = '\0';
+    if (!operand || !operand[0] || strchr(operand, ' ')) return "HOME-NAK bad-origin";
+    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, allow_http)) {
+        out[0] = '\0';
+        return "HOME-NAK bad-origin";
+    }
+    for (char *p = out; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    return NULL;
+}
+
+const char *orb_claim_core_link_origin(const char *linked, const char *home, const char *def,
+                                       bool allow_http)
+{
+    const char *o = linked && linked[0] ? linked : home && home[0] ? home : def;
+    return o && orb_claim_origin_ok(o, allow_http) ? o : NULL;
+}
+
 /* ---- the record --------------------------------------------------------------------------- */
 
 static bool put(uint8_t *out, size_t cap, size_t *at, const char *s)

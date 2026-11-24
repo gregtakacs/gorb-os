@@ -46,7 +46,24 @@ global.React = {
 const ctxCalls = [];
 const fakeCtx = () => new Proxy({}, { get: (o, k) => k in o ? o[k] : k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(466 * 466 * 4) }) : (...a) => { ctxCalls.push(k); }, set: (o, k, v) => { o[k] = v; return true; } });
 const fakeCanvas = () => ({ width: 466, height: 466, getContext: fakeCtx, getBoundingClientRect: () => ({ left: 0, top: 0, width: 233, height: 233 }), toDataURL: () => 'data:image/jpeg;base64,AA' });
-global.document = { createElement: () => fakeCanvas(), getElementById: () => null, body: { appendChild() {} } };
+// a body element: enough of one for the journal's own question sheet (session.js's domOffer)
+const elOf = (tag) => ({ tagName: String(tag).toUpperCase(), className: '', textContent: '', attrs: {}, kids: [], parentNode: null,
+  setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { c.parentNode = this; this.kids.push(c); return c; },
+  removeChild(c) { this.kids = this.kids.filter((x) => x !== c); c.parentNode = null; return c; },
+  addEventListener() {}, removeEventListener() {} });
+const boxes = [];
+const modal = () => boxes.filter((b) => b.parentNode)[0] || null;
+const walk = (n, f, out) => { out = out || []; if (n && f(n)) out.push(n); (n.kids || []).forEach((k) => walk(k, f, out)); return out; };
+const said = () => { const m = modal(); const t = (n) => (n.textContent || '') + (n.kids || []).map(t).join(''); return m ? t(m) : ''; };
+const asked = () => (modal() ? walk(modal(), (n) => n.tagName === 'BUTTON').map((b) => b.textContent).join('|') : '');
+const answer = async (H, label) => {
+  const b = walk(modal(), (n) => n.tagName === 'BUTTON' && n.textContent === label)[0];
+  if (!b) throw new Error('no question button ' + label + ' [' + asked() + ']');
+  b.onclick(); await wait(20); H.render(); await H.settle();
+};
+global.document = { createElement: (tag) => (!tag || tag === 'canvas' ? fakeCanvas() : elOf(tag)), getElementById: () => null,
+  addEventListener() {}, removeEventListener() {},
+  body: { appendChild(c) { c.parentNode = this; boxes.push(c); }, removeChild(c) { const i = boxes.indexOf(c); if (i >= 0) boxes.splice(i, 1); } } };
 const glass = fakeCanvas();
 // expand function components with throwaway hooks, and hand the canvas its ref
 const expand = (n) => {
@@ -388,24 +405,203 @@ const last = () => draws[draws.length - 1];
     ok(app.pointer.at[0] === 'move' && /Over/.test(text(by(H.tree, 'header')[0])), 'a drag edits the design (the fit follows it)', text(by(H.tree, 'header')[0]).slice(0, 120));
     cv.props.onPointerUp({}); ok(app.pointer.at[0] === 'up', 'and lets go');
     await wait(700);                 // past the session's 600 ms burst, as a person is: the drag is its own step
-    await press(H, 'Reset to Sea');
-    ok(/Press Reset again/.test(text(by(H.tree, 'div', 'st-toast')[0])) && button(H, 'Press again to reset'), 'Reset asks twice');
-    H.tree && (await press(H, 'Press again to reset'));
-    H.render(); await H.settle();
-    ok(!/Over/.test(text(by(H.tree, 'header')[0])) && /Reset to Sea/.test(text(by(H.tree, 'div', 'st-toast')[0])), 'and puts the design back to its start', text(by(H.tree, 'div', 'st-toast')[0]));
+    // Start over… (spec §3.3, P1-7): the bar's “Reset to <base>” is gone; what stands in its place
+    // opens the Start screen over the design you were working on.
+    ok(!button(H, 'Reset to Sea'), 'the top bar holds no Reset to the base any more');
+    const so = button(H, 'Start over…');
+    ok(!!so && /nothing changes until you pick/.test(so.props.title), 'and holds Start over… in its place, saying what it opens', so && text(so) + ' | ' + so.props.title);
+    await press(H, 'Start over…');
+    ok(by(H.tree, 'div', 'st-sheet').length === 1 && /Over/.test(text(by(H.tree, 'header')[0])), 'the Start screen comes up over the design you were working on');
+    await press(H, 'Keep what I have');
+    ok(!by(H.tree, 'div', 'st-sheet').length, 'Keep what I have closes it');
+    ok(/Over/.test(text(by(H.tree, 'header')[0])), 'and leaves the design exactly as it was');
     await press(H, '↶');
-    ok(/Over/.test(text(by(H.tree, 'header')[0])), 'Undo brings the edit back');
+    ok(!/Over/.test(text(by(H.tree, 'header')[0])), 'Undo takes the drag back');
     // the keys (owner review, 2026-11-09): Ctrl+Z and Ctrl+Shift+Z on the page, a text box's own
     const keys = (global.__keys || []).slice(-1);
     const key = (k, shift, target) => keys.forEach((f) => f({ key: k, ctrlKey: true, shiftKey: !!shift, target: target || { tagName: 'CANVAS' }, preventDefault() {} }));
     key('Z', true); H.render(); await H.settle();
-    ok(keys.length === 1 && !/Over/.test(text(by(H.tree, 'header')[0])), 'Ctrl+Shift+Z redoes the reset', keys.length);
+    ok(keys.length === 1 && /Over/.test(text(by(H.tree, 'header')[0])), 'Ctrl+Shift+Z redoes the drag', keys.length);
     key('z'); H.render(); await H.settle();
-    ok(/Over/.test(text(by(H.tree, 'header')[0])), 'Ctrl+Z undoes it again');
+    ok(!/Over/.test(text(by(H.tree, 'header')[0])), 'Ctrl+Z undoes it again');
     key('Z', true, { tagName: 'INPUT', type: 'text' }); H.render(); await H.settle();
-    ok(/Over/.test(text(by(H.tree, 'header')[0])), 'and in a text box the keys are the box\u2019s own');
+    ok(!/Over/.test(text(by(H.tree, 'header')[0])), 'and in a text box the keys are the box\u2019s own');
     H.unmount(); location.search = '';
     ok(!(global.__keys || []).includes(keys[0]), 'a closed editor lets go of the keys');
+  }
+
+
+  // ---- Start over… (§3.3): a template picked there starts a NEW design in the unsaved slot. The
+  // design being left is left exactly as it was — its entry's bytes unchanged, its journal written
+  // first — and the session's history restarts for the new one, as an open's does.
+  {
+    if (!fh.themes.get('tint')) fh.themes.set('tint', new Map());
+    const store = fh.themes.get('tint');
+    const seed = (nm, color) => store.set(nm, { design: { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v0.9.0', design: tint(nm, color) }, at: 5 });
+    seed('Brass', 'gold'); seed('Copper', 'teal');
+    const bytes = (nm) => JSON.stringify(store.get(nm) && store.get(nm).design);
+    const steps = (nm) => { const j = (fh.journals.get('tint') || new Map()).get(nm); return (j && j.body && j.body.steps.length) || 0; };
+    const edit = async (H) => {                          // a drag, as the passing block above does it:
+      if (button(H, '❚❚')) await press(H, '❚❚');                              // paused, captured, drawn between every move
+      const cv = by(H.tree, 'canvas').filter((c) => c.props.width === 466)[0];
+      cv.props.onPointerDown({ clientX: 100, clientY: 50, pointerId: 1, currentTarget: { setPointerCapture() {} } });
+      H.render(); await H.settle();
+      cv.props.onPointerMove({ clientX: 10, clientY: 10 }); H.render(); await H.settle();
+      cv.props.onPointerUp({}); H.render(); await H.settle();
+    };
+    const way = (H, t) => by(H.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === t)[0];
+    const tile = (H, nm) => by(H.tree, 'div', 'st-gc').filter((t) => text(by(t, 'b')[0]) === nm)[0];
+
+    location.search = '?entry=Brass&step=shape';
+    const H = mount(HOST.Editor, { app });
+    await H.settle(20);
+    ok(last().color === 'gold', 'the editor opened “Brass” from the library', last().color);
+    await edit(H);
+    await wait(700);                                    // past the session's 600 ms burst: the drag is its own step
+    const left0 = bytes('Brass');
+    const c0 = fh.calls.length;
+    await press(H, 'Start over…');
+    ok(by(H.tree, 'div', 'st-sheet').length === 1 && last().color === 'gold', 'and the Start screen comes up over it, drawing nothing new');
+    way(H, 'From a template').props.onClick(); H.render(); await H.settle();
+    tile(H, 'Sea').props.onClick(); H.render(); await H.settle(20);
+    const toast = text(by(H.tree, 'div', 'st-toast')[0] || {});
+    ok(last().color === 'blue' && by(H.tree, 'button', 'st-start').length === 0, 'the tile starts a new design from Sea, straight to editing', last().color);
+    ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Sea', 'and its name is the template’s own', by(by(H.tree, 'header')[0], 'input')[0].props.value);
+    ok(/Started a new tint from Sea\./.test(toast) && /“Brass” is as you left it in your library\./.test(toast), 'the line names the design left and where it stands', toast);
+    ok(fh.calls.slice(c0).some((u) => /journal\/put/.test(u) && /name=Brass/.test(u)),
+      'the pick wrote “Brass”’s journal to the hub before it switched', JSON.stringify(fh.calls.slice(c0).filter((u) => /journal/.test(u))));
+    ok(steps('Brass') === 1 && bytes('Brass') === left0, '“Brass” is left with its one step journaled and its entry’s bytes unchanged', steps('Brass') + ' ' + (bytes('Brass') === left0));
+    ok(steps('') <= 1, 'the new design’s history starts from the switch itself, not from Brass’s steps', steps(''));
+    H.unmount(); location.search = '';
+    store.delete('Brass'); store.delete('Copper');
+  }
+
+  // ---- Start over… over an unsaved new design: the slot would be replaced, so the host asks first
+  {
+    const steps = (nm) => { const j = (fh.journals.get('tint') || new Map()).get(nm); return (j && j.body && j.body.steps.length) || 0; };
+    const edit = async (H) => {
+      if (button(H, '❚❚')) await press(H, '❚❚');
+      const cv = by(H.tree, 'canvas').filter((c) => c.props.width === 466)[0];
+      cv.props.onPointerDown({ clientX: 100, clientY: 50, pointerId: 1, currentTarget: { setPointerCapture() {} } });
+      H.render(); await H.settle();
+      cv.props.onPointerMove({ clientX: 10, clientY: 10 }); H.render(); await H.settle();
+      cv.props.onPointerUp({}); H.render(); await H.settle();
+    };
+    const way = (H, t) => by(H.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === t)[0];
+    const tile = (H, nm) => by(H.tree, 'div', 'st-gc').filter((t) => text(by(t, 'b')[0]) === nm)[0];
+    const askedUp = async () => { for (let k = 0; k < 60; k++) { if (modal()) return true; await wait(50); } return false; };
+    location.search = '?step=shape&preset=sun';
+    const H = mount(HOST.Editor, { app });
+    await H.settle(20);
+    // a design that came from the app's own start journals too: Start over… to Sun, then an edit
+    await press(H, 'Start over…');
+    way(H, 'From a template').props.onClick(); H.render(); await H.settle();
+    tile(H, 'Sun').props.onClick(); H.render(); await H.settle(20);
+    await edit(H);
+    await wait(700);                                    // the burst closes: the drag is the slot's one step
+    await press(H, 'Start over…');
+    ok(by(H.tree, 'div', 'st-sheet').length === 1 && last().color === 'gold', 'the screen comes up over the unsaved design', last().color);
+    way(H, 'From a template').props.onClick(); H.render(); await H.settle();
+    tile(H, 'Sea').props.onClick();
+    ok(await askedUp(), 'replacing the unsaved slot is asked first', said() + ' [' + asked() + ']');
+    ok(steps('') === 1, 'the step the edit made is on the hub by then', steps(''));
+    ok(/unsaved/.test(said()) && /Cancel/.test(asked()) && /Replace it/.test(asked()), 'in the words the journal asks with', said() + ' [' + asked() + ']');
+    ok(last().color === 'gold', 'and the design on the screen has not changed while the question stands', last().color);
+    await answer(H, 'Cancel');
+    ok(last().color === 'gold' && by(H.tree, 'div', 'st-sheet').length === 1, 'Cancel leaves the question’s design where it was', last().color);
+    tile(H, 'Sea').props.onClick();
+    await askedUp();
+    await answer(H, 'Replace it');
+    ok(last().color === 'blue' && /Started a new tint from Sea\./.test(text(by(H.tree, 'div', 'st-toast')[0] || {})) && !/library/.test(text(by(H.tree, 'div', 'st-toast')[0] || {})),
+      'Replace it starts the new one, and says so without claiming a library copy', last().color);
+    H.unmount(); location.search = '';
+    await fh.fetch('/api/library/journal/clear?app=tint&name=');       // the block's own steps leave the slot with it
+  }
+
+  // ---- switching documents when the journal cannot be written (§3.3): asked, with the way out
+  {
+    if (!fh.themes.get('tint')) fh.themes.set('tint', new Map());
+    const store = fh.themes.get('tint');
+    const put = (nm, color, at) => store.set(nm, { design: { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v0.9.0', design: tint(nm, color) }, at: at });
+    put('Brass', 'gold', 5); put('Copper', 'teal', 6);
+    const steps = (nm) => { const j = (fh.journals.get('tint') || new Map()).get(nm); const s = j && j.body && j.body.steps; return (s && s.length) || 0; };
+    // a drag and a rename, each past the burst: the first settles as the journal's base, the second
+    // is a step (§3.6), so what follows has something the hub is asked to hold
+    const edit = async (H, nm) => {
+      if (button(H, '❚❚')) await press(H, '❚❚');
+      const cv = by(H.tree, 'canvas').filter((c) => c.props.width === 466)[0];
+      cv.props.onPointerDown({ clientX: 100, clientY: 50, pointerId: 1, currentTarget: { setPointerCapture() {} } });
+      H.render(); await H.settle();
+      cv.props.onPointerMove({ clientX: 10, clientY: 10 }); H.render(); await H.settle();
+      cv.props.onPointerUp({}); H.render(); await H.settle();
+      await wait(700);
+      const i = by(by(H.tree, 'header')[0], 'input')[0];
+      i.props.onChange({ target: { value: nm } }); H.render(); await H.settle();
+      await wait(700);
+    };
+    const way = (H, t) => by(H.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === t)[0];
+    const askedUp = async (want) => { for (let k = 0; k < 60; k++) { if (!!modal() === want) return true; await wait(50); } return !!modal() === want; };
+    const openRow = async (H, nm) => {
+      const row = by(H.tree, 'div', 'st-lib-row').filter((r) => text(by(r, 'b')[0]) === nm)[0];
+      const btn = by(row, 'button').filter((b) => text(b) === 'Open')[0];
+      btn.props.onClick({ stopPropagation() {} });
+    };
+    const toLib = async (H) => {
+      await press(H, 'Start over…');
+      way(H, 'From my library').props.onClick(); H.render(); await H.settle();
+      ok(by(H.tree, 'h2').map(text).join() === 'From my library', 'the library list, as ever', by(H.tree, 'h2').map(text).join());
+    };
+    // what an earlier block left in the journals is not this one’s business: a fresh hub here
+    await fh.fetch('/api/library/journal/clear?app=tint&name=');
+    await fh.fetch('/api/library/journal/clear?app=tint&name=Brass');
+    await fh.fetch('/api/library/journal/clear?app=tint&name=Copper');
+    location.search = '?entry=Brass&step=shape';
+    const H = mount(HOST.Editor, { app });
+    await H.settle(20);
+    await edit(H, 'Edited');
+    fh.journalDown = true;                                       // and now the hub will not hold it
+    await toLib(H);                                              // the leave itself is the write's due
+    await openRow(H, 'Copper');
+    ok(await askedUp(true), 'the switch waits for the write that will not land, and asks', said() + ' [' + asked() + ']');
+    ok(/Your changes to “Edited” are not kept/.test(said()) && /Try again/.test(asked()) && /Open without keeping them/.test(asked()) && /Cancel/.test(asked()),
+      'in its three questions, named for the design being left', said() + ' [' + asked() + ']');
+    ok(last().color === 'gold', 'and Copper is not opened while the question stands', last().color);
+    await answer(H, 'Cancel');
+    ok(last().color === 'gold' && by(H.tree, 'div', 'st-sheet').length === 1, 'Cancel leaves the design being left', last().color);
+    await openRow(H, 'Copper');
+    await askedUp(true);
+    await answer(H, 'Try again');
+    ok((await askedUp(true)) && /Try again/.test(asked()), 'Try again with the hub still down: refused again, the question stands again', asked());
+    fh.journalDown = false;
+    await answer(H, 'Try again');
+    ok(await askedUp(false) && last().color === 'teal', 'Try again with the hub back: the write lands and the switch goes on', last().color);
+    ok(steps('Brass') >= 1, 'and the step that could not be written is on the hub now', steps('Brass'));
+    // the same again over Copper, this time ending the way the owner can always end it
+    fh.journalDown = true;
+    await edit(H, 'Moved');
+    await toLib(H);
+    await openRow(H, 'Brass');
+    ok(await askedUp(true) && /Your changes to “Moved” are not kept/.test(said()),
+      'a second switch asks again while the hub is still down', said());
+    await answer(H, 'Open without keeping them');
+    ok(last().color === 'gold', 'and going without it opens the design', last().color);
+    // a refusal that stops the journal keeps asking its question: only going without is left
+    fh.journalDown = false;
+    fh.journalRefuse = { status: 409, error: 'held elsewhere' };
+    location.search = '?entry=Copper&step=shape';
+    H.unmount();
+    const H2 = mount(HOST.Editor, { app });
+    await H2.settle(20);
+    await edit(H2, 'Renamed');
+    await toLib(H2);
+    await openRow(H2, 'Brass');
+    ok(await askedUp(true) && /Your changes to “Renamed” are not kept/.test(said()),
+      'a journal the hub refused outright asks the same question at the next switch', said());
+    await answer(H2, 'Open without keeping them');
+    ok(last().color === 'gold', 'and going without it opens the design', last().color);
+    H2.unmount(); location.search = '';
+    fh.journalDown = false; fh.journalRefuse = null;
+    store.delete('Brass'); store.delete('Copper');
   }
 
   // ---- the Render step and the live size: baked a pause after the last edit, kept for Send and

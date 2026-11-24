@@ -378,6 +378,7 @@
    *   · sheet: {eyebrow, heading, line, reco: {key,name,tag,note,tip,draw,on},
    *       myDesigns: {title,note,on}, openFile: {title,note}, galleryLine, gallery: [tiles],
    *       experts: {lead,label,note,on}, keep: {label,on} | null} */
+  // · keep: {label,on} | null — the same quiet line on the four-ways sheet, for Start over… (§3.3)
   S.StartFlow = function (p) {
     var fileRef = root.React.useRef(null), L = p.library || {}, I = p.importFile || {};
     var tiles = list(p.tiles), rows = list(L.rows), pick = p.pick || '';
@@ -435,7 +436,10 @@
           choice('new', '＋', W('studio.new'), fr.note || W('studio.a-blank-design-every-part-present'), fr.on, W('studio.start-from-a-blank-design-and-go')),
           choice('template', '◐', W('studio.from-a-template'), tiles.length ? W('studio.looks-to-start-from', { n: tiles.length }) : W('studio.none-for-this-app'), function () { p.setPick('template'); }, W('studio.see-the-app-s-looks-and-pick-one-to')),
           choice('library', '▤', W('studio.from-my-library'), rows.length ? W('studio.saved-designs', { n: rows.length }) : W('studio.nothing-saved-yet'), function () { p.setPick('library'); }, W('studio.your-drafts-and-themes-on-this-hub')),
-          choice('import', '⇪', W('studio.import-a-file'), W('studio.an-orbtheme-or-a-design-file-it-goes'), function () { if (fileRef.current) fileRef.current.click(); }, W('studio.add-a-theme-orbtheme-or-a-design'))));
+          choice('import', '⇪', W('studio.import-a-file'), W('studio.an-orbtheme-or-a-design-file-it-goes'), function () { if (fileRef.current) fileRef.current.click(); }, W('studio.add-a-theme-orbtheme-or-a-design'))),
+        // Start over… (spec §3.3): the quiet way back to what is on the screen, for an app without the sheet
+        p.keep ? h('div', { className: 'st-expert' },
+          h('button', { className: 'ui-ghost st-expert-case', onClick: p.keep.on, title: p.keep.label }, p.keep.label)) : null);
     }
     return h('div', { className: 'st-sheet' },
       h('div', { className: 'st-sheet-in' }, body, file),

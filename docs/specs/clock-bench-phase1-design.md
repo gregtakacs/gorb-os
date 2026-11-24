@@ -873,6 +873,40 @@ before replacing an unsaved new design or switching when the journal cannot be w
   template's name with the edited design's document untouched (compared by hash), the history
   restarted; once P1-8 lands, the question before replacing an unsaved new design)
 - `make check-editor`, `make check-apps`
+  - *As built (P1-7)*: the top bar's `Reset to <base>` button is gone, and `openStartOver()` puts
+    the start screen over the live design instead; the sheet's only dismissal that keeps everything
+    is the new `keep:` line the kit's StartFlow draws (`Keep what I have`), which closes the modal
+    and returns to the step the author was on. Any other pick leaves through `leaveKept()`: the
+    journal is flushed first — `ses.journalKeep()` waits out the quiet window and returns whether
+    the slot is clean — and only then `ses.beforeFresh()`, which re-reads the slot and so catches
+    the write that has just landed even when the boot-time `freshNeedsAsk()` flag was still false.
+    A template, gallery entry or the empty case therefore starts a NEW document: the left design
+    stays byte for byte as it was (compared by hash in the host suite), its journal step is on the
+    hub before the session swaps, the new design sits in the unsaved slot under the template's own
+    name (`startPick` keeps §3.3's rule that the choice is named by what it is), and `ses.restart()`
+    rebuilds the session so Ctrl+Z cannot cross the break. One line in the status:
+    "Started a new clock from Sea." for a fresh boot, and with the name of what it left when that
+    was a saved design — "Started a new clock from Sea. “Brass” is as you left it in your library."
+    A second Start over… before any edit is a plain re-open, so it asks nothing again. When the
+    journal cannot be kept the three-question offer appears instead — "Your changes to “Brass” are
+    not kept." with Try again (rides the retry ladder; the 409 refusal stops journaling and adds
+    "Press to try again now") / Open without keeping them (goes, unsaved) / Cancel (stays). Opening
+    a library entry while the sheet is open counts as a start-over and clears the flag; a template
+    row or the empty case there does the same, and the question the slot asks is the session's own.
+    Clock side: `compDefault(type, host)` is the one default table (and `addComp` builds through
+    it); `resetPart(id)` covers the nine parts — the movement, case & glass and sound take
+    today's tab reset, the dial keeps the components and their order and returns only the
+    template's dial fields, the hand set no longer restores `order` (a hand's place in the stack
+    is its row's own, so the inspector's Reset moves it back), a sub-dial resets its face only,
+    and a part the author added is rebuilt from the template's `addOpts` for its kind; one press
+    makes one undo step and arms nothing. The inspector's tab-wide Reset is per-selection now
+    (`canResetSelection`/`resetSelection`), its tip naming the part and the template: "Put this
+    hand back the way Station had it". `resetDesign` and the `resetPresetLabel`/`resetAllLabel`
+    bindings are deleted, and the `clock.reset-*` words keys with them (one `t-put-it-back`
+    replaces six). The two text snapshots were re-captured for the strings that changed, as P1-5
+    and P1-6 did: the kit list loses the twelve reset and arm texts and gains the Start over…
+    copy, the clock list loses the old reset texts and gains `headless-reset.test.js`'s
+    inspector. `apps/clock/version.txt` is v1.9.3 and the container repacked.
 
 **P1-8a The hub's journal store and the `rev` check.** `handleDesignSave` (`designs.go:166`)
 takes an optional `rev` and refuses an older one 409 with the newer `at`, and answers the saved

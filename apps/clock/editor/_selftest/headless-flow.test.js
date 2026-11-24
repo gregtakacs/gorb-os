@@ -194,7 +194,7 @@ const stepOf = (it) => it.stepNow()[0];
   ok(OLD.every((t) => it.STEPS.some((x) => x[2].includes(t))), 'every old tab belongs to a step');
 
   // every binding the pre-P5 template used is still bound (two renamed on purpose)
-  const PRE = 'addOpts artNote bundleNote calDown calMax calMin calStep calText calUp calVal caseOpts clearLabel clearOp clearSel compRows copyId cursor dateKitNote designId dials dupCancel dupNm dupNote dupOpen dupReplace dupStem dupStop exportBundle exportFrames exportKit exportTheme fields frameLabel glassOpts handOpts handRows hasSelHead hasTabReset hasZoom idInput isCase isCompare isComps isDial isExport isHands isHub isMove kitNote loadBundle loadDesign mainRef mech metaLabel next noSel onDown onIdInput onMove onUp paneRef pickGuide playLabel prev renderOpts resetCal resetDesign resetHands rulerPx rulerTicks seamText selTitle selectAll sendNote sendToOrb setCal setWipe showRuler slowLabel solve stackCap stackCapFg stackRows stackWarns stageCv stageDown stageFlow stageRing stageRing2 stageRound stageWin status tabReset tabResetLabel tabs themeNameIn themeNameLen themeNamePh themeNameVal themeNote timeOpts toggle toggleMech toggleSlow trainOpts viewOpts viewText wipeVal zipNote zoomOpts'.split(' ');
+  const PRE = 'addOpts artNote bundleNote calDown calMax calMin calStep calText calUp calVal caseOpts clearLabel clearOp clearSel compRows copyId cursor dateKitNote designId dials dupCancel dupNm dupNote dupOpen dupReplace dupStem dupStop exportBundle exportFrames exportKit exportTheme fields frameLabel glassOpts handOpts handRows hasSelHead hasTabReset hasZoom idInput isCase isCompare isComps isDial isExport isHands isHub isMove kitNote loadBundle loadDesign mainRef mech metaLabel next noSel onDown onIdInput onMove onUp paneRef pickGuide playLabel prev renderOpts resetCal resetHands rulerPx rulerTicks seamText selTitle selectAll sendNote sendToOrb setCal setWipe showRuler slowLabel solve stackCap stackCapFg stackRows stackWarns stageCv stageDown stageFlow stageRing stageRing2 stageRound stageWin status tabReset tabResetLabel tabs themeNameIn themeNameLen themeNamePh themeNameVal themeNote timeOpts toggle toggleMech toggleSlow trainOpts viewOpts viewText wipeVal zipNote zoomOpts'.split(' ');
   // D43 P7 retired the layer kit, the flattened frames, the .wckit and the Design ID: the
   // .orbtheme is the one file the editor writes (K10 retired the design-file download too)
   const RETIRED = new Set(['bundleNote', 'copyId', 'dateKitNote', 'designId', 'exportBundle', 'exportFrames', 'exportKit', 'idInput', 'kitNote', 'loadBundle', 'loadDesign', 'onIdInput', 'selectAll', 'zipNote']);
@@ -214,11 +214,12 @@ const stepOf = (it) => it.stepNow()[0];
   (panes.match(/\)\.studio[A-Z][A-Za-z0-9_]*|\bctl\.[a-z][A-Za-z0-9_]*Ref\b/g) || []).forEach((m) => bound.add(m.replace(/^\)\.|^ctl\./, '')));
   // E7: the chrome is Orb Manager's host now, drawn from the clock's own answers (the app
   // object in clock-host.js) rather than from the class's values: the steps and Render (isStart,
-  // stepOpts, isExport, Send, Export and their notes), the template panel and New (dials,
-  // resetDesign), the name, the duplicate question, the calibration, the true-size caption and
+  // stepOpts, isExport, Send, Export and their notes) and the start step's designs (dials,
+  // fromScratch), the name, the duplicate question, the calibration, the true-size caption and
   // ruler, and the stage's glass and status line. Those bindings are the host's, not lost.
+  // P1-7: `resetDesign` left that list with the whole-design reset it named.
   const HOSTED = new Set(['isStart', 'stepOpts', 'isExport', 'artNote', 'exportTheme', 'isHub', 'sendNote', 'sendToOrb', 'themeNote',
-    'dials', 'resetDesign', 'themeNameIn', 'themeNameLen', 'themeNamePh', 'themeNameVal',
+    'dials', 'themeNameIn', 'themeNameLen', 'themeNamePh', 'themeNameVal',
     'dupOpen', 'dupNm', 'dupNote', 'dupStem', 'dupStop', 'dupCancel', 'dupReplace',
     'calDown', 'calMax', 'calMin', 'calStep', 'calUp', 'calVal', 'resetCal', 'setCal', 'solve', 'viewText', 'showRuler', 'rulerPx', 'rulerTicks', 'calText',
     'stageCv', 'stageDown', 'stageFlow', 'stageRing', 'stageRing2', 'stageRound', 'stageWin', 'status', 'hasZoom', 'viewOpts', 'zoomOpts']);

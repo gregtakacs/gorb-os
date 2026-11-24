@@ -181,10 +181,15 @@ D['words:demo@pl'] = {
   ok(pan && pan.kids.map(text).join('|') === 'Live rows3 of 24 live rows|Frame rate~6 of 8 fps|Size3,413 KB', 'pressed, it shows the moving layers, the frame rate and the size', pan && pan.kids.map(text).join('|'));
   const bare = expand(S.TopBar({ crumb: 'Clock', fit: { dot: '#fff', text: 'Fits', tip: '' } }));
   ok(all(bare, (n) => n.type === 'div' && n.props.className === 'st-fit').length === 1, 'a fit with no readings is the dot and its words, as before');
-  // the verdict said from its numbers, in the words measure.js says them in
+  // §3.4: the verdict's words are the kit's own, said from its numbers. measure.js keeps its
+  // English for any caller that is not the host, so the two no longer read the same — what still
+  // binds them is the verdict and every number in it.
+  const nums = (s) => (String(s).match(/\d+/g) || []).join(',');
   [{ rows: 3, cap: 24, want: 8, pace: 6 }, { rows: 30, cap: 24 }, { rows: 3, cap: 24 }, { rows: 3, cap: 24, want: 8, pace: 8 }, { rows: 3, cap: 24, want: 8, pace: 2 }].forEach((o) => {
     const v = OrbTheme.fit(o), x = S.verdictWords(v);
-    ok(x.text === v.text && x.note === v.note && x.short === v.short, 'the verdict in words reads as measure.js’s English for ' + JSON.stringify(o), JSON.stringify(x));
+    ok(!/\{[a-z]+\}/.test(x.text + x.note + x.short) && x.text !== v.text
+      && nums(x.text + ' ' + x.note + ' ' + x.short) === nums(v.text + ' ' + v.note + ' ' + v.short),
+      'the verdict in words says what measure.js says, in the owner’s words, for ' + JSON.stringify(o), JSON.stringify(x) + ' vs ' + v.text);
   });
 }
 // ---- every key the kit asks for is in words:kit@en

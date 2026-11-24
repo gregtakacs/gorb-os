@@ -158,7 +158,7 @@ const fit = (h, S) => { const f = E.faceFit(h, S); Object.keys(f).forEach((k) =>
   // four plates, which the October crossed-plate model had billed again, down to the floor
   it._budget = (fw) => Object.assign(real(fw), { fps: 5, measured: true, pricing: false, plan: { fps: 15, gears: 5, prepaint: true } });
   const v = it.renderVals();
-  ok(/15 fps/.test(v.fitShort) && v.badgeText === '\u2713 Fits the orb' && /15 fps \u00b7 gears 5/.test(v.metaLabel), 'a priced plan is the rate quoted: its hands, with its gears, never the bank tempo or the old crossed-plate floor', v.fitShort + ' | ' + v.metaLabel);
+  ok(/15 fps/.test(v.fitShort) && /Fits on your Orb/.test(v.badgeText) && /15 fps \u00b7 gears 5/.test(v.metaLabel), 'a priced plan is the rate quoted: its hands, with its gears, never the bank tempo or the old crossed-plate floor', v.fitShort + ' | ' + v.metaLabel);
   ok(it.devFps() <= 5, 'and the preview\u2019s timer and the export\u2019s fallback tick keep the bank-side number', String(it.devFps()));
   it._budget = (fw) => { const b = Object.assign(real(fw), { fps: 5, measured: true, pricing: false }); delete b.plan; return b; };
   ok(!/15/.test(it.renderVals().fitShort), 'without a plan the model still stands in', it.renderVals().fitShort);

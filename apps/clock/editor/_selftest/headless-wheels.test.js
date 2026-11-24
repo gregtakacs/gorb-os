@@ -519,7 +519,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   it.setComp(ks[1].id, { dx: 9, rot: 12 }); const al = it.renderVals().fields.find((x) => x.label === 'Align'); if (al) al.opts[0].pick();
   const k2 = it.design().comps.find((c) => c.id === ks[1].id);
   ok(!k2.dx && !k2.rot, 'Align to the figures puts a moved cutout back on them', JSON.stringify(k2));
-  ok(it.renderVals().catOpts.some((c) => /\+ Wheel/.test(c.label)) && it.renderVals().catOpts.some((c) => /\+ Cutout/.test(c.label)), 'the catalogue offers a wheel and a cutout');
+  ok(it.renderVals().catOpts.some((c) => /Turning wheel/.test(c.label)) && it.renderVals().catOpts.some((c) => /Window onto a wheel/.test(c.label)), 'the catalogue offers a wheel and a cutout');
 }
 
 // ---- a wheel added on a sub-dial, and the sub-dial's cutouts (owner, 2026-11-06) ----------------

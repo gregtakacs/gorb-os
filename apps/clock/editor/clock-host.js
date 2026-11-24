@@ -261,7 +261,7 @@
     var L = ctl.studioVals(Rv).studioLayers || {};
     return h(S.Layers, L,
       h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: CW('clock.mechanical-warn-when-the-stack-could') },
-        h('i', null), CW('clock.mechanical')),
+        h('i', null), CW('clock.mechanical'), Rv.mechTag ? h('small', { className: 'st-etag' }, Rv.mechTag) : null),
       h('span', { className: 'wc-warn' }, Rv.warnCount));
   }
   function Stage(c) {
@@ -316,7 +316,7 @@
         Rv.isComps && Rv.noSel ? h(R.Fragment, null,
           h('div', { className: 'wc-hint', style: { paddingTop: '8px' } }, CW('clock.select-a-part-on-the-dial-or-in')),
           h('div', { className: 'wc-cards' }, list(Rv.catOpts).map(function (a, i) {
-            return h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label), h('span', null, a.blurb));
+            return h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label, a.tag ? h('small', { className: 'st-etag' }, a.tag) : null), h('span', null, a.blurb));
           }))) : null,
         Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112),
           h('div', { className: 'wc-sec', 'data-a': 'case-glass' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,

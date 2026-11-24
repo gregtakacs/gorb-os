@@ -793,6 +793,36 @@ refusals; the walk's "every field has a key" and "every refusal has a code" turn
   Clear within, Solid beyond, Key tolerance each drawn)
 - `node bake-parity.js --scramble`, `make check-editor`, `make check-apps`
 
+As built (P1-5): the table moved 19 values in `clock-words.en.js` and 9 in
+`studio@1/words.en.js`; no key moved, so a translation or a reword of the copy still lands. The
+first evidence line above cannot hold as written: §3.4's grey tags are *code*, not data, and most
+of them had no drawing code yet — nothing drew a tag at all. So the step also carries the calls
+that draw them, which is the one way in which it is not a data-only commit:
+the catalogue's cards (`clock-logic.js:3907-3918`, the owner's word in `label` and the engine's
+`COMP_TYPES[t]` in `tag`, with the rule's id `R6` joined to that tag on a card the cap refuses, and
+`next: rc.rows + 1` passed so the sentence fills), the cadence and path selects (`:2508`, `:2514`),
+the keying sliders and their tolerance (`:4442`, `:4468`, `tag:` from the code's own call),
+`stackVals`'s `mechTag: 'R8'` (`:1534`) drawn beside the Mechanical button, and a card's or the
+button's grey tag drawn in `clock-host.js` (`:264`, `:319`) through `OrbStudio.tagShown`, which
+hides a tag equal to the plain name. The catalogue's `+ Hand` card reads `clock.hand`: the engine's
+table has no hand row, so that card wears no grey tag, and `words-literals` refused the name
+written into the code. The table's one phrase "Make this colour see-through" is the value of both
+`clock.clear-within` and `clock.solid-beyond`; the two `hint`s and the code's tags tell them apart,
+which is what §3.4's third column is for. `clock.r6-the-live-rows-the-bake-ships` — the counter's
+tip, not in the table — was reworded with it, since "moving layers" and "a shadow is a layer of its
+own" is the ruling the tip has to carry (§3.4, Counting truthfully). The rows the copy moved are
+recorded again in both text snapshots, and four clock suites and two kit suites that matched the
+old words were updated to the new ones. `headless-words.test.js`'s tag check drives one calendar
+instance through the states the preset walk does not reach (the seconds hand on the railway, the
+rows filled to the cap, art keyed on both surfaces).
+
+The repack is not free here, as §7's rule says: `tools/make_factory_apps.py` wrote a
+`clock.orbapp` whose bytes differ from v1.9.0's, so `apps/clock/version.txt` moves to v1.9.1.
+Two refusals in `make check-apps` are the base's, not this step's, and were reproduced over a
+clean export of HEAD: the five vendored containers' bytes moved with the release-2026 signing
+commit (`70252f0c`) without `vendored.json` following it, and `flights.orbapp` is stale against
+HEAD's own sources. The clock's own container is fresh, and `tools/check_app_versions.py` passes.
+
 **P1-6 Start with a clock that tells the time.** `PRESETS.plain` and its sound mapping,
 `clock-templates.en.js`, the templates getter, `start: 'plain'`, the host's `recommend` and the
 prototype's start sheet (§3.2: the three cards, the gallery of six presets drawn at random, the

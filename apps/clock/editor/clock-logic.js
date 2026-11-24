@@ -1531,7 +1531,7 @@ class Component extends DCLogic {
         if (ri >= 0) rows.splice(at.where === 'below' ? ri + 1 : ri, 0, gap);
       }
     }
-    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)',
+    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)', mechTag: 'R8',
       stackCapShort: rc.rows + ' / ' + rc.cap, mechCls: d.mechanical ? 'on' : '', warnCount: (warns.length ? (warns.length === 1 ? CW('clock.warns-warning', { warns: warns.length }) : CW('clock.warns-warnings', { warns: warns.length })) : ''),
       mech: d.mechanical ? { bg: 'var(--prim)', bd: 'var(--prim)', fg: 'var(--prim-fg)' } : off.mech, toggleMech: off.toggleMech };
   }
@@ -2504,13 +2504,14 @@ class Component extends DCLogic {
     if (r.canFit) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.fitLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onFit }] }),
       Nt('', CW('clock.copies-the-face-s-arc-track-or-zero')));
     if (r.canMove) {
-      F.push(H(CW.label('clock.motion')), Sl(CW.label('clock.path'), selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
+      // the plain name is Zion's, the grey tag the engine's own (§3.4): a rewording cannot move it
+      F.push(H(CW.label('clock.motion')), Sl(CW.label('clock.path', { tag: E.MOTION_PATHS[selOf(r.pathOpts, 'rotate')] || '' }), selOf(r.pathOpts, 'rotate'), opts(r.pathOpts), ev(r.onPath)));
       if (!r.isRetro && !r.isSlide) F.push(Sl(CW.label('clock.direction'), selOf(r.dirOpts, 'auto'), opts(r.dirOpts), ev(r.onDir)));
       if (r.showStart) F.push(Rg((r.isDisc ? CW.label('clock.index-at') : CW.label('clock.zero')), r.startVal, -180, 359, 1, (v) => r.onStart({ target: { value: v } }), r.startVal + '\u00b0'));
       if (r.isRetro) F.push(Rg(CW.label('clock.start'), r.aVal, 0, 359, 1, (v) => r.onA({ target: { value: v } }), r.aVal + '\u00b0'), Rg(CW.label('clock.sweep'), r.bVal, -330, 330, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-anticlockwise', { value: -r.bVal }) : CW('clock.bval', { bval: r.bVal }))));
       if (r.isSlide) F.push(Rg(CW.label('clock.track-angle'), r.trackAngle, 0, 359, 1, (v) => r.onTrackAngle({ target: { value: v } }), r.trackAngle + '\u00b0'),
         Rg(CW.label('clock.from'), r.aVal, -220, 220, 1, (v) => r.onA({ target: { value: v } }), r.aVal + 'px'), Rg(CW.label('clock.travel'), r.bVal, -440, 440, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-px-back', { value: -r.bVal }) : CW('clock.bval-px', { bval: r.bVal }))));
-      F.push(Sl(CW.label('clock.cadence'), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
+      F.push(Sl(CW.label('clock.cadence', { tag: E.CADENCES[selOf(r.cadOpts, 'inherit')] || '' }), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
       if (!r.stepsOff) F.push(Rg(CW.label('clock.steps'), r.steps, 1, 8, 1, (v) => r.onSteps({ target: { value: v } }), CW('clock.steps-a-unit', { steps: r.steps })));
       if (!r.easeOff) F.push(Rg((r.isRetro || r.isSlide ? CW.label('clock.flyback') : CW.label('clock.settle')), r.ease, 0, 1000, 10, (v) => r.onEase({ target: { value: v } }), (r.ease ? CW('clock.ease-ms', { ease: r.ease }) : CW('clock.none-2'))), Nt('', r.easeTip));
       if (r.showCalib) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.calibLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onCalib }] }),
@@ -3904,9 +3905,15 @@ class Component extends DCLogic {
       const BLURB = { wheel: CW('clock.a-printed-disc-under-the-dial-or-a'), cutout: CW('clock.another-window-onto-the-selected'), index: CW('clock.a-reading-line-on-the-glass-at-the'), hand: CW('clock.a-pointer-on-the-dial-or-a-sub-dial'), subdial: CW('clock.a-small-dial-of-its-own-seconds'), window: CW('clock.a-line-of-text-redrawn-for-each'),
         moon: CW('clock.the-moon-redrawn-for-each-phase-a'), flare: CW('clock.printed-or-applied-text-a-logo-or-a'), opening: CW('clock.a-cut-through-the-dial-that-shows') };
       const LIVE = { window: 1, moon: 1, hand: 1, wheel: 1 };
-      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', CW('clock.hand')]].concat(Object.entries(E.COMP_TYPES)).map(([t, label]) => {
-        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap }) : '');
-        return { label: (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: label }) : CW('clock.label', { label: label })), blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
+      const OWN = { hand: 'clock.hand' };   // the catalogue's first row is a hand, which the engine's table does not name: no grey tag
+      out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat([['hand', '']].concat(Object.entries(E.COMP_TYPES)).map(([t, engine]) => {
+        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 }) : '');
+        // the card is the owner's word, the grey tag the engine's own (§3.4); a row R6 refuses says so in the tag
+        const own = OWN[t] ? CW(OWN[t]) : CW('comp.' + t);
+        const name = (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: own }) : CW('clock.label', { label: own }));
+        // the card's grey tag: the engine's own name, and the rule's id where the cap refuses (§3.4)
+        const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
+        return { label: name, tag: tg, blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
           op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => this.addComp(t) };
       }));
       // Render: does it fit the orb (the verdict is the OS's, theme@1/measure; the pace is
@@ -4438,7 +4445,7 @@ class Component extends DCLogic {
         out.push(Co(CW.label('clock.see-through-colour'), D[p + 'Key'], (v) => this.upd((d) => { d[p + 'Key'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p + 'see', { none: true, noAuto: true }),
           mk({ label: ' ', isRow: true, isChips: true, opts: [{ v: 'pick', label: (picking ? CW('clock.click-the-image-on-the-dial-press-to') : CW('clock.pick-from-the-dial')), bg: 'var(--raise)', bd: picking ? 'var(--accent)' : 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState({ pickKey: picking ? null : p }) }] }),
           Nt('', (isHexColor(D[p + 'Key']) ? (p === 'wd' ? CW('clock.within-kt-of-d-is-clear-from-ke-out', { kt: kt, d: D[p + 'Key'], ke: ke }) : (p === 'mk' ? CW('clock.within-kt-of-d-is-clear-from-ke-out-2', { kt: kt, d: D[p + 'Key'], ke: ke }) : CW('clock.within-kt-of-d-is-clear-from-ke-out-3', { kt: kt, d: D[p + 'Key'], ke: ke }))) : CW('clock.optional-pick-the-colour-of-the'))));
-        if (isHexColor(D[p + 'Key'])) out.push(Rg(CW.label('clock.clear-within'), kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg(CW.label('clock.solid-beyond'), ke, 0, 255, 1, ud(p + 'KeyEdge'), (ke <= kt ? CW('clock.ke-255-hard-edge', { ke: ke }) : CW('clock.ke-255', { ke: ke }))));
+        if (isHexColor(D[p + 'Key'])) out.push(Rg(CW.label('clock.clear-within', { tag: 'Clear within' }), kt, 0, 255, 1, ud(p + 'KeyTol'), kt + ' / 255'), Rg(CW.label('clock.solid-beyond', { tag: 'Solid beyond' }), ke, 0, 255, 1, ud(p + 'KeyEdge'), (ke <= kt ? CW('clock.ke-255-hard-edge', { ke: ke }) : CW('clock.ke-255', { ke: ke }))));
       }
       /* The surface finish the dial would wear with no art (Surface, under Colour) is
        * drawn UNDER the picture, so an opaque image buries it. This lays the texture
@@ -4462,7 +4469,7 @@ class Component extends DCLogic {
            * colour itself and nothing else, 128 lets most of the picture in. */
           Co(CW.label('clock.key-colour'), D[p + 'FinishKey'], (v) => this.upd((d) => { d[p + 'FinishKey'] = /^#[0-9a-f]{6}$/i.test(v) ? v : 'none'; }), null, p, { none: true, noAuto: true }),
           Nt('', (isHexColor(D[p + 'FinishKey']) ? CW('clock.only-the-pixels-already-within-tv-of', { tv: tv, d: D[p + 'FinishKey'], surfaces: optName(E.SURFACES, surf) || surf }) : CW('clock.optional-pick-a-colour-off-the-art'))));
-        if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance'), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
+        if (isHexColor(D[p + 'FinishKey'])) out.push(Rg(CW.label('clock.key-tolerance', { tag: 'Key tolerance' }), tv, 0, 128, 1, ud(p + 'FinishKeyTol'), tv + ' / 128'));
       }
       const line = !E.assetReady(id) ? CW('clock.no-bytes-for-id-in-this-browser-open', { id: id })
         : fits && fits.ok ? price : fits.why;

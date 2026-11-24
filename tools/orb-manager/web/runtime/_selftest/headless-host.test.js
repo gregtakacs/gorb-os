@@ -368,7 +368,7 @@ const last = () => draws[draws.length - 1];
     // does not play in still, and the top bar's fit given the rate of the view on the glass
     await wait(900); H.render(); await H.settle(20);
     const rate = () => text(by(H.tree, 'div', 'hs-size')[1]);
-    ok(/Small still: nothing moves/.test(rate()) && /Medium ~20 of 20 fps/.test(rate()) && /Large ~20 of 20 fps/.test(rate()),
+    ok(/Small still: nothing moves/.test(rate()) && /Medium about 20 of 20 frames a second/.test(rate()) && /Large about 20 of 20 frames a second/.test(rate()),
        'Render lists each paceBy option’s rate; a view it does not play in is still', rate());
     ok(/· 20 fps · /.test(fitText()), 'the top bar says the rate of the view on the glass', fitText());
     // an app's refusal is the readout's line, and Send's

@@ -36,8 +36,13 @@ NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-
 BAKE_HASH := $(shell { sha256sum tools/bake/Dockerfile tools/bake/pins.txt 2>/dev/null || shasum -a 256 tools/bake/Dockerfile tools/bake/pins.txt; } | sha256sum 2>/dev/null | cut -c1-12)
 BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # The bake runs mounted into its own checkout as the checkout's owner, so the .orbtheme
-# files land writable by the person who will commit them; HOME and /tmp stay private.
-BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp --tmpfs /tmp:rw,nosuid
+# files land writable by the person who will commit them. /tmp is a private tmpfs per run,
+# sticky-writable like a real /tmp (mode=1777 under any -u) and EXECUTABLE: docker mounts
+# --tmpfs noexec by default, and the bakes compile C there and run it (flights' bake_check
+# projects through a host_clock3 build under /tmp/clock3.*, and --check's label battery
+# runs its gcc output) — the noexec default hits those with EACCES. TMPDIR is pinned to it
+# so every stage of a run shares this one writable dir under the host's uid.
+BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
 .PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 

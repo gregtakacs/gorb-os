@@ -563,6 +563,14 @@ const char *orb_claim_core_link_origin(const char *linked, const char *home, con
     return o && orb_claim_origin_ok(o, allow_http) ? o : NULL;
 }
 
+/* ---- BF §15 ------------------------------------------------------------------------------------- */
+
+bool orb_claim_core_setup_restart(const char *word, bool setup_boot, bool sta_up, bool creds,
+                                  bool restarted)
+{
+    return word && !strcmp(word, "owned") && setup_boot && sta_up && creds && !restarted;
+}
+
 /* ---- the record --------------------------------------------------------------------------- */
 
 static bool put(uint8_t *out, size_t cap, size_t *at, const char *s)

@@ -218,6 +218,10 @@ int main(void)
             l1[n1] = l2[n2] = l3[n3] = 0;
             const char *r = orb_claim_core_link_origin(l1, l2, l3, http);
             printf("LO %s\n", r ? r : "-");
+        } else if (op == 'I') {                           /* I <word|-> <setup> <sta> <creds> <restarted>: BF §15 */
+            char w[40]; int su, st, cr, rs;
+            if (sscanf(a, "%39s %d %d %d %d", w, &su, &st, &cr, &rs) != 5) { puts("BAD"); continue; }
+            printf("RESTART %d\n", orb_claim_core_setup_restart(strcmp(w, "-") ? w : NULL, su, st, cr, rs));
         } else if (op == 'P') {                           /* P: BF §3, the press and the quiet time */
             printf("PRESS %d %d %lld %lld\n", sm.pressed, sm.declined, (long long)sm.declined_us, (long long)sm.call_us);
         } else {
@@ -705,6 +709,15 @@ def core_checks(exe):
            lo("http://a.example", "https://b.example") == "LO -")
         ck("BF14 a home that fails the grammar is not called", lo("", "http://b.example") == "LO -")
 
+        # ---- BF §15: the setup boot's restart after a refused claim ----
+        ck("A15.1 a setup boot, owned, the station up with stored credentials: restart", c.op("I owned 1 1 1 0") == "RESTART 1")
+        ck("A15.1 station down: no restart (the page says check the Wi-Fi)", c.op("I owned 1 0 1 0") == "RESTART 0")
+        ck("A15.1 no stored credentials: no restart (the dial boot would come back here)", c.op("I owned 1 1 0 0") == "RESTART 0")
+        ck("A15.2 a dial boot never restarts on owned (it asks)", c.op("I owned 0 1 1 0") == "RESTART 0")
+        ck("A15.2 one restart per setup boot", c.op("I owned 1 1 1 1") == "RESTART 0")
+        for w in ("-", "not-confirmed", "limit", "used", "expired", "no-internet", "tls", "orb-error", "busy", "owned2", "owne"):
+            ck("A15.2 a claim that ended %s never restarts" % w, c.op("I %s 1 1 1 0" % w) == "RESTART 0")
+
         # ---- A13: the record ----
         r = c.op("W %s cm3x9k2l40000abcd %s" % (ORIGIN, TOKEN))
         m = re.match(r"REC (\d+) ([0-9a-f]+)$", r)
@@ -976,6 +989,21 @@ def lint_checks(files):
        re.search(r"static int claim_owner_purge\(void\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*const int purged = orb_auth_purge_epoch\(&s_auth\);\s*if \(purged\) gate_store_save_locked\(\);", net) is not None and
        ".owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge," in net)
 
+    # BF §15: the restart rides the claim's end, through the setup boot's one reboot door.
+    cd = re.search(r"case NET_CMD_CLAIM_DONE:([\s\S]*?)break;", net)
+    cdb = cd.group(1) if cd else ""
+    ck("A15.1 the claim's end restarts a setup boot refused owned, after the line, through setup_reboot",
+       re.search(r"if \(s_setup_boot && orb_claim_setup_restart_due\(s_sta_up, s_creds_stored\)\) \{\s*"
+                 r"vTaskDelay\(pdMS_TO_TICKS\(1200\)\);\s*setup_reboot\(", cdb) is not None)
+    sr = re.search(r"bool orb_claim_setup_restart_due\(bool sta_up, bool creds\)\n\{([\s\S]*?)\n\}", glue)
+    srb = sr.group(1) if sr else ""
+    ck("A15.2 the glue asks the core with the claim's last word, latches once, and prints SETUP-RESTART dial",
+       "orb_claim_core_setup_restart(s_last, s_setup_boot, sta_up, creds, s_restarted)" in srb and
+       "if (due) s_restarted = true;" in srb and 'if (due) ESP_LOGI(TAG, "SETUP-RESTART dial");' in srb and
+       "!orb_claim_core_busy(&s_sm)" in srb)
+    ck("A15.1 the last word is set before the claim's end is posted (finish, then post_done)",
+       re.search(r"static void finish\(const char \*word\)\n\{\s*snprintf\(s_last, sizeof s_last[\s\S]*?if \(s_hooks\.post_done\) s_hooks\.post_done\(\);", glue) is not None)
+
     # BF §14: the home origin.
     ck("BF14 the door routes HOME to the claim module (the cable only)",
        re.search(r'vlen == 4 && !memcmp\(line, "HOME", 4\)\) \{\s*orb_claim_home_serial\(operand\);', net) is not None)
@@ -1199,6 +1227,17 @@ MUTANTS = [
     ("BF12 the boot loads the list before the epoch", "main/net/orb_net.c", "    s_auth.epoch = epoch;\n    gate_store_load_locked();", "    gate_store_load_locked();\n    s_auth.epoch = epoch;"),
     ("BF12 the boot never purges", "main/net/orb_net.c", "    const int purged = orb_auth_purge_epoch(&s_auth);\n    if (purged) gate_store_save_locked();\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n",
      "    const int purged = 0;\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n"),
+    # BF §15
+    ("BF15 a dial boot restarts", CORE, "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds && !restarted;",
+     "return word && !strcmp(word, \"owned\") && sta_up && creds && !restarted;"),
+    ("BF15 a restart with no station", CORE, "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds && !restarted;",
+     "return word && !strcmp(word, \"owned\") && setup_boot && creds && !restarted;"),
+    ("BF15 restarts forever", CORE, "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds && !restarted;",
+     "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds;"),
+    ("BF15 any refusal restarts", CORE, "return word && !strcmp(word, \"owned\") && setup_boot", "return word && setup_boot"),
+    ("BF15 the boot never latches its one restart", "main/net/orb_claim.c", "    if (due) s_restarted = true;\n", ""),
+    ("BF15 the claim's end never restarts", "main/net/orb_net.c",
+     "            if (s_setup_boot && orb_claim_setup_restart_due(s_sta_up, s_creds_stored)) {", "            if (false) {"),
     # BF §14
     ("BF14 HOME takes http in a release build", CORE, "    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, allow_http)) {",
      "    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, true)) {"),

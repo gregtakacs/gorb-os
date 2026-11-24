@@ -142,6 +142,15 @@ const char *orb_claim_core_home_line(const char *operand, bool allow_http, char 
 const char *orb_claim_core_link_origin(const char *linked, const char *home, const char *def,
                                        bool allow_http);
 
+/* ---- BF §15: the setup boot's restart after a refused claim ------------------------------ */
+
+/** A claim just ended with `word` (NULL: it linked). True when the setup boot should print
+ *  SETUP-RESTART dial and restart into the dial: the site said `owned`, this is a setup boot,
+ *  the station holds a lease and the credentials are stored, and this boot has not restarted
+ *  for it already. A dial boot never restarts on owned (it asks on the glass). */
+bool orb_claim_core_setup_restart(const char *word, bool setup_boot, bool sta_up, bool creds,
+                                  bool restarted);
+
 /* ---- grammar ----------------------------------------------------------------------- */
 
 /** §4.1: https://host[:port], at most 63 bytes; http:// only when allow_http. */

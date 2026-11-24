@@ -1322,6 +1322,19 @@ bool orb_claim_busy(void) { return orb_claim_core_busy(&s_sm); }
 
 bool orb_claim_linked(void) { return s_linked_origin[0] != '\0'; }
 
+bool orb_claim_setup_restart_due(bool sta_up, bool creds)
+{
+    static bool s_restarted;                        /* one restart per setup boot (A15.2) */
+    if (!s_mu) return false;
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool due = !orb_claim_core_busy(&s_sm) &&
+                     orb_claim_core_setup_restart(s_last, s_setup_boot, sta_up, creds, s_restarted);
+    if (due) s_restarted = true;
+    xSemaphoreGive(s_mu);
+    if (due) ESP_LOGI(TAG, "SETUP-RESTART dial");
+    return due;
+}
+
 void orb_claim_describe(char *out, unsigned outsz)
 {
     if (!out || !outsz) return;
@@ -1450,6 +1463,7 @@ void orb_claim_flashing(bool setup_boot) { (void)setup_boot; }
 void orb_claim_on_lease(void) {}
 bool orb_claim_busy(void) { return false; }
 bool orb_claim_linked(void) { return false; }
+bool orb_claim_setup_restart_due(bool sta_up, bool creds) { (void)sta_up; (void)creds; return false; }
 void orb_claim_store_on_radio(void) {}
 void orb_claim_load_on_radio(void) {}
 void orb_claim_set_setup_boot(bool setup_boot) { (void)setup_boot; }

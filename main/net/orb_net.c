@@ -2042,6 +2042,12 @@ static void net_task_loop(void *arg)
                 s_setup_reboot_wait = false;
                 setup_reboot("the claim ended");
             }
+            /* BF §15: refused `owned` in a setup boot with Wi-Fi up: into the dial, where the
+             * page's next CLAIM asks on the glass. 1.5 s after the line, the page reads it. */
+            if (s_setup_boot && orb_claim_setup_restart_due(s_sta_up, s_creds_stored)) {
+                vTaskDelay(pdMS_TO_TICKS(1200));
+                setup_reboot("the claim was refused: owned");
+            }
             break;
 
         default:

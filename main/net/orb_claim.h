@@ -62,6 +62,12 @@ void orb_claim_load_on_radio(void);
  *  the flash write failed). */
 void orb_claim_home_serial(const char *operand);
 
+/** BF §15 (radio task, at NET_CMD_CLAIM_DONE): the claim that just ended was refused `owned`
+ *  in a setup boot whose station is up with stored credentials, so the boot restarts into the
+ *  dial, where the claim can ask on the glass. True once per boot, with SETUP-RESTART dial
+ *  printed; the caller reboots. */
+bool orb_claim_setup_restart_due(bool sta_up, bool creds);
+
 /** BF §4: a link record is held (INFO's link=). Says nothing of which account or origin. */
 bool orb_claim_linked(void);
 

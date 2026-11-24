@@ -189,7 +189,8 @@ void gfx_commit_consumed(void);
  * slots' stored numbers keep their meaning. */
 /* O3: GFX_KO_LINK is Studio Mode's link mark (main/app/orb_link_badge.c), appended for the
  * same reason. */
-enum { GFX_KO_CHIP, GFX_KO_CREDIT, GFX_KO_DEV, GFX_KO_LINK, GFX_KO_N };
+/* BF v1.9.1: GFX_KO_NOTE is the note card under it (the same file), appended likewise. */
+enum { GFX_KO_CHIP, GFX_KO_CREDIT, GFX_KO_DEV, GFX_KO_LINK, GFX_KO_NOTE, GFX_KO_N };
 void gfx_keepout_set(int slot, int32_t x0, int32_t y0, int32_t x1, int32_t y1);
 void gfx_keepout_clear(int slot);
 

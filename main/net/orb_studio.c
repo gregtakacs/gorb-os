@@ -32,6 +32,7 @@
 #include "orb_confirm.h"       /* the update prompt: the knob's own yes/no card */
 #include "orb_https.h"
 #include "orb_jobs.h"
+#include "orb_link_badge.h"    /* BF v1.9.1: the glass's notes (arriving, the cable's toasts) */
 #include "orb_net.h"           /* the bulk lane and the copy arc the LAN doors use */
 #include "orb_sd.h"
 #include "orb_studio_core.h"
@@ -125,6 +126,10 @@ EXT_RAM_BSS_ATTR static char     s_theme_id[ORB_STUDIO_THEMES_MAX][ORB_THEME_HAN
 EXT_RAM_BSS_ATTR static orb_studio_theme_t s_themes[ORB_STUDIO_THEMES_MAX];
 
 static orb_https_t *s_cli;                 /* the session's one kept-open client */
+/* BF7 (bf-v191 firmware §7.2): the ids already announced, and the pill while one downloads */
+EXT_RAM_BSS_ATTR static orb_studio_arrive_t s_arrive;
+static volatile bool      s_recv_on;
+static volatile int       s_recv_x, s_recv_n, s_recv_pct;
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 
@@ -498,6 +503,10 @@ static bool dl_sink(const char *buf, size_t len, void *ctx)
         return true;
     }
     if (d->declared_bad || !orb_studio_dl_feed(&d->dl, len)) return false;   /* more than size */
+    if (s_recv_on && d->theme) {                     /* BF7: the pill's percentage, only ever up */
+        const int pct = orb_studio_core_pct(d->dl.got, d->dl.want);
+        if (pct > s_recv_pct) s_recv_pct = pct;
+    }
     mbedtls_sha256_update(&s_sha, (const unsigned char *)buf, len);
     const esp_err_t e = d->theme ? orb_theme_upload_data(d->tup, buf, len)
                                  : orb_app_upload_data(d->aup, buf, len);
@@ -1135,9 +1144,23 @@ static void session_poll(void)
     }
     if (a == ORB_STUDIO_A_WORK) site_name(s_work.has_name, s_work.name);
     if (a == ORB_STUDIO_A_WORK) take_move(s_work.has_move, s_work.move);   /* SM */
-    if (a == ORB_STUDIO_A_WORK)
-        for (int i = 0; i < s_work.n; i++)
-            if (!take_delivery(&s_work.d[i])) return;
+    if (a == ORB_STUDIO_A_WORK) {
+        /* BF7: before any download, the glass says what is coming, once per id */
+        char card[ORB_LINK_NOTE_MAX + 1];
+        if (orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card) > 0) {
+            ESP_LOGI(TAG, "arriving: %s", card);
+            orb_link_badge_note(card, 3000);
+        }
+        for (int i = 0; i < s_work.n; i++) {
+            s_recv_x = i + 1;
+            s_recv_n = s_work.n;
+            s_recv_pct = -1;
+            s_recv_on = s_work.d[i].takeable;
+            const bool on = take_delivery(&s_work.d[i]);
+            s_recv_on = false;                       /* worn or not: the pill is STUDIO again */
+            if (!on) return;
+        }
+    }
     lock();
     orb_studio_sm_polled(&s_sm, now_us(), esp_random());
     unlock();
@@ -1478,6 +1501,13 @@ int orb_studio_left_s(void)
     return left;
 }
 
+bool orb_studio_receiving(char *out, unsigned outsz)
+{
+    if (!s_recv_on) return false;
+    orb_studio_core_pill(out, outsz, s_recv_x, s_recv_n, s_recv_pct);
+    return true;
+}
+
 bool orb_studio_step(int *x, int *n)
 {
     const int nn = s_step_n, xx = s_step_x;
@@ -1549,6 +1579,7 @@ bool orb_studio_on(void) { return false; }
 bool orb_studio_linked(void) { return false; }
 int  orb_studio_left_s(void) { return 0; }
 bool orb_studio_step(int *x, int *n) { if (x) *x = 0; if (n) *n = 0; return false; }
+bool orb_studio_receiving(char *out, unsigned outsz) { (void)out; (void)outsz; return false; }
 void orb_studio_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 bool orb_studio_checkin_enabled(void) { return false; }
 void orb_studio_set_checkin(bool on) { (void)on; }

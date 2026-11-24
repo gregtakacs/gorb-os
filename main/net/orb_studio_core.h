@@ -120,6 +120,9 @@ void orb_studio_core_fetch_done(orb_studio_sm_t *sm, const char *id);
 
 enum { ORB_STUDIO_A_BAD = -1, ORB_STUDIO_A_NONE = 0, ORB_STUDIO_A_END, ORB_STUDIO_A_WORK };
 
+#define ORB_STUDIO_DNAME_RAW    95      /* BF7: a delivery's name as sent (orb_json's string cap) */
+#define ORB_STUDIO_GLASS_GLYPHS 24      /* BF7: the most of it the glass shows                  */
+
 typedef struct {
     char     id[ORB_STUDIO_ID_MAX + 1];
     char     kind[ORB_STUDIO_KIND_MAX + 1];
@@ -127,6 +130,11 @@ typedef struct {
     char     sha256[65];        /* 64 lowercase hex                                        */
     bool     overwrite;
     bool     takeable;          /* kind "theme" (the one kind this orb takes)              */
+    /* BF7 (bf-v191 firmware §1.2, §7.2): the design's display name, untrusted UTF-8 as the
+     * site sent it. Optional; a name that is not one string of 1..95 bytes, or that comes
+     * twice, is dropped and the item kept. Only orb_studio_core_glass_name may show it. */
+    bool     has_name;
+    char     name[ORB_STUDIO_DNAME_RAW + 1];
 } orb_studio_delivery_t;
 
 typedef struct {
@@ -336,6 +344,31 @@ bool orb_studio_core_worn_why_ok(const char *w);
 /** §8.3 step 6, point B: why a stored theme has no app to show it — NULL when the row is an
  *  installed APP, else "missing", "not-installed" or "not-app" (the log line's row word). */
 const char *orb_studio_core_show_row(bool found, bool installed, bool is_app);
+
+/* ---- BF7: the glass says a design is arriving (§7.2) ------------------------------------------------ */
+
+/** The site's name made safe for the glass: control characters, ESC/CSI sequences, bidi
+ *  controls and zero-widths stripped; any other glyph the menu font lacks (all but printable
+ *  ASCII, U+00B0 and U+2022) becomes '?'; blanks trimmed; cut to ORB_STUDIO_GLASS_GLYPHS glyphs
+ *  on a rune boundary. Answers the glyphs kept; 0 (out "") means no name. out holds at least
+ *  3 * 24 + 1 bytes for a full name; a smaller cap cuts sooner, never mid-rune. */
+int orb_studio_core_glass_name(const char *in, char *out, size_t cap);
+
+#define ORB_STUDIO_SEEN_MAX 8
+typedef struct {
+    char seen[ORB_STUDIO_SEEN_MAX][ORB_STUDIO_ID_MAX + 1];   /* the ids already announced (a ring) */
+    int  next;
+} orb_studio_arrive_t;
+
+/** A work answer came: the card for its takeable deliveries not announced before, into card
+ *  ("Arriving: Kid's watch", "A design is arriving", "Arriving: 3 designs"); the count of new
+ *  ones (0: no card, card ""). Each id is announced once, however many polls list it. */
+int orb_studio_core_arrivals(orb_studio_arrive_t *a, const orb_studio_work_t *w, char *card, size_t cap);
+
+/** The pill while delivery x of n downloads: pct < 0 before the first byte. */
+void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct);
+/** got of want as a whole percentage, 0..100, never above 100. */
+int orb_studio_core_pct(uint32_t got, uint32_t want);
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 

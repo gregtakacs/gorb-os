@@ -51,6 +51,10 @@ bool orb_studio_linked(void);
 int  orb_studio_left_s(void);
 /** An update's step on the glass: x of n, false when none runs. */
 bool orb_studio_step(int *x, int *n);
+/** BF7 (docs/specs/bf-v191-bench-fixes-firmware.md §7.2): while a delivery downloads, the
+ *  pill's words ("receiving", "receiving 43%", "receiving 1/3 43%") into out; false when none
+ *  does. Any task. */
+bool orb_studio_receiving(char *out, unsigned outsz);
 /** The STUDIO MODE row's words: on and its time left, off, not linked, or the last end. */
 void orb_studio_describe(char *out, unsigned outsz);
 

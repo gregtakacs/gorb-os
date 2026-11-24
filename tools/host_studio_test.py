@@ -325,6 +325,34 @@ int main(void)
                 const int v = orb_studio_core_worn(a1, a2, a3, &why); printf("WORN %d %s\n", v, why ? why : "-"); }
             else if (!strcmp(wd, "row")) { sscanf(rest, "%d %d %d", &a1, &a2, &a3);
                 const char *r = orb_studio_core_show_row(a1, a2, a3); printf("ROW %s\n", r ? r : "-"); }
+            else if (!strcmp(wd, "gname")) { static char in[4200]; char o[200];
+                if (unhexb(rest, in, sizeof in) < 0) { puts("BAD"); continue; }
+                const int g = orb_studio_core_glass_name(in, o, (size_t)(kvn("gcap", 0) ? kvn("gcap", 0) : (long)sizeof o));
+                printf("GNAME %d ", g); for (const char *q = o; *q; q++) printf("%02x", (unsigned char)*q); printf("-\n"); }
+            else if (!strcmp(wd, "gcap")) { snprintf(kv_buf, sizeof kv_buf, "gcap=%s", rest); puts("GCAP"); }
+            else if (!strcmp(wd, "wname") || !strcmp(wd, "arr")) {
+                static orb_studio_arrive_t ar;
+                const int n = unhexb(rest, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+                orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
+                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &w);
+                if (wd[0] == 'w') {
+                    printf("WN %d %d", r, w.n);
+                    for (int i = 0; i < w.n; i++) {
+                        printf(" ");
+                        if (!w.d[i].has_name) printf("-");
+                        for (const char *q = w.d[i].has_name ? w.d[i].name : ""; *q; q++) printf("%02x", (unsigned char)*q);
+                    }
+                    printf("\n");
+                } else {
+                    char card[200];
+                    const int f = orb_studio_core_arrivals(&ar, &w, card, sizeof card);
+                    printf("ARR %d ", f); for (const char *q = card; *q; q++) printf("%02x", (unsigned char)*q); printf("-\n");
+                }
+            }
+            else if (!strcmp(wd, "pill")) { char o[64]; sscanf(rest, "%d %d %d", &a1, &a2, &a3);
+                orb_studio_core_pill(o, sizeof o, a1, a2, a3); printf("PILL %s\n", o); }
+            else if (!strcmp(wd, "pct")) { unsigned g = 0, wn = 0; sscanf(rest, "%u %u", &g, &wn);
+                printf("PCT %d\n", orb_studio_core_pct(g, wn)); }
             /*@MORE@*/
             else puts("BAD");
         }
@@ -911,7 +939,8 @@ def core_checks(exe):
 
 # ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §5-§8, §13) ------------------------------
 
-BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c"]
+BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c", "main/app/orb_link_badge.c",
+              "main/net/orb_claim_words.h"]
 
 # §7.3 fates, as orb_studio_core.h numbers them
 SHOW_NONE, SHOW_PENDING, SHOW_ON_GLASS, SHOW_NO_APP, SHOW_REQUESTED = range(5)
@@ -968,6 +997,93 @@ def bf_core_checks(exe):
             ck("an unknown word %r leaves worn out" % bad, j and j["delivery"] == {"id": "d1", "ok": True})
         j = rbody(dl_id="d1", dl_ok=1)
         ck("no worn asked: none sent (a v1.9.0 site's shape)", j and j["delivery"] == {"id": "d1", "ok": True})
+        # ---- §7.2 / A7.2: the glass name sanitizer ----
+        def gname(raw):
+            b = raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else raw
+            r = c.op("@ gname " + (b.hex() if b else "-"))
+            m = re.match(r"GNAME (\d+) ([0-9a-f]*)-$", r)
+            return (int(m.group(1)), bytes.fromhex(m.group(2)).decode("utf-8", "backslashreplace")) if m else (None, r)
+        ck("A7.2 a plain name stands", gname("Kid's watch") == (11, "Kid's watch"))
+        ck("A7.2 the RLO override is stripped", gname("\u202eevil") == (4, "evil"))
+        ck("A7.2 every bidi control is stripped",
+           gname("a\u202ab\u202bc\u202cd\u202de\u2066f\u2067g\u2068h\u2069i\u200ej\u200fk\u061cl") == (12, "abcdefghijkl"))
+        ck("A7.2 zero-widths and BOM are stripped", gname("z\u200bw\u200cj\u200dx\u2060y\ufeffq") == (6, "zwjxyq"))
+        ck("A7.2 bell + SGR escape -> empty -> no name", gname("\x07\x1b[31m") == (0, ""))
+        ck("A7.2 an SGR inside a name is taken out whole", gname("re\x1b[1;31md") == (3, "red"))
+        ck("A7.2 an OSC title escape is taken out whole", gname("a\x1b]0;pwn\x07b") == (2, "ab"))
+        ck("A7.2 C1 CSI is taken out whole", gname("a\u009b31mb") == (2, "ab"))
+        ck("A7.2 controls are stripped, newlines become one blank",
+           gname("a\x01b\x7fc\u0085d\nE\r\n\tF") == (8, "abcd E F"))
+        g80 = "abcdefghij" * 8
+        ck("A7.2 80 bytes -> 24 glyphs", gname(g80) == (24, g80[:24]))
+        n, t = gname("é" * 40)
+        ck("A7.2 runes the font lacks become ? and still count 24", (n, t) == (24, "?" * 24))
+        n, t = gname("\u00b0" * 30)
+        ck("A7.2 the font's degree sign stays, 24 of them, no split rune", n == 24 and t == "\u00b0" * 24)
+        n, t = gname("\u2022" * 30)
+        ck("A7.2 the font's bullet stays, 24 of them", n == 24 and t == "\u2022" * 24)
+        ck("A7.2 emoji and CJK become ?", gname("cat \U0001f431 \u732b") == (7, "cat ? ?"))
+        for raw, want in ((b"\xc0\xafx", "??x"), (b"\xed\xa0\x80y", "???y"), (b"\xf8\x88\x80\x80\x80", "?????"),
+                          (b"\xe2\x82", "??"), (b"ok\xff", "ok?")):
+            ck("A7.2 broken UTF-8 %r is ? per byte, never passed through" % raw, gname(raw)[1] == want)
+        ck("A7.2 blanks only -> no name", gname("   \t \u00a0\u3000 ") == (0, ""))
+        ck("A7.2 leading and trailing blanks go, runs become one", gname("  a   b  ") == (3, "a b"))
+        ck("A7.2 a blank never ends the 24", gname("x" * 23 + " yz") == (23, "x" * 23))
+        ck("A7.2 tag characters and variation selectors go", gname("a\U000e0041b\ufe0fc") == (3, "abc"))
+        ck("A7.2 empty in, no name", gname("") == (0, ""))
+        # a small out never cuts a rune
+        c.op("@ gcap 5")
+        r = c.op("@ gname " + ("\u00b0\u00b0\u00b0".encode().hex()))
+        ck("A7.2 a small buffer cuts on a rune boundary", r == "GNAME 2 c2b0c2b0-")
+        c.op("@ gcap 4")
+        r = c.op("@ gname " + ("\u00b0\u00b0\u00b0".encode().hex()))
+        ck("A7.2 a rune that does not fit with its NUL is not written", r == "GNAME 1 c2b0-")
+        c.op("@ gcap 0")
+
+        # ---- §1.2 / A7.3: the item's name, hostile shapes ----
+        DLV = {"id": "d1", "kind": "theme", "size": 100, "sha256": "a" * 64, "overwrite": False}
+        def wname(doc):
+            return c.op("@ wname " + hx(doc if isinstance(doc, str) else json.dumps(doc)))
+        ck("A7.3 the name is read", wname({"deliveries": [dict(DLV, name="Kid's watch")]}) == "WN 2 1 " + b"Kid's watch".hex())
+        ck("A7.3 no name: none", wname({"deliveries": [DLV]}) == "WN 2 1 -")
+        for bad in (12, {"a": 1}, ["x"], None, True, "", "x" * 4096, "x" * 96):
+            ck("A7.3 a name %r drops the name and keeps the item" % (str(bad)[:12],),
+               wname({"deliveries": [dict(DLV, name=bad)]}) == "WN 2 1 -")
+        ck("A7.3 95 bytes is a name", wname({"deliveries": [dict(DLV, name="y" * 95)]}) == "WN 2 1 " + ("y" * 95).encode().hex())
+        twice = '{"deliveries":[{"id":"d1","kind":"theme","size":100,"sha256":"%s","overwrite":false,"name":"A","name":"B"}]}' % ("a" * 64)
+        ck("A7.3 a name twice drops the name and keeps the item", wname(twice) == "WN 2 1 -")
+        twice2 = '{"deliveries":[{"id":"d1","kind":"theme","size":100,"sha256":"%s","overwrite":false,"name":"A","name":3}]}' % ("a" * 64)
+        ck("A7.3 a name then a number drops both", wname(twice2) == "WN 2 1 -")
+        thrice = '{"deliveries":[{"id":"d1","kind":"theme","size":100,"sha256":"%s","overwrite":false,"name":1,"name":"B"}]}' % ("a" * 64)
+        ck("A7.3 a number then a name drops both", wname(thrice) == "WN 2 1 -")
+        ck("A7.3 a second id still breaks the item (O3's rule stands)",
+           wname('{"deliveries":[{"id":"d1","id":"d2","kind":"theme","size":100,"sha256":"%s","overwrite":false}]}' % ("a" * 64)) == "WN -1 0")
+
+        # ---- §7.2 / A7.1: the arriving card, once per id ----
+        def arr(dels):
+            r = c.op("@ arr " + hx(json.dumps({"deliveries": dels})))
+            m = re.match(r"ARR (\d+) ([0-9a-f]*)-$", r)
+            return (int(m.group(1)), bytes.fromhex(m.group(2)).decode("utf-8", "backslashreplace")) if m else (None, r)
+        ck("A7.1 a takeable item raises arriving(name)", arr([dict(DLV, id="a1", name="Kid's watch")]) == (1, "Arriving: Kid's watch"))
+        ck("A7.1 a repeated poll raises no second card", arr([dict(DLV, id="a1", name="Kid's watch")]) == (0, ""))
+        ck("A7.1 no name: a design is arriving", arr([dict(DLV, id="a2")]) == (1, "A design is arriving"))
+        ck("A7.1 a hostile name is cleaned on the card", arr([dict(DLV, id="a3", name="\u202e\x1b[31mevil")]) == (1, "Arriving: evil"))
+        ck("A7.1 a name that cleans to nothing is no name", arr([dict(DLV, id="a4", name="\u200b\u200b")]) == (1, "A design is arriving"))
+        ck("A7.1 three new: Arriving: 3 designs",
+           arr([dict(DLV, id="b1"), dict(DLV, id="b2", name="x"), dict(DLV, id="b3")]) == (3, "Arriving: 3 designs"))
+        ck("A7.1 an old id beside a new one: only the new one counts",
+           arr([dict(DLV, id="b1"), dict(DLV, id="b4", name="Fresh")]) == (1, "Arriving: Fresh"))
+        ck("A7.1 an item this orb cannot take raises no card", arr([dict(DLV, id="c1", kind="app")]) == (0, ""))
+        ck("A7.1 an empty list raises no card", arr([]) == (0, ""))
+
+        # ---- §7.2: the pill, monotone percentages ----
+        ck("§7.2 the pill before the first byte", c.op("@ pill 1 1 -1") == "PILL receiving")
+        ck("§7.2 the pill with its percentage", c.op("@ pill 1 1 43") == "PILL receiving 43%")
+        ck("§7.2 several: the count", c.op("@ pill 1 3 43") == "PILL receiving 1/3 43%")
+        ck("§7.2 the pill fits its 23 bytes", len(c.op("@ pill 4 4 100")) - 5 <= 23)
+        pcts = [int(c.op("@ pct %d 1000" % g).split()[1]) for g in (0, 1, 9, 10, 430, 999, 1000, 5000)]
+        ck("A7.1 the percentage is whole, monotone, never past 100", pcts == [0, 0, 0, 1, 43, 99, 100, 100])
+        ck("§7.2 no size: 0", c.op("@ pct 5 0") == "PCT 0")
         #@BF-CORE@
     finally:
         c.close()
@@ -1016,6 +1132,28 @@ def bf_lint_checks(files):
     ck("§7.3 the wait ends by the core's verdict, at most 10 s",
        "ORB_STUDIO_WORN_WAIT_MS" in ww and "orb_studio_core_worn(show, route, late, &why)" in ww and
        "if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;" in ww)
+    # §7.2: the card before any download, the name only through the sanitizer
+    sp = fn_body(glue, "static void session_poll(void)")
+    ck("A7.1 the card is raised before the first download",
+       -1 < sp.find("orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card)") < sp.find("take_delivery(&s_work.d[i])"))
+    ck("§7.2 the card shows for 3 s", "orb_link_badge_note(card, 3000);" in sp)
+    ck("§7.2 the pill goes back to STUDIO after each delivery",
+       -1 < sp.find("take_delivery(&s_work.d[i]);") < sp.find("s_recv_on = false;"))
+    ck("§7.2 the site's name reaches nothing in the glue but the core's card",
+       not re.search(r"\.name\b", re.sub(r"s_(?:upd|work|cupd)\.(?:has_)?name", "", glue).replace("sd->theme_name", "")))
+    core_src = code_only(files["main/net/orb_studio_core.c"])
+    arrb = fn_body(core_src, "int orb_studio_core_arrivals(")
+    ck("§7.2 the card's name passes the sanitizer", "orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0" in arrb)
+    badge = code_only(files["main/app/orb_link_badge.c"])
+    ck("§7.2 the pill reads the receiving words", "orb_studio_receiving(want, sizeof want)" in badge)
+    ck("§7.2 the note card claims its own keep-out box and gives it back",
+       "gfx_keepout_set(GFX_KO_NOTE," in badge and "gfx_keepout_clear(GFX_KO_NOTE);" in badge)
+    ck("§7.2 a note is copied under the lock, capped",
+       re.search(r"portENTER_CRITICAL\(&s_note_mux\);\s*size_t i = 0;\s*for \(; text\[i\] && i < ORB_LINK_NOTE_MAX; i\+\+\)", badge) is not None)
+    words = files["main/net/orb_claim_words.h"]
+    for w in ("ORB_STUDIO_W_ARRIVING", "ORB_STUDIO_W_ARRIVING_ANON", "ORB_STUDIO_W_ARRIVING_N", "ORB_STUDIO_W_PILL_RECV"):
+        ck("words: %s lives in the words file" % w, "#define %s " % w in words)
+    ck("words: the core spells none of the card's English", "Arriving" not in core_src and "receiving" not in core_src)
     #@BF-LINT@
     return fails
 
@@ -1336,6 +1474,20 @@ MUTANTS = [
     ("A8.1 not-app reads as installed", CORE, '    if (!is_app) return "not-app";\n', ""),
     ("§7.3 the wait is not paused", G, "    lock();\n    orb_studio_sm_pause(&s_sm, now_us());\n    unlock();\n    const int64_t until", "    const int64_t until"),
     ("§7.3 an old store's answer read", G, "        if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;      /* not this store's answer (yet) */\n", ""),
+    ("A7.2 bidi passes", CORE, "(c >= 0x2028 && c <= 0x202E) || ", ""),
+    ("A7.2 zero-widths pass", CORE, "(c >= 0x200B && c <= 0x200F) || ", ""),
+    ("A7.2 escapes pass", CORE, "        if (c == 0x1B || c == 0x9B) { s += esc_tail(s, c == 0x9B); continue; }\n", ""),
+    ("A7.2 no glyph cap", CORE, "    while (*s && glyphs < ORB_STUDIO_GLASS_GLYPHS) {", "    while (*s) {"),
+    ("A7.2 a rune cut by the cap", CORE, "        if (n + gl + 1 > cap) break;                    /* never a cut rune */", "        if (n + 2 > cap) break;"),
+    ("A7.2 foreign glyphs pass", CORE, '        else g = "?";', '        else g = (const char *)s - 1;'),
+    ("A7.2 broken UTF-8 passes", CORE, "    else { *cp = RUNE_BAD; return 1; }\n    for", "    else { *cp = c; return 1; }\n    for"),
+    ("A7.3 a second name kept", CORE, "            o->has_name = first && r == ORB_JSON_STR", "            o->has_name = r == ORB_JSON_STR"),
+    ("A7.3 a cut name kept", CORE, "r == ORB_JSON_STR && !t.str_trunc && t.str[0];", "r == ORB_JSON_STR && t.str[0];"),
+    ("A7.1 the card on every poll", CORE, "        if (seen) continue;\n        snprintf(a->seen", "        snprintf(a->seen"),
+    ("A7.1 the raw name on the card", CORE, "    if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, nm);",
+     "    if (one->has_name)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, one->name);"),
+    ("A7.1 the percentage past 100", CORE, "    if (got >= want) return 100;\n", ""),
+    ("§7.2 the card after the downloads", G, "        if (orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card) > 0) {", "        if (0) {"),
     ("A8.1 point B silent", TH, '            ESP_LOGW(TAG, "stored for %s but no installed app to show it (row: %s)", s_show_slug, row);\n', ""),
     ("§7.3 the router forgets the card drop", IR, "            watch_end((const orb_app_t *)s_requested, ORB_STUDIO_ROUTE_CARD_HELD);\n", ""),
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)
@@ -1375,7 +1527,7 @@ MUTANTS = [
     ("a duplicate deliveries key accepted", CORE, 'if (!once(&seen, 2) || r != ORB_JSON_ARR) goto bad;', 'if (r != ORB_JSON_ARR) goto bad;'),
     ("a duplicate id in a delivery accepted", CORE, "if (!once(&seen, 1) || !take_str(&t, r, o->id", "if (!take_str(&t, r, o->id"),
     ("five deliveries read", CORE, "if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX) goto bad;", "if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX + 1) goto bad;"),
-    ("a missing field accepted", CORE, "    if (seen != 31) return false;                  /* every one of the five, each once */",
+    ("a missing field accepted", CORE, "    if ((seen & 31) != 31) return false;           /* every one of the five, each once */",
      "    if (!(seen & 1)) return false;"),
     ("the same id twice accepted", CORE, "                    if (!strcmp(w->d[k].id, w->d[w->n].id)) goto bad;\n", ""),
     ("a fractional size accepted", CORE, "    if ((double)v != t->num) return false;\n", ""),

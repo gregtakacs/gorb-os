@@ -63,3 +63,14 @@
 #define ORB_LINK_W_R_ORB_ERROR     "the orb couldn't finish; restart it"
 #define ORB_LINK_W_R_STOPPED       "stopped"
 #define ORB_LINK_W_R_OTHER         "didn't link (%s)"            /* any other claim word */
+
+/* ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md): the glass's notes and the link
+ * pill. The notes are plain cards (orb_link_badge_note), ASCII, at most 160 bytes; the pill is
+ * at most 23. {n} is the design's name as orb_studio_core_glass_name cleaned it. */
+
+/* §7.2: a delivery is arriving (one with its name, one without, several) */
+#define ORB_STUDIO_W_ARRIVING      "Arriving: %s"
+#define ORB_STUDIO_W_ARRIVING_ANON "A design is arriving"
+#define ORB_STUDIO_W_ARRIVING_N    "Arriving: %d designs"
+/* the pill while it downloads: "receiving", "receiving 43%", "receiving 1/3 43%" */
+#define ORB_STUDIO_W_PILL_RECV     "receiving"

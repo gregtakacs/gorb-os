@@ -7,7 +7,10 @@
 #include <string.h>
 
 #include "orb_claim_core.h"   /* SM: O1's origin grammar, which site B's origin must pass */
+#include "orb_claim_words.h"  /* BF v1.9.1: the glass's words */
 #include "orb_json.h"
+
+_Static_assert(ORB_STUDIO_DNAME_RAW == ORB_JSON_STR_MAX, "a delivery's name is one orb_json string");
 
 _Static_assert(ORB_STUDIO_MOVE_MAX == ORB_CLAIM_ORIGIN_MAX, "the move's origin is O1's bound");
 
@@ -351,11 +354,21 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, orb_studio_d
         } else if (key_is(&t, "overwrite")) {
             if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) return false;
             o->overwrite = r == ORB_JSON_TRUE;
+        } else if (key_is(&t, "name")) {
+            /* BF7: optional and only ever shown, so a bad one costs the name, never the item:
+             * anything but one whole string of 1..95 bytes is dropped, and so is a name sent
+             * twice (which one would the glass believe?). */
+            if (!skip_value(j, r)) return false;
+            const bool first = !(seen & 32);
+            seen |= 32;
+            o->has_name = first && r == ORB_JSON_STR && !t.str_trunc && t.str[0];
+            if (o->has_name) memcpy(o->name, t.str, strlen(t.str) + 1);
+            else o->name[0] = '\0';
         } else if (!skip_value(j, r)) {
             return false;
         }
     }
-    if (seen != 31) return false;                  /* every one of the five, each once */
+    if ((seen & 31) != 31) return false;           /* every one of the five, each once */
     o->takeable = !strcmp(o->kind, "theme");
     return true;
 }
@@ -1005,6 +1018,146 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
     }
     put(&w, "}");
     return (w.bad || parts == 0) ? -1 : (int)w.n;
+}
+
+/* ---- BF7: the arriving card (§7.2) ----------------------------------------------------------------------- */
+
+#define RUNE_BAD 0xFFFFFFFFu
+
+/* One UTF-8 rune at s: its bytes (>= 1) and its code point, RUNE_BAD for any malformed,
+ * overlong, surrogate or out-of-range sequence (one byte consumed, so the walk resyncs). */
+static int rune_at(const unsigned char *s, uint32_t *cp)
+{
+    const unsigned c = s[0];
+    int n;
+    uint32_t v, min;
+    if (c < 0x80) { *cp = c; return 1; }
+    if (c >= 0xC2 && c <= 0xDF)      { n = 2; v = c & 0x1F; min = 0x80; }
+    else if (c >= 0xE0 && c <= 0xEF) { n = 3; v = c & 0x0F; min = 0x800; }
+    else if (c >= 0xF0 && c <= 0xF4) { n = 4; v = c & 0x07; min = 0x10000; }
+    else { *cp = RUNE_BAD; return 1; }
+    for (int i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) { *cp = RUNE_BAD; return 1; }   /* a NUL stops here too */
+        v = v << 6 | (s[i] & 0x3Fu);
+    }
+    if (v < min || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF)) { *cp = RUNE_BAD; return 1; }
+    *cp = v;
+    return n;
+}
+
+/* Nothing on the glass at all: controls, bidi controls, zero-widths, joiners, fillers, tags. */
+static bool rune_invisible(uint32_t c)
+{
+    return c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0xAD || c == 0x34F || c == 0x61C ||
+           c == 0x115F || c == 0x1160 || c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F) ||
+           (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
+           c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || c == 0xFFA0 ||
+           (c >= 0xFFF0 && c <= 0xFFFB) || (c >= 0x1D173 && c <= 0x1D17A) || (c >= 0xE0000 && c <= 0xE0FFF);
+}
+
+/* An escape sequence's tail after ESC (or C1 CSI, csi true): CSI to its final byte, OSC to BEL
+ * or ST, else one byte. The bytes consumed. */
+static size_t esc_tail(const unsigned char *s, bool csi)
+{
+    size_t i = 0;
+    if (!csi) {
+        if (s[0] == '[') { csi = true; i = 1; }
+        else if (s[0] == ']') {
+            for (i = 1; s[i]; i++) {
+                if (s[i] == 0x07) return i + 1;
+                if (s[i] == 0x1B && s[i + 1] == '\\') return i + 2;
+            }
+            return i;
+        } else {
+            return s[0] >= 0x20 && s[0] < 0x7F ? 1 : 0;
+        }
+    }
+    for (; s[i]; i++)
+        if (s[i] >= 0x40 && s[i] <= 0x7E) return i + 1;      /* the final byte */
+        else if (s[i] < 0x20 || s[i] > 0x3F) return i;       /* not a CSI byte: it ends here */
+    return i;
+}
+
+int orb_studio_core_glass_name(const char *in, char *out, size_t cap)
+{
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+    if (!in) return 0;
+    const unsigned char *s = (const unsigned char *)in;
+    size_t n = 0;
+    int glyphs = 0;
+    bool space = false;                                 /* a blank is owed before the next glyph */
+    while (*s && glyphs < ORB_STUDIO_GLASS_GLYPHS) {
+        uint32_t c;
+        s += rune_at(s, &c);
+        if (c == 0x1B || c == 0x9B) { s += esc_tail(s, c == 0x9B); continue; }
+        if (c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c == ' ' ||
+            c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F || c == 0x3000) {
+            space = glyphs > 0;                         /* leading blanks dropped, runs made one */
+            continue;
+        }
+        if (c != RUNE_BAD && rune_invisible(c)) continue;
+        const char *g;
+        char one[2] = { 0, 0 };
+        if (c >= 0x20 && c < 0x7F) { one[0] = (char)c; g = one; }
+        else if (c == 0xB0) g = "\xC2\xB0";             /* the menu font's two non-ASCII glyphs */
+        else if (c == 0x2022) g = "\xE2\x80\xA2";
+        else g = "?";
+        const size_t gl = strlen(g) + (space ? 1 : 0);
+        if (space && glyphs + 1 >= ORB_STUDIO_GLASS_GLYPHS) break;   /* no room for blank + glyph */
+        if (n + gl + 1 > cap) break;                    /* never a cut rune */
+        if (space) { out[n++] = ' '; glyphs++; space = false; }
+        memcpy(out + n, g, strlen(g));
+        n += strlen(g);
+        glyphs++;
+    }
+    out[n] = '\0';
+    return glyphs;
+}
+
+int orb_studio_core_arrivals(orb_studio_arrive_t *a, const orb_studio_work_t *w, char *card, size_t cap)
+{
+    if (card && cap) card[0] = '\0';
+    if (!a || !w) return 0;
+    int fresh = 0;
+    const orb_studio_delivery_t *one = NULL;
+    for (int i = 0; i < w->n && i < ORB_STUDIO_DELIV_MAX; i++) {
+        const orb_studio_delivery_t *d = &w->d[i];
+        if (!d->takeable) continue;
+        bool seen = false;
+        for (int k = 0; k < ORB_STUDIO_SEEN_MAX && !seen; k++) seen = !strcmp(a->seen[k], d->id);
+        if (seen) continue;
+        snprintf(a->seen[a->next], sizeof a->seen[a->next], "%s", d->id);
+        a->next = (a->next + 1) % ORB_STUDIO_SEEN_MAX;
+        if (!fresh++) one = d;
+    }
+    if (!fresh || !card || !cap) return fresh;
+    if (fresh > 1) {
+        snprintf(card, cap, ORB_STUDIO_W_ARRIVING_N, fresh);
+        return fresh;
+    }
+    char nm[3 * ORB_STUDIO_GLASS_GLYPHS + 1];
+    if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)
+        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, nm);
+    else
+        snprintf(card, cap, "%s", ORB_STUDIO_W_ARRIVING_ANON);
+    return fresh;
+}
+
+int orb_studio_core_pct(uint32_t got, uint32_t want)
+{
+    if (!want) return 0;
+    if (got >= want) return 100;
+    return (int)((uint64_t)got * 100u / want);
+}
+
+void orb_studio_core_pill(char *out, size_t cap, int x, int n, int pct)
+{
+    if (!out || !cap) return;
+    char cnt[24] = "", pc[8] = "";
+    if (n > 1 && n <= ORB_STUDIO_DELIV_MAX && x >= 1 && x <= n) snprintf(cnt, sizeof cnt, " %d/%d", x, n);
+    if (pct >= 0) snprintf(pc, sizeof pc, " %d%%", pct > 100 ? 100 : pct);
+    snprintf(out, cap, "%s%s%s", ORB_STUDIO_W_PILL_RECV, cnt, pc);
 }
 
 /* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */

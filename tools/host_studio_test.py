@@ -402,7 +402,6 @@ int main(void)
                     printf("CSEED %d %d %s %u %d %u %s\n", r, u.seed.on, u.seed.on ? u.seed.app_sha256 : "-",
                            u.seed.on ? u.seed.app_size : 0, u.seed.on && u.seed.theme, u.seed.on && u.seed.theme ? u.seed.theme_size : 0,
                            r == 2 && u.has_name ? u.name : "-"); } }
-            /*@MORE@*/
             else puts("BAD");
         }
         else puts("BAD");
@@ -1238,7 +1237,6 @@ def bf_core_checks(exe):
         # the plan sees has_clock false for a held clock (seed_has_clock, linted): it brings the clock
         ck("A8.3 a held clock counts as none: the seed brings it", c.op("p 1 1 0 0") == "PLAN 2")
         ck("A8.3 a signed clock and mark 0: skipped, as today", c.op("p 1 1 1 0") == "PLAN 1")
-        #@BF-CORE@
     finally:
         c.close()
     return fails
@@ -1416,7 +1414,6 @@ def bf_lint_checks(files):
         ck("words: %s lives in the words file" % w, "#define %s " % w in files["main/net/orb_claim_words.h"])
     m = re.search(r'#define ORB_APP_W_HELD_MORE "([^"]*)"', files["main/net/orb_claim_words.h"])
     ck("§8.4 the longer card fits the note with two 16-byte titles", m and len(m.group(1)) - 6 + 1 + 32 <= 160)
-    #@BF-LINT@
     return fails
 
 

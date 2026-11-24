@@ -4222,7 +4222,8 @@ esp_err_t orb_theme_delete(const char *id, const char *next, bool *deactivating)
 #define RESET_SCAN_MAX 24
 static void reset_all_job(void *arg)
 {
-    (void)arg;
+    void (*done)(void) = NULL;                         /* BF §12: the owner record's owed mark */
+    if (arg) memcpy(&done, arg, sizeof done);
     EXT_RAM_BSS_ATTR static orb_theme_entry_t ent[RESET_SCAN_MAX];
     EXT_RAM_BSS_ATTR static char slugs[ORB_POOL_ENTRIES + CACHE_APPS][ORB_POOL_SLUG_MAX];
     int removed = 0, failed = 0;
@@ -4267,11 +4268,14 @@ static void reset_all_job(void *arg)
     ESP_LOGI(TAG, "reset content: %d theme file(s) removed, %d app(s) let go, %d place(s) and %s cleared%s",
              removed, ns, places, home_gone ? "the home location" : had_home ? "not the home location" : "no home location",
              failed || kept ? " (some would not go)" : "");
+    /* One whole pass is the reset, whatever would not go: a mark left set would erase the new
+     * owner's own themes again at every boot. */
+    if (done) done();
 }
 
-esp_err_t orb_theme_post_reset_all(void)
+esp_err_t orb_theme_post_reset_all(void (*done)(void))
 {
-    return orb_jobs_post(reset_all_job, NULL, 0);
+    return orb_jobs_post(reset_all_job, &done, sizeof done);
 }
 
 /* The §6 installed-slot comparison, as a pure function of the slot's captured

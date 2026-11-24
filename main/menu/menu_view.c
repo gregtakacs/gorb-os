@@ -45,7 +45,7 @@
 #include <time.h>           /* K2 §9: PAIRED's last-use phrases, in the owner's own day */
 
 #include "orb_net.h"
-#include "orb_claim.h"           /* O1-claim: SET UP OVER USB opens the cable CLAIM window */
+#include "orb_claim.h"           /* WL: LINK TO ACCOUNT; BF §3: the cable claim's row */
 #include "orb_claim_words.h"     /* WL: LINK TO ACCOUNT's words */
 #include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
 #include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates, telemetry */
@@ -122,9 +122,6 @@ typedef enum {
                        * sigstore's, and this page's two physical presses are the
                        * only hand that may move it. Also appended just before PG_N,
                        * for the stored page numbers' sake. */
-    PG_USB,           /* O1-claim: SET UP OVER USB, the cable claim's window — a physical
-                       * press opens it for 5 minutes (docs/specs/o1-claim-design.md §2).
-                       * Appended just before PG_N, for the stored page numbers' sake. */
     PG_STUDIO,        /* O3: STUDIO MODE — the site's delivery session on or off, the daily
                        * check for updates, telemetry, and the check-in's notice
                        * (docs/specs/o3-delivery-firmware.md). Appended just before PG_N. */
@@ -228,9 +225,6 @@ static const char *title_about(void);
 static int  rows_dev(void);      static void label_dev(int, char *, size_t, bool *);
 static const char *title_dev(void);    static const char *hint_dev(void);
 static void act_dev(int);
-static int  rows_usb(void);      static void label_usb(int, char *, size_t, bool *);
-static const char *title_usb(void);    static const char *hint_usb(void);
-static void act_usb(int);        static void leave_usb(void);
 static int  rows_studio(void);   static void label_studio(int, char *, size_t, bool *);
 static const char *title_studio(void); static const char *hint_studio(void);
 static void act_studio(int);
@@ -684,9 +678,6 @@ static const menu_row_t s_top[] = {
      * physical presses. It joins the run without moving any other row, so every
      * back_cur into the run above keeps its number. */
     { "DEVELOPER",   PG_DEV,         NULL },
-    /* O1-claim (docs/specs/o1-claim-design.md §2): the one place a configured orb lets
-     * /setup hand it a claim over the cable. Last in the run, so no back_cur above moves. */
-    { "SET UP OVER USB", PG_USB,     NULL },
     /* O3 (docs/specs/o3-delivery-firmware.md): the site's road to this orb. Last in the run,
      * so no back_cur above moves. */
     { "STUDIO MODE", PG_STUDIO,      NULL },
@@ -1004,53 +995,6 @@ static void act_dev(int row)
     repaint();
 }
 
-/* ---- O1-claim: SET UP OVER USB (docs/specs/o1-claim-design.md §2) ----------------------
- *
- * design.md §14.1: "a cable alone isn't enough, so a program on a connected computer can't
- * re-claim an orb nobody is standing at." This page is the person. Its first row opens the
- * cable CLAIM's window for five minutes on a PHYSICAL press only — the DEVELOPER page's
- * latch, read at the press, so an injected press (control/knob, the bench) never opens it and
- * closes it if it was open. A second press closes it; so does leaving the page and the
- * menu's disarm. The deadline itself is the claim module's, so a path out of the menu that
- * runs no leave() still closes the door on time. The second row is the claim's own words
- * (linked, a claim going, the last result), never the token. */
-static int rows_usb(void) { return 3; }                         /* the door, the words, back */
-
-static void label_usb(int row, char *out, size_t outsz, bool *sel_hi)
-{
-    if (row == 0) {
-        const int left = orb_claim_usb_window_left_s();
-        if (sel_hi) *sel_hi = left > 0;
-        if (left > 0) snprintf(out, outsz, "open %d:%02d - finish on /setup", left / 60, left % 60);
-        else snprintf(out, outsz, "press to open for 5 minutes");
-        return;
-    }
-    if (row == 1) {
-        if (sel_hi) *sel_hi = false;
-        orb_claim_describe(out, (unsigned)outsz);
-        return;
-    }
-    snprintf(out, outsz, "<- back");
-}
-
-static const char *title_usb(void) { return "SET UP OVER USB"; }
-static const char *hint_usb(void)  { return "push: let /setup claim this orb"; }
-
-static void act_usb(int row)
-{
-    if (row != 0) return;                          /* the words row is inert; back is central */
-    if (!input_router_press_physical()) {          /* O1: a hand, never an injection */
-        orb_claim_usb_window(false);
-        repaint();
-        return;
-    }
-    if (orb_claim_usb_window_left_s() > 0) orb_claim_usb_window(false);
-    else orb_claim_usb_window(true);
-    repaint();
-}
-
-static void leave_usb(void) { orb_claim_usb_window(false); }
-
 /* ---- O3: STUDIO MODE (orb-os-net docs/specs/o3-delivery-design.md §9) ----------------------
  *
  * The first row is the session: on with its idle timer counting down, off, or why it cannot be
@@ -1126,7 +1070,7 @@ static bool link_qr_on(void)
            orb_claim_link_state() == ORB_LINK_SHOWING && esp_timer_get_time() < s_link_qr_until;
 }
 
-static int rows_link(void) { return 3; }                        /* the link, where it goes, back */
+static int rows_link(void) { return 4; }        /* the link, where it goes, the cable claim, back */
 
 static void label_link(int row, char *out, size_t outsz, bool *sel_hi)
 {
@@ -1138,6 +1082,10 @@ static void label_link(int row, char *out, size_t outsz, bool *sel_hi)
     }
     if (row == 1) {
         orb_claim_link_site(out, (unsigned)outsz);
+        return;
+    }
+    if (row == 2) {                                /* BF §3: the cable claim's words, never the token */
+        orb_claim_describe(out, (unsigned)outsz);
         return;
     }
     snprintf(out, outsz, "<- back");
@@ -3011,8 +2959,11 @@ static void repaint(void)
              * so the number never reads as a countdown to an action nobody
              * chose. ASCII by construction. */
             char hint[64];
-            snprintf(hint, sizeof hint,
-                     "%u s left   press: allow   turn: cancel", (unsigned)cleft);
+            if (orb_confirm_is_notice())             /* BF §16: a notice is put away, not answered */
+                snprintf(hint, sizeof hint, "%u s   %s", (unsigned)cleft, ORB_CONFIRM_W_NOTICE_HINT);
+            else
+                snprintf(hint, sizeof hint,
+                         "%u s left   press: allow   turn: cancel", (unsigned)cleft);
             lv_label_set_text(s_hint, hint);
             s_confirm_on = true;
             s_confirm_secs = cleft;
@@ -3440,7 +3391,6 @@ void menu_view_set_armed(bool armed)
         pos_save((int)(s_pg - s_pages), s_cur);
 
     if (!armed) edit_end();
-    if (!armed) orb_claim_usb_window(false);   /* O1-claim: the menu put away closes the door */
     if (!armed) orb_claim_link_leave();        /* WL: the code leaves the glass with the menu */
     s_armed = armed;
     if (armed) {
@@ -3723,18 +3673,15 @@ const menu_page_t s_pages[PG_N] = {
     [PG_DEV]     = { .rows = rows_dev, .label = label_dev, .title = title_dev,
                      .hint = hint_dev, .act = act_dev,
                      .back_to = PG_TOP, .back_cur = 5 },
-    /* O1-claim: SET UP OVER USB, the seventh of the service run; back lands on its row. */
-    [PG_USB]     = { .rows = rows_usb, .label = label_usb, .title = title_usb,
-                     .hint = hint_usb, .act = act_usb, .leave = leave_usb,
-                     .back_to = PG_TOP, .back_cur = 6 },
-    /* O3: STUDIO MODE, the eighth of the service run; back lands on its row. */
+    /* O3: STUDIO MODE, the seventh of the service run (BF §3 took SET UP OVER USB out from
+     * above it); back lands on its row. */
     [PG_STUDIO]  = { .rows = rows_studio, .label = label_studio, .title = title_studio,
                      .hint = hint_studio, .act = act_studio,
-                     .back_to = PG_TOP, .back_cur = 7 },
-    /* WL: LINK TO ACCOUNT, the ninth of the service run; back lands on its row. */
+                     .back_to = PG_TOP, .back_cur = 6 },
+    /* WL: LINK TO ACCOUNT, the eighth of the service run; back lands on its row. */
     [PG_LINK]    = { .rows = rows_link, .label = label_link, .title = title_link,
                      .hint = hint_link, .act = act_link, .leave = leave_link,
-                     .back_to = PG_TOP, .back_cur = 8 },
+                     .back_to = PG_TOP, .back_cur = 7 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------
@@ -4076,20 +4023,6 @@ void menu_view_service(void)
         repaint();
     }
 #endif
-    /* O1-claim: SET UP OVER USB counts its window down and shows the claim's own words as
-     * they move (held, linking, the result), so the page repaints when either changes. */
-    if (s_armed && s_pg == P(PG_USB)) {
-        static int  s_usb_left = -1;
-        static char s_usb_said[48];
-        char said[sizeof s_usb_said];
-        const int left = orb_claim_usb_window_left_s();
-        orb_claim_describe(said, sizeof said);
-        if (left != s_usb_left || strcmp(said, s_usb_said)) {
-            s_usb_left = left;
-            memcpy(s_usb_said, said, sizeof said);
-            repaint();
-        }
-    }
     /* WL: LINK TO ACCOUNT shows the link's words as they move; a code arriving, or the cursor
      * coming back to its row, arms the QR's two minutes; the QR resting repaints too. */
     if (s_armed && s_pg == P(PG_LINK)) {
@@ -4104,10 +4037,14 @@ void menu_view_service(void)
         s_link_prev_st = st;
         s_link_prev_cur = s_cur;
         const bool qr = link_qr_on();
+        static char s_link_cable[48];             /* BF §3: the cable claim's row moves too */
+        char cable[sizeof s_link_cable];
         orb_claim_link_row(said, sizeof said, !qr);
-        if (qr != s_link_prev_qr || strcmp(said, s_link_said)) {
+        orb_claim_describe(cable, sizeof cable);
+        if (qr != s_link_prev_qr || strcmp(said, s_link_said) || strcmp(cable, s_link_cable)) {
             s_link_prev_qr = qr;
             memcpy(s_link_said, said, sizeof said);
+            memcpy(s_link_cable, cable, sizeof cable);
             repaint();
         }
     }

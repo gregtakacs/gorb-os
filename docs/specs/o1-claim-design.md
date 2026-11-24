@@ -58,6 +58,13 @@ the longest `CLAIM` 165.
 
 ## 2. The window (physical presence, design.md §14.1 and §14.5)
 
+> **Amended by BF §3 (v1.9.1, `docs/specs/bf-v191-bench-fixes-firmware.md` §3).** The window is
+> gone: `CLAIM` is taken in every boot, `CLAIM-NAK not-in-setup` is never printed, and Settings →
+> SET UP OVER USB is removed. An orb with no link record is claimed at once; an orb that holds one
+> prints `CLAIM-CONFIRM` and asks on the glass (K1's physical-knob card, painted by the setup screen
+> in a setup boot) before any call. A turned card answers `CLAIM-NAK declined-wait` for 30 s. The
+> text below is the v1.9.0 design, kept for its reasons.
+
 `CLAIM` is accepted only while one of these holds:
 
 1. **A first boot:** a setup boot with **no stored credentials** (`s_setup_boot &&

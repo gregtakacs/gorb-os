@@ -164,8 +164,32 @@ const char *orb_link_core_move_reported(orb_link_sm_t *sm, int transport, int st
 /** The move/done body: {"origin":"<site B>"} when the move went, {"failed":"<word>"} when
  *  it did not, `failed` outranking a moveTo captured at the last moment. 0 and out[0] == NUL
  *  when there is nothing to say (not a move, a word off the claim's grammar, or no origin);
- *  -1 when the body does not fit cap. */
-int orb_link_core_move_done_body(const orb_link_sm_t *sm, char *out, size_t cap, const char *failed);
+ *  -1 when the body does not fit cap. BF §16: `to` is site B as the move's own road copied it
+ *  when it began (NULL or "": not a move), never the state machine's, which an ending wipes. */
+int orb_link_core_move_done_body(const char *to, char *out, size_t cap, const char *failed);
+
+/* ---- BF §16: a failed move's report to site A, owed until A heard it -------------------------
+ * (docs/specs/bf-v191-bench-fixes-firmware.md §16). RAM only; the glue's mutex guards it. */
+#define ORB_LINK_REPORT_TRIES 3
+
+typedef struct {
+    bool    pending;
+    uint8_t tries;                                  /* posts made, the first included */
+    char    from[ORB_CLAIM_ORIGIN_MAX + 1];          /* site A: the record's, where it goes */
+    char    to[ORB_CLAIM_ORIGIN_MAX + 1];            /* site B */
+    char    word[32];                               /* why the move did not link at B */
+} orb_link_report_t;
+
+/** A failed move's report is owed: false (nothing owed) for an origin off O1's grammar or a
+ *  word move/done would refuse. Replaces any report still owed. */
+bool orb_link_core_report_begin(orb_link_report_t *r, const char *from, const char *to, const char *word);
+
+/** Its body ({"failed":"<word>"}), or 0 when nothing is owed. */
+int orb_link_core_report_body(const orb_link_report_t *r, char *out, size_t cap);
+
+/** One post was made and this came back: a 2xx is heard (nothing owed any more); anything else
+ *  is tried again at the next poll or check-in, ORB_LINK_REPORT_TRIES posts in all. */
+void orb_link_core_report_sent(orb_link_report_t *r, int transport, int status);
 
 /** A move's page header: `fmt` (the words file's, one %s) filled with site B's host, while
  *  STARTING or SHOWING. True when it wrote; false and out[0] == NUL otherwise. */

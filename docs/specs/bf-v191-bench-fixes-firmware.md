@@ -798,6 +798,33 @@ Size: M. Files: `main/net/orb_auth.{c,h}` (epoch on the record, the check, blob 
 `sameOwner` read), `orb_claim_core.c`, `main/net/orb_studio.c` (handover), `main/art/orb_theme.c`
 (clear the owed bit), `tools/host_claim_test.py`, `tools/host_auth_test.py`, `tools/host_auth_gate_test.py`, Orb Manager's 401 sentence. Order: step 8 (`hard`).
 
+### 12.1 As built (v191-fw-own)
+
+- **The refusal.** The code is spelled `paired_before_owner_change`: every K2 code is snake_case,
+  and Orb Manager's parity test reads the firmware's table with `[a-z_]+`. It is appended after
+  page-auth's rows, in this table's order (Orb Manager's `Refusals` and `MSGS[]` both):
+
+| code | status | error |
+|---|---|---|
+| `paired_before_owner_change` | 401 | `this orb has a new owner since this was paired: pair again` |
+
+- **"The same commit."** NVS has no transaction across two keys (each `nvs_set_*` is atomic for
+  its own entry only), so the owner record (`storage`/`orb.site`/`epoch`: version, the `u32`
+  epoch, the owed bits, one blob) is written **before** the link record, and the gate's RAM epoch
+  moves before both, under `s_auth_mu`. A power cut between the two writes leaves the new epoch
+  with the old link: the old owner's callers are already refused (the site had already moved the
+  orb when it answered 200), never the other way round. The purge (`orb_auth_purge_epoch`, the
+  list rewritten) runs after the link commits and before `CLAIM-OK`; the next boot's load purges
+  again. A record that is present but unreadable reads as a lost epoch that no caller matches.
+- **The owed marks.** `content` is written with the epoch when the answer said `resetContent`; the
+  theme job clears it at the end of one whole pass, done or not (a mark left set would erase the
+  new owner's own themes at every boot). A setup boot never runs the job (no card is mounted
+  there): the dial's boot does. `forget-Wi-Fi` (a handover's `forgetWifi`) is cleared just before
+  the network is forgotten, so a cut between the two keeps the network rather than forget the
+  new owner's own after setup.
+- **The caller blob** is version 2 (records of 92 B, the epoch big-endian at 88). A v1 blob loads
+  with every caller at epoch 0.
+
 ## 13. BF13 — the starter clock comes only inside a Studio Mode session (with Q1)
 
 **Evidence.** findings 1.4: the claim at 22:37:14, then a chip reset at 22:37:42

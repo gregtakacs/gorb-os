@@ -26,6 +26,7 @@
 #include "orb_net.h"
 #include "orb_sdw.h"        /* sdw-design §4.1: the SD card erase card */
 #include "orb_sdw_core.h"   /* ORB_SDW_WAITING / CONFIRMED */
+#include "orb_confirm.h"    /* BF §3: the cable claim's card, painted here in a setup boot */
 
 static const char *TAG = "setup";
 
@@ -47,6 +48,7 @@ static int64_t   s_last_touch_us;
 /* PSRAM: the erase card adds no internal RAM (sdw-design §4.3). LVGL task only. */
 EXT_RAM_BSS_ATTR static uint8_t s_sdw_shown;     /* 0 the QR, 1 the erase card asking, 2 its yes */
 EXT_RAM_BSS_ATTR static int64_t s_sdw_until_us;  /* when the yes gives the glass back to the QR  */
+EXT_RAM_BSS_ATTR static bool    s_cf_shown;      /* BF §3: K1's confirm card holds the glass     */
 
 #define SDW_YES_SHOWN_MS 4000
 
@@ -131,6 +133,22 @@ static void sdw_show(uint8_t what)
     lv_obj_invalidate(s_scr);
 }
 
+/* BF §3 (docs/specs/bf-v191-bench-fixes-firmware.md §3.2): no menu runs in a setup boot, so the
+ * physical-knob ask (orb_confirm) is painted here, the erase card's way: the screen's own three
+ * labels, the QR hidden. The words are the asker's (orb_claim_words.h), never this file's. */
+static void confirm_show(const char *title, const char *body)
+{
+    s_cf_shown = true;
+    lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_hint, 330);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_title, title);
+    lv_label_set_text(s_hint, body);
+    lv_label_set_text(s_alt, "");
+    lv_obj_invalidate(s_scr);
+}
+
 static void set_blank(bool blank)
 {
     if (blank == s_blank) return;
@@ -154,6 +172,23 @@ static void poll_cb(lv_timer_t *t)
     (void)knob_take_push_delta();
     (void)knob_take_push_end();
     const int64_t now = esp_timer_get_time();
+
+    /* BF §3: the claim's card owns the knob while it asks. The knob here is the driver itself,
+     * never the router's injected events, so only a hand answers it: a press is yes, a turn or a
+     * hold is no, and nothing answered is K1's own 60 s timeout. */
+    const char *ct = NULL, *cb = NULL;
+    uint32_t cleft = 0;
+    if (orb_confirm_pending(&ct, &cb, &cleft)) {
+        if (!s_cf_shown) { set_blank(false); confirm_show(ct, cb); }
+        s_last_touch_us = now;
+        if (press) orb_confirm_answer(true);
+        else if (turn || hold) orb_confirm_answer(false);
+        return;
+    }
+    if (s_cf_shown) {
+        s_cf_shown = false;
+        sdw_show(0);                               /* the QR, as the erase card gives it back */
+    }
 
     /* The erase card owns the knob while it asks. It wakes a dark glass when it arrives, so
      * the press that answers it is a press on a lit card, and the core's own 1.5 s arm makes

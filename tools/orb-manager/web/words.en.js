@@ -194,6 +194,7 @@
   "hub.pair.s-d-ago": { "text": "{s}d ago" },
   "hub.pair.remove-who-from-this-orb": { "text": "Remove {who} from this orb." },
   "hub.pair.orb-manager-is-not-paired-with-this": { "text": "Orb Manager is not paired with this orb" },
+  "hub.pair.orb-no-longer-knows-this-computer": { "text": "This orb no longer knows this computer: pair again" },
   "hub.pair.id-id-secret-secret": { "text": "id     {id}\nsecret {secret}" },
   "hub.pair.bearer-key": { "text": "bearer key" },
   "hub.pair.signed-key": { "text": "signed key" },

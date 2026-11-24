@@ -74,6 +74,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_units.h"   /* /api/v1/home: the OS home location (flight-tracker-design §6.4) */
 #include "orb_net.h"
 #include "orb_claim.h"   /* O1-claim: CLAIM / FLASHING on the serial door, the device token */
+#include "orb_info_core.h" /* BF §4: the INFO verb's line */
 #include "orb_studio.h"  /* O3: Studio Mode, the check-in; its NVS writes run on this task */
 #include "orb_claim_core.h"   /* O1-claim §1.1: the door's line guard */
 #include "input_router.h"
@@ -334,6 +335,9 @@ static volatile uint32_t s_ap_hold_s;
  * Set once by orb_net_start() before the radio runs; app_main reads the same answer
  * earlier through orb_net_setup_boot(). The AP exists only in such a boot. */
 static bool s_setup_boot;
+/* BF §4: credentials stored (INFO's wifi=). Set from the boot's read, a lease's commit and the
+ * forget; read by the INFO verb on this same radio task, so no flash read answers it. */
+static bool s_creds_stored;
 static volatile int  s_rssi = -999;
 static char          s_ip[16] = "";
 
@@ -1002,6 +1006,7 @@ void orb_net_forget_network_on_radio(void)
     const esp_err_t e1 = nvs_erase_key(s_nvs, "ssid");
     const esp_err_t e2 = nvs_erase_key(s_nvs, "pass");
     const esp_err_t ec = nvs_commit(s_nvs);
+    s_creds_stored = false;
     ESP_LOGW(TAG, "network forgotten (the orb's new owner asked for it): %s/%s/%s",
              esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(ec));
 }
@@ -1148,6 +1153,7 @@ static void creds_commit(const char *ssid, const char *pass)
     const esp_err_t e2 = creds_erase_key(pass) ? nvs_erase_key(s_nvs, "pass")
                                               : nvs_set_str(s_nvs, "pass", pass);
     nvs_commit(s_nvs);
+    if (e1 == ESP_OK) s_creds_stored = true;
     if (e1 != ESP_OK || (e2 != ESP_OK && e2 != ESP_ERR_NVS_NOT_FOUND))
         ESP_LOGE(TAG, "creds for \"%s\" NOT stored (%s/%s) — this lease will not "
                       "survive a reboot", ssid, esp_err_to_name(e1), esp_err_to_name(e2));
@@ -2035,6 +2041,12 @@ static void net_task_loop(void *arg)
             if (s_setup_reboot_wait) {
                 s_setup_reboot_wait = false;
                 setup_reboot("the claim ended");
+            }
+            /* BF §15: refused `owned` in a setup boot with Wi-Fi up: into the dial, where the
+             * page's next CLAIM asks on the glass. 1.5 s after the line, the page reads it. */
+            if (s_setup_boot && orb_claim_setup_restart_due(s_sta_up, s_creds_stored)) {
+                vTaskDelay(pdMS_TO_TICKS(1200));
+                setup_reboot("the claim was refused: owned");
             }
             break;
 
@@ -3271,10 +3283,41 @@ static bool gate_auth_init(void)
     if (s_auth_mu == NULL) return false;
     orb_confirm_install_guard(net_confirm_guard_enter, net_confirm_guard_leave);  /* ki-1 */
     orb_auth_init(&s_auth, net_auth_rng);
+    /* BF §12: the owner epoch before the list, then the list, then the purge — so a power cut
+     * after an owner change committed and before its purge was written leaves the old owner's
+     * callers refused from this boot's first request, and gone from the list again here. */
+    const uint32_t epoch = orb_claim_owner_boot();
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    s_auth.epoch = epoch;
     gate_store_load_locked();
+    const int purged = orb_auth_purge_epoch(&s_auth);
+    if (purged) gate_store_save_locked();
     xSemaphoreGive(s_auth_mu);
+    if (purged)
+        ESP_LOGW(TAG, "auth: %d caller(s) paired before the owner change are signed out", purged);
     return true;
+}
+
+/* BF §12, the claim module's two hooks inside an owner change (radio task). The epoch moves
+ * under the gate's own lock, so a request is checked against the old epoch or the new one,
+ * never a mixture; the purge writes the list at once. */
+static void claim_owner_epoch(uint32_t epoch)
+{
+    if (s_auth_mu == NULL) return;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    s_auth.epoch = epoch;
+    xSemaphoreGive(s_auth_mu);
+}
+
+static int claim_owner_purge(void)
+{
+    if (s_auth_mu == NULL) return 0;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int purged = orb_auth_purge_epoch(&s_auth);
+    if (purged) gate_store_save_locked();
+    xSemaphoreGive(s_auth_mu);
+    ESP_LOGW(TAG, "auth: a new owner: %d caller(s) paired before are signed out", purged);
+    return purged;
 }
 
 /* Copy the request into what the core decides on.  A header longer than its
@@ -5190,6 +5233,23 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;
     }
 
+    if (vlen == 4 && !memcmp(line, "INFO", 4)) {
+        /* BF §4: what is on this orb, so /setup can offer keep or wipe before it writes. RAM
+         * facts only (the boot already loaded each one): no flash read, no secret, no name. A
+         * setup boot never mounts the card, so sd=0 there and the reader treats it as unknown. */
+        uint8_t mac[6] = { 0 };
+        char info[ORB_INFO_LINE_MAX + 1];
+        const bool sd = !s_setup_boot && orb_sd_mounted();
+        const int themes = sd ? orb_theme_scan_counted() : 0;
+        if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK &&
+            orb_info_line(info, sizeof info, s_creds_stored, orb_claim_linked(),
+                          themes > 0 ? (uint32_t)themes : 0, (uint32_t)orb_app_rows(), sd, mac) > 0)
+            ESP_LOGI(TAG, "%s", info);
+        else
+            ESP_LOGW(TAG, "info: the line could not be made");
+        return true;
+    }
+
     if (vlen == 4 && !memcmp(line, "PROV", 4)) {
         /* The verb runs on the radio task, not in the reader loop, like every
          * serial verb: the reader must never touch flash (see s_serial_line). */
@@ -5278,9 +5338,17 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
 
     if (vlen == 5 && !memcmp(line, "CLAIM", 5)) {
         /* O1-claim (docs/specs/o1-claim-design.md §1-§3): the setup code and the site's
-         * origin from /setup. The module checks the window first — a first boot, or
-         * Settings -> SET UP OVER USB armed by a physical press — and answers one line. */
+         * origin from /setup, in every boot (BF §3: no window). An unlinked orb is claimed at
+         * once; a linked one asks on the glass before any call. One line answers. */
         orb_claim_serial(operand);
+        return true;
+    }
+
+    if (vlen == 4 && !memcmp(line, "HOME", 4)) {
+        /* BF §14: the site that installed this orb (/setup sends it after every install and
+         * after Wi-Fi). CLAIM's origin rule; kept as the link's fallback origin, never erased
+         * by a release. The cable only: no LAN door reaches it. */
+        orb_claim_home_serial(operand);
         return true;
     }
 
@@ -11300,6 +11368,7 @@ esp_err_t orb_net_start(void)
      * intent flag forces the provisioning branch anyway, and is by definition a
      * recovery session with a network to go back to, so it gets the deadline. */
     const bool creds_in_flash = (ssid[0] != '\0');
+    s_creds_stored = creds_in_flash;
 #if CONFIG_ORB_NET_AP_FALLBACK
     const bool prov_forced = prov_intent_consume();
 #else
@@ -11329,11 +11398,9 @@ esp_err_t orb_net_start(void)
          * always been: AP open with no deadline, because there is nothing to fall
          * back to and rebooting would return here. */
         s_prov_recovery_session = creds_in_flash;
-        /* O1-claim §2: the cable CLAIM's first-boot window. A recovery session (stored
-         * credentials refused, or a re-provision asked for over the LAN) is no proof
-         * that anyone is standing at the orb, so it does not open it. */
-        orb_claim_set_first_boot(s_setup_boot && !s_prov_recovery_session);
-        orb_claim_set_setup_boot(s_setup_boot);   /* O4: no takeover card without a menu */
+        /* BF §3: the cable CLAIM has no window any more (a linked orb asks on the glass, and
+         * the setup screen paints that card), so only the boot kind is latched. */
+        orb_claim_set_setup_boot(s_setup_boot);   /* the setup screen paints the claim's cards */
 #if CONFIG_ORB_NET_MDNS
         /* Set before the AP comes up, so the very first announcement this boot
          * can make already says "provisioning" rather than making item 5's
@@ -11515,6 +11582,7 @@ esp_err_t orb_net_start(void)
     static const orb_claim_hooks_t claim_hooks = {
         .leased = claim_leased, .post_store = claim_post_store, .post_load = claim_post_load,
         .post_done = claim_post_done, .linked = claim_linked,
+        .owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge,   /* BF §12 */
     };
     orb_claim_init(&claim_hooks);
     /* O3: Studio Mode and the check-in, after the link is loaded. A setup boot has no dial and

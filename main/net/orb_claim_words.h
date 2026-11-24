@@ -13,6 +13,23 @@
     "It belongs to another account. Press to move it to the account setting it up over USB; " \
     "its themes, places and home are removed. Turn to keep it."
 
+/* BF §3 (docs/specs/bf-v191-bench-fixes-firmware.md §3.2): the card a linked orb raises before a
+ * cable claim calls the site. A press lets the code go (and, if the site then offers a takeover,
+ * that same press is its yes); a turn keeps the orb as it is. */
+#define ORB_CLAIM_W_CONFIRM_TITLE "Link this orb?"
+#define ORB_CLAIM_W_CONFIRM_BODY \
+    "It is linked to an account. Press to let the computer on the USB cable link it (if that is " \
+    "another account, its themes are removed). Turn to keep it as it is."
+
+/* The cable claim's row on the LINK page (orb_claim_describe; BF §3: the SET UP OVER USB page
+ * is gone, so its words row lives there). */
+#define ORB_CLAIM_W_D_CALLING    "linking to the site..."
+#define ORB_CLAIM_W_D_CONFIRMING "USB setup: confirm on the card"
+#define ORB_CLAIM_W_D_HELD       "setup received; waiting for Wi-Fi"
+#define ORB_CLAIM_W_D_LAST       "last try: %s"                 /* the claim's word */
+#define ORB_CLAIM_W_D_LINKED     "linked to %s"                 /* the host */
+#define ORB_CLAIM_W_D_NONE       "not linked to a site"
+
 /* ---- WL: Settings -> LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §1, §4, §5) ------
  * The two cards keep K1's limits for the longest values the site can send: an account of 25
  * ("@" + a 24-character handle) and an origin of 63 bytes ({h} is its host and port). {a} and
@@ -47,11 +64,26 @@
  * moved link runs — the code, its QR and the stop press are the page's own, unchanged. */
 #define ORB_LINK_W_MOVE_TO   "Moving to %s"                  /* the host */
 
+/* BF §16: a move that did not happen, a notice on the glass for ORB_LINK_NOTICE_MS (K1's card:
+ * title <= 15, body <= 160 printable ASCII). The body names site B's host, why, the orb's name and
+ * site A's host; the short one drops the last two when the long one does not fit. */
+#define ORB_LINK_NOTICE_MS         8000
+#define ORB_LINK_W_M_FAILED_TITLE  "Move failed"
+#define ORB_LINK_W_M_FAILED_BODY   "Couldn't move to %s: %s. %s stays with %s."
+#define ORB_LINK_W_M_FAILED_SHORT  "Couldn't move to %s: %s."
+#define ORB_LINK_W_M_REDIRECT      "it sent the orb to a sign-in page"
+#define ORB_LINK_W_M_THIS_ORB      "This orb"
+
+/* BF §12: the line an owner change puts on the glass when it signed paired devices out. */
+#define ORB_CLAIM_W_SIGNED_OUT_TITLE "New owner"
+#define ORB_CLAIM_W_SIGNED_OUT_BODY  "This orb is linked to its new owner. Phones and computers paired before are signed out."
+
 /* The last result, by the link's (or the claim's) word. */
 #define ORB_LINK_W_R_OK            "linked"
 #define ORB_LINK_W_R_NO_WIFI       "not on Wi-Fi: join a network first"
 #define ORB_LINK_W_R_NO_INTERNET   "can't reach the site"
 #define ORB_LINK_W_R_TLS           "the site's certificate was refused"
+#define ORB_LINK_W_R_REDIRECT      "the site sent the orb to a sign-in page"   /* BF §16 */
 #define ORB_LINK_W_R_SERVER        "the site gave a broken answer"
 #define ORB_LINK_W_R_REFUSED       "the site refused the request"
 #define ORB_LINK_W_R_BUSY          "the site is busy; try again soon"

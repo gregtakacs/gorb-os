@@ -369,13 +369,17 @@ def lint_confirm(bad, glue=None, hdr=None):
         if decl not in hdr:
             bad.append("orb_confirm.h: %r missing — the guard is the ki-1 contract" % decl)
 
-    j = glue.find("orb_confirm_t orb_confirm_ask(")
+    # BF §16: the ask and the notice share one body, ask_card; every rule below is its.
+    if (re.search(r"orb_confirm_t orb_confirm_ask\(const char \*title, const char \*body, uint32_t timeout_ms\)\n\{\s*"
+                  r"return ask_card\(title, body, timeout_ms, false\);\s*\}", glue) is None or
+            re.search(r"orb_confirm_t orb_confirm_notice\(const char \*title, const char \*body, uint32_t timeout_ms\)\n\{\s*"
+                      r"return ask_card\(title, body, timeout_ms, true\);\s*\}", glue) is None):
+        bad.append("confirm: orb_confirm_ask and orb_confirm_notice must both be ask_card, nothing else")
+    j = glue.find("static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice)\n{")
     if j < 0:
         bad.append("confirm: orb_confirm_ask vanished")
         return
     ask = glue[j:glue.index("\n}", j)]
-    k = ask.find("orb_confirm_t orb_confirm_ask(")          # skip any prototype
-    ask = ask[k:]
     loop = ask.find("for (;;)")
     e = ask.find("s_guard_enter()")
     m = ask.find("pthread_mutex_lock(&s_mux)")

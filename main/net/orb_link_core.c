@@ -321,7 +321,8 @@ static const char *judge_start(orb_link_sm_t *sm, int transport, int status, con
         return "no-internet";
     case ORB_LINK_T_TLS:   return "tls";
     case ORB_LINK_T_NOMEM: return "orb-error";
-    default:               return "no-internet";     /* LOST: a start is never re-sent blind */
+    default:               return "site-silent";     /* BF §14, LOST: the request went, no answer
+                                                      * came; a start is never re-sent blind */
     }
     if (status == 200) {
         long life = 0, interval = 0;
@@ -347,7 +348,8 @@ static const char *judge_start(orb_link_sm_t *sm, int transport, int status, con
     }
     if (status == 503) return "busy";
     if (status == 400 || status == 413 || status == 415) return "refused";
-    return "server";                                     /* 5xx, 404, a redirect, anything */
+    if (status >= 300 && status < 400) return "redirect";   /* BF §16: never followed (a login proxy) */
+    return "server";                                     /* 5xx, 404, anything */
 }
 
 const char *orb_link_core_started(orb_link_sm_t *sm, int transport, int status, const char *body,
@@ -398,7 +400,8 @@ static int judge_poll(orb_link_sm_t *sm, int transport, int status, const char *
     case ORB_LINK_T_STATUS: break;
     case ORB_LINK_T_TLS:   *word = "tls"; return ORB_LINK_GO_END;   /* a certificate won't heal */
     case ORB_LINK_T_NOMEM: return failed(sm, now_us, "orb-error", word);
-    default:               return failed(sm, now_us, "no-internet", word);
+    case ORB_LINK_T_CONNECT: return failed(sm, now_us, "no-internet", word);  /* no lease, DNS, route */
+    default:               return failed(sm, now_us, "site-silent", word);    /* BF §14: no answer */
     }
     if (status == 200) {
         if (!readable(body, len, over) || !parse_approved(body, len, sm)) {
@@ -444,7 +447,8 @@ static int judge_poll(orb_link_sm_t *sm, int transport, int status, const char *
     }
     if (status >= 500) return failed(sm, now_us, "server", word);
     if (status == 413 || status == 415) { *word = "refused"; return ORB_LINK_GO_END; }
-    *word = "server";                                    /* 404, a redirect, 401, anything */
+    if (status >= 300 && status < 400) { *word = "redirect"; return ORB_LINK_GO_END; }   /* BF §16 */
+    *word = "server";                                    /* 404, 401, anything */
     return ORB_LINK_GO_END;
 }
 
@@ -576,7 +580,7 @@ const char *orb_link_core_move_reported(orb_link_sm_t *sm, int transport, int st
         return "no-internet";
     case ORB_LINK_T_TLS:   return "tls";
     case ORB_LINK_T_NOMEM: return "orb-error";
-    default:               return "no-internet";   /* LOST: a report is never re-sent blind */
+    default:               return "site-silent";   /* BF §14, LOST: a report is never re-sent blind */
     }
     if (status == 200 || status == 204) return NULL;
     if (status == 429) {
@@ -605,23 +609,53 @@ static bool report_word_ok(const char *s)
     return true;
 }
 
-int orb_link_core_move_done_body(const orb_link_sm_t *sm, char *out, size_t cap, const char *failed)
+int orb_link_core_move_done_body(const char *to, char *out, size_t cap, const char *failed)
 {
     if (out && cap) out[0] = '\0';
-    if (!sm->move) return 0;
+    if (!to || !to[0]) return 0;
     int at = 0;
     if (failed) {
         if (!report_word_ok(failed)) return 0;
         if ((at = put_raw(out, cap, at, "{\"failed\":")) < 0) return 0;
         if ((at = put_str(out, cap, at, failed)) < 0) return 0;
     } else {
-        if (!orb_claim_origin_ok(sm->move_origin, false)) return 0;
+        if (!orb_claim_origin_ok(to, false)) return 0;
         if ((at = put_raw(out, cap, at, "{\"origin\":")) < 0) return 0;
-        if ((at = put_str(out, cap, at, sm->move_origin)) < 0) return 0;
+        if ((at = put_str(out, cap, at, to)) < 0) return 0;
     }
     if ((at = put_raw(out, cap, at, "}")) < 0) return 0;
     out[at] = '\0';
     return at;
+}
+
+/* ---- BF §16: the owed report ------------------------------------------------------------------- */
+
+bool orb_link_core_report_begin(orb_link_report_t *r, const char *from, const char *to, const char *word)
+{
+    memset(r, 0, sizeof *r);
+    if (!from || !to || !orb_claim_origin_ok(from, false) || !orb_claim_origin_ok(to, false) ||
+        !report_word_ok(word) || strlen(word) >= sizeof r->word)
+        return false;
+    snprintf(r->from, sizeof r->from, "%s", from);
+    snprintf(r->to, sizeof r->to, "%s", to);
+    snprintf(r->word, sizeof r->word, "%s", word);
+    r->pending = true;
+    return true;
+}
+
+int orb_link_core_report_body(const orb_link_report_t *r, char *out, size_t cap)
+{
+    if (out && cap) out[0] = '\0';
+    if (!r->pending) return 0;
+    return orb_link_core_move_done_body(r->to, out, cap, r->word);
+}
+
+void orb_link_core_report_sent(orb_link_report_t *r, int transport, int status)
+{
+    if (!r->pending) return;
+    r->tries++;
+    if ((transport == ORB_LINK_T_STATUS && status >= 200 && status < 300) || r->tries >= ORB_LINK_REPORT_TRIES)
+        memset(r, 0, sizeof *r);                    /* heard, or given up on: nothing owed */
 }
 
 bool orb_link_core_move_header(const orb_link_sm_t *sm, const char *fmt, char *out, size_t cap)

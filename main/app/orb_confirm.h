@@ -82,6 +82,14 @@ int64_t orb_confirm_core_left_us(const orb_confirm_core_t *s, int64_t now_us);
  * <= 160 chars, ASCII; copied. */
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms);
 
+/* BF §16: a notice, not a question — the same card and the same one-at-a-time rule, shown for
+ * at most timeout_ms; any answer (or the time) puts it away and nobody acts on it. Blocks the
+ * caller like an ask; ORB_CONFIRM_BUSY at once when another card holds the glass. */
+orb_confirm_t orb_confirm_notice(const char *title, const char *body, uint32_t timeout_ms);
+/* True while the card up is a notice (the menu says how to put it away, not allow/cancel). */
+bool orb_confirm_is_notice(void);
+#define ORB_CONFIRM_W_NOTICE_HINT "press or turn: close"
+
 /* LVGL task side, for the menu's card: */
 bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms);
 void orb_confirm_answer(bool yes);   /* from the card; no-op when nothing is pending */

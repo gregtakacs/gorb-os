@@ -138,10 +138,9 @@ void orb_claim_core_init(orb_claim_sm_t *sm)
     sm->state = ORB_CLAIM_IDLE;
 }
 
-const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool window_open,
-                                bool allow_http, int64_t now_us)
+const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool allow_http,
+                                int64_t now_us)
 {
-    if (!window_open) return "CLAIM-NAK not-in-setup";
     if (!operand) return "CLAIM-NAK bad-code";
     /* exactly "<code> <hex-origin>": one space, nothing before, between or after */
     const char *sp = strchr(operand, ' ');
@@ -156,8 +155,14 @@ const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool wi
     const bool same = sm->state != ORB_CLAIM_IDLE &&
                       !memcmp(sm->code, operand, ORB_CLAIM_CODE_LEN) && !strcmp(sm->origin, origin);
     if (same) return "CLAIM-ACK";                         /* a re-push of the line held */
-    if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING) return "CLAIM-NAK busy";
-    /* IDLE takes it; HELD takes the newest (the page started the claim again) */
+    if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING ||
+        sm->state == ORB_CLAIM_CONFIRMING) return "CLAIM-NAK busy";
+    /* BF §3.3 H3.4: a card turned away keeps the glass quiet for 30 s, whatever code comes */
+    if (sm->declined && now_us - sm->declined_us < ORB_CLAIM_DECLINED_WAIT_US) return "CLAIM-NAK declined-wait";
+    sm->declined = false;
+    /* IDLE takes it; HELD takes the newest (the page started the claim again), and a newer
+     * code needs its own press: the press let one code go, not whatever the cable sends next */
+    sm->pressed = false;
     memcpy(sm->code, operand, ORB_CLAIM_CODE_LEN);
     sm->code[ORB_CLAIM_CODE_LEN] = '\0';
     snprintf(sm->origin, sizeof sm->origin, "%s", origin);
@@ -166,9 +171,32 @@ const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool wi
     return "CLAIM-ACK";
 }
 
-bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, int64_t now_us)
+bool orb_claim_core_confirm(orb_claim_sm_t *sm, bool linked)
+{
+    if (sm->state != ORB_CLAIM_HELD || !linked || sm->pressed) return false;
+    sm->state = ORB_CLAIM_CONFIRMING;
+    return true;
+}
+
+bool orb_claim_core_confirmed(orb_claim_sm_t *sm, bool yes, bool turned, int64_t now_us)
+{
+    if (sm->state != ORB_CLAIM_CONFIRMING) return false;
+    if (!yes) {
+        if (turned) {                              /* a hand said no: the quiet time starts */
+            sm->declined = true;
+            sm->declined_us = now_us;
+        }
+        return false;
+    }
+    sm->state = ORB_CLAIM_HELD;
+    sm->pressed = true;
+    return true;
+}
+
+bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, bool linked, int64_t now_us)
 {
     if (sm->state != ORB_CLAIM_HELD || !leased) return false;
+    if (linked && !sm->pressed) return false;      /* BF §3: no call before the card's press */
     if (now_us - sm->held_us >= ORB_CLAIM_HELD_US) return false;   /* expire() drops it */
     sm->state = ORB_CLAIM_CALLING;
     sm->call_us = now_us;
@@ -196,6 +224,7 @@ bool orb_claim_core_take(orb_claim_sm_t *sm, const char *code, const char *origi
     sm->offered = false;                            /* a fresh call: no offer, no takeover yet */
     sm->takeover = false;
     sm->reset = false;
+    sm->pressed = false;                            /* WL §4: the takeover still asks on its own card */
     sm->state = ORB_CLAIM_CALLING;
     return true;
 }
@@ -215,18 +244,28 @@ void orb_claim_core_finish(orb_claim_sm_t *sm)
     sm->held_us = sm->call_us = 0;
     sm->connect_retries = sm->busy_retries = 0;
     sm->offered = sm->takeover = sm->reset = false;
+    sm->pressed = false;                       /* declined and its time stay: the quiet outlives it */
+    sm->same = false;
 }
 
 bool orb_claim_core_busy(const orb_claim_sm_t *sm) { return sm->state != ORB_CLAIM_IDLE; }
 
 /* ---- O4: the takeover (o4-ownership-design §5.1) ---------------------------------------- */
 
-bool orb_claim_core_ask(orb_claim_sm_t *sm, const char *linked_origin, bool setup_boot)
+int orb_claim_core_ask(orb_claim_sm_t *sm, const char *linked_origin, int64_t now_us)
 {
-    if (sm->state != ORB_CLAIM_CALLING || !sm->offered || sm->takeover || setup_boot) return false;
-    if (!linked_origin || !linked_origin[0] || strcmp(linked_origin, sm->origin) != 0) return false;
+    if (sm->state != ORB_CLAIM_CALLING || !sm->offered || sm->takeover) return ORB_CLAIM_ASK_NO;
+    if (!linked_origin || !linked_origin[0] || strcmp(linked_origin, sm->origin) != 0) return ORB_CLAIM_ASK_NO;
+    if (sm->pressed) {                         /* BF §3: one claim, one press */
+        sm->takeover = true;
+        sm->offered = false;
+        sm->call_us = now_us;                  /* the takeover call's own 90 s */
+        sm->connect_retries = 0;
+        sm->busy_retries = 0;
+        return ORB_CLAIM_ASK_GO;
+    }
     sm->state = ORB_CLAIM_ASKING;
-    return true;
+    return ORB_CLAIM_ASK_CARD;
 }
 
 bool orb_claim_core_answered(orb_claim_sm_t *sm, bool yes, int64_t now_us)
@@ -444,6 +483,8 @@ const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
     if (!w) {
         snprintf(link->origin, sizeof link->origin, "%s", sm->origin);
         sm->reset = orb_claim_core_flag(body, len, "resetContent");   /* O4 §5.3 */
+        /* BF §12 H12.9: a takeover's answer cannot vouch for the same owner, whatever it says */
+        sm->same = !sm->takeover && orb_claim_core_flag(body, len, "sameOwner");
         return NULL;
     }
     /* O4 §3.2: the takeover door answers a token that is not this orb's with 401; to the
@@ -462,6 +503,72 @@ const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
         }
     }
     return w;
+}
+
+/* ---- BF §12: the owner epoch ------------------------------------------------------------------- */
+
+bool orb_claim_core_owner_changed(const orb_claim_sm_t *sm, bool move)
+{
+    return !(sm->same && !sm->takeover && !move);
+}
+
+uint32_t orb_owner_next(uint32_t epoch)
+{
+    const uint32_t n = epoch + 1u;
+    return (n == 0u || n == ORB_OWNER_EPOCH_LOST) ? 1u : n;
+}
+
+size_t orb_owner_rec_write(uint32_t epoch, uint8_t owed, uint8_t *out, size_t cap)
+{
+    if (!out || cap < ORB_OWNER_REC_LEN || (owed & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI))) return 0;
+    out[0] = 1;
+    out[1] = (uint8_t)(epoch >> 24);
+    out[2] = (uint8_t)(epoch >> 16);
+    out[3] = (uint8_t)(epoch >> 8);
+    out[4] = (uint8_t)epoch;
+    out[5] = owed;
+    return ORB_OWNER_REC_LEN;
+}
+
+bool orb_owner_rec_read(const uint8_t *b, size_t n, uint32_t *epoch, uint8_t *owed)
+{
+    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1 ||
+        (b[5] & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI)))
+        return false;
+    *epoch = ((uint32_t)b[1] << 24) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 8) | (uint32_t)b[4];
+    *owed = b[5];
+    return true;
+}
+
+/* ---- BF §14: the home origin --------------------------------------------------------------------- */
+
+const char *orb_claim_core_home_line(const char *operand, bool allow_http, char *out, size_t cap)
+{
+    if (!out || cap < ORB_CLAIM_ORIGIN_MAX + 1) return "HOME-NAK bad-origin";
+    out[0] = '\0';
+    if (!operand || !operand[0] || strchr(operand, ' ')) return "HOME-NAK bad-origin";
+    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, allow_http)) {
+        out[0] = '\0';
+        return "HOME-NAK bad-origin";
+    }
+    for (char *p = out; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    return NULL;
+}
+
+const char *orb_claim_core_link_origin(const char *linked, const char *home, const char *def,
+                                       bool allow_http)
+{
+    const char *o = linked && linked[0] ? linked : home && home[0] ? home : def;
+    return o && orb_claim_origin_ok(o, allow_http) ? o : NULL;
+}
+
+/* ---- BF §15 ------------------------------------------------------------------------------------- */
+
+bool orb_claim_core_setup_restart(const char *word, bool setup_boot, bool sta_up, bool creds,
+                                  bool restarted)
+{
+    return word && !strcmp(word, "owned") && setup_boot && sta_up && creds && !restarted;
 }
 
 /* ---- the record --------------------------------------------------------------------------- */

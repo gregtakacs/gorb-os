@@ -2,7 +2,8 @@
 """host_claim_test.py — the cable claim (docs/specs/o1-claim-design.md), on host gcc.
 
 main/net/orb_claim_core.c is every decision the claim makes: the serial door's line guard,
-the CLAIM verb and its window, the origin's grammar, the RAM-only state machine, the claim
+the CLAIM verb (no window since BF §3: a linked orb asks on the glass first, a turned card
+keeps the glass quiet for 30 s), the origin's grammar, the RAM-only state machine, the claim
 call's body, the judgement of each answer (retries included) and the one NVS record. It is
 pure C with the clock passed in, so it is compiled VERBATIM here beside main/app/orb_json.c
 (the tokenizer it reads answers with) and a harness that drives every hostile case of the
@@ -11,8 +12,9 @@ spec's §11 table — no radio, no site.
 The lints then pin what a host build cannot see: the glue (orb_claim.c) never names the
 token in a log or print call; no LAN handler reaches the claim; the dev-only http option is
 off by default and absent from sdkconfig.defaults; the serial door routes CLAIM and FLASHING
-and drops oversize lines through the guard; the window is the first-boot latch or the menu's
-physical press; a setup boot's reboot waits for a claim in flight. --mutations proves the
+and drops oversize lines through the guard; not-in-setup is never printed and the SET UP OVER USB
+page is gone; the confirm card goes up before any call (the setup screen paints it in a setup
+boot, from the knob driver alone); a setup boot's reboot waits for a claim in flight. --mutations proves the
 checks bite.
 
 O4 (orb-os-net docs/specs/o4-ownership-design.md §5, docs/specs/o4-takeover-design.md): the core's
@@ -74,20 +76,29 @@ int main(void)
             bool warn = false;
             const bool d = orb_serial_guard_feed(&guard, (const char *)buf, cap, &warn);
             printf("GUARD %d %d\n", d, warn);
-        } else if (op == 'L') {                           /* L <now> <win> <http> <operand> */
-            long long now; int win, http, off = 0;
-            if (sscanf(a, "%lld %d %d%n", &now, &win, &http, &off) < 3) { puts("BAD"); continue; }
+        } else if (op == 'L') {                           /* L <now> <http> <operand> */
+            long long now; int http, off = 0;
+            if (sscanf(a, "%lld %d%n", &now, &http, &off) < 2) { puts("BAD"); continue; }
             const char *opnd = a + off + (a[off] == ' ');   /* exactly one separator: the rest is the operand */
-            const char *r = orb_claim_core_line(&sm, opnd, win, http, now);
+            const char *r = orb_claim_core_line(&sm, opnd, http, now);
             printf("%s|%d|%s|%s\n", r, sm.state, sm.code, sm.origin);
-        } else if (op == 'N') {                           /* N <now> <win>: a NULL operand */
-            long long now; int win;
-            sscanf(a, "%lld %d", &now, &win);
-            printf("%s|%d\n", orb_claim_core_line(&sm, NULL, win, 0, now), sm.state);
-        } else if (op == 'S') {
-            long long now; int leased; sscanf(a, "%lld %d", &now, &leased);
-            const bool r = orb_claim_core_start(&sm, leased, now);
+        } else if (op == 'N') {                           /* N <now>: a NULL operand */
+            long long now = 0;
+            sscanf(a, "%lld", &now);
+            printf("%s|%d\n", orb_claim_core_line(&sm, NULL, 0, now), sm.state);
+        } else if (op == 'S') {                           /* S <now> <leased> [<linked>] */
+            long long now; int leased, linked = 0; sscanf(a, "%lld %d %d", &now, &leased, &linked);
+            const bool r = orb_claim_core_start(&sm, leased, linked, now);
             printf("START %d %d\n", r, sm.state);
+        } else if (op == 'C') {                           /* C <linked>: BF §3, ask before the call? */
+            int linked = 0; sscanf(a, "%d", &linked);
+            const bool r = orb_claim_core_confirm(&sm, linked);
+            printf("CONFIRM %d %d\n", r, sm.state);
+        } else if (op == 'Z') {                           /* Z <yes> <turned> <now>: the card's answer */
+            int yes, turned; long long now;
+            if (sscanf(a, "%d %d %lld", &yes, &turned, &now) != 3) { puts("BAD"); continue; }
+            const bool r = orb_claim_core_confirmed(&sm, yes, turned, now);
+            printf("CONFIRMED %d %d %d %d\n", r, sm.state, sm.pressed, sm.declined);
         } else if (op == 'E') {
             long long now; sscanf(a, "%lld", &now);
             const bool r = orb_claim_core_expire(&sm, now);
@@ -149,12 +160,12 @@ int main(void)
             orb_claim_link_t l;
             const bool ok = orb_claim_rec_read(buf, (size_t)n, &l);
             printf("READ %d %s|%s|%s\n", ok, l.origin, l.id, l.token);
-        } else if (op == 'Q') {                           /* Q <hex linked origin | -> <setup boot> (O4) */
-            char hx[512]; int setup = 0;
-            if (sscanf(a, "%511s %d", hx, &setup) != 2) { puts("BAD"); continue; }
+        } else if (op == 'Q') {                           /* Q <hex linked origin | -> <now> (O4, BF §3) */
+            char hx[512]; long long now = 0;
+            if (sscanf(a, "%511s %lld", hx, &now) != 2) { puts("BAD"); continue; }
             int n = unhexb(hx, buf, sizeof buf - 1); if (n < 0) { puts("BAD"); continue; }
             buf[n] = 0;
-            const bool r = orb_claim_core_ask(&sm, n ? (const char *)buf : NULL, setup);
+            const int r = orb_claim_core_ask(&sm, n ? (const char *)buf : NULL, now);
             printf("ASK %d %d\n", r, sm.state);
         } else if (op == 'Y') {                           /* Y <yes> <now> (O4) */
             int yes; long long now;
@@ -171,6 +182,48 @@ int main(void)
             printf("FLAG %d\n", orb_claim_core_flag((const char *)buf, (size_t)n, (const char *)key));
         } else if (op == 'M') {                           /* M: the O4 flags of the machine */
             printf("SM %d %d %d %d\n", sm.state, sm.offered, sm.takeover, sm.reset);
+        } else if (op == 'c') {                           /* c <move>: BF §12, did this link change the owner? */
+            int move = 0; sscanf(a, "%d", &move);
+            printf("CHANGED %d %d\n", orb_claim_core_owner_changed(&sm, move), sm.same);
+        } else if (op == 'n') {                           /* n <epoch>: the next epoch */
+            unsigned long e = 0; sscanf(a, "%lu", &e);
+            printf("NEXT %lu\n", (unsigned long)orb_owner_next((uint32_t)e));
+        } else if (op == 'U') {                           /* U <epoch> <owed>: the owner record */
+            unsigned long e = 0; unsigned o = 0; sscanf(a, "%lu %u", &e, &o);
+            unsigned char rec[16];
+            const size_t n = orb_owner_rec_write((uint32_t)e, (uint8_t)o, rec, sizeof rec);
+            printf("OREC %zu ", n);
+            for (size_t i = 0; i < n; i++) printf("%02x", rec[i]);
+            puts("");
+        } else if (op == 'V') {                           /* V <hex record> */
+            char hx[256]; if (sscanf(a, "%255s", hx) != 1) { puts("BAD"); continue; }
+            int n = unhexb(hx, buf, sizeof buf); if (n < 0) { puts("BAD"); continue; }
+            uint32_t e = 77; uint8_t o = 77;
+            const bool ok = orb_owner_rec_read(buf, (size_t)n, &e, &o);
+            printf("OREAD %d %lu %u\n", ok, (unsigned long)e, (unsigned)o);
+        } else if (op == 'T') {                           /* T <http> <operand>: BF §14, the HOME verb */
+            int http = 0, off = 0;
+            if (sscanf(a, "%d%n", &http, &off) < 1) { puts("BAD"); continue; }
+            const char *opnd = a + off + (a[off] == ' ');
+            char o[ORB_CLAIM_ORIGIN_MAX + 1];
+            memset(o, 'x', sizeof o);
+            const char *r = orb_claim_core_home_line(opnd, http, o, sizeof o);
+            printf("HOME %s|%s\n", r ? r : "OK", o);
+        } else if (op == 'D') {                           /* D <http> <hex linked|-> <hex home|-> <hex default|-> */
+            int http = 0; char h1[200], h2[200], h3[200];
+            if (sscanf(a, "%d %199s %199s %199s", &http, h1, h2, h3) != 4) { puts("BAD"); continue; }
+            static char l1[100], l2[100], l3[100];
+            int n1 = unhexb(h1, (unsigned char *)l1, 99), n2 = unhexb(h2, (unsigned char *)l2, 99), n3 = unhexb(h3, (unsigned char *)l3, 99);
+            if (n1 < 0 || n2 < 0 || n3 < 0) { puts("BAD"); continue; }
+            l1[n1] = l2[n2] = l3[n3] = 0;
+            const char *r = orb_claim_core_link_origin(l1, l2, l3, http);
+            printf("LO %s\n", r ? r : "-");
+        } else if (op == 'I') {                           /* I <word|-> <setup> <sta> <creds> <restarted>: BF §15 */
+            char w[40]; int su, st, cr, rs;
+            if (sscanf(a, "%39s %d %d %d %d", w, &su, &st, &cr, &rs) != 5) { puts("BAD"); continue; }
+            printf("RESTART %d\n", orb_claim_core_setup_restart(strcmp(w, "-") ? w : NULL, su, st, cr, rs));
+        } else if (op == 'P') {                           /* P: BF §3, the press and the quiet time */
+            printf("PRESS %d %d %lld %lld\n", sm.pressed, sm.declined, (long long)sm.declined_us, (long long)sm.call_us);
         } else {
             puts("BAD");
         }
@@ -262,13 +315,10 @@ def core_checks(exe):
         ck("A1 a final line with no newline that did not fill the buffer dispatches",
            c.op("G %d %s" % (cap, hx("PING"))) == "GUARD 1 0")
 
-        # ---- A4: the window first ----
+        # ---- A4 / BF §3: there is no window ----
         ok_line = "%s %s" % (CODE, hx(ORIGIN))
-        r = c.op("L 0 0 0 %s" % ok_line)
-        ck("A4 a closed window refuses a valid line, nothing held", r.startswith("CLAIM-NAK not-in-setup|0|"))
-        ck("A4 a closed window answers the same to garbage", c.op("L 0 0 0 zz").startswith("CLAIM-NAK not-in-setup|0"))
-        ck("A4 a NULL operand behind a closed window", c.op("N 0 0") == "CLAIM-NAK not-in-setup|0")
-        ck("A2 a NULL operand in the window", c.op("N 0 1") == "CLAIM-NAK bad-code|0")
+        ck("A2 a NULL operand is bad-code", c.op("N 0") == "CLAIM-NAK bad-code|0")
+        ck("H3.10 garbage is bad-code, never not-in-setup", c.op("L 0 0 zz").startswith("CLAIM-NAK bad-code|0"))
 
         # ---- A2: fields ----
         for name, operand, want in [
@@ -287,7 +337,7 @@ def core_checks(exe):
             ("a NUL byte in the origin", CODE + " " + hx(b"https://a\x00b.example"), "bad-origin"),
             ("http in a release build", CODE + " " + hx("http://test.theorb.studio"), "bad-origin"),
         ]:
-            r = c.op("L 0 1 0 %s" % operand)
+            r = c.op("L 0 0 %s" % operand)
             ck("A2 %s -> %s" % (name, want), r.startswith("CLAIM-NAK %s|0|" % want))
 
         # ---- A3: origins ----
@@ -305,37 +355,35 @@ def core_checks(exe):
             ("https://" + "a" * 55, 0, 1), ("https://" + "a" * 56, 0, 0),
         ]:
             ck("A3 origin %r http=%d -> %d" % (o[:40], http, want), c.op("O %d %s" % (http, hx(o))) == "ORIGIN %d" % want)
-        r = c.op("L 0 1 1 %s %s" % (CODE, hx("http://dev.local:3000")))
+        r = c.op("L 0 1 %s %s" % (CODE, hx("http://dev.local:3000")))
         ck("A3 the dev option lets http through the verb", r.startswith("CLAIM-ACK|1|"))
         c.op("F")
 
         # ---- A5: the state machine ----
-        r = c.op("L 1000 1 0 %s %s" % (CODE, hx("https://Test.TheOrb.Studio")))
+        r = c.op("L 1000 0 %s %s" % (CODE, hx("https://Test.TheOrb.Studio")))
         ck("A5 IDLE takes a valid line: ACK, HELD, origin stored lowercase",
            r == "CLAIM-ACK|1|%s|https://test.theorb.studio" % CODE)
         ck("A5 HELD is busy", c.op("K") == "BUSY 1")
-        ck("A5 the same line again while HELD: ACK", c.op("L 2000 1 0 %s %s" % (CODE, hx(ORIGIN))).startswith("CLAIM-ACK|1|" + CODE))
+        ck("A5 the same line again while HELD: ACK", c.op("L 2000 0 %s %s" % (CODE, hx(ORIGIN))).startswith("CLAIM-ACK|1|" + CODE))
         ck("A5 no lease: no call", c.op("S 3000 0") == "START 0 1")
-        r = c.op("L 4000 1 0 %s %s" % (CODE2, hx(ORIGIN)))
+        r = c.op("L 4000 0 %s %s" % (CODE2, hx(ORIGIN)))
         ck("A5 a different code while HELD replaces it", r.startswith("CLAIM-ACK|1|" + CODE2))
         ck("A5 the lease starts the call", c.op("S 5000 1") == "START 1 2")
         ck("A5 the same line while CALLING: ACK, still CALLING",
-           c.op("L 6000 1 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-ACK|2|" + CODE2))
+           c.op("L 6000 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-ACK|2|" + CODE2))
         ck("A5 a different code while CALLING: busy, the held one kept",
-           c.op("L 7000 1 0 %s %s" % (CODE, hx(ORIGIN))).startswith("CLAIM-NAK busy|2|" + CODE2))
+           c.op("L 7000 0 %s %s" % (CODE, hx(ORIGIN))).startswith("CLAIM-NAK busy|2|" + CODE2))
         ck("A5 the same code at another origin while CALLING: busy",
-           c.op("L 7000 1 0 %s %s" % (CODE2, hx("https://other.example"))).startswith("CLAIM-NAK busy|2|"))
-        ck("A5 a closed window while CALLING still says not-in-setup",
-           c.op("L 7000 0 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-NAK not-in-setup|2|"))
+           c.op("L 7000 0 %s %s" % (CODE2, hx("https://other.example"))).startswith("CLAIM-NAK busy|2|"))
         ck("A5 a CALLING claim does not expire", c.op("E %d" % (5000 + 11 * MIN)).startswith("EXPIRE 0 2"))
         ck("A5 finish: IDLE, code and origin wiped", c.op("F") == "FINISH 0 1 1")
         ck("A5 IDLE is not busy", c.op("K") == "BUSY 0")
 
         # ---- A6: a held code's ten minutes ----
-        c.op("L 0 1 0 %s" % ok_line)
+        c.op("L 0 0 %s" % ok_line)
         ck("A6 at 9:59 the code is still held", c.op("E %d" % (10 * MIN - 1000000)) == "EXPIRE 0 1 0")
         ck("A6 at 10:00 it is dropped and wiped", c.op("E %d" % (10 * MIN)) == "EXPIRE 1 0 1")
-        c.op("L 0 1 0 %s" % ok_line)
+        c.op("L 0 0 %s" % ok_line)
         ck("A6 a lease after the ten minutes starts no call", c.op("S %d 1" % (10 * MIN)) == "START 0 1")
         c.op("F")
 
@@ -399,37 +447,37 @@ def core_checks(exe):
         # ---- A8, A12: the judge and its retries ----
         def judge(tr, st, body="", over=0, ra=0, now=0):
             return c.op("J %d %d %d %d %d %s" % (tr, st, over, ra, now, hx(body)))
-        c.op("L 0 1 0 %s" % ok_line)
+        c.op("L 0 0 %s" % ok_line)
         c.op("S 0 1")
         ck("A8 a TLS failure is tls, never retried", judge(2, 0) == "FAIL tls|0|1")
-        c.op("F"); c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A12 a connect that sent nothing is retried once after 3 s", judge(1, 0) == "RETRY 3000")
         ck("A12 the second connect failure is no-internet", judge(1, 0, now=3000000) == "FAIL no-internet|0|1")
-        c.op("F"); c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A12 a request sent with no answer is never re-sent", judge(3, 0) == "FAIL no-internet|0|1")
-        c.op("F"); c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A12 no memory is orb-error", judge(4, 0) == "FAIL orb-error|0|1")
-        c.op("F"); c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A12 429 with Retry-After 7 waits 7 s", judge(0, 429, err("throttled"), ra=7) == "RETRY 7000")
         ck("A12 429 with no Retry-After waits 5 s", judge(0, 429, err("throttled"), now=7000000) == "RETRY 5000")
         ck("A12 a third 429 gives up as busy", judge(0, 429, err("throttled"), ra=1, now=12000000) == "FAIL busy|0|1")
-        c.op("F"); c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A12 a Retry-After of an hour is capped at 30 s", judge(0, 429, "", ra=3600) == "RETRY 30000")
-        c.op("F"); c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A12 a 429 whose wait would pass the 90 s deadline gives up",
            judge(0, 429, "", ra=30, now=61 * 1000000) == "FAIL busy|0|1")
         ck("A12 a connect retry past the deadline gives up", judge(1, 0, now=88 * 1000000) == "FAIL no-internet|0|1")
-        c.op("F"); c.op("L 0 1 0 %s %s" % (CODE, hx("https://Orbs.Example:8443"))); c.op("S 0 1")
+        c.op("F"); c.op("L 0 0 %s %s" % (CODE, hx("https://Orbs.Example:8443"))); c.op("S 0 1")
         ck("A16 success carries the held origin into the record",
            judge(0, 200, OKBODY) == "OK cm3x9k2l40000abcd|%s|https://orbs.example:8443" % TOKEN)
         c.op("F")
-        c.op("L 0 1 0 %s" % ok_line); c.op("S 0 1")
+        c.op("L 0 0 %s" % ok_line); c.op("S 0 1")
         ck("A7 a replayed code (410 claim_used) -> used", judge(0, 410, err("claim_used")) == "FAIL used|0|1")
         c.op("F")
 
         # ---- O4: the takeover (o4-ownership-design §5.1) ----
         def fresh(now=0):
-            c.op("F"); c.op("L %d 1 0 %s" % (now, ok_line)); c.op("S %d 1" % now)
+            c.op("F"); c.op("L %d 0 %s" % (now, ok_line)); c.op("S %d 1" % now)
         own = '{"error":"orb_owned","message":"x","takeover":true}'
         fresh()
         ck("T1 a 409 orb_owned with takeover:true is owned, the offer noted",
@@ -456,10 +504,9 @@ def core_checks(exe):
         judge(0, 409, own)
         ck("T2 no stored record: no ask", c.op("Q - 0") == "ASK 0 2")
         ck("T2 a record for another server: no ask (its token is never sent there)", c.op("Q %s 0" % hx("https://other.example")) == "ASK 0 2")
-        ck("T2 a setup boot: no ask (no menu runs to paint the card)", c.op("Q %s 1" % hx(ORIGIN)) == "ASK 0 2")
         ck("T2 the record for this server, a normal boot: ASKING", c.op("Q %s 0" % hx(ORIGIN)) == "ASK 1 3")
-        ck("T3 while ASKING the same CLAIM line is ACKed", c.op("L 5 1 0 %s" % ok_line).startswith("CLAIM-ACK|3|"))
-        ck("T3 while ASKING another code is busy", c.op("L 5 1 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-NAK busy|3|"))
+        ck("T3 while ASKING the same CLAIM line is ACKed", c.op("L 5 0 %s" % ok_line).startswith("CLAIM-ACK|3|"))
+        ck("T3 while ASKING another code is busy", c.op("L 5 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-NAK busy|3|"))
         ck("T3 ASKING holds the setup reboot", c.op("K") == "BUSY 1")
         ck("T3 ASKING is not dropped as a held code", c.op("E %d" % (ORB_HELD + 1)).startswith("EXPIRE 0 3"))
         ck("T4 a no (turned, timed out, busy) does not go on", c.op("Y 0 7") == "ANSWERED 0 3 0 0")
@@ -526,6 +573,150 @@ def core_checks(exe):
             ("after a skipped object", "k", '{"a":{"k":false,"b":[1,{"k":true}]},"k":true}', 1), ("empty", "k", "", 0),
         ]:
             ck("T8 flag %s" % name, c.op("X %s %s" % (hx(key), hx(body))) == "FLAG %d" % want)
+
+        # ---- BF §3: the claim gate (docs/specs/bf-v191-bench-fixes-firmware.md §3.3) ----
+        def held(now=0, code=CODE, origin=ORIGIN):
+            c.op("F")
+            return c.op("L %d 0 %s %s" % (now, code, hx(origin)))
+        ck("H3.1 unlinked, any boot: CLAIM-ACK and HELD (the window was the only gate)", held().startswith("CLAIM-ACK|1|"))
+        ck("H3.1 unlinked: no card is raised", c.op("C 0") == "CONFIRM 0 1")
+        ck("H3.1 unlinked: the lease starts the call at once", c.op("S 0 1 0") == "START 1 2")
+        held()
+        ck("H3.2 linked: no call before the card, even with a lease", c.op("S 0 1 1") == "START 0 1")
+        ck("H3.2 linked: HELD -> CONFIRMING (CLAIM-CONFIRM, the card)", c.op("C 1") == "CONFIRM 1 4")
+        ck("H3.2 CONFIRMING never calls", c.op("S 1 1 1") == "START 0 4")
+        ck("H3.2 CONFIRMING holds a setup boot's reboot", c.op("K") == "BUSY 1")
+        ck("H3.2 CONFIRMING is not raised twice", c.op("C 1") == "CONFIRM 0 4")
+        ck("H3.2 CONFIRMING is not dropped as a held code", c.op("E %d" % (ORB_HELD + 1)).startswith("EXPIRE 0 4"))
+        ck("H3.5 CONFIRMING, the same line again: ACK (O1's re-push)", c.op("L 5 0 %s" % ok_line).startswith("CLAIM-ACK|4|"))
+        ck("H3.5 CONFIRMING, a different code: busy, the held one kept",
+           c.op("L 5 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-NAK busy|4|" + CODE))
+        ck("H3.5 CONFIRMING, the same code at another origin: busy",
+           c.op("L 5 0 %s %s" % (CODE, hx("https://other.example"))).startswith("CLAIM-NAK busy|4|"))
+        ck("H3.3 an injected press, a timeout, a busy glass: no yes, no quiet time",
+           c.op("Z 0 0 60000000") == "CONFIRMED 0 4 0 0")
+        c.op("F")
+        ck("H3.3 after the timeout a new code is taken at once (only a turn starts the quiet time)",
+           c.op("L 61000000 0 %s" % ok_line).startswith("CLAIM-ACK|1|"))
+        c.op("C 1")
+        ck("H3.2 a press: back to HELD with the press", c.op("Z 1 0 2000000") == "CONFIRMED 1 1 1 0")
+        ck("H3.2 a second answer changes nothing", c.op("Z 1 0 2000001") == "CONFIRMED 0 1 1 0")
+        ck("H3.2 the pressed code is not asked again", c.op("C 1") == "CONFIRM 0 1")
+        ck("H3.9 pressed, no lease yet: no call (a setup boot waits for its lease)", c.op("S 3000000 0 1") == "START 0 1")
+        ck("H3.9 pressed, then the lease: the call", c.op("S 4000000 1 1") == "START 1 2")
+        held()
+        c.op("C 1"); c.op("Z 1 0 1")
+        ck("H3.2 a newer code from the page needs its own press",
+           c.op("L 2 0 %s %s" % (CODE2, hx(ORIGIN))).startswith("CLAIM-ACK|1|" + CODE2) and c.op("P").startswith("PRESS 0 ") and
+           c.op("C 1") == "CONFIRM 1 4")
+        # H3.4: a turned card, then a nagging page
+        held(now=10 * 1000000)
+        c.op("C 1")
+        t0 = 11 * 1000000
+        ck("H3.4 a turn: no yes, the quiet time starts", c.op("Z 0 1 %d" % t0) == "CONFIRMED 0 4 0 1")
+        c.op("F")
+        ck("H3.4 finish keeps the quiet time", c.op("P") == "PRESS 0 1 %d 0" % t0)
+        nags = [c.op("L %d 0 %s %s" % (t0 + i * 1400000, "%032x" % (0xabc0 + i), hx(ORIGIN))) for i in range(20)]
+        ck("H3.4 twenty fresh codes inside the 30 s: each declined-wait, nothing held",
+           all(n.startswith("CLAIM-NAK declined-wait|0|") for n in nags))
+        ck("H3.4 so no card either", c.op("C 1") == "CONFIRM 0 0")
+        ck("H3.4 at 29.999 s still quiet", c.op("L %d 0 %s" % (t0 + 30 * 1000000 - 1, ok_line)).startswith("CLAIM-NAK declined-wait|0|"))
+        ck("H3.4 at 30 s one code is taken again", c.op("L %d 0 %s" % (t0 + 30 * 1000000, ok_line)).startswith("CLAIM-ACK|1|"))
+        ck("H3.4 and one card again", c.op("C 1") == "CONFIRM 1 4")
+        ck("H3.4 the quiet time is spent once", c.op("P").startswith("PRESS 0 0 "))
+        ck("H3.4 a malformed line inside the quiet time is still its own NAK",
+           (c.op("F"), c.op("C 1"))[0] == "FINISH 0 1 1" and c.op("L %d 0 zz" % (t0 + 31 * 1000000)).startswith("CLAIM-NAK bad-code"))
+        # H3.6-H3.8: the takeover after the press
+        own = '{"error":"orb_owned","message":"x","takeover":true}'
+        held(); c.op("C 1"); c.op("Z 1 0 1"); c.op("S 1 1 1")
+        judge(0, 409, own, now=1)
+        ck("H3.6 pressed, 409 + takeover, this server's record: the takeover goes at once, no second card",
+           c.op("Q %s 50000000" % hx(ORIGIN)) == "ASK 2 2" and c.op("M") == "SM 2 0 1 0" and
+           re.match(r"PRESS 1 0 -?\d+ 50000000$", c.op("P")) is not None)
+        ck("H3.6 the takeover's 200 is OK", judge(0, 200, OKBODY, now=50000001).startswith("OK "))
+        held(); c.op("C 1"); c.op("Z 1 0 1"); c.op("S 1 1 1")
+        judge(0, 409, own, now=1)
+        ck("H3.7 pressed, but the record names another server: no takeover, no token sent",
+           c.op("Q %s 2" % hx("https://other.example")) == "ASK 0 2" and c.op("M") == "SM 2 1 0 0")
+        held(); c.op("S 0 1 0")
+        judge(0, 409, own)
+        ck("H3.8 unlinked, 409 + takeover: no record, no token, so no takeover (owned)", c.op("Q - 0") == "ASK 0 2")
+        held(); c.op("S 0 1 0")
+        judge(0, 409, own)
+        ck("WL linked but never pressed (the Wi-Fi road has no cable card): its takeover asks on the glass",
+           c.op("Q %s 0" % hx(ORIGIN)) == "ASK 1 3")
+        c.op("F")
+        ck("WL the Wi-Fi road's take starts unpressed: its takeover asks on its own card", c.op("P").startswith("PRESS 0 "))
+
+        # ---- BF §12: sameOwner and the owner record ----
+        def linked(body, takeover=False):
+            held(); c.op("S 0 1 0")
+            if takeover:
+                judge(0, 409, '{"error":"orb_owned","takeover":true}')
+                c.op("Q %s 1" % hx(ORIGIN))
+                c.op("Y 1 1")
+            return judge(0, 200, body, now=2)
+        same = OKBODY[:-1] + ',"sameOwner":true}'
+        ck("H12.8 a claim's 200 with sameOwner:true is no owner change", linked(same).startswith("OK ") and c.op("c 0") == "CHANGED 0 1")
+        ck("H12.11 a site move is an owner change even with sameOwner:true", c.op("c 1") == "CHANGED 1 1")
+        c.op("F")
+        ck("H12.8 finish forgets sameOwner", c.op("c 0") == "CHANGED 1 0")
+        ck("H12.10 a claim with no sameOwner key (a v1.9.0 site) is an owner change", linked(OKBODY).startswith("OK ") and c.op("c 0") == "CHANGED 1 0")
+        for name, body in [("false", OKBODY[:-1] + ',"sameOwner":false}'), ('"true"', OKBODY[:-1] + ',"sameOwner":"true"}'),
+                           ("1", OKBODY[:-1] + ',"sameOwner":1}'), ("twice", OKBODY[:-1] + ',"sameOwner":true,"sameOwner":true}'),
+                           ("nested", '{"orb":{"id":"cm3x9k2l40000abcd","sameOwner":true},"token":"%s"}' % TOKEN)]:
+            ck("H12.10 sameOwner %s is an owner change" % name, linked(body).startswith("OK ") and c.op("c 0").startswith("CHANGED 1 "))
+        r = linked(same, takeover=True)
+        ck("H12.9 a takeover's 200 saying sameOwner:true is ignored: an owner change", r.startswith("OK ") and c.op("c 0") == "CHANGED 1 0")
+        held(); c.op("S 0 1 0")
+        judge(0, 500, same)
+        ck("H12.8 a refused answer's sameOwner is never read", c.op("c 0") == "CHANGED 1 0")
+        c.op("F")
+        ck("BF12 the next epoch", c.op("n 0") == "NEXT 1" and c.op("n 41") == "NEXT 42")
+        ck("BF12 the next epoch never lands on the lost mark or wraps to 0",
+           c.op("n 4294967294") == "NEXT 1" and c.op("n 4294967295") == "NEXT 1")
+        ck("BF12 the owner record is version, epoch, owed", c.op("U 258 1") == "OREC 6 010000010201" and c.op("U 0 0") == "OREC 6 010000000000")
+        ck("BF12 the record reads back", c.op("V 01deadbeef03") == "OREAD 1 3735928559 3")
+        ck("BF12 owed bits the reader would refuse are never written", c.op("U 1 4") == "OREC 0 " and c.op("U 1 128") == "OREC 0 ")
+        for name, rec in [("version 0", "000000000100"), ("version 2", "020000000100"), ("short", "0100000001"),
+                          ("long", "01000000010000"), ("unknown owed bit", "010000000104"), ("erased", "ffffffffffff"),
+                          ("empty", "-")]:
+            ck("BF12 an owner record %s reads as nothing (fail closed in the glue)" % name, c.op("V " + rec) == "OREAD 0 77 77")
+
+        # ---- BF §14: the home origin and HOME ----
+        def home(o, http=0):
+            return c.op("T %d %s" % (http, o if o.startswith("!") is False else o[1:]))
+        ck("BF14 HOME takes CLAIM's origin, lowercased", home(hx("https://Test.TheOrb.Studio")) == "HOME OK|https://test.theorb.studio")
+        ck("BF14 HOME with a port", home(hx("https://orb.example:8443")) == "HOME OK|https://orb.example:8443")
+        for name, operand, http in [
+            ("http in a release build", hx("http://x.example"), 0), ("http://x (A14.2's own)", hx("http://x"), 0),
+            ("a path", hx("https://x.example/setup"), 0), ("a trailing slash", hx("https://x.example/"), 0),
+            ("64 bytes", hx("https://" + "a" * 56), 0), ("non-hex", "zz" + hx("https://x.example")[2:], 0),
+            ("odd hex", hx("https://x.example")[:-1], 0), ("a NUL byte", hx(b"https://a\x00b.example"), 0),
+            ("two fields", hx("https://x.example") + " 00", 0), ("empty", "", 0), ("a dash", "-", 0),
+            ("a user", hx("https://u@x.example"), 0), ("a query", hx("https://x.example?a"), 0),
+            ("another scheme", hx("ftp://x.example"), 1),
+        ]:
+            ck("A14.2 HOME %s -> bad-origin, nothing kept" % name, home(operand, http) == "HOME HOME-NAK bad-origin|")
+        ck("BF14 HOME takes http only in a dev build", home(hx("http://dev.local:3000"), 1) == "HOME OK|http://dev.local:3000")
+        def lo(linked, homeo, default=ORIGIN, http=0):
+            return c.op("D %d %s %s %s" % (http, hx(linked), hx(homeo), hx(default)))
+        ck("A14.1 linked: the record's origin", lo("https://a.example", "https://b.example") == "LO https://a.example")
+        ck("A14.1 after an unlink (no record): the home", lo("", "https://b.example") == "LO https://b.example")
+        ck("A14.1 no record, no home: the build's default", lo("", "") == "LO " + ORIGIN)
+        ck("A14.1 no default in the build either: nothing is called", lo("", "", default="") == "LO -")
+        ck("BF14 a linked orb never falls through to the home (its record fails the grammar here)",
+           lo("http://a.example", "https://b.example") == "LO -")
+        ck("BF14 a home that fails the grammar is not called", lo("", "http://b.example") == "LO -")
+
+        # ---- BF §15: the setup boot's restart after a refused claim ----
+        ck("A15.1 a setup boot, owned, the station up with stored credentials: restart", c.op("I owned 1 1 1 0") == "RESTART 1")
+        ck("A15.1 station down: no restart (the page says check the Wi-Fi)", c.op("I owned 1 0 1 0") == "RESTART 0")
+        ck("A15.1 no stored credentials: no restart (the dial boot would come back here)", c.op("I owned 1 1 0 0") == "RESTART 0")
+        ck("A15.2 a dial boot never restarts on owned (it asks)", c.op("I owned 0 1 1 0") == "RESTART 0")
+        ck("A15.2 one restart per setup boot", c.op("I owned 1 1 1 1") == "RESTART 0")
+        for w in ("-", "not-confirmed", "limit", "used", "expired", "no-internet", "tls", "orb-error", "busy", "owned2", "owne"):
+            ck("A15.2 a claim that ended %s never restarts" % w, c.op("I %s 1 1 1 0" % w) == "RESTART 0")
 
         # ---- A13: the record ----
         r = c.op("W %s cm3x9k2l40000abcd %s" % (ORIGIN, TOKEN))
@@ -606,21 +797,41 @@ def lint_checks(files):
        re.search(r"fgets\(line, sizeof\(line\), stdin\)[\s\S]*?if \(!orb_serial_guard_feed\(&[a-z_]+, line, sizeof\(line\), &[a-z_]+\)\) \{"
                  r"[^}]*continue;\s*\}[\s\S]*?net_post_serial\(line\)", rb) is not None)
 
-    # The window: the first-boot latch, the menu's physical press.
-    ck("window: orb_net hands the claim module the first-boot latch, never a recovery boot",
-       re.search(r"orb_claim_set_first_boot\(s_setup_boot && !s_prov_recovery_session\)", net) is not None)
-    act = re.search(r"static void act_usb\(int row\)\n\{([\s\S]*?)\n\}", menu)
-    ab = act.group(1) if act else ""
-    ck("window: the menu arms only on a physical press",
-       re.search(r"if \(!input_router_press_physical\(\)\) \{[^}]*orb_claim_usb_window\(false\)", ab) is not None and
-       ab.find("input_router_press_physical") < ab.find("orb_claim_usb_window(true)"))
-    ck("window: leaving the page closes it", re.search(r"static void leave_usb\(void\)[^{]*\{[^}]*orb_claim_usb_window\(false\)", menu) is not None)
-    sa = re.search(r"void menu_view_set_armed\(bool armed\)\n\{([\s\S]*?)\n\}", menu)
-    ck("window: the menu's disarm closes it",
-       sa is not None and re.search(r"if \(!armed\)[^;]*orb_claim_usb_window\(false\)", sa.group(1)) is not None)
-    ck("window: the glue keeps the deadline itself",
-       re.search(r"s_usb_until_us\s*=\s*open\s*\?\s*now_us\(\)\s*\+\s*ORB_CLAIM_USB_WINDOW_US", glue) is not None and
-       re.search(r"now_us\(\)\s*<\s*s_usb_until_us", glue) is not None)
+    # BF §3: the window is gone; a linked orb asks on the glass before any call.
+    core_c = code_only(files["main/net/orb_claim_core.c"])
+    setup = code_only(files["main/setup/setup_view.c"])
+    ck("H3.10 not-in-setup is never printed (the core, the glue, the door)",
+       not any("not-in-setup" in t for t in (glue, net, core_c)))
+    ck("BF3 the window is gone: no SET UP OVER USB page, row or deadline",
+       not re.search(r"orb_claim_usb_window|ORB_CLAIM_USB_WINDOW_US|orb_claim_set_first_boot|PG_USB|finish on /setup|SET UP OVER USB",
+                     glue + net + menu + code_only(files["main/net/orb_claim.h"])))
+    ck("BF3 the door takes CLAIM in every boot (the line has no window argument)",
+       re.search(r"orb_claim_core_line\(&s_sm, operand, CLAIM_ALLOW_HTTP, now_us\(\)\)", glue) is not None)
+    ct = re.search(r"static void claim_task\(void \*arg\)\n\{([\s\S]*?)\n\}", glue)
+    ctb = ct.group(1) if ct else ""
+    ck("BF3 the task hands both steps the record-held fact",
+       "const bool linked = s_linked_origin[0] != '\\0';" in ctb and "orb_claim_core_confirm(&s_sm, linked)" in ctb and
+       "orb_claim_core_start(&s_sm, leased, linked, now)" in ctb)
+    ck("BF3 the card is raised, and answered, before the start is asked",
+       -1 < ctb.find("if (ask) confirm_card();") < ctb.find("orb_claim_core_start(") < ctb.find("if (go) run_call();"))
+    cf = re.search(r"static void confirm_card\(void\)\n\{([\s\S]*?)\n\}", glue)
+    cfb = cf.group(1) if cf else ""
+    ck("BF3 CLAIM-CONFIRM, then K1's physical-knob card with the words file's title and body",
+       re.search(r'ESP_LOGI\(TAG, "CLAIM-CONFIRM"\);\s*const orb_confirm_t a = orb_confirm_ask\(ORB_CLAIM_W_CONFIRM_TITLE, '
+                 r'ORB_CLAIM_W_CONFIRM_BODY, ORB_CONFIRM_WAIT_MS\);', cfb) is not None)
+    ck("BF3 only a YES lets the code go, only a turn starts the quiet time, the rest is not-confirmed",
+       "orb_claim_core_confirmed(&s_sm, a == ORB_CONFIRM_YES, a == ORB_CONFIRM_NO, now_us())" in cfb and
+       re.search(r'ESP_LOGI\(TAG, "CLAIM-FAIL not-confirmed"\);\s*finish\("not-confirmed"\);', cfb) is not None)
+    ck("BF3 the setup screen paints K1's card and answers it from the knob driver alone",
+       re.search(r"if \(orb_confirm_pending\(&ct, &cb, &cleft\)\) \{[\s\S]*?if \(press\) orb_confirm_answer\(true\);\s*"
+                 r"else if \(turn \|\| hold\) orb_confirm_answer\(false\);\s*return;", setup) is not None and
+       "input_router" not in setup and "const bool    press = knob_take_press();" in setup)
+    ck("BF3 the setup screen's card comes before the erase card and the QR",
+       -1 < setup.find("orb_confirm_pending(&ct") < setup.find("orb_sdw_glass_poll()"))
+    lk = re.search(r"static void label_link\(int row, char \*out, size_t outsz, bool \*sel_hi\)\n\{([\s\S]*?)\n\}", menu)
+    ck("BF3 the claim's words are a row on the LINK page",
+       lk is not None and re.search(r"if \(row == 2\) \{[^}]*orb_claim_describe\(out, \(unsigned\)outsz\);", lk.group(1)) is not None and
+       "static int rows_link(void) { return 4; }" in menu)
 
     # A15: the setup boot's reboot waits for a claim.
     ap = re.search(r"static void ap_close\(const char \*why\)\n\{([\s\S]*?)\n\}", net)
@@ -652,7 +863,11 @@ def lint_checks(files):
     tb = tk.group(1) if tk else ""
     ck("O4 the glue has its takeover step", bool(tk))
     ck("O4 CLAIM-CONFIRM is printed after the core agreed to ask, before the card",
-       re.search(r"if \(!ask\) return word;\s*ESP_LOGI\(TAG, \"CLAIM-CONFIRM\"\);\s*const orb_confirm_t a = orb_confirm_ask\(", tb) is not None)
+       re.search(r"if \(ask == ORB_CLAIM_ASK_NO\) return word;", tb) is not None and
+       re.search(r"\} else \{\s*ESP_LOGI\(TAG, \"CLAIM-CONFIRM\"\);\s*const orb_confirm_t a = orb_confirm_ask\(", tb) is not None)
+    ck("H3.6 a pressed cable claim goes to the takeover call with no second card",
+       re.search(r"if \(ask == ORB_CLAIM_ASK_GO\) \{[^}]*\} else \{", tb) is not None and
+       tb.find("ORB_CLAIM_ASK_GO") < tb.find("load_bearer()"))
     ck("O4 the card is K1's physical-knob ask, with the words file's title and body",
        re.search(r"orb_confirm_ask\(ORB_CLAIM_W_TAKEOVER_TITLE, body, ORB_CONFIRM_WAIT_MS\)", tb) is not None and
        # WL: the body is the words file's, the Wi-Fi road's own only while that road runs the claim
@@ -687,14 +902,20 @@ def lint_checks(files):
        re.search(r"finish\(word\);\s*if \(reset\) orb_claim_reset_content\(\);", rb2) is not None and
        re.search(r"void orb_claim_reset_content\(void\)\s*\{\s*s_reset_tries = 0;\s*post_reset\(\);\s*\}", glue) is not None)
     ck("O4 the setup boot is latched for the claim", "orb_claim_set_setup_boot(s_setup_boot);" in net)
-    ck("O4 the ask is given the stored record's origin and the setup boot",
-       "orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot)" in glue)
+    ck("O4 the ask is given the stored record's origin (BF §3: a setup boot asks too)",
+       "orb_claim_core_ask(&s_sm, s_linked_origin, now_us())" in glue)
     words = files["main/net/orb_claim_words.h"]
     t = re.search(r'#define ORB_CLAIM_W_TAKEOVER_TITLE "([^"]*)"', words)
     # the macro's own string pieces only (its continuation lines), not the words that follow it
     bm = re.search(r"#define ORB_CLAIM_W_TAKEOVER_BODY[ \t]*\\?\s*((?:\"[^\"]*\"[ \t]*\\?\s*)+)", words)
     b = re.findall(r'"([^"]*)"', bm.group(1)) if bm else []
     body = "".join(b)
+    ct2 = re.search(r'#define ORB_CLAIM_W_CONFIRM_TITLE "([^"]*)"', words)
+    cm = re.search(r"#define ORB_CLAIM_W_CONFIRM_BODY[ \t]*\\?\s*((?:\"[^\"]*\"[ \t]*\\?\s*)+)", words)
+    cbody = "".join(re.findall(r'"([^"]*)"', cm.group(1))) if cm else ""
+    ck("BF3 the confirm card's words fit K1's card and say what a press and a turn do",
+       bool(ct2) and 0 < len(ct2.group(1)) <= 15 and 0 < len(cbody) <= 160 and
+       all(32 <= ord(ch) < 127 for ch in ct2.group(1) + cbody) and "Press to" in cbody and "Turn to keep it" in cbody)
     ck("O4 the card's words fit K1's card (title <= 15, body <= 160, printable ASCII)",
        bool(t) and 0 < len(t.group(1)) <= 15 and 0 < len(body) <= 160 and all(32 <= ord(ch) < 127 for ch in t.group(1) + body))
     theme = code_only(files["main/art/orb_theme.c"])
@@ -702,7 +923,9 @@ def lint_checks(files):
     rab = ra.group(1) if ra else ""
     ck("O4 the reset deletes each file without posting a clear, then clears each app inline",
        "orb_theme_delete(ent[i].id, NULL, NULL)" in rab and "clear_job(&r);" in rab and "orb_jobs_post" not in rab)
-    ck("O4 the reset is one job", re.search(r"esp_err_t orb_theme_post_reset_all\(void\)\s*\{\s*return orb_jobs_post\(reset_all_job, NULL, 0\);", theme) is not None)
+    ck("O4 the reset is one job", re.search(r"esp_err_t orb_theme_post_reset_all\(void \(\*done\)\(void\)\)\s*\{\s*return orb_jobs_post\(reset_all_job, &done, sizeof done\);", theme) is not None)
+    ck("BF12 the job runs its done hook once, at its end, whatever would not go",
+       re.search(r"\(some would not go\)\" : \"\"\);\s*if \(done\) done\(\);\s*$", rab) is not None)
     # B15: the same job empties the three places and the home location, after the themes.
     pi = rab.find("orb_places_clear(i)")
     ck("B15 the reset clears every place slot", re.search(r"for \(int i = 0; i < ORB_PLACES_N; i\+\+\)", rab) is not None and pi > 0)
@@ -712,16 +935,102 @@ def lint_checks(files):
     ck("B15 the takeover card says places and home go too", "its themes, places and home are removed" in body)
     # B12: the handover's caller (orb_studio.c) keeps its new link through the claim module only.
     ck("B12 the relink is one blob, one commit", re.search(
-        r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
+        r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link, uint8_t owed\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
     ck("B12 the RAM copy changes only after the commit", re.search(
         r"wipe\(rec, sizeof rec\);\s*if \(e == ESP_OK\) \{\s*if \(s_mu\) xSemaphoreTake\(s_mu, portMAX_DELAY\);\s*s_cur = \*link;", glue) is not None)
+
+    # BF §12: the owner epoch's write order, the purge, the owed marks.
+    st2 = re.search(r"void orb_claim_store_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue)
+    sb = st2.group(1) if st2 else ""
+    ck("BF12 the store moves the epoch before it writes the link, and the link only after",
+       re.search(r"if \(n\) e = owner_commit\(change, s_store_owed\);\s*if \(n && e == ESP_OK &&", sb) is not None and
+       -1 < sb.find("owner_commit(") < sb.find("nvs_set_blob(h, CLAIM_NVS_KEY"))
+    ck("BF12 the purge follows the committed link, before the waiter (CLAIM-OK) is let go",
+       re.search(r"if \(e == ESP_OK && change && s_hooks\.owner_purge\) s_signed_out = s_hooks\.owner_purge\(\);[^;]*;\s*s_store_rc = e;\s*if \(s_store_sem\) xSemaphoreGive", sb) is not None)
+    oc = re.search(r"static esp_err_t owner_commit\(bool change, uint8_t owed\)\n\{([\s\S]*?)\n\}", glue)
+    ob = oc.group(1) if oc else ""
+    ck("BF12 the gate's epoch moves before the owner record is written (refused from before the commit)",
+       -1 < ob.find("if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);") < ob.find("owner_write(next, o)") and
+       "orb_owner_next(s_owner_epoch)" in ob and re.search(r"if \(e == ESP_OK\) \{\s*s_owner_epoch = next;", ob) is not None)
+    ck("BF12 the owner record is one blob under orb.site/epoch",
+       '#define CLAIM_NVS_OWNER_KEY "epoch"' in files["main/net/orb_claim.c"] and
+       re.search(r"nvs_set_blob\(h, CLAIM_NVS_OWNER_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);", glue) is not None)
+    ck("BF12 a release never touches the owner record (Q9: a release alone clears nothing)",
+       "CLAIM_NVS_OWNER_KEY" not in (re.search(r"void orb_claim_unlink_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue) or re.search("(x)", "x")).group(1))
+    ck("BF12 run_call hands the store the core's owner verdict and the reset it owes, before the store",
+       re.search(r"s_store_change = orb_claim_core_owner_changed\(&s_sm, s_move_via\);\s*"
+                 r"s_store_owed = s_sm\.reset \? ORB_OWNER_OWED_CONTENT : 0;", rb2) is not None and
+       rb2.find("s_store_change =") < rb2.find("s_hooks.post_store()"))
+    rl = re.search(r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link, uint8_t owed\)\n\{([\s\S]*?)\n\}", glue)
+    rlb = rl.group(1) if rl else ""
+    ck("BF12 a handover is always an owner change: epoch first, link, then the purge",
+       -1 < rlb.find("e = owner_commit(true, owed);") < rlb.find("nvs_set_blob(h, CLAIM_NVS_KEY") < rlb.find("s_hooks.owner_purge()"))
+    ck("BF12 the reset's owed mark clears only from the job's end",
+       "static void reset_done(void) { orb_claim_owed_done(ORB_OWNER_OWED_CONTENT); }" in glue and
+       "orb_theme_post_reset_all(reset_done)" in glue and glue.count("orb_claim_owed_done(ORB_OWNER_OWED_CONTENT)") == 1)
+    pr = re.search(r"static void post_reset\(void\)\n\{([\s\S]*?)\n\}", glue)
+    ck("BF12 a setup boot never runs the reset (no card): the dial's boot does",
+       pr is not None and re.search(r"^\s*if \(s_setup_boot\) \{[^}]*return;\s*\}", pr.group(1)) is not None)
+    ini = re.search(r"void orb_claim_init\(const orb_claim_hooks_t \*hooks\)\n\{([\s\S]*?)\n\}", glue)
+    ck("H12.5 a reset owed from the last boot is posted at init (never in a setup boot), and says so",
+       ini is not None and re.search(r"if \(\(orb_claim_owed\(\) & ORB_OWNER_OWED_CONTENT\) && !s_setup_boot\) \{\s*"
+                                     r"ESP_LOGW\(TAG, \"reset content: owed from the last boot\"\);\s*orb_claim_reset_content\(\);", ini.group(1)) is not None)
+    ob2 = re.search(r"uint32_t orb_claim_owner_boot\(void\)\n\{([\s\S]*?)\n\}", glue)
+    ck("BF12 an unreadable owner record fails closed (the lost epoch), a missing one is epoch 0",
+       ob2 is not None and "s_owner_epoch = ORB_OWNER_EPOCH_LOST;" in ob2.group(1) and
+       re.search(r"if \(e == ESP_ERR_NVS_NOT_FOUND\) \{\s*s_owner_epoch = 0;", ob2.group(1)) is not None)
+    ga = re.search(r"static bool gate_auth_init\(void\)\n\{([\s\S]*?)\n\}", net)
+    gab = ga.group(1) if ga else ""
+    ck("H12.4 the boot reads the epoch, sets it, loads the list, then purges and writes it",
+       -1 < gab.find("orb_claim_owner_boot()") < gab.find("s_auth.epoch = epoch;") < gab.find("gate_store_load_locked();") <
+       gab.find("orb_auth_purge_epoch(&s_auth)") < gab.find("if (purged) gate_store_save_locked();"))
+    ck("BF12 the hooks move the gate's epoch and purge under the gate's lock",
+       re.search(r"static void claim_owner_epoch\(uint32_t epoch\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*s_auth\.epoch = epoch;\s*xSemaphoreGive\(s_auth_mu\);", net) is not None and
+       re.search(r"static int claim_owner_purge\(void\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*const int purged = orb_auth_purge_epoch\(&s_auth\);\s*if \(purged\) gate_store_save_locked\(\);", net) is not None and
+       ".owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge," in net)
+
+    # BF §15: the restart rides the claim's end, through the setup boot's one reboot door.
+    cd = re.search(r"case NET_CMD_CLAIM_DONE:([\s\S]*?)break;", net)
+    cdb = cd.group(1) if cd else ""
+    ck("A15.1 the claim's end restarts a setup boot refused owned, after the line, through setup_reboot",
+       re.search(r"if \(s_setup_boot && orb_claim_setup_restart_due\(s_sta_up, s_creds_stored\)\) \{\s*"
+                 r"vTaskDelay\(pdMS_TO_TICKS\(1200\)\);\s*setup_reboot\(", cdb) is not None)
+    sr = re.search(r"bool orb_claim_setup_restart_due\(bool sta_up, bool creds\)\n\{([\s\S]*?)\n\}", glue)
+    srb = sr.group(1) if sr else ""
+    ck("A15.2 the glue asks the core with the claim's last word, latches once, and prints SETUP-RESTART dial",
+       "orb_claim_core_setup_restart(s_last, s_setup_boot, sta_up, creds, s_restarted)" in srb and
+       "if (due) s_restarted = true;" in srb and 'if (due) ESP_LOGI(TAG, "SETUP-RESTART dial");' in srb and
+       "!orb_claim_core_busy(&s_sm)" in srb)
+    ck("A15.1 the last word is set before the claim's end is posted (finish, then post_done)",
+       re.search(r"static void finish\(const char \*word\)\n\{\s*snprintf\(s_last, sizeof s_last[\s\S]*?if \(s_hooks\.post_done\) s_hooks\.post_done\(\);", glue) is not None)
+
+    # BF §14: the home origin.
+    ck("BF14 the door routes HOME to the claim module (the cable only)",
+       re.search(r'vlen == 4 && !memcmp\(line, "HOME", 4\)\) \{\s*orb_claim_home_serial\(operand\);', net) is not None)
+    hs = re.search(r"void orb_claim_home_serial\(const char \*operand\)\n\{([\s\S]*?)\n\}", glue)
+    hsb = hs.group(1) if hs else ""
+    ck("BF14 HOME is CLAIM's rule with the build's http option, and answers HOME-ACK only once stored",
+       "orb_claim_core_home_line(operand, CLAIM_ALLOW_HTTP, o, sizeof o)" in hsb and
+       re.search(r'const esp_err_t e = home_store\(o\);[\s\S]*e == ESP_OK \? "HOME-ACK"', hsb) is not None)
+    ck("A14.3 the home is written only from the origin the orb called or the cable named, never a body field",
+       sorted(re.findall(r"home_store\(([^)]*)\)", glue)) == sorted(["const char *origin", "o", "s_link->origin", "link->origin"]))
+    ck("A14.3 a committed link rewrites the home, after the commit",
+       re.search(r"if \(e == ESP_OK && home_store\(s_link->origin\) != ESP_OK\)", sb) is not None and
+       sb.find("nvs_set_blob(h, CLAIM_NVS_KEY") < sb.find("home_store(s_link->origin)"))
+    un = re.search(r"void orb_claim_unlink_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue)
+    ck("BF14 an unlink or a release never erases the home",
+       un is not None and "CLAIM_NVS_HOME_KEY" not in un.group(1) and "s_home" not in un.group(1) and
+       glue.count("nvs_erase_key(") == 1)
+    ck("BF14 the home lives beside the link in orb.site, and a stored one this build refuses is none",
+       '#define CLAIM_NVS_HOME_KEY  "home"' in files["main/net/orb_claim.c"] and
+       "nvs_get_str(h, CLAIM_NVS_HOME_KEY, s_home, &hn) != ESP_OK || !orb_claim_origin_ok(s_home, CLAIM_ALLOW_HTTP)" in glue)
 
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md §3).
     def body(sig):
         m = re.search(re.escape(sig) + r"[^{;]*\{([\s\S]*?)\n\}", glue)
         return m.group(1) if m else ""
     move = body("static void move_run(void)")
-    mend = body("static void move_end(const char *from, const char *word, const char *ua)")
+    mend = body("static void move_end(const char *from, const char *to, const char *word, const char *ua)")
     ck("SM the move's road runs and answers its own walk",
        move != "" and "MOVE_CODE_PATH" in move and "LINK_POLL_PATH" in move)
     ck("SM the road claims through the cable's machine, record and all",
@@ -733,11 +1042,46 @@ def lint_checks(files):
        -1 < move.find("if (!load_bearer())") < move.find("LINK_START_PATH"))
     ck("SM a move that went leaves the origin at the new site (the record's)",
        re.search(r"if \(word\) \{[\s\S]{0,140}snprintf\(s_origin, sizeof s_origin, \"%s\", from\)", mend) is not None)
-    ck("SM the report's answer is unread (best-effort, once)",
+    ck("SM/BF16 one post per ending; a failure's outcome decides whether A still owes a hearing",
        mend.count("attempt(") == 1 and re.search(r"attempt\(\"move done\"[\s\S]*?&ra\);", mend) is not None and
-       "status ==" not in mend and "move_reported" not in mend)
+       "move_reported" not in mend and
+       "if (orb_link_core_report_begin(&s_report, from, to, word)) orb_link_core_report_sent(&s_report, tr, status);" in mend)
+    ck("BF16 the done body comes from the road's own copy of site B, never the state machine",
+       "orb_link_core_move_done_body(to, s_link_body, sizeof s_link_body, word)" in mend and "s_lk" not in mend)
+    ck("BF16 a failed move says so on the glass, after the link ended",
+       -1 < mend.find("link_end(word);") < mend.find("if (word) move_notice(from, to, word);"))
+    ck("BF16 no lease: the report is owed whole, not lost",
+       'if (!(s_hooks.leased && s_hooks.leased())) { move_owe(from, to, "no-wifi"); return; }' in move)
+    rr = body("static void move_report_retry(void)")
+    ck("BF16 the owed report goes only to A, signed only by A's own record, and the token leaves after it",
+       re.search(r'attempt\("move done", from, MOVE_DONE_PATH, s_link_body, n, s_bearer', rr) is not None and
+       -1 < rr.find("memcpy(s_origin, from, sizeof s_origin);") < rr.find("load_bearer()") < rr.find('attempt("move done"') <
+       rr.find("wipe(s_bearer, sizeof s_bearer);\n    xSemaphoreTake") and
+       re.search(r"if \(!load_bearer\(\)\) \{\s*wipe\(s_bearer, sizeof s_bearer\);[^}]*memset\(&s_report, 0, sizeof s_report\);", rr) is not None)
+    ck("BF16 the owed report waits for an idle road and a lease",
+       "const bool idle = s_lk.state == ORB_LINK_IDLE && s_sm.state == ORB_CLAIM_IDLE;" in rr and
+       "if (n <= 0 || !(s_hooks.leased && s_hooks.leased())) return;" in rr and
+       "orb_link_core_report_sent(&s_report, tr, status);" in rr)
+    ck("BF16 the claim task tries it on every wake (a poll's or check-in's kick, a lease)",
+       "move_report_retry();" in ctb and "orb_claim_move_report_kick" in glue)
     ck("SM the report to A follows the record: run_call, then move_end",
-       -1 < move.find("run_call();") < move.rfind("move_end(from, word, ua)"))
+       -1 < move.find("run_call();") < move.rfind("move_end(from, to, word, ua)"))
+    on = body("void orb_claim_owner_notice(void)")
+    ck("BF12 the glass says paired devices were signed out, only when some were, never in a setup boot",
+       "if (n <= 0 || s_setup_boot) return;" in on and
+       "orb_confirm_notice(ORB_CLAIM_W_SIGNED_OUT_TITLE, ORB_CLAIM_W_SIGNED_OUT_BODY, ORB_LINK_NOTICE_MS)" in on and
+       "s_signed_out = s_hooks.owner_purge();" in sb)
+    mn = body("static void move_notice(const char *from, const char *to, const char *word)")
+    ck("BF16 the notice is the words file's, a non-ASCII name is This orb, a long one falls back to the short body",
+       "ORB_LINK_W_M_FAILED_BODY" in mn and "ORB_LINK_W_M_FAILED_SHORT" in mn and "ORB_LINK_W_M_THIS_ORB" in mn and
+       '!strcmp(word, "redirect") ? ORB_LINK_W_M_REDIRECT' in mn and
+       "orb_confirm_notice(ORB_LINK_W_M_FAILED_TITLE, body, ORB_LINK_NOTICE_MS)" in mn)
+    wds = dict(re.findall(r'#define (ORB_\w+)\s+"([^"]*)"', words))
+    longest = wds.get("ORB_LINK_W_M_FAILED_SHORT", "") % ("a" * 55, max((v for k, v in wds.items() if k.startswith("ORB_LINK_W_R_")), key=len))
+    ck("BF16/BF12 the notices' words fit K1's card (title <= 15, the short body <= 160 at its longest)",
+       0 < len(wds.get("ORB_LINK_W_M_FAILED_TITLE", "")) <= 15 and 0 < len(wds.get("ORB_CLAIM_W_SIGNED_OUT_TITLE", "")) <= 15 and
+       len(longest) <= 160 and 0 < len(wds.get("ORB_CLAIM_W_SIGNED_OUT_BODY", "")) <= 160 and
+       "Phones and computers paired before are signed out." in wds.get("ORB_CLAIM_W_SIGNED_OUT_BODY", ""))
     ck("SM a 401 unlink wipes the RAM bearer with the record it erases",
        re.search(r"s_linked_origin\[0\] = '\\0';\s*wipe\(s_bearer", glue) is not None)
     ck("SM the move's claim bar is the flag, set only around the claim",
@@ -755,7 +1099,8 @@ def lint_checks(files):
 
 SOURCES = ["main/net/orb_claim.c", "main/net/orb_net.c", "main/Kconfig", "sdkconfig.defaults",
            "main/menu/menu_view.c", "main/CMakeLists.txt", "main/net/orb_https.c",
-           "main/net/orb_claim_words.h", "main/art/orb_theme.c"]
+           "main/net/orb_claim_words.h", "main/art/orb_theme.c", "main/net/orb_claim_core.c",
+           "main/setup/setup_view.c", "main/net/orb_claim.h"]
 
 # (name, file, old, new): each must turn the suite red.
 MUTANTS = [
@@ -763,15 +1108,37 @@ MUTANTS = [
      "    if (!ends && cap > 1 && n >= cap - 1) {", "    if (false) {"),
     ("the guard forgets the tail", CORE, "        if (ends) g->dropping = false;\n        return false;",
      "        g->dropping = false;\n        return false;"),
-    ("the window is checked after the fields", CORE,
-     '    if (!window_open) return "CLAIM-NAK not-in-setup";\n', ""),
+    # BF §3: the claim gate
+    ("BF3 the card for an unlinked orb", CORE, "if (sm->state != ORB_CLAIM_HELD || !linked || sm->pressed) return false;",
+     "if (sm->state != ORB_CLAIM_HELD || sm->pressed) return false;"),
+    ("BF3 a linked orb calls before the press", CORE, "    if (linked && !sm->pressed) return false;      /* BF §3: no call before the card's press */\n", ""),
+    ("BF3 the press never latched", CORE, "    sm->state = ORB_CLAIM_HELD;\n    sm->pressed = true;\n", "    sm->state = ORB_CLAIM_HELD;\n"),
+    ("BF3 a no lets the code go", CORE, "    if (!yes) {\n        if (turned) {", "    if (false) {\n        if (turned) {"),
+    ("BF3 the takeover goes without the press", CORE, "    if (sm->pressed) {                         /* BF §3: one claim, one press */",
+     "    if (true) {                         /* BF §3: one claim, one press */"),
+    ("BF3 no declined-wait", CORE, '    if (sm->declined && now_us - sm->declined_us < ORB_CLAIM_DECLINED_WAIT_US) return "CLAIM-NAK declined-wait";\n', ""),
+    ("BF3 a timeout starts the quiet time", CORE, "        if (turned) {                              /* a hand said no: the quiet time starts */",
+     "        if (true) {                              /* a hand said no: the quiet time starts */"),
+    ("BF3 finish forgets the quiet time", CORE, "    sm->pressed = false;                       /* declined and its time stay: the quiet outlives it */",
+     "    sm->pressed = false; sm->declined = false;"),
+    ("BF3 a newer code keeps the press", CORE, "    sm->pressed = false;\n    memcpy(sm->code, operand, ORB_CLAIM_CODE_LEN);",
+     "    memcpy(sm->code, operand, ORB_CLAIM_CODE_LEN);"),
+    ("BF3 CONFIRMING takes a new code", CORE, " ||\n        sm->state == ORB_CLAIM_CONFIRMING) return \"CLAIM-NAK busy\";", ") return \"CLAIM-NAK busy\";"),
+    ("BF3 the glue starts as if unlinked", "main/net/orb_claim.c", "orb_claim_core_start(&s_sm, leased, linked, now)", "orb_claim_core_start(&s_sm, leased, false, now)"),
+    ("BF3 the card after the start", "main/net/orb_claim.c", "        if (ask) confirm_card();                   /* up to 60 s; the press, or the claim ends */\n", ""),
+    ("BF3 a timeout read as a yes", "main/net/orb_claim.c", "orb_claim_core_confirmed(&s_sm, a == ORB_CONFIRM_YES, a == ORB_CONFIRM_NO, now_us())",
+     "orb_claim_core_confirmed(&s_sm, a != ORB_CONFIRM_NO, a == ORB_CONFIRM_NO, now_us())"),
+    ("BF3 not-in-setup printed again", "main/net/orb_claim.c", '        ESP_LOGI(TAG, "CLAIM-FAIL orb-error");\n        return;\n    }\n    /* BF §3',
+     '        ESP_LOGI(TAG, "CLAIM-NAK not-in-setup");\n        return;\n    }\n    /* BF §3'),
+    ("BF3 the setup screen answers from the router", "main/setup/setup_view.c", "        if (press) orb_confirm_answer(true);",
+     "        if (press || input_router_press_physical()) orb_confirm_answer(true);"),
     ("http accepted in a release build", CORE, '    else if (allow_http && !strncmp(o, "http://", 7)) h = o + 7;',
      '    else if (!strncmp(o, "http://", 7)) h = o + 7;'),
     ("a path accepted", CORE, "           c == '-' || c == '.';\n}", "           c == '-' || c == '.' || c == '/';\n}"),
     ("an origin of 64 bytes", CORE, "len > ORB_CLAIM_ORIGIN_MAX", "len > ORB_CLAIM_ORIGIN_MAX + 1"),
     ("uppercase code accepted", CORE, "(s[i] >= 'a' && s[i] <= 'f')", "(s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')"),
     ("a different code while CALLING replaces it", CORE,
-     '    if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING) return "CLAIM-NAK busy";\n', ""),
+     '    if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING ||\n        sm->state == ORB_CLAIM_CONFIRMING) return "CLAIM-NAK busy";\n', ""),
     ("the re-push is refused", CORE, '    if (same) return "CLAIM-ACK";', '    if (same && sm->state == ORB_CLAIM_IDLE) return "CLAIM-ACK";'),
     ("a held code never expires", CORE, "now_us - sm->held_us < ORB_CLAIM_HELD_US) return false;",
      "true) return false;"),
@@ -802,20 +1169,15 @@ MUTANTS = [
      "        depends on ORB_NET_ENABLE\n        default y\n        help\n            docs/specs/o1-claim-design.md"),
     ("the reader skips the guard", "main/net/orb_net.c", "if (!orb_serial_guard_feed(&guard, line, sizeof(line), &warn)) {",
      "if (false && !orb_serial_guard_feed(&guard, line, sizeof(line), &warn)) {"),
-    ("a recovery boot opens the window", "main/net/orb_net.c", "orb_claim_set_first_boot(s_setup_boot && !s_prov_recovery_session)",
-     "orb_claim_set_first_boot(s_setup_boot)"),
-    ("an injected press arms", "main/menu/menu_view.c", "    if (!input_router_press_physical()) {          /* O1: a hand, never an injection */",
-     "    if (false) {          /* O1: a hand, never an injection */"),
     ("the setup reboot ignores the claim", "main/net/orb_net.c", "        if (orb_claim_busy()) {", "        if (false) {"),
     ("CLAIM-OK before the commit", "main/net/orb_claim.c", "if (got && s_store_rc == ESP_OK) {", "if (got) {"),
     # O4: the takeover
-    ("the ask ignores the record's origin", CORE, "    if (!linked_origin || !linked_origin[0] || strcmp(linked_origin, sm->origin) != 0) return false;\n", ""),
-    ("the ask in a setup boot", CORE, "sm->takeover || setup_boot) return false;", "sm->takeover) return false;"),
+    ("the ask ignores the record's origin", CORE, "    if (!linked_origin || !linked_origin[0] || strcmp(linked_origin, sm->origin) != 0) return ORB_CLAIM_ASK_NO;\n", ""),
     ("the ask without the site's offer", CORE, "if (sm->state != ORB_CLAIM_CALLING || !sm->offered ||", "if (sm->state != ORB_CLAIM_CALLING ||"),
     ("a no goes on", CORE, "if (sm->state != ORB_CLAIM_ASKING || !yes) return false;", "if (sm->state != ORB_CLAIM_ASKING) return false;"),
     ("the takeover keeps the claim's clock", CORE, "    sm->call_us = now_us;                      /* the takeover call's own 90 s */\n", ""),
-    ("ASKING takes a new code", CORE, "if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING) return \"CLAIM-NAK busy\";",
-     "if (sm->state == ORB_CLAIM_CALLING) return \"CLAIM-NAK busy\";"),
+    ("ASKING takes a new code", CORE, "if (sm->state == ORB_CLAIM_CALLING || sm->state == ORB_CLAIM_ASKING ||",
+     "if (sm->state == ORB_CLAIM_CALLING ||"),
     ("the takeover's 401 read as server", CORE, '    if (sm->takeover && status == 401) return "owned";\n', ""),
     ("an offer during the takeover", CORE, "if (status == 409 && !sm->takeover && !strcmp(w, \"owned\") && !over)", "if (status == 409 && !strcmp(w, \"owned\") && !over)"),
     ("the flag takes any value", CORE, "            found = r == ORB_JSON_TRUE;", "            found = true;"),
@@ -827,7 +1189,7 @@ MUTANTS = [
      'ESP_LOGW(TAG, "takeover: the link record could not be read %s", s_bearer);'),
     ("the token read for any origin", "main/net/orb_claim.c", " &&\n             strcmp(l.origin, s_origin) == 0;", ";"),
     ("the reset before the record", "main/net/orb_claim.c", "            reset = s_sm.reset;\n", ""),
-    ("the setup boot never latched", "main/net/orb_net.c", "        orb_claim_set_setup_boot(s_setup_boot);   /* O4: no takeover card without a menu */\n", ""),
+    ("the setup boot never latched", "main/net/orb_net.c", "        orb_claim_set_setup_boot(s_setup_boot);   /* the setup screen paints the claim's cards */\n", ""),
     ("the bearer kept after the call", "main/net/orb_claim.c", "    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);\n    wipe(s_bearer, sizeof s_bearer);",
      "    const char *w = call_site(TAKEOVER_PATH, s_bearer, blen, ua);"),
     ("the reset posts a clear per file", "main/art/orb_theme.c", "orb_theme_delete(ent[i].id, NULL, NULL)", "orb_theme_delete(ent[i].id, NULL, &(bool){false})"),
@@ -841,10 +1203,61 @@ MUTANTS = [
     ("the reset leaves home", "main/art/orb_theme.c", "had_home && orb_home_clear() == NULL", "had_home"),
     ("the relink before the commit", "main/net/orb_claim.c", "    wipe(rec, sizeof rec);\n    if (e == ESP_OK) {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; ",
      "    wipe(rec, sizeof rec);\n    {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; "),
+    # BF §12
+    ("BF12 a takeover vouches for the same owner", CORE, "        sm->same = !sm->takeover && orb_claim_core_flag(body, len, \"sameOwner\");",
+     "        sm->same = orb_claim_core_flag(body, len, \"sameOwner\");"),
+    ("BF12 a missing sameOwner means the same owner", CORE, "        sm->same = !sm->takeover && orb_claim_core_flag(body, len, \"sameOwner\");",
+     "        sm->same = !sm->takeover;"),
+    ("BF12 a move vouched for by B", CORE, "    return !(sm->same && !sm->takeover && !move);", "    return !(sm->same && !sm->takeover);"),
+    ("BF12 finish keeps sameOwner", CORE, "    sm->same = false;\n}", "}"),
+    ("BF12 the next epoch is the lost mark", CORE, "    return (n == 0u || n == ORB_OWNER_EPOCH_LOST) ? 1u : n;", "    return n == 0u ? 1u : n;"),
+    ("BF12 the owner record takes any owed bits", CORE, "    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1 ||\n        (b[5] & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI)))",
+     "    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1)"),
+    ("BF12 the link before the epoch", "main/net/orb_claim.c", "    if (n) e = owner_commit(change, s_store_owed);   /* BF §12: the epoch before the link */\n", ""),
+    ("BF12 no purge after the commit", "main/net/orb_claim.c", "    if (e == ESP_OK && change && s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();\n", ""),
+    ("BF12 the gate's epoch after the record", "main/net/orb_claim.c",
+     "    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);\n    const esp_err_t e = owner_write(next, o);",
+     "    const esp_err_t e = owner_write(next, o);\n    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);"),
+    ("BF12 the move counted as the same owner", "main/net/orb_claim.c", "orb_claim_core_owner_changed(&s_sm, s_move_via)", "orb_claim_core_owner_changed(&s_sm, false)"),
+    ("BF12 the handover's purge dropped", "main/net/orb_claim.c", "        if (s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();   /* BF §12: before the new token's first call */\n", ""),
+    ("BF12 the reset runs in a setup boot", "main/net/orb_claim.c", "    if (s_setup_boot) {\n        ESP_LOGI(TAG, \"reset content: owed;", "    if (false) {\n        ESP_LOGI(TAG, \"reset content: owed;"),
+    ("BF12 the owed reset forgotten at boot", "main/net/orb_claim.c", "        orb_claim_reset_content();                  /* BF §12 H12.5: before the dial's first theme */\n", ""),
+    ("BF12 an unreadable owner record trusted as 0", "main/net/orb_claim.c", "            s_owner_epoch = ORB_OWNER_EPOCH_LOST;", "            s_owner_epoch = 0;"),
+    ("BF12 the job never clears its mark", "main/art/orb_theme.c", "    if (done) done();\n", ""),
+    ("BF12 the boot loads the list before the epoch", "main/net/orb_net.c", "    s_auth.epoch = epoch;\n    gate_store_load_locked();", "    gate_store_load_locked();\n    s_auth.epoch = epoch;"),
+    ("BF12 the boot never purges", "main/net/orb_net.c", "    const int purged = orb_auth_purge_epoch(&s_auth);\n    if (purged) gate_store_save_locked();\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n",
+     "    const int purged = 0;\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n"),
+    # BF §15
+    ("BF15 a dial boot restarts", CORE, "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds && !restarted;",
+     "return word && !strcmp(word, \"owned\") && sta_up && creds && !restarted;"),
+    ("BF15 a restart with no station", CORE, "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds && !restarted;",
+     "return word && !strcmp(word, \"owned\") && setup_boot && creds && !restarted;"),
+    ("BF15 restarts forever", CORE, "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds && !restarted;",
+     "return word && !strcmp(word, \"owned\") && setup_boot && sta_up && creds;"),
+    ("BF15 any refusal restarts", CORE, "return word && !strcmp(word, \"owned\") && setup_boot", "return word && setup_boot"),
+    ("BF15 the boot never latches its one restart", "main/net/orb_claim.c", "    if (due) s_restarted = true;\n", ""),
+    ("BF15 the claim's end never restarts", "main/net/orb_net.c",
+     "            if (s_setup_boot && orb_claim_setup_restart_due(s_sta_up, s_creds_stored)) {", "            if (false) {"),
+    # BF §14
+    ("BF14 HOME takes http in a release build", CORE, "    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, allow_http)) {",
+     "    if (unhex(operand, strlen(operand), out, cap) < 0 || !orb_claim_origin_ok(out, true)) {"),
+    ("BF14 a refused HOME keeps its bytes", CORE, "        out[0] = '\\0';\n        return \"HOME-NAK bad-origin\";\n    }", "        return \"HOME-NAK bad-origin\";\n    }"),
+    ("BF14 the home before the record", CORE, "    const char *o = linked && linked[0] ? linked : home && home[0] ? home : def;",
+     "    const char *o = home && home[0] ? home : linked && linked[0] ? linked : def;"),
+    ("BF14 the home skipped", CORE, "    const char *o = linked && linked[0] ? linked : home && home[0] ? home : def;",
+     "    const char *o = linked && linked[0] ? linked : def;"),
+    ("BF14 a linked orb falls through", CORE, "    return o && orb_claim_origin_ok(o, allow_http) ? o : NULL;",
+     "    return o && orb_claim_origin_ok(o, allow_http) ? o : (home && home[0] ? home : def);"),
+    ("BF14 HOME ignores the build's http option", "main/net/orb_claim.c", "orb_claim_core_home_line(operand, CLAIM_ALLOW_HTTP, o, sizeof o)",
+     "orb_claim_core_home_line(operand, true, o, sizeof o)"),
+    ("BF14 the release erases the home", "main/net/orb_claim.c", "        e = nvs_erase_key(h, CLAIM_NVS_KEY);\n",
+     "        e = nvs_erase_key(h, CLAIM_NVS_KEY);\n        (void)nvs_erase_key(h, CLAIM_NVS_HOME_KEY);\n"),
+    ("BF14 a link never moves the home", "main/net/orb_claim.c",
+     "    if (e == ESP_OK && home_store(s_link->origin) != ESP_OK) ESP_LOGW(TAG, \"home: the new link's origin was not stored\");\n", ""),
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md)
     ("SM the gone move rewinds the origin anyway", "main/net/orb_claim.c",
-     "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n        xSemaphoreGive(s_mu);\n    }\n",
-     "    xSemaphoreTake(s_mu, portMAX_DELAY);\n    snprintf(s_origin, sizeof s_origin, \"%s\", from);\n    xSemaphoreGive(s_mu);\n"),
+     "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n",
+     "    snprintf(s_origin, sizeof s_origin, \"%s\", from);\n    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n"),
     ("SM the road runs without A's token", "main/net/orb_claim.c",
      "    if (!load_bearer()) { link_end(\"orb-error\"); return; }\n", ""),
     ("SM the move's bar is left up after the claim", "main/net/orb_claim.c",
@@ -854,9 +1267,19 @@ MUTANTS = [
      "    memcpy(s_cur.token, s_bearer + 7, ORB_CLAIM_TOKEN_LEN);\n    wipe(s_bearer, sizeof s_bearer);"),
     ("SM an unlink leaves the RAM bearer behind", "main/net/orb_claim.c",
      "    wipe(s_bearer, sizeof s_bearer);   /* SM: the record is gone, so its RAM bearer is gone too */\n", ""),
-    ("SM the report's answer is read", "main/net/orb_claim.c",
-     "attempt(\"move done\", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);",
-     "attempt(\"move done\", from, MOVE_DONE_PATH, s_link_body, n, s_bearer, ua, &tr, &status, &ra);\n        if (status == 404) { wipe(s_bearer, sizeof s_bearer); return; }"),
+    ("BF16 the done body from the state machine again", "main/net/orb_claim.c",
+     "orb_link_core_move_done_body(to, s_link_body, sizeof s_link_body, word)",
+     "orb_link_core_move_done_body(s_lk.move ? s_lk.move_origin : NULL, s_link_body, sizeof s_link_body, word)"),
+    ("BF16 a failure is not owed", "main/net/orb_claim.c",
+     "        if (orb_link_core_report_begin(&s_report, from, to, word)) orb_link_core_report_sent(&s_report, tr, status);\n", ""),
+    ("BF16 the owed report signed without the record's check", "main/net/orb_claim.c",
+     "    memcpy(s_origin, from, sizeof s_origin);           /* load_bearer's origin check: site A */\n", ""),
+    ("BF16 no notice on the glass", "main/net/orb_claim.c", "    if (word) move_notice(from, to, word);\n", ""),
+    ("BF16 the retry never runs", "main/net/orb_claim.c", "        move_report_retry();                       /* BF §16: a failed move's report A has not heard */\n", ""),
+    ("BF12 the signed-out line in a setup boot", "main/net/orb_claim.c", "    if (n <= 0 || s_setup_boot) return;", "    if (n <= 0) return;"),
+    ("BF16 the retry keeps A's token", "main/net/orb_claim.c",
+     "    wipe(s_bearer, sizeof s_bearer);\n    xSemaphoreTake(s_mu, portMAX_DELAY);\n    orb_link_core_report_sent(&s_report, tr, status);",
+     "    xSemaphoreTake(s_mu, portMAX_DELAY);\n    orb_link_core_report_sent(&s_report, tr, status);"),
 ]
 
 

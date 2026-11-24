@@ -21,6 +21,7 @@
 
 EXT_RAM_BSS_ATTR static orb_confirm_core_t s_core;   /* PSRAM: internal RAM is the radio's (integration-9) */
 static TaskHandle_t s_asker;                 /* the task blocked in ask()      */
+static bool s_notice;                        /* BF §16: the card up is a notice */
 static pthread_mutex_t s_mux = PTHREAD_MUTEX_INITIALIZER;
 /* The LVGL task's name, set by both of its xTaskCreatePinnedToCore calls in
  * main.c. Named, not handle-shared: the task is born long before any ask, and
@@ -66,7 +67,27 @@ bool orb_confirm_would_busy(void)
     return busy;
 }
 
+static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice);
+
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
+{
+    return ask_card(title, body, timeout_ms, false);
+}
+
+orb_confirm_t orb_confirm_notice(const char *title, const char *body, uint32_t timeout_ms)
+{
+    return ask_card(title, body, timeout_ms, true);
+}
+
+bool orb_confirm_is_notice(void)
+{
+    pthread_mutex_lock(&s_mux);
+    const bool n = s_notice && orb_confirm_core_poll(&s_core, now_us()) == ORB_CONFIRM_CORE_PENDING;
+    pthread_mutex_unlock(&s_mux);
+    return n;
+}
+
+static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice)
 {
     /* Never the LVGL task: the card that answers this ask is painted there, so
      * blocking it would freeze the glass and the answer both. */
@@ -95,6 +116,7 @@ orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t time
         return ORB_CONFIRM_NO;
     }
     s_asker = xTaskGetCurrentTaskHandle();
+    s_notice = notice;
     /* Drain any stale notification a previous aborted ask could have left. */
     (void)xTaskNotifyWait(0, 0xFFFFFFFFu, NULL, 0);
     pthread_mutex_unlock(&s_mux);
@@ -117,6 +139,7 @@ orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t time
     pthread_mutex_lock(&s_mux);
     const int got = orb_confirm_core_consume(&s_core);
     s_asker = NULL;
+    s_notice = false;
     pthread_mutex_unlock(&s_mux);
 
     switch (got) {

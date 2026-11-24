@@ -125,16 +125,21 @@ function makeCases(dir) {
   DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
   const Comp = global.ClockLogic(DCLogic);
   const ej = JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8'));
-  const docOf = async (key, edit, name, cfg) => {
+  const docOf = async (key, edit, name, cfg, cap) => {
     const P = E.PRESETS[key], it = new Comp({});
     it.ready = true; it.rendering = false;
     Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}), ...(cfg || {}) }, train: P.train || 'classic',
       caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name });
     const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
     it.state.designs = { [key]: E.canonDesign(d) };
-    return Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
+    const doc = Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
+    if (cap) cap.pace = paceOf(it);
+    return doc;
   };
   const handsOf = (d) => (d.comps || []).filter((c) => c.type === 'hand' && (c.host || 'dial') === 'dial');
+  // the pace the editor would quote for a mounted design (the crossed-plate device model), so a
+  // twin pair can be shown to price the same (clock-yes 20: plate paint must not cost tempo)
+  const paceOf = (it) => it._devPace({ fps: 15, measured: true, car: false }).pace;
   /* the pictures case is Bronze's shape: a whole-dial picture, picture hands, and no other part.
    * No part (nor a hand's printed scale) names a face the page has still to load, so nothing re-keys the face once the
    * pictures land: the face built while they decoded is the one a bake meets, unless their
@@ -158,7 +163,8 @@ function makeCases(dir) {
     const pic = await docOf('sectional', pictures, 'Parity pictures');
     if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
     put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true });
-    put('drawn', await docOf('sectional', null, 'Parity drawn'));
+    const capDrawn = {}, capSkel = {};
+    put('drawn', await docOf('sectional', null, 'Parity drawn', null, capDrawn), { pace: capDrawn.pace });
     // the dial's shadow colour: the same twin rows as drawn's, recoloured (owner, 2026-11-21)
     put('shadow-colour', await docOf('sectional', null, 'Parity shadow colour', { shColor: '#802040' }), { sameShadowsAs: 'drawn' });
     // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
@@ -212,12 +218,30 @@ function makeCases(dir) {
     }, 'Parity small-dial seconds'), { under: 'sh1' });
     const sk = G.readDesign3(new Uint8Array(fs.readFileSync(path.join(ROOT, 'tools', 'orb-manager', 'themes', 'skeleton.orbtheme'))));
     const skd = JSON.parse(Buffer.from(sk.design).toString('utf8'));
-    put('skeleton', skd);
+    await docOf('skeleton', null, 'Parity skeleton', null, capSkel);   // the preset's copy, for its pace twin below
+    put('skeleton', skd, { pace: capSkel.pace });
     // and a sub-dial's hand, which the bake turns as a pointer row
     const sub = JSON.parse(JSON.stringify(skd)), subHand = (sub.design.comps || []).find((c) => c.type === 'hand' && (c.host || 'dial') !== 'dial');
     if (!subHand) throw new Error('Skeleton has no sub-dial hand to style');
     Object.assign(subHand, { color: '#19d6ec', outline: { width: 2.5, color: '#101010' } });
     put('styled-sub', Object.assign(sub, { themeName: 'Parity styled sub' }), { styled: true });
+    /* a glow behind the print (clock-yes 20, Y2): the same designs with one scale glowing —
+     * Sectional's chapter on its hour hand, Skeleton's small seconds on its c2 hand. The bake
+     * is the editor's render within tolerance, the row table is its twin's row for row (the
+     * glow is plate paint: no plane grows, no row appears), and the pace the editor quotes is
+     * equal; the art banks, reported below, grow by the one glowing plate's bytes. */
+    const capPG = {}, capPGS = {};
+    put('print-glow', await docOf('sectional', (d) => {
+      const h = handsOf(d).find((q) => q.shows === 'hour' && q.scale);
+      if (!h) throw new Error('Sectional has no chaptered hour hand');
+      h.scale.glow = { color: '#fff6c8', blur: 3, opacity: 0.85 };
+    }, 'Parity print glow', null, capPG), { sameRowsAs: 'drawn', pace: capPG.pace });
+    const skg = JSON.parse(JSON.stringify(skd));
+    const gHand = (skg.design.comps || []).find((c) => c.type === 'hand' && (c.host || 'dial') === 'c2' && c.scale);
+    if (!gHand) throw new Error('Skeleton\u2019s small seconds prints no scale');
+    gHand.scale.glow = { color: '#9fe8ff', blur: 3, opacity: 0.85 };
+    await docOf('skeleton', (d) => { const q = (d.comps || []).find((x) => x.type === 'hand' && (x.host || 'dial') === 'c2'); q.scale.glow = gHand.scale.glow; }, 'Parity print glow sub', null, capPGS);
+    put('print-glow-sub', Object.assign(skg, { themeName: 'Parity print glow sub' }), { sameRowsAs: 'skeleton', pace: capPGS.pace });
     // its own id: the engine's picture store keeps an id it has met, so pd-dial would be the good one
     const lost = JSON.parse(JSON.stringify(pic));
     lost.design.wdArt = 'pd-dial-lost';

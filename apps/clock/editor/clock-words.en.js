@@ -295,6 +295,7 @@
   "clock.fade-colour": { "text": "Fade colour" },
   "clock.ring-colour": { "text": "Ring colour" },
   "clock.glow-colour": { "text": "Glow colour" },
+  "clock.a-soft-light-behind-the-print": { "text": "A soft light behind this print, baked under it into the plate like every other mark on the dial." },
   "clock.moon-colour": { "text": "Moon colour" },
   "clock.v-of-the-disc": { "text": "{v}% of the disc" },
   "clock.partname-on-nameof": { "text": "{partname} on {nameof}" },

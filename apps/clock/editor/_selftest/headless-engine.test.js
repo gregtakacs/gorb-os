@@ -659,6 +659,33 @@ setTimeout(() => {
         const pts = (path) => { const P = []; const x = { moveTo: (a, b) => P.push([a, b]), lineTo: (a, b) => P.push([a, b]), ellipse() {}, closePath() {} }; path(x); return P; };
         const gp = E.genParts({ hollow: 0.4, tail: 30 }, 120, 10), cutAtPivot = Math.max(...pts(gp.cut[0]).filter((q) => Math.abs(q[1]) < 1e-9).map((q) => Math.abs(q[0])));
         ok(gp.cut.length === 1 && Math.abs(cutAtPivot - 3) < 1e-9, 'a hollow of 0.4 cuts out 60% of the blade\u2019s width (Orb Studio\u2019s meaning)', 'cut half-width at the pivot ' + cutAtPivot);
+        // clock-yes 20 (Y2): a glow behind the print. The canon keeps it clamped; the engine
+        // lays the print from a layer -- soft copy first, plain over it -- under a clip to the
+        // disc of the face it stands on.
+        const hg = (gl) => E.canonDesign({ comps: [{ id: 'h1', type: 'hand', host: 'dial', shows: 'hour', scale: Object.assign({ style: 'roman' }, gl === undefined ? {} : { glow: gl }) }] }).comps[0].scale;
+        ok(JSON.stringify(hg({ color: '#7fd4ff', blur: 30, opacity: 0.8 }).glow) === JSON.stringify({ color: '#7fd4ff', blur: 8 })
+          && JSON.stringify(hg({ color: '#7fd4ff' }).glow) === JSON.stringify({ color: '#7fd4ff' })
+          && hg({ color: 'red', blur: 3 }).glow === undefined
+          && JSON.stringify(hg({ color: '#7fd4ff', blur: 0.2, opacity: 0.01 }).glow) === JSON.stringify({ color: '#7fd4ff', blur: 0.5, opacity: 0.05 })
+          && JSON.stringify(hg({ color: '#7fd4ff', blur: 2.7, opacity: 0.555 }).glow) === JSON.stringify({ color: '#7fd4ff', blur: 2.5, opacity: 0.56 }),
+          'a glow keeps its colour (no colour, no glow), its softness to 0.5-8 px and its strength to 0.05-1, and keeps its defaults off the record',
+          JSON.stringify([hg({ color: '#7fd4ff', blur: 30, opacity: 0.8 }).glow, hg({ color: '#7fd4ff' }).glow, hg({ color: '#7fd4ff', blur: 0.2, opacity: 0.01 }).glow, hg({ color: '#7fd4ff', blur: 2.7, opacity: 0.555 }).glow]));
+        const GO = { finish: 'brass', train: 'classic', frames: 4, tick: 'sweep', beats: 1 };
+        const gface = (sc) => { const n = CANVASES.length;
+          E.face(Object.assign({ design: E.canonDesign({ comps: [{ id: 'h1', type: 'hand', host: 'dial', shows: 'hour', scale: Object.assign({ style: 'roman', at: 'fixed', radius: 216 }, sc ? { glow: { color: '#7fd4ff' } } : {}) }, { id: 'h2', type: 'hand', host: 'dial', shows: 'minute' }] }) }, GO));
+          return CANVASES.slice(n).map((c) => c._ctx || c.getContext('2d')); };
+        const gTape = gface(1).filter((x) => x.draws.some((d) => d.sh && d.sh.c === '#7fd4ff'))[0];
+        const gi = gTape && gTape.draws.findIndex((d) => d.sh && d.sh.c === '#7fd4ff');
+        ok(!!gTape && gTape.draws[gi].sh.b === 3 && gTape.draws[gi].args.length === 2 && !!gTape.draws[gi + 1] && gTape.draws[gi + 1].args.length === 2 && !(gTape.draws[gi + 1].sh && gTape.draws[gi + 1].sh.c === '#7fd4ff') && gTape.ops.some((o) => o.op === 'clip'),
+          'the glowing print comes off a layer: the soft copy at its own blur first, the plain one straight over it, under a clip', 'gi=' + gi);
+        const gArc = gTape && gTape.geom.filter((e) => e.op === 'arc')[0];
+        ok(!!gArc && Math.abs(gArc.a[2] - 221) < 1e-9 && gi === 0, 'the layer clip is the dial disc itself, and the soft pass is the first thing the layer paints', gArc && String(gArc.a[2]));
+        ok(!gface(0).some((x) => x.draws.some((d) => d.sh && d.sh.c === '#7fd4ff')), 'no glow, no layer: not one draw runs under the glow colour');
+        const n2 = CANVASES.length;
+        E.face(Object.assign({ design: E.canonDesign({ comps: [{ id: 's1', type: 'subdial', angle: 180, dist: 100, size: 60, style: 'enamel' }, { id: 'p1', type: 'hand', host: 's1', shows: 'second', scale: Object.assign({ style: 'classic' }, { glow: { color: '#7fd4ff' } }) }] }) }, GO));
+        const sTape = CANVASES.slice(n2).map((c) => c._ctx || c.getContext('2d')).filter((x) => x.draws.some((d) => d.sh && d.sh.c === '#7fd4ff'))[0];
+        const sArc = sTape && sTape.geom.filter((e) => e.op === 'arc')[0];
+        ok(!!sTape && !!sArc && Math.abs(sArc.a[2] - 60) < 1e-9, 'a scale on a sub-dial glows inside that plate, not the dial', sArc && String(sArc.a && sArc.a[2]));
         ok(gW.py - gNone.py >= 150 + 10 - 120 - 1 && gW.c.width >= 2 * 10, 'a weight placed past the point grows the plane to hold it', [gNone.py, gW.py, gW.c.width].join(','));
 
       }

@@ -164,5 +164,43 @@ const fit = (h, S) => { const f = E.faceFit(h, S); Object.keys(f).forEach((k) =>
   ok(!/15/.test(it.renderVals().fitShort), 'without a plan the model still stands in', it.renderVals().fitShort);
 }
 
+// ---- a glow behind the print (clock-yes 20): rows at the Scale section's foot, one field -------
+{
+  const DCLogic = function () { };
+  DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
+  const Comp = global.ClockLogic(DCLogic), it = new Comp({});
+  it.ready = true; it.rendering = false; it.budget = () => ({ fps: 8, dev: { pace: 8, cross: 0, cov: 0, why: '' } });
+  it.state.dial = 'plain'; it.state.playing = false; it.state.hidden = {};
+  it.state.designs = { plain: E.canonDesign({ comps: [{ id: 'hh', type: 'hand', host: 'dial', shows: 'hour', scale: { style: 'roman' } }] }) };
+  it.setState({ sel: 'hh', selKind: 'hand', step: 'parts', tab: 'hands' });
+  const rows = it.renderVals().fields, lab = (l) => rows.find((x) => x.label === l);
+  ok(lab('Glow colour') && lab('Glow colour').isColor && lab('Glow colour').valText === 'None' && !lab('Glow softness') && !lab('Glow strength'),
+    'a scale that does not glow offers its colour row reading None, and no softness or strength');
+  lab('Glow colour').on({ target: { value: '#7fd4ff' } });
+  const g1 = it.handComp('hh').scale.glow;
+  ok(g1 && g1.color === '#7fd4ff' && g1.blur == null && g1.opacity == null, 'one pick sets the glow; its defaults stay off the record (the engine reads them)', JSON.stringify(g1));
+  const rows2 = it.renderVals().fields, soft = rows2.find((x) => x.label === 'Glow softness'), stren = rows2.find((x) => x.label === 'Glow strength');
+  ok(!!soft && !!stren && soft.isRange && soft.min === 0.5 && soft.max === 8 && stren.min === 0.05 && stren.max === 1,
+    'the glow grows its two dials: softness 0.5-8 px, strength 0.05-1');
+  soft.on({ target: { value: 5 } });
+  it.renderVals().fields.find((x) => x.label === 'Glow strength').on({ target: { value: 0.4 } });
+  const g2 = it.handComp('hh').scale.glow;
+  ok(g2.blur === 5 && g2.opacity === 0.4 && g2.color === '#7fd4ff', 'and both land on the one field', JSON.stringify(g2));
+  // a new look of the same family, and of another, keeps it
+  it.setScale('hh', { style: 'railway' });
+  ok(JSON.stringify(it.handComp('hh').scale.glow) === JSON.stringify(g2), 'a print that glows keeps its glow when its look changes');
+  it.setScale('hh', { style: 'classic' });
+  ok(it.handComp('hh').scale.glow && it.handComp('hh').scale.style === 'classic', 'even across families: the glow belongs to the hand, not the look');
+  const rows3 = it.renderVals().fields;
+  rows3.find((x) => x.label === 'Glow colour').opts.filter((o) => o.text === '∅')[0].pick();
+  ok(!it.handComp('hh').scale.glow, 'None takes the glow off again, the print as plain as it was', JSON.stringify(it.handComp('hh').scale));
+  // reset clears it with the rest of the scale: the part reset restores the template's hand
+  it.setScale('hh', { style: 'roman' });
+  it.setScale('hh', { glow: { color: '#7fd4ff' } });
+  const before = JSON.stringify(it.handComp('hh').scale);
+  it.resetPart('hh');
+  ok(before.indexOf('glow') >= 0 && !/glow/.test(JSON.stringify(it.handComp('hh'))), 'a part reset takes the glow with the scale it resets', before);
+}
+
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

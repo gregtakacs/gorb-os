@@ -2156,15 +2156,39 @@
   }
   /* Every scale of the hands on one host (the dial, or a sub-dial's plate), bottom hand first.
    * Returns what lands after the plate's weathering: .applied(ctx) lays the applied batons in the
-   * plate's own frame, .finish(ctx) composites a numeral finish's mask at the canvas's identity. */
+   * plate's own frame, .finish(ctx) composites a numeral finish's mask at the canvas's identity.
+   * A scale that glows (clock-yes 20) has its whole print lifted onto a layer and laid back down
+   * twice -- once soft (a coloured shadow, no offset) and faint, once plain -- under a clip to the
+   * host's own disc, so the glow lies inside the face it belongs to and no texel outside changes.
+   * The numeral finish's mask, the metal of applied batons and a lume finish's own fixed glow keep
+   * their light: the glow joins the print, not the hardware. */
   function drawScales(ctx, host, lay, en, holes, pal, lensK) {
-    const after = [], fins = [], kk = lensK || 1, subOf = {}; lay.subs.forEach((q) => { subOf[q.id] = q; });
+    const after = [], fins = [], kk = lensK || 1, RES = Math.max(1, kk), subOf = {}; lay.subs.forEach((q) => { subOf[q.id] = q; });
     (lay.__hands || []).forEach((hd) => {
       const sc = hd.scale, fam = sc && scaleFamily(sc.style); if (!fam) return;
       const hs = subOf[hd.host], on = hd.host === 'dial' || (hs && hs.transparent) ? 'dial' : hd.host;
       if (on !== host) return;
       const m = hd.motion || {}, R = scaleRadius(sc, hd), z = hd.rot || 0, ccw = hd.dir === 'ccw', unit = UNIT_OF[hd.kind] || 'hours';
       const fan = m.path === 'retrograde', slid = isSlide(m);
+      const glow = sc.glow && sc.glow.color ? { color: sc.glow.color, blur: sc.glow.blur == null ? 3 : sc.glow.blur, opacity: sc.glow.opacity == null ? 0.8 : sc.glow.opacity } : null;
+      // the host's own disc, in the plate's coordinates (a transparent sub-dial is carried by the dial)
+      const disc = on === 'dial' || !hs ? { x: C, y: C, r: DR } : { x: hs.x, y: hs.y, r: hs.r };
+      // the print of one hand on a layer, then the two passes back on the plate
+      const glowLayer = (half, dp) => {
+        const bx = { x0: hd.x - half, y0: hd.y - half, w: half * 2, h: half * 2 };
+        const lc = cv(bx.w * RES, bx.h * RES), lx = lc.getContext('2d');
+        lx.scale(RES, RES); lx.translate(bx.x0, bx.y0);
+        dp(lx);
+        const out = cv(bx.w * RES, bx.h * RES), ox = out.getContext('2d');
+        ox.save();
+        ox.beginPath(); ox.arc((disc.x - bx.x0) * RES, (disc.y - bx.y0) * RES, disc.r * RES, 0, TAU); ox.clip();
+        ox.globalAlpha = glow.opacity; ox.shadowColor = glow.color; ox.shadowBlur = glow.blur * RES;
+        ox.drawImage(lc, 0, 0);
+        ox.shadowColor = 'transparent'; ox.shadowBlur = 0; ox.globalAlpha = 1;
+        ox.drawImage(lc, 0, 0);
+        ox.restore();
+        after.push((ux) => { ux.save(); ux.beginPath(); ux.arc(disc.x, disc.y, disc.r, 0, TAU); ux.clip(); ux.drawImage(out, bx.x0, bx.y0, bx.w, bx.h); ux.restore(); });
+      };
       if (fam === 'chapter' && !fan && !slid) {
         const D = Object.assign({ print: CHAPTER_OF[sc.style], numerals: sc.figures, numOrient: sc.orient, numColor: sc.color, numScale: sc.size, n12Scale: sc.size12, nQScale: sc.sizeQ,
           n12Font: sc.font12, nQFont: sc.fontQ, n12Color: sc.color12, nQColor: sc.colorQ, numStyle: sc.finish, plotRim: sc.rim }, CHAPTER_UNITS[unit] || {});
@@ -2172,12 +2196,15 @@
         const nst = D.print !== 'baton' && D.numStyle && D.numStyle !== 'print' ? D.numStyle : null, NM = nst ? cv(S) : null, nx = NM && NM.getContext('2d');
         const frame = (x2) => { x2.save(); x2.translate(hd.x, hd.y); if (z) x2.rotate(z); if (k !== 1) x2.scale(k, k); x2.translate(-C, -C); };
         if (nx && kk !== 1) { nx.save(); nx.translate(C, C); nx.scale(kk, kk); nx.translate(-C, -C); }
-        frame(ctx); if (nx) frame(nx);
-        const unM = ccw ? mirrorPrint([ctx, nx]) : null;
-        setFace(sc.font || 'auto');
-        printMain(ctx, D, en, frameHoles(holes, hd.x, hd.y, z, k, ccw), nx);
-        if (unM) unM();
-        ctx.restore(); if (nx) nx.restore();
+        const dp = (x2) => {
+          frame(x2); if (nx) frame(nx);
+          const unM = ccw ? mirrorPrint([x2, nx]) : null;
+          setFace(sc.font || 'auto');
+          printMain(x2, D, en, frameHoles(holes, hd.x, hd.y, z, k, ccw), nx);
+          if (unM) unM();
+          x2.restore(); if (nx) nx.restore();
+        };
+        if (glow) glowLayer(k * 233 + 2 * glow.blur + 4, dp); else dp(ctx);
         if (nx && kk !== 1) nx.restore();
         if (D.print === 'baton' || D.print === 'noir') after.push((ux) => { frame(ux); applied(ux, D, pal, frameHoles(holes, hd.x, hd.y, z, k, false)); ux.restore(); });
         if (NM) fins.push((ux) => {
@@ -2185,12 +2212,15 @@
           finishMask(ux, NM, nst, { fill: explicit ? null : nst === 'applied' ? L().grad(ux, gx, gy, DR * 0.9 * k * kk, pal) : nst === 'lume' ? '#e8f4cf' : null, glow: okc(D.numColor) ? D.numColor : '#e8f4cf' });
         });
       } else if (fam === 'ring' && !fan && !slid) {
-        const g = ringGeom(RING_UNITS[unit] || RING_UNITS.hours, R, sc.size, sc.between);
-        ctx.save(); ctx.translate(hd.x, hd.y); if (z) ctx.rotate(z); ctx.translate(-C, -C);
-        const unP = ccw ? mirrorPrint([ctx]) : null;
-        drawPerimeter(ctx, { perimColor: sc.color, perimFont: sc.font, perimOrient: sc.orient }, en, frameHoles(holes, hd.x, hd.y, z, 1, ccw), g);
-        if (unP) unP();
-        ctx.restore();
+        const g2 = ringGeom(RING_UNITS[unit] || RING_UNITS.hours, R, sc.size, sc.between);
+        const dp = (x2) => {
+          x2.save(); x2.translate(hd.x, hd.y); if (z) x2.rotate(z); x2.translate(-C, -C);
+          const unP = ccw ? mirrorPrint([x2]) : null;
+          drawPerimeter(x2, { perimColor: sc.color, perimFont: sc.font, perimOrient: sc.orient }, en, frameHoles(holes, hd.x, hd.y, z, 1, ccw), g2);
+          if (unP) unP();
+          x2.restore();
+        };
+        if (glow) glowLayer(g2.out + g2.fs + 10 + 2 * glow.blur, dp); else dp(ctx);
       } else {
         // a face of radius R about the arbour; an open plate it is centred on keeps its band
         const st = fan || slid ? (FACE_OF[sc.style] || TRACK_OF[sc.style] || 'classic') : FACE_OF[sc.style];
@@ -2203,7 +2233,8 @@
           const sw = hs && hs.slide ? hs.slide.sw : Math.max(5, Math.min(Math.max(14, R * 0.5) * 0.8, R * 0.16));
           f.slide = { len: Math.abs(tr), ang: ((ang % TAU) + TAU) % TAU, ux: V[0], uy: V[1], nx: -V[1], ny: V[0], sx: hd.x, sy: hd.y, u0: f0 + tr / 2, sw };
         }
-        printSub(ctx, f, en, holes, 'auto');
+        if (glow) glowLayer((slid ? f.slide.len / 2 + f.slide.sw : R) + 10 + 2 * glow.blur, (x2) => printSub(x2, f, en, holes, 'auto'));
+        else printSub(ctx, f, en, holes, 'auto');
       }
     });
     setFace('auto');
@@ -5731,6 +5762,18 @@
     if (fam === 'face' && (sc.weight === 'regular' || sc.weight === 'italic')) o.weight = sc.weight;
     if (fam === 'ring' && sc.between === true) o.between = true;
     Object.keys(o).forEach((k) => { if (o[k] != null) out[k] = o[k]; });
+    // clock-yes 20 (a glow behind the print): the shape a word's glow takes — a
+    // colour, a softness, a strength. No colour, no glow; the defaults (softness
+    // 3 px, strength 0.8) stay off the record, so a plain glow round a print reads
+    // as little changed as one can be.
+    const gl = sc.glow;
+    if (gl && typeof gl === 'object' && typeof gl.color === 'string' && gl.color.charAt(0) === '#') {
+      out.glow = { color: gl.color };
+      const bl = numOk(gl.blur) ? Math.min(8, Math.max(0.5, Math.round(+gl.blur * 2) / 2)) : 3;
+      if (bl !== 3) out.glow.blur = bl;
+      const op = numOk(gl.opacity) ? Math.min(1, Math.max(0.05, Math.round(+gl.opacity * 100) / 100)) : 0.8;
+      if (op !== 0.8) out.glow.opacity = op;
+    }
     c.scale = out;
   }
   function canonDesign(d) {

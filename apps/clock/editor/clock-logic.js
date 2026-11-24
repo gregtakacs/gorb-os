@@ -2667,7 +2667,7 @@ class Component extends DCLogic {
     // a new look keeps the size, typeface, colour and figure size; the fields only one family reads go
     const pick = (v) => {
       if (v === 'none') return this.setHand(id, { scale: null });
-      const keep = {}; ['at', 'radius', 'gap', 'font', 'color', 'size', 'orient'].forEach((q) => { if (sc[q] != null) keep[q] = sc[q]; });
+      const keep = {}; ['at', 'radius', 'gap', 'font', 'color', 'size', 'orient', 'glow'].forEach((q) => { if (sc[q] != null) keep[q] = sc[q]; });
       if (E.scaleFamily(v) === fam) Object.assign(keep, sc);
       else if (keep.at !== 'fixed') delete keep.gap;   // from the tip: the new look's own gap
       if (keep.orient && E.scaleFamily(v) !== fam) delete keep.orient;
@@ -2712,6 +2712,16 @@ class Component extends DCLogic {
         Ch(CW.label('clock.labels'), sc.between ? 'between' : 'ontick', [{ v: 'ontick', label: CW('clock.on-the-lines') }, { v: 'between', label: CW('clock.between-the-lines') }], (v) => this.setScale(id, { between: v === 'between' ? true : null })));
     }
     if (track && fam !== 'face') F.push(Nt('', CW('clock.along-an-arc-or-a-track-this-look', { scalestyles: E.SCALE_STYLES[E.TRACK_OF[st]] || CW('clock.classic') })));
+    // clock-yes 20 (Y2): a glow behind the print -- colour, softness, strength, at the
+    // section's foot (Fine-tune depth; the plumbing that folds tiers is P2-1, unlanded)
+    {
+      const gw = sc.glow || null;
+      const putG = (patch) => this.setScale(id, { glow: patch === null ? null : Object.assign({ color: '#fff6c8', blur: 3, opacity: 0.8 }, gw || {}, patch) });
+      F.push(Co(CW.label('clock.glow-colour'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true }));
+      if (gw) F.push(Rg(CW.label('clock.glow-softness'), +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), CW('clock.value-px', { value: +gw.blur || 3 })),
+        Rg(CW.label('clock.glow-strength'), gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
+        Nt('', CW('clock.a-soft-light-behind-the-print')));
+    }
     return F;
   }
   /* A part's Name row: it shows the name the part goes by; typing sets it, and clearing it

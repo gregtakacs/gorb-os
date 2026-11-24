@@ -86,6 +86,11 @@ bool        orb_app_cred_has(const struct orb_app *app, const char *id);
 /** Erase every stored secret no installed app declares (§43.3). Boot ladder only,
  *  after resolve_boot: it walks the card table and reads NVS. */
 void        orb_app_cred_sweep(void);
+/** Start the appnet task now rather than at the first fetch (BF10 §10 fix 5):
+ *  its static TCB is internal RAM, and one created between two fetches is a
+ *  long-lived hole in a pool the fetches then fragment. Idempotent; a boot that
+ *  cannot fund it simply falls back to today's lazy start. */
+void        orb_app_net_boot(void);
 /** Erase every declared secret of `app` (the uninstall door). Internal stacks only. */
 void        orb_app_cred_forget(const struct orb_app *app);
 /** Whether it is set; the header name and the value's last four characters. */

@@ -833,13 +833,15 @@ void orb_sd_lock(void)
 
     /* The SD driver's internal-DMA asks (a sector bounce per read or write, the SPI
      * master's bounce for each command on a PSRAM stack, the slot's block buffer) are
-     * this task's from here to the unlock, and orb_sd_dma.c serves them from the
-     * card's own arena. Until 2026-11-09 the lock lent the card the display's tile
+     * served from the card's own arena — since BF10 §10 fix 4 from any task, under the
+     * arena's mutex, so a card-path call made outside the lock (the mkdir that tipped
+     * the v1.9.0 bench) no longer falls back to the fragmented general heap. Until
+     * 2026-11-09 the lock lent the card the display's tile
      * ring instead: freed into the shared pool here, allocated again at the unlock,
      * and a pool the radio had fragmented in between could not give 18,640 B back,
      * which stopped the glass (owner's ruling: the card gets memory of its own). The
      * glass now keeps drawing while the card is held. Only a boot whose pool could not
-     * spare the arena's 3 KB at any lock so far still lends the ring, as before. */
+     * spare the arena's 4.6 KB at any lock so far still lends the ring, as before. */
     s_ring_lent = !orb_sd_dma_ready();
     if (s_ring_lent) display_dma_borrow();
     orb_sd_dma_owner(me);

@@ -12,9 +12,18 @@ and summary.txt into one output directory, and `compare` prints two runs'
 summaries side by side — which is how the owner reads the v1.8.0 clock against
 the v1.8.2 one.
 
+`--apps-fetch` (A10.5) adds one thing per reading: the feeds the installed apps
+are configured with are discovered once (GET /api/v1/apps, then each app's
+settings route — every http(s) value is a feed), every feed is then GET'd by
+this computer, and one status read right after the last fetch lands in the
+heap.tsv row's `tls_internal_live` cell. A run with the flag is how the bench
+says "the shelf fetched and the general heap stayed clean": the pass is
+`tls_internal_live` maxing near zero with `fetches` all ok.
+
 usage:
   python3 tools/bench/heap_soak.py [--store PATH] HOST run [--label TEXT]
       [--idle-min 10] [--busy-min 10] [--every 60] [--req-every 10] [--out DIR]
+      [--apps-fetch]
   python3 tools/bench/heap_soak.py compare DIR_A DIR_B
 
 Exit codes: 0 for a finished run, whatever the orb did — a soak that stops at the
@@ -38,6 +47,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -152,6 +162,115 @@ def fetch_page(host):
         return 0, None
 
 
+def fetch_json(host, store, path):
+    """One signed GET that answers a JSON object (the apps listing and an app's
+    settings route, both Orb Manager's doors), or None for any other answer: the
+    same nothing a soak already knows how to carry. Unlike a status read these
+    routes want the signature, so this goes through orbsign like the busy
+    round's requests do."""
+    try:
+        st, raw, _h = orbsign.request(host, "GET", path, timeout=TIMEOUT,
+                                      store=store)
+    except (orbsign.NotPaired, urllib.error.URLError, OSError,
+            http.client.HTTPException):
+        return None
+    if st != 200:
+        return None
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        obj = None
+    return obj if isinstance(obj, dict) else None
+
+
+def discover_fetch_urls(host, store):
+    """The configured GETs of every installed app, read off the device itself
+    (A10.5): the installed rows of GET /api/v1/apps, and for each slug its
+    settings route — every http(s) value among the answered settings is a feed
+    the orb dials on its own, so it is exactly what the bench dials too. None
+    means the listing did not answer: the round is retried at the next reading,
+    because a soak that dropped the one busy listing would fetch nothing for
+    two hours. [] is a real answer: a shelf with nothing configured."""
+    listing = fetch_json(host, store, "/api/v1/apps")
+    if not isinstance(listing, dict):
+        return None
+    rows = listing.get("installed")
+    if not isinstance(rows, list):
+        rows = []
+    urls, seen = [], set()
+    for row in rows:
+        slug = txt(row.get("slug")) if isinstance(row, dict) else None
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+        settings = fetch_json(host, store,
+                              "/api/v1/apps/settings?id=" + urllib.parse.quote(slug))
+        values = settings.get("values") if isinstance(settings, dict) else None
+        if not isinstance(values, dict):
+            continue
+        for key in sorted(values):
+            v = values[key]
+            if isinstance(v, str) and v.startswith(("http://", "https://")):
+                urls.append({"slug": slug, "key": key, "url": v})
+    return urls
+
+
+def apps_fetch_round(soak, host, store):
+    """One --apps-fetch round (A10.5): every GET the shelf's apps are configured
+    with, dialed once from this computer, and one status read after them all —
+    that reading's internal tls_live is where a handshake still on the general
+    heap would be caught. Discovery runs once and its answer sticks: an app's
+    fetch config does not change under a soak, and only a listing that never
+    answered gets retried. Returns (ok, fail, tls_live) with "-" material as
+    None; the run records and goes on."""
+    if soak.fetch_urls is None:
+        urls = discover_fetch_urls(host, store)
+        if urls is None:
+            if not any(n.startswith("apps-fetch:") for n in soak.notes):
+                soak.notes.append("apps-fetch: the apps listing did not answer")
+            return 0, 0, None
+        soak.fetch_urls = urls
+        soak.meta["fetch_urls"] = urls
+    ok = fail = 0
+    for feed in soak.fetch_urls:
+        status, _n = get_direct(feed["url"])
+        if 200 <= status < 300:
+            ok += 1
+        else:
+            fail += 1
+            soak.notes.append("t=%.1f fetch %s.%s answered %d"
+                              % (soak.rows[-1]["t_s"], feed["slug"],
+                                 feed["key"], status))
+    live = None
+    obj = read_status(host, store)
+    if obj is not None:
+        live = num(sub(obj, "internal", "tls_live"))
+    soak.fetch_ok += ok
+    soak.fetch_fail += fail
+    return ok, fail, live
+
+
+def get_direct(url):
+    """One plain GET this computer makes straight at a feed, the owner's laptop
+    reaching the same service the app's own fetch does: (status, bytes), with
+    status 0 for no answer at all. Redirects are urllib's to follow, so the
+    status returned is the one at the end of the chain."""
+    try:
+        req = urllib.request.Request(url, method="GET",
+                                     headers={"User-Agent": "heap_soak/1.0"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            return r.status, len(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, len(e.read())
+        except Exception:
+            return e.code, None
+    except http.client.IncompleteRead as e:
+        return 0, len(e.partial)
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
+        return 0, None
+
+
 def signed_round(host, store):
     """The busy phase's one round: three requests through orbsign, counted (ok,
     fail). A 401 — pairing gone under a factory reset — fails that request and no
@@ -196,6 +315,8 @@ def row_from(obj, t, phase, ok_n, fail_n, page):
         "req_ok": ok_n, "req_fail": fail_n,
         "page_ok": page[0] if page else None,
         "page_bytes": page[1] if page else None,
+        "tls_internal_live": None,   # filled in --apps-fetch mode, after the round
+        "fetch_ok": 0, "fetch_fail": 0,
     }
 
 
@@ -216,6 +337,9 @@ class Soak:
         self.rows = []
         self.notes = []
         self.req_ok = self.req_fail = 0
+        self.fetch_ok = self.fetch_fail = 0
+        self.fetch_urls = None
+        self.apps_fetch = False
         self.up_prev = self.rst_prev = None
         self.t0 = time.monotonic()
         self.meta = {"label": label, "host": host,
@@ -296,8 +420,15 @@ def run_phase(soak, name, host, store, dur, every, req_every, heap):
         obj = read_status(host, store, first=not soak.rows)
         page = fetch_page(host) if name == "busy" else None
         row = soak.record(obj, name, page)
+        if soak.apps_fetch:
+            f_ok, f_fail, live = apps_fetch_round(soak, host, store)
+            row["tls_internal_live"] = live
+            row["fetch_ok"], row["fetch_fail"] = f_ok, f_fail
+            print("t=%.1f fetch=%d/%d tls_internal_live=%s"
+                  % (row["t_s"], f_ok, f_fail, fmt(live)), flush=True)
+        cols = COLS + (("tls_internal_live",) if soak.apps_fetch else ())
         heap.write("\t".join(fmt(row[c]) if c != "t_s" else "%.1f" % row["t_s"]
-                             for c in COLS) + "\n")
+                             for c in cols) + "\n")
         heap.flush()
         progress(row)
 
@@ -318,6 +449,14 @@ def phase_summary(soak, phase):
                                          sum(r["req_fail"] for r in rows))
     out["page"] = "ok=%d bad=%d" % (sum(1 for r in rows if r["page_ok"] == 1),
                                     sum(1 for r in rows if r["page_ok"] == 0))
+    if soak.apps_fetch:
+        vs = [r["tls_internal_live"] for r in rows
+              if r["tls_internal_live"] is not None]
+        out["tls_internal_live"] = "min=%s max=%s last=%s" % (
+            fmt(min(vs) if vs else None), fmt(max(vs) if vs else None),
+            fmt(vs[-1] if vs else None))
+        out["fetches"] = "ok=%d fail=%d" % (sum(r["fetch_ok"] for r in rows),
+                                            sum(r["fetch_fail"] for r in rows))
     return out
 
 
@@ -339,6 +478,17 @@ def write_outputs(out_dir, soak, phases):
             for k in STATS:
                 f.write("%s\t%s\n" % (k, s[k]))
             f.write("requests\t%s\npage\t%s\n" % (s["requests"], s["page"]))
+            if soak.apps_fetch:
+                f.write("tls_internal_live\t%s\nfetches\t%s\n"
+                        % (s["tls_internal_live"], s["fetches"]))
+        if soak.apps_fetch:
+            urls = soak.meta.get("fetch_urls") or []
+            f.write("apps\t%s\n" % (",".join(sorted({u["slug"] for u in urls}))
+                                    if urls else "-"))
+            f.write("tls_internal_live\tmax=%s\n"
+                    % fmt(max([r["tls_internal_live"] for r in soak.rows
+                               if r["tls_internal_live"] is not None],
+                              default=None)))
         for n in soak.notes:
             f.write("note\t%s\n" % n)
 
@@ -367,12 +517,14 @@ def cmd_run(args):
         return 2
     os.makedirs(out, exist_ok=True)
     soak = Soak(args.host, args.label)
+    soak.apps_fetch = args.apps_fetch
     phases = [p for p, d in (("idle", args.idle_min), ("busy", args.busy_min))
               if d > 0]
     interrupted = False
     rc = 0
     heap = open(os.path.join(out, "heap.tsv"), "w")
-    heap.write("\t".join(COLS) + "\n")
+    heap.write("\t".join(COLS + (("tls_internal_live",) if args.apps_fetch
+                                 else ())) + "\n")
     heap.flush()
     try:
         for name, minutes in (("idle", args.idle_min), ("busy", args.busy_min)):
@@ -446,7 +598,10 @@ def cmd_compare(dir_a, dir_b):
         if not pa and not pb:
             continue
         print("\nphase %s" % phase)
-        for k in list(STATS) + ["requests", "page"]:
+        keys = list(STATS) + ["requests", "page"]
+        if "fetches" in pa or "fetches" in pb:
+            keys += ["tls_internal_live", "fetches"]
+        for k in keys:
             print("  %-22s %-34s %s" % (k, pa.get(k, "-"), pb.get(k, "-")))
     return 0
 
@@ -479,6 +634,11 @@ def cli(argv):
                     help="seconds between signed rounds (default 10)")
     ap.add_argument("--out", default="", help="output directory (default "
                                               "./heap-soak-<label>-<time>)")
+    ap.add_argument("--apps-fetch", action="store_true", dest="apps_fetch",
+                    help="A10.5: at every reading, fetch every GET the "
+                         "installed apps are configured with and record the "
+                         "internal tls_live read right after (extra tsv "
+                         "column, extra summary lines)")
     args = ap.parse_args(argv)
     if args.every <= 0 or args.req_every <= 0:
         ap.error("--every and --req-every want positive seconds")

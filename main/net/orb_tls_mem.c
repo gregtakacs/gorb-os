@@ -20,21 +20,45 @@
  * libc calloc until orb_tls_mem_init() hands it these functions at runtime.
  * Measured before that call existed: a kept connection left 63 blocks / 15.5 KB
  * of mbedTLS state in the internal pool (anything <= SPIRAM_MALLOC_ALWAYSINTERNAL
- * lands there first), with this file's functions never called. */
+ * lands there first), with this file's functions never called.
+ *
+ * BF10 (§10, v1.9.1): the per-task policy was a TWO-slot table, and three tasks
+ * asked — studio, claim, appnet. The third was dropped silently and its session
+ * died in ssl_setup with -0x7F00 while 1.4 MB of PSRAM idled unused. The mark is
+ * now a thread-local pointer on the task itself: no capacity, no give-back, no
+ * inheritance across a recycled handle. A marked task whose PSRAM ask is refused
+ * says so once a minute instead of going internal in silence. */
 #include <stddef.h>
 #include <stdint.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "mbedtls/platform.h"
 #include "orb_tls_mem.h"
 
-#define ORB_TLS_PSRAM_TASKS 2
-static TaskHandle_t volatile s_psram_task[ORB_TLS_PSRAM_TASKS];
+/* The PSRAM mark lives on the task itself (BF10 §10 fix 1), not in a fixed table:
+ * the old two-entry table was the direct cause of the v1.9.0 bench's -0x7F00 —
+ * studio, claim and appnet all asked, the third was dropped silently, and its
+ * 16 KB record buffers went to an internal pool that could not give them
+ * (§10's evidence table). A thread-local pointer has no capacity, is reclaimed
+ * with the TCB for free, and a recycled handle starts zeroed like every new
+ * task does, so nothing inherits a dead task's mark. The build must carry the
+ * index (sdkconfig.defaults raises the FreeRTOS count above it). */
+#if !defined(configNUM_THREAD_LOCAL_STORAGE_POINTERS) || \
+    configNUM_THREAD_LOCAL_STORAGE_POINTERS <= ORB_TLS_PSRAM_TLS_INDEX
+#error "orb_tls_mem: CONFIG_FREERTOS_NUM_THREAD_LOCAL_STORAGE_POINTERS must exceed ORB_TLS_PSRAM_TLS_INDEX"
+#endif
+
+/* Whether the calling task opted in with orb_tls_mem_psram_for_me(). */
+static bool psram_marked(void)
+{
+    return pvTaskGetThreadLocalStoragePointer(NULL, ORB_TLS_PSRAM_TLS_INDEX) != NULL;
+}
 
 /* Scoped PSRAM (bench F2, i4-4): a task that only runs signature checks — an OTA
  * verify on the httpd task, an app install on the worker — asks for PSRAM for
@@ -101,17 +125,29 @@ void orb_tls_mem_psram_end(void)
 
 void orb_tls_mem_psram_for_me(void)
 {
-    const TaskHandle_t me = xTaskGetCurrentTaskHandle();
-    for (int i = 0; i < ORB_TLS_PSRAM_TASKS; i++)
-        if (s_psram_task[i] == me) return;
-    for (int i = 0; i < ORB_TLS_PSRAM_TASKS; i++)
-        if (!s_psram_task[i]) { s_psram_task[i] = me; return; }
+    vTaskSetThreadLocalStoragePointer(NULL, ORB_TLS_PSRAM_TLS_INDEX, (void *)1);
 }
 
 /* Live internal bytes mbedTLS holds, for the bench (orb_tls_mem_internal_live). */
 static volatile int32_t s_int_live;
 
 int32_t orb_tls_mem_internal_live(void) { return s_int_live; }
+
+/* Fix 2 (§10): an opted-in task's TLS landing on internal RAM is the bench's
+ * failure shape (the -0x7F00 line read this way from the outside), so it says
+ * so — at most once a minute, because the alloc that follows a refusal repeats
+ * every handshake and a per-alloc line would bury the log. */
+static volatile int64_t s_refused_us;
+
+static void refused_to_internal(size_t bytes)
+{
+    const int64_t now = esp_timer_get_time();
+    if (now - s_refused_us < 60 * 1000 * 1000) return;
+    s_refused_us = now;
+    const char *tn = pcTaskGetName(NULL);
+    ESP_LOGW("tls_mem", "PSRAM refused %u B for \"%s\"; internal instead",
+             (unsigned)bytes, tn ? tn : "?");
+}
 
 static void *book(void *p)
 {
@@ -121,20 +157,13 @@ static void *book(void *p)
 
 static void *tls_calloc(size_t n, size_t size)
 {
-    if (s_psram_task[0]) {
-        const TaskHandle_t me = xTaskGetCurrentTaskHandle();
-        for (int i = 0; i < ORB_TLS_PSRAM_TASKS; i++) {
-            if (s_psram_task[i] == me) {
-                void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (p) return p;
-                break;
-            }
-        }
-    }
-    if (scope_in_effect()) {                     /* inside a psram_begin/end scope (F2) */
+    const bool marked = psram_marked();
+    if (marked || scope_in_effect()) {          /* an opted-in task, or inside a psram_begin/end scope (F2) */
         void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (p) return p;                         /* PSRAM out: the internal path below,
-                                                  * which is exactly today's behaviour */
+        if (p) return p;
+        if (marked)                             /* PSRAM out: the internal path below, which is
+                                                 * exactly today's behaviour — and now it says so (2) */
+            refused_to_internal(n * size);
     }
     return book(heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }

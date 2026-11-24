@@ -29,7 +29,12 @@ What it walks, in order:
   8. a local stub whose status body carries strings, negatives and huge numbers
      in the heap fields finishes with exit 0: those TSV cells are "-", the fields
      it answered well still land, its refused /api/v1/paired shows up as
-     req_fail, and the run went on.
+     req_fail, and the run went on;
+  9. `--apps-fetch` (A10.5): against a second stub — a shelf of two installed
+     apps whose settings name the stub's own feed endpoints, one answering 200
+     and one 500 — the run grows the `tls_internal_live` column, the summary
+     counts the fetches and the after-read, meta.json records the discovered
+     urls, and a run without the flag answers exactly the old contract.
 
 Usage: python3 tools/host_heap_soak_test.py — builds its own binary, starts and
 stops its own server on a free port, and keeps its pairing store in a temporary
@@ -204,6 +209,56 @@ def stub_server():
     return s, "127.0.0.1:%d" % s.server_address[1]
 
 
+# --- the fetch stub -----------------------------------------------------------
+#
+# A10.5 gives the soak one more duty: dial out at every feed the shelf's apps
+# configure, and read the internal TLS back after. This stub is that shelf: a
+# sane status body (tls_live a steady 4096, so the after-fetch column has a
+# number to carry), two installed apps whose settings each name one of its own
+# feed endpoints — one answering 200, one 500, so both sides of "every fetch
+# worked" are on the record — and a secret-shaped setting and a unit string the
+# discovery must not mistake for a feed.
+
+
+class AppStubHandler(StubHandler):
+    STATUS = ('{"state":"connected","fw":"fetchstub","auth":0,"uptime_s":100,'
+              '"heap_internal":30000,"heap_internal_largest":15000,'
+              '"internal":{"min_free":25000,"dma_min_free":20000,"tls_live":4096},'
+              '"apps":[{"slug":"flights","version":"1.2.0"},'
+              '{"slug":"weather","version":"0.9.1"}]}')
+
+    def do_GET(self):
+        base = "http://127.0.0.1:%d" % self.server.server_address[1]
+        path = self.path.split("?")[0]
+        if path == "/api/v1/status":
+            return self._send(200, self.STATUS)
+        if path == "/api/v1/apps":
+            return self._send(200,
+                              '{"mounted":true,"count":2,"apps":[],'
+                              '"installed":[{"slug":"flights","compiled":true},'
+                              '{"slug":"weather","compiled":true}]}')
+        if path == "/api/v1/apps/settings":
+            slug = "weather" if "weather" in self.path else "flights"
+            return self._send(200,
+                              '{"slug":"%s","title":"%s","dist":"km","settings":[],'
+                              '"values":{"url":"%s/feed/%s","units":"km","key":'
+                              '{"set":false,"tail":"","host":"api.adsb.lol"}}}'
+                              % (slug, slug.title(), base, slug))
+        if path == "/feed/flights":
+            return self._send(200, "3 planes overhead")
+        if path == "/feed/weather":
+            return self._send(500, "the weather service had a moment")
+        return StubHandler.do_GET(self)
+
+    def _send(self, code, body):
+        raw = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
 def main():
     if not os.path.isfile(os.path.join(SDK_DIR, "orbauth.py")):
         print("SKIP host_heap_soak_test: no SDK auth module here")
@@ -354,6 +409,68 @@ def main():
            "a round whose paired-list route answers 401 counts it and the run goes on",
            "%r" % [(r["req_ok"], r["req_fail"]) for r in rows4
                    if r["phase"] == "busy"][:4])
+
+        # --- 9. --apps-fetch: the shelf's own feeds, and the live TLS after them -----
+        appstub = ThreadingHTTPServer(("127.0.0.1", 0), AppStubHandler)
+        threading.Thread(target=appstub.serve_forever, daemon=True).start()
+        app_addr = "127.0.0.1:%d" % appstub.server_address[1]
+        out4 = os.path.join(tmp, "out-fetch")
+        rc, so, se = soak(env, app_addr, "run", "--out", out4, "--label", "fetch",
+                          "--idle-min", "0.05", "--busy-min", "0", "--every", "1",
+                          "--apps-fetch", timeout=150)
+        with open(os.path.join(out4, "heap.tsv")) as f:
+            lines = f.read().splitlines()
+        hcols = lines[0].split("\t")
+        frows = [dict(zip(hcols, ln.split("\t"))) for ln in lines[1:]]
+        ok(rc == 0 and hcols == HEADER.split("\t") + ["tls_internal_live"]
+           and len(frows) >= 3 and "Traceback" not in so + se,
+           "--apps-fetch runs, and its contract line grows the one new column",
+           "rc=%d cols=%d rows=%d" % (rc, len(hcols), len(frows)))
+        ok(all(r["tls_internal_live"] == "4096" for r in frows),
+           "every reading carries the after-fetch tls_live the stub reported",
+           "%r" % [r["tls_internal_live"] for r in frows][:6])
+        ok(" fetch=" in so, "stdout prints the fetch round beside each reading",
+           so[:300])
+        with open(os.path.join(out4, "summary.txt")) as f:
+            s2 = f.read()
+        ok("tls_internal_live\tmin=4096 max=4096 last=4096" in s2,
+           "summary.txt tracks the after-fetch column per phase", s2[:400])
+        flines = [ln for ln in s2.splitlines() if ln.startswith("fetches\t")]
+        counts = dict(kv.split("=") for kv in
+                      (flines[0].split("\t")[1].split() if flines else []))
+        ok(flines and int(counts.get("ok", 0)) >= 3 and
+           int(counts.get("fail", 0)) >= 3,
+           "the 200 feed and the 500 feed are both counted, round after round",
+           s2[:400])
+        ok("apps\tflights,weather" in s2,
+           "summary.txt names the fetchers the discovery found", s2[:400])
+        ok("fetch weather.url answered 500" in s2 and
+           "fetch flights.url answered" not in s2,
+           "the note names the feed that failed and stays silent about the one that did not")
+        meta4 = json.load(open(os.path.join(out4, "meta.json")))
+        ok(meta4.get("fetch_urls") == [
+               {"slug": "flights", "key": "url",
+                "url": "http://" + app_addr + "/feed/flights"},
+               {"slug": "weather", "key": "url",
+                "url": "http://" + app_addr + "/feed/weather"}],
+           "meta.json records the discovered feeds, app by app",
+           "%r" % (meta4.get("fetch_urls"),))
+        rc, so, se = soak(env, "compare", out4, out4)
+        ok(rc == 0 and "fetches" in so,
+           "compare carries the fetches line for an apps-fetch run", (so + se)[:200])
+        out5 = os.path.join(tmp, "out-nofetch")
+        rc, so, se = soak(env, app_addr, "run", "--out", out5, "--idle-min", "0.03",
+                          "--busy-min", "0", "--every", "1")
+        head5, _rows5 = read_rows(os.path.join(out5, "heap.tsv"))
+        with open(os.path.join(out5, "summary.txt")) as f:
+            s3 = f.read()
+        ok(rc == 0 and head5 == HEADER and "fetches\t" not in s3
+           and "fetch_urls" not in json.load(
+               open(os.path.join(out5, "meta.json"))),
+           "without the flag the contract is exactly the old one, files included",
+           "rc=%d head=%r" % (rc, head5[:40]))
+        appstub.shutdown()
+        appstub.server_close()
     finally:
         stub.shutdown()
         stub.server_close()

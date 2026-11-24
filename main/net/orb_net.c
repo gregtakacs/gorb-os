@@ -2625,17 +2625,20 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1284 B, full 6364 B, against the
+     * frame grows past what is claimed here. Plain 1284 B, full 6418 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
-     * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
+     * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
+     * that block beside them — %s of true or false, so the full frame moved 6364 →
+     * 6418 B and the K1/K2b integration counts K2's "auth" and
      * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
      * took 113 B of it; i8 bench F23/F24's "question" and the plain frame's own
      * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B; the integration-9
      * merge put the laptop line's idle "moves" and "glass" and its 383 B photo object in the
      * full frame beside all of that, 6310 B, past the old 6144 B bound, so the buffer is 7 KB:
      * PSRAM, which httpd copies out of, so the KB costs no internal RAM); the setup page's
-     * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B: the plain
-     * frame keeps about 5.8 KB of headroom, the full frame about 804 B — the full frame is
+     * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B; BF10's
+     * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B: the plain
+     * frame keeps about 5.8 KB of headroom, the full frame about 750 B — the full frame is
      * still the one to size a new diagnostic against. */
     EXT_RAM_BSS_ATTR static char json[7168];
 
@@ -2944,6 +2947,11 @@ static esp_err_t h_status(httpd_req_t *req)
     heap_caps_get_info(&dma_info, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     uint32_t sd_dma_free, sd_dma_min, sd_dma_falls;   /* the card's own DMA arena */
     orb_sd_dma_stats(&sd_dma_free, &sd_dma_min, &sd_dma_falls);
+    /* BF10 §10 fix 6: the minute-watch's flag, on the same object as the numbers
+     * it watches — true when the internal largest block has been under 8 KB for
+     * three samples, the shape every BF10 failure started from. */
+    bool heap_low = false;
+    orb_panic_heap_low(&heap_low, NULL);
     /* The OS ring's state, read live so the ledger names its owner and says whether it
      * is actually on the glass this instant (ring-design §8). /fb reads the mirror and so
      * still cannot see it — the ring, like the copy arc, is stamped only into the tiles. */
@@ -2963,7 +2971,7 @@ static esp_err_t h_status(httpd_req_t *req)
         /* F4: mbedTLS allocations the PSRAM scope is holding right now, clamped at 0:
          * the number the hub needs when a signature check fails and the heap lines
          * look fine — nonzero here says the working set is on internal after all. */
-        "\"tls_live\":%d},"
+        "\"tls_live\":%d,\"heap_low\":%s},"
         /* radar-plan §6.21: free is not enough. A big ask needs one block, and PSRAM
          * cut into pieces refuses it with plenty free (Gold, 2026-11-08: 919 KB free,
          * a 312 KB map refused) */
@@ -3068,6 +3076,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)dma_info.total_free_bytes, (unsigned)dma_info.largest_free_block,
         (unsigned)dma_info.minimum_free_bytes,
         (int)(orb_tls_mem_internal_live() < 0 ? 0 : orb_tls_mem_internal_live()),
+        heap_low ? "true" : "false",
         (unsigned)ps_info.largest_free_block, (unsigned)ps_info.free_blocks,
         (unsigned)ps_info.allocated_blocks, (unsigned)ps_info.minimum_free_bytes,
         (unsigned)gl.size, (unsigned)gl.free, (unsigned)gl.largest, (unsigned)gl.fallbacks,

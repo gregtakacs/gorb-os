@@ -699,6 +699,41 @@ Size: M. Files: `main/net/orb_tls_mem.{c,h}`, `main/app/orb_app_net.c`, `main/sd
 `main/util/orb_panic.c`, `main/net/orb_net.c` (status key), `tools/host_tls_mem_test.py` (new),
 `tools/host_sd_test.py`, `tools/bench/heap_soak.py`, `tools/host_heap_soak_test.py`. Order: step 9.
 
+**As built (step 9, 2026-11-24).** The mark is a thread-local pointer, not a table:
+`ORB_TLS_PSRAM_TLS_INDEX` is 1 in `orb_tls_mem.h` (index 0 is IDF's own — the head of
+`tcb.h`), and two guards keep the collision impossible rather than unlikely: an `#error` in
+`orb_tls_mem.c` when `configNUM_THREAD_LOCAL_STORAGE_POINTERS` is under 2, and the A10.6 case
+of the new suite, which compiles the shipped file with that count at 1 and demands the refusal.
+`sdkconfig.defaults` raises the FreeRTOS count to 2. `ORB_TLS_PSRAM_TASKS` and its slot table
+are gone entirely, so fix 1's fallback was not needed and the `table full` sentence ships
+nowhere: there is nothing to give back and the mark dies with the task. A PSRAM refusal for an
+opted-in task logs fix 2's sentence once a minute — `W tls_mem: PSRAM refused <n> B for
+"<task>"; internal instead`, named with `orb_task_rename()` like the heapmin line — and the
+suite drives it by stubbing the allocator to NULL. The opt-in guard (A10.4) lives in
+`tools/host_tls_mem_test.py` as `check_tls_optin()`, because the spec names no new
+`check_*.py`: it scans `main/**/*.c` for callers of `orb_https_new` or `esp_http_client_init`
+whose own file never calls `orb_tls_mem_psram_for_me()`, exempting only `orb_tls_mem.c` itself;
+`orb_https.c` is shared plumbing, not a task, and is not exempt. A fixture caller in a
+non-opting fixture file names red, and stripping the call from the shipped `orb_app_net.c`
+names red too. Fix 4's arena is 4608 B, serves any task's ask up to 4096 B under its own
+mutex, and an ask it will not serve is logged per ask as `W sd_dma: <n> B from "<task>" fell
+through (arena busy|too big)` — too-big asks count in `dma_falls` as well, on the reasoning
+that the card's own buffers top out at 4096 and a larger ask is the same fall-through to see.
+Fix 5 pre-creates the appnet task and the blob task's TCB at boot. Fix 6's sentence is
+`W heapmin: internal largest <n> B for 3 min (owner of the last big alloc: <task>)` — the
+owner read from a new `orb_bigalloc_low_task()` accessor, `unknown` when bigalloc never
+marked one — and `heap_low:true` rides inside the full status's `internal{}` object, true
+only while the watch is fired; the full frame grew 6364 B → 6418 B and `host_dev_mode_test`'s
+lint bound was raised with the comment that says why. On the bench side, `heap_soak.py`
+answers `--apps-fetch`: at every reading it re-dials every GET the installed apps are
+configured with — the URLs discovered once from GET /api/v1/apps plus each app's settings
+route, so the bench fetches what the orb itself would — and records the internal `tls_live`
+read back after them in a `tls_internal_live` tsv column and summary line, the only column
+the mode adds; without the flag the heap.tsv contract is byte for byte what it was.
+`host_heap_soak_test.py` proves the mode against a two-app feed stub (one feed answering 200,
+one 500): 36/36. A10.5's 2 h soak and A10.6's pair were not run here: no orb and no IDF in
+this sandbox.
+
 ## 11. BF11 — shelf themes draw without their labels
 
 **Evidence.** `logs/20261123-234353.log:389-399` (flights: `layer table: 29 rows, 0 hidden, 9

@@ -185,6 +185,14 @@ void orb_bigalloc_init(void)
     if (esp_timer_create(&a, &s_timer) == ESP_OK) esp_timer_start_periodic(s_timer, 2000000);
 }
 
+/* The task that took the block standing when internal free hit its lowest yet
+ * ("" until one is recorded) — the name BF10 §10 fix 6 puts on the heapmin line.
+ * Points into PSRAM statics written under the mux; the word is stable. */
+const char *orb_bigalloc_low_task(void)
+{
+    return s_isnap_task;
+}
+
 static void put(char *out, size_t cap, size_t *n, const big_t *b, bool hist)
 {
     char life[24] = "";

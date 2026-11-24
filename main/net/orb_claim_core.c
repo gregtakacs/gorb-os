@@ -245,6 +245,7 @@ void orb_claim_core_finish(orb_claim_sm_t *sm)
     sm->connect_retries = sm->busy_retries = 0;
     sm->offered = sm->takeover = sm->reset = false;
     sm->pressed = false;                       /* declined and its time stay: the quiet outlives it */
+    sm->same = false;
 }
 
 bool orb_claim_core_busy(const orb_claim_sm_t *sm) { return sm->state != ORB_CLAIM_IDLE; }
@@ -482,6 +483,8 @@ const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
     if (!w) {
         snprintf(link->origin, sizeof link->origin, "%s", sm->origin);
         sm->reset = orb_claim_core_flag(body, len, "resetContent");   /* O4 §5.3 */
+        /* BF §12 H12.9: a takeover's answer cannot vouch for the same owner, whatever it says */
+        sm->same = !sm->takeover && orb_claim_core_flag(body, len, "sameOwner");
         return NULL;
     }
     /* O4 §3.2: the takeover door answers a token that is not this orb's with 401; to the
@@ -500,6 +503,41 @@ const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
         }
     }
     return w;
+}
+
+/* ---- BF §12: the owner epoch ------------------------------------------------------------------- */
+
+bool orb_claim_core_owner_changed(const orb_claim_sm_t *sm, bool move)
+{
+    return !(sm->same && !sm->takeover && !move);
+}
+
+uint32_t orb_owner_next(uint32_t epoch)
+{
+    const uint32_t n = epoch + 1u;
+    return (n == 0u || n == ORB_OWNER_EPOCH_LOST) ? 1u : n;
+}
+
+size_t orb_owner_rec_write(uint32_t epoch, uint8_t owed, uint8_t *out, size_t cap)
+{
+    if (!out || cap < ORB_OWNER_REC_LEN || (owed & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI))) return 0;
+    out[0] = 1;
+    out[1] = (uint8_t)(epoch >> 24);
+    out[2] = (uint8_t)(epoch >> 16);
+    out[3] = (uint8_t)(epoch >> 8);
+    out[4] = (uint8_t)epoch;
+    out[5] = owed;
+    return ORB_OWNER_REC_LEN;
+}
+
+bool orb_owner_rec_read(const uint8_t *b, size_t n, uint32_t *epoch, uint8_t *owed)
+{
+    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1 ||
+        (b[5] & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI)))
+        return false;
+    *epoch = ((uint32_t)b[1] << 24) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 8) | (uint32_t)b[4];
+    *owed = b[5];
+    return true;
 }
 
 /* ---- the record --------------------------------------------------------------------------- */

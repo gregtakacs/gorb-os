@@ -116,6 +116,7 @@ EXT_RAM_BSS_ATTR static char     s_unlinked[ORB_CLAIM_ORIGIN_MAX + 1];
 EXT_RAM_BSS_ATTR static char     s_site_name[ORB_STUDIO_NAME_MAX + 1];  /* the last site name applied */
 EXT_RAM_BSS_ATTR static char     s_name_to[ORB_STUDIO_NAME_MAX + 1];
 EXT_RAM_BSS_ATTR static orb_claim_link_t s_new_link;    /* the handover's, until the radio task stored it */
+static volatile uint8_t   s_new_owed;      /* BF §12: the marks the handover owes (resetContent, forgetWifi) */
 EXT_RAM_BSS_ATTR static mbedtls_sha256_context s_sha;
 /* what the orb holds, gathered for a body */
 EXT_RAM_BSS_ATTR static char     s_app_slug[ORB_STUDIO_APPS_MAX][ORB_STUDIO_SLUG_MAX + 1];
@@ -373,6 +374,7 @@ static bool handover(void)
     snprintf(nl.origin, sizeof nl.origin, "%s", s_link.origin);   /* the server that answered */
     s_new_link = nl;
     wipe(&nl, sizeof nl);
+    s_new_owed = (uint8_t)((reset ? ORB_OWNER_OWED_CONTENT : 0) | (forget ? ORB_OWNER_OWED_WIFI : 0));
     s_relink_rc = ESP_FAIL;
     s_pend_relink = true;
     const bool stored = radio_turn_wait() && s_relink_rc == ESP_OK;
@@ -1311,7 +1313,7 @@ void orb_studio_nvs_on_radio(void)
 {
     if (s_pend_relink) {                             /* B12: before an unlink could erase it */
         s_pend_relink = false;
-        s_relink_rc = orb_claim_relink_on_radio(&s_new_link);
+        s_relink_rc = orb_claim_relink_on_radio(&s_new_link, s_new_owed);
         wipe(&s_new_link, sizeof s_new_link);
         if (s_nvs_sem) xSemaphoreGive(s_nvs_sem);
     }
@@ -1342,6 +1344,9 @@ void orb_studio_nvs_on_radio(void)
     }
     if (s_pend_forget) {                             /* B12: forgetWifi */
         s_pend_forget = false;
+        /* BF §12: the mark first. A cut between the two leaves the network (as before), never
+         * a mark that would forget the new owner's own network after setup. */
+        orb_claim_owed_done(ORB_OWNER_OWED_WIFI);
         orb_net_forget_network_on_radio();
         if (s_nvs_sem) xSemaphoreGive(s_nvs_sem);
     }
@@ -1383,6 +1388,12 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
         nvs_close(h);
     }
     s_checkin_at = orb_studio_core_checkin_first(now_us(), esp_random());
+    /* BF §12: a handover's forgetWifi the last boot did not finish: once the new token's first
+     * call answers, as it would have. */
+    if (orb_claim_owed() & ORB_OWNER_OWED_WIFI) {
+        s_forget_after = true;
+        ESP_LOGW(TAG, "the new owner's forgetWifi is owed from the last boot");
+    }
     if (!task_up()) ESP_LOGE(TAG, "no memory for the studio task: no Studio Mode, no check-in");
     ESP_LOGI(TAG, "check for updates: %s, telemetry: %s%s", s_checkin_on ? "on" : "off",
              s_telemetry_on ? "on" : "off", s_owed ? "; a session is owed" : "");

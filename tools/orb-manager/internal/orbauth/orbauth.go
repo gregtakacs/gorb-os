@@ -143,6 +143,8 @@ var Refusals = []Refusal{
 	{404, "no_page", "this app has no page on this orb"},
 	{503, "sd_busy", "the card is busy: try again in a moment"},
 	{503, "no_address", "the orb could not read this request's address: try again"},
+	// BF §12 (docs/specs/bf-v191-bench-fixes-firmware.md §12.1), appended after page-auth's rows.
+	{401, "paired_before_owner_change", "this orb has a new owner since this was paired: pair again"},
 }
 
 // refusalOfStatus is the table plus §3 step 4's one special case, where `full` is a 410.

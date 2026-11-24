@@ -1764,6 +1764,12 @@ func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = append(rows, designRowsOf(t, pa)...)
+	// BF §12.1 (bf-v191-bench-fixes-firmware.md) appends the owner change's row after those.
+	bf, err := os.ReadFile(filepath.Join(filepath.Dir(designSpec(t)), "bf-v191-bench-fixes-firmware.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = append(rows, designRowsOf(t, bf)...)
 	if len(rows) != len(orbauth.Refusals) {
 		t.Fatalf("the amended design table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
 	}

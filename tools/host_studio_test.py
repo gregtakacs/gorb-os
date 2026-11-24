@@ -980,7 +980,7 @@ def lint_checks(files):
        ho.find("s_pend_relink = true;") < ho.find("radio_turn_wait()") < ho.find("s_fresh_handover = true;") and
        ho.find("radio_turn_wait()") < ho.find("orb_claim_reset_content()") and ho.find("radio_turn_wait()") < ho.find("s_forget_after = true;"))
     ck("B12 the radio task stores the new link with the claim module's one writer, then gives the waiter",
-       re.search(r"if \(s_pend_relink\) \{[^}]*s_relink_rc = orb_claim_relink_on_radio\(&s_new_link\);\s*wipe\(&s_new_link, sizeof s_new_link\);\s*if \(s_nvs_sem\) xSemaphoreGive\(s_nvs_sem\);", fn_body(glue, "void orb_studio_nvs_on_radio(void)")) is not None)
+       re.search(r"if \(s_pend_relink\) \{[^}]*s_relink_rc = orb_claim_relink_on_radio\(&s_new_link, s_new_owed\);\s*wipe\(&s_new_link, sizeof s_new_link\);\s*if \(s_nvs_sem\) xSemaphoreGive\(s_nvs_sem\);", fn_body(glue, "void orb_studio_nvs_on_radio(void)")) is not None)
     kr = fns.get("key_refused", "")
     ck("B12 a refused key is the handover, else O3's unlink", re.search(r"if \(handover\(\)\) \{[\s\S]*?return true;\s*\}\s*unlink_now\(\);\s*return false;", kr) is not None)
     ck("B12 the new token's first answer ends the handover; forgetWifi only after it",
@@ -989,7 +989,12 @@ def lint_checks(files):
     fg = fns.get("forget_now", "")
     ck("B12 forgetWifi waits for the reset, forgets on the radio task, then restarts",
        fg.find("job_wait();") < fg.find("s_pend_forget = true;") < fg.find("radio_turn_wait()") < fg.find("orb_jobs_reboot_soon(") and
-       re.search(r"if \(s_pend_forget\) \{\s*s_pend_forget = false;\s*orb_net_forget_network_on_radio\(\);", fn_body(glue, "void orb_studio_nvs_on_radio(void)")) is not None)
+       re.search(r"if \(s_pend_forget\) \{\s*s_pend_forget = false;\s*orb_claim_owed_done\(ORB_OWNER_OWED_WIFI\);\s*orb_net_forget_network_on_radio\(\);", fn_body(glue, "void orb_studio_nvs_on_radio(void)")) is not None)
+    ck("BF12 the handover owes resetContent and forgetWifi through the owner record",
+       "s_new_owed = (uint8_t)((reset ? ORB_OWNER_OWED_CONTENT : 0) | (forget ? ORB_OWNER_OWED_WIFI : 0));" in glue and
+       glue.find("s_new_owed = ") < glue.find("s_pend_relink = true;"))
+    ck("BF12 a forgetWifi the last boot owed is picked up at init",
+       re.search(r"if \(orb_claim_owed\(\) & ORB_OWNER_OWED_WIFI\) \{\s*s_forget_after = true;", fn_body(glue, "void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)")) is not None)
     so = fn_body(glue, "static void session_open(void)")
     ci = fn_body(glue, "static void checkin(void)")
     ck("F5 the session opens only with a link in hand",

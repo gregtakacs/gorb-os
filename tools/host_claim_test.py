@@ -182,6 +182,25 @@ int main(void)
             printf("FLAG %d\n", orb_claim_core_flag((const char *)buf, (size_t)n, (const char *)key));
         } else if (op == 'M') {                           /* M: the O4 flags of the machine */
             printf("SM %d %d %d %d\n", sm.state, sm.offered, sm.takeover, sm.reset);
+        } else if (op == 'c') {                           /* c <move>: BF §12, did this link change the owner? */
+            int move = 0; sscanf(a, "%d", &move);
+            printf("CHANGED %d %d\n", orb_claim_core_owner_changed(&sm, move), sm.same);
+        } else if (op == 'n') {                           /* n <epoch>: the next epoch */
+            unsigned long e = 0; sscanf(a, "%lu", &e);
+            printf("NEXT %lu\n", (unsigned long)orb_owner_next((uint32_t)e));
+        } else if (op == 'U') {                           /* U <epoch> <owed>: the owner record */
+            unsigned long e = 0; unsigned o = 0; sscanf(a, "%lu %u", &e, &o);
+            unsigned char rec[16];
+            const size_t n = orb_owner_rec_write((uint32_t)e, (uint8_t)o, rec, sizeof rec);
+            printf("OREC %zu ", n);
+            for (size_t i = 0; i < n; i++) printf("%02x", rec[i]);
+            puts("");
+        } else if (op == 'V') {                           /* V <hex record> */
+            char hx[256]; if (sscanf(a, "%255s", hx) != 1) { puts("BAD"); continue; }
+            int n = unhexb(hx, buf, sizeof buf); if (n < 0) { puts("BAD"); continue; }
+            uint32_t e = 77; uint8_t o = 77;
+            const bool ok = orb_owner_rec_read(buf, (size_t)n, &e, &o);
+            printf("OREAD %d %lu %u\n", ok, (unsigned long)e, (unsigned)o);
         } else if (op == 'P') {                           /* P: BF §3, the press and the quiet time */
             printf("PRESS %d %d %lld %lld\n", sm.pressed, sm.declined, (long long)sm.declined_us, (long long)sm.call_us);
         } else {
@@ -608,6 +627,41 @@ def core_checks(exe):
         c.op("F")
         ck("WL the Wi-Fi road's take starts unpressed: its takeover asks on its own card", c.op("P").startswith("PRESS 0 "))
 
+        # ---- BF §12: sameOwner and the owner record ----
+        def linked(body, takeover=False):
+            held(); c.op("S 0 1 0")
+            if takeover:
+                judge(0, 409, '{"error":"orb_owned","takeover":true}')
+                c.op("Q %s 1" % hx(ORIGIN))
+                c.op("Y 1 1")
+            return judge(0, 200, body, now=2)
+        same = OKBODY[:-1] + ',"sameOwner":true}'
+        ck("H12.8 a claim's 200 with sameOwner:true is no owner change", linked(same).startswith("OK ") and c.op("c 0") == "CHANGED 0 1")
+        ck("H12.11 a site move is an owner change even with sameOwner:true", c.op("c 1") == "CHANGED 1 1")
+        c.op("F")
+        ck("H12.8 finish forgets sameOwner", c.op("c 0") == "CHANGED 1 0")
+        ck("H12.10 a claim with no sameOwner key (a v1.9.0 site) is an owner change", linked(OKBODY).startswith("OK ") and c.op("c 0") == "CHANGED 1 0")
+        for name, body in [("false", OKBODY[:-1] + ',"sameOwner":false}'), ('"true"', OKBODY[:-1] + ',"sameOwner":"true"}'),
+                           ("1", OKBODY[:-1] + ',"sameOwner":1}'), ("twice", OKBODY[:-1] + ',"sameOwner":true,"sameOwner":true}'),
+                           ("nested", '{"orb":{"id":"cm3x9k2l40000abcd","sameOwner":true},"token":"%s"}' % TOKEN)]:
+            ck("H12.10 sameOwner %s is an owner change" % name, linked(body).startswith("OK ") and c.op("c 0").startswith("CHANGED 1 "))
+        r = linked(same, takeover=True)
+        ck("H12.9 a takeover's 200 saying sameOwner:true is ignored: an owner change", r.startswith("OK ") and c.op("c 0") == "CHANGED 1 0")
+        held(); c.op("S 0 1 0")
+        judge(0, 500, same)
+        ck("H12.8 a refused answer's sameOwner is never read", c.op("c 0") == "CHANGED 1 0")
+        c.op("F")
+        ck("BF12 the next epoch", c.op("n 0") == "NEXT 1" and c.op("n 41") == "NEXT 42")
+        ck("BF12 the next epoch never lands on the lost mark or wraps to 0",
+           c.op("n 4294967294") == "NEXT 1" and c.op("n 4294967295") == "NEXT 1")
+        ck("BF12 the owner record is version, epoch, owed", c.op("U 258 1") == "OREC 6 010000010201" and c.op("U 0 0") == "OREC 6 010000000000")
+        ck("BF12 the record reads back", c.op("V 01deadbeef03") == "OREAD 1 3735928559 3")
+        ck("BF12 owed bits the reader would refuse are never written", c.op("U 1 4") == "OREC 0 " and c.op("U 1 128") == "OREC 0 ")
+        for name, rec in [("version 0", "000000000100"), ("version 2", "020000000100"), ("short", "0100000001"),
+                          ("long", "01000000010000"), ("unknown owed bit", "010000000104"), ("erased", "ffffffffffff"),
+                          ("empty", "-")]:
+            ck("BF12 an owner record %s reads as nothing (fail closed in the glue)" % name, c.op("V " + rec) == "OREAD 0 77 77")
+
         # ---- A13: the record ----
         r = c.op("W %s cm3x9k2l40000abcd %s" % (ORIGIN, TOKEN))
         m = re.match(r"REC (\d+) ([0-9a-f]+)$", r)
@@ -813,7 +867,9 @@ def lint_checks(files):
     rab = ra.group(1) if ra else ""
     ck("O4 the reset deletes each file without posting a clear, then clears each app inline",
        "orb_theme_delete(ent[i].id, NULL, NULL)" in rab and "clear_job(&r);" in rab and "orb_jobs_post" not in rab)
-    ck("O4 the reset is one job", re.search(r"esp_err_t orb_theme_post_reset_all\(void\)\s*\{\s*return orb_jobs_post\(reset_all_job, NULL, 0\);", theme) is not None)
+    ck("O4 the reset is one job", re.search(r"esp_err_t orb_theme_post_reset_all\(void \(\*done\)\(void\)\)\s*\{\s*return orb_jobs_post\(reset_all_job, &done, sizeof done\);", theme) is not None)
+    ck("BF12 the job runs its done hook once, at its end, whatever would not go",
+       re.search(r"\(some would not go\)\" : \"\"\);\s*if \(done\) done\(\);\s*$", rab) is not None)
     # B15: the same job empties the three places and the home location, after the themes.
     pi = rab.find("orb_places_clear(i)")
     ck("B15 the reset clears every place slot", re.search(r"for \(int i = 0; i < ORB_PLACES_N; i\+\+\)", rab) is not None and pi > 0)
@@ -823,9 +879,59 @@ def lint_checks(files):
     ck("B15 the takeover card says places and home go too", "its themes, places and home are removed" in body)
     # B12: the handover's caller (orb_studio.c) keeps its new link through the claim module only.
     ck("B12 the relink is one blob, one commit", re.search(
-        r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
+        r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link, uint8_t owed\)\n\{[\s\S]*?nvs_set_blob\(h, CLAIM_NVS_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);[\s\S]*?s_cur = \*link;", glue) is not None)
     ck("B12 the RAM copy changes only after the commit", re.search(
         r"wipe\(rec, sizeof rec\);\s*if \(e == ESP_OK\) \{\s*if \(s_mu\) xSemaphoreTake\(s_mu, portMAX_DELAY\);\s*s_cur = \*link;", glue) is not None)
+
+    # BF §12: the owner epoch's write order, the purge, the owed marks.
+    st2 = re.search(r"void orb_claim_store_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue)
+    sb = st2.group(1) if st2 else ""
+    ck("BF12 the store moves the epoch before it writes the link, and the link only after",
+       re.search(r"if \(n\) e = owner_commit\(change, s_store_owed\);\s*if \(n && e == ESP_OK &&", sb) is not None and
+       -1 < sb.find("owner_commit(") < sb.find("nvs_set_blob(h, CLAIM_NVS_KEY"))
+    ck("BF12 the purge follows the committed link, before the waiter (CLAIM-OK) is let go",
+       re.search(r"if \(e == ESP_OK && change && s_hooks\.owner_purge\) s_hooks\.owner_purge\(\);\s*s_store_rc = e;\s*if \(s_store_sem\) xSemaphoreGive", sb) is not None)
+    oc = re.search(r"static esp_err_t owner_commit\(bool change, uint8_t owed\)\n\{([\s\S]*?)\n\}", glue)
+    ob = oc.group(1) if oc else ""
+    ck("BF12 the gate's epoch moves before the owner record is written (refused from before the commit)",
+       -1 < ob.find("if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);") < ob.find("owner_write(next, o)") and
+       "orb_owner_next(s_owner_epoch)" in ob and re.search(r"if \(e == ESP_OK\) \{\s*s_owner_epoch = next;", ob) is not None)
+    ck("BF12 the owner record is one blob under orb.site/epoch",
+       '#define CLAIM_NVS_OWNER_KEY "epoch"' in files["main/net/orb_claim.c"] and
+       re.search(r"nvs_set_blob\(h, CLAIM_NVS_OWNER_KEY, rec, n\);\s*if \(e == ESP_OK\) e = nvs_commit\(h\);", glue) is not None)
+    ck("BF12 a release never touches the owner record (Q9: a release alone clears nothing)",
+       "CLAIM_NVS_OWNER_KEY" not in (re.search(r"void orb_claim_unlink_on_radio\(void\)\n\{([\s\S]*?)\n\}", glue) or re.search("(x)", "x")).group(1))
+    ck("BF12 run_call hands the store the core's owner verdict and the reset it owes, before the store",
+       re.search(r"s_store_change = orb_claim_core_owner_changed\(&s_sm, s_move_via\);\s*"
+                 r"s_store_owed = s_sm\.reset \? ORB_OWNER_OWED_CONTENT : 0;", rb2) is not None and
+       rb2.find("s_store_change =") < rb2.find("s_hooks.post_store()"))
+    rl = re.search(r"esp_err_t orb_claim_relink_on_radio\(const orb_claim_link_t \*link, uint8_t owed\)\n\{([\s\S]*?)\n\}", glue)
+    rlb = rl.group(1) if rl else ""
+    ck("BF12 a handover is always an owner change: epoch first, link, then the purge",
+       -1 < rlb.find("e = owner_commit(true, owed);") < rlb.find("nvs_set_blob(h, CLAIM_NVS_KEY") < rlb.find("s_hooks.owner_purge()"))
+    ck("BF12 the reset's owed mark clears only from the job's end",
+       "static void reset_done(void) { orb_claim_owed_done(ORB_OWNER_OWED_CONTENT); }" in glue and
+       "orb_theme_post_reset_all(reset_done)" in glue and glue.count("orb_claim_owed_done(ORB_OWNER_OWED_CONTENT)") == 1)
+    pr = re.search(r"static void post_reset\(void\)\n\{([\s\S]*?)\n\}", glue)
+    ck("BF12 a setup boot never runs the reset (no card): the dial's boot does",
+       pr is not None and re.search(r"^\s*if \(s_setup_boot\) \{[^}]*return;\s*\}", pr.group(1)) is not None)
+    ini = re.search(r"void orb_claim_init\(const orb_claim_hooks_t \*hooks\)\n\{([\s\S]*?)\n\}", glue)
+    ck("H12.5 a reset owed from the last boot is posted at init (never in a setup boot), and says so",
+       ini is not None and re.search(r"if \(\(orb_claim_owed\(\) & ORB_OWNER_OWED_CONTENT\) && !s_setup_boot\) \{\s*"
+                                     r"ESP_LOGW\(TAG, \"reset content: owed from the last boot\"\);\s*orb_claim_reset_content\(\);", ini.group(1)) is not None)
+    ob2 = re.search(r"uint32_t orb_claim_owner_boot\(void\)\n\{([\s\S]*?)\n\}", glue)
+    ck("BF12 an unreadable owner record fails closed (the lost epoch), a missing one is epoch 0",
+       ob2 is not None and "s_owner_epoch = ORB_OWNER_EPOCH_LOST;" in ob2.group(1) and
+       re.search(r"if \(e == ESP_ERR_NVS_NOT_FOUND\) \{\s*s_owner_epoch = 0;", ob2.group(1)) is not None)
+    ga = re.search(r"static bool gate_auth_init\(void\)\n\{([\s\S]*?)\n\}", net)
+    gab = ga.group(1) if ga else ""
+    ck("H12.4 the boot reads the epoch, sets it, loads the list, then purges and writes it",
+       -1 < gab.find("orb_claim_owner_boot()") < gab.find("s_auth.epoch = epoch;") < gab.find("gate_store_load_locked();") <
+       gab.find("orb_auth_purge_epoch(&s_auth)") < gab.find("if (purged) gate_store_save_locked();"))
+    ck("BF12 the hooks move the gate's epoch and purge under the gate's lock",
+       re.search(r"static void claim_owner_epoch\(uint32_t epoch\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*s_auth\.epoch = epoch;\s*xSemaphoreGive\(s_auth_mu\);", net) is not None and
+       re.search(r"static void claim_owner_purge\(void\)\n\{[^}]*xSemaphoreTake\(s_auth_mu, portMAX_DELAY\);\s*const int purged = orb_auth_purge_epoch\(&s_auth\);\s*if \(purged\) gate_store_save_locked\(\);", net) is not None and
+       ".owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge," in net)
 
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md §3).
     def body(sig):
@@ -970,6 +1076,30 @@ MUTANTS = [
     ("the reset leaves home", "main/art/orb_theme.c", "had_home && orb_home_clear() == NULL", "had_home"),
     ("the relink before the commit", "main/net/orb_claim.c", "    wipe(rec, sizeof rec);\n    if (e == ESP_OK) {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; ",
      "    wipe(rec, sizeof rec);\n    {\n        if (s_mu) xSemaphoreTake(s_mu, portMAX_DELAY);\n        s_cur = *link; "),
+    # BF §12
+    ("BF12 a takeover vouches for the same owner", CORE, "        sm->same = !sm->takeover && orb_claim_core_flag(body, len, \"sameOwner\");",
+     "        sm->same = orb_claim_core_flag(body, len, \"sameOwner\");"),
+    ("BF12 a missing sameOwner means the same owner", CORE, "        sm->same = !sm->takeover && orb_claim_core_flag(body, len, \"sameOwner\");",
+     "        sm->same = !sm->takeover;"),
+    ("BF12 a move vouched for by B", CORE, "    return !(sm->same && !sm->takeover && !move);", "    return !(sm->same && !sm->takeover);"),
+    ("BF12 finish keeps sameOwner", CORE, "    sm->same = false;\n}", "}"),
+    ("BF12 the next epoch is the lost mark", CORE, "    return (n == 0u || n == ORB_OWNER_EPOCH_LOST) ? 1u : n;", "    return n == 0u ? 1u : n;"),
+    ("BF12 the owner record takes any owed bits", CORE, "    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1 ||\n        (b[5] & (uint8_t)~(ORB_OWNER_OWED_CONTENT | ORB_OWNER_OWED_WIFI)))",
+     "    if (!b || n != ORB_OWNER_REC_LEN || b[0] != 1)"),
+    ("BF12 the link before the epoch", "main/net/orb_claim.c", "    if (n) e = owner_commit(change, s_store_owed);   /* BF §12: the epoch before the link */\n", ""),
+    ("BF12 no purge after the commit", "main/net/orb_claim.c", "    if (e == ESP_OK && change && s_hooks.owner_purge) s_hooks.owner_purge();\n", ""),
+    ("BF12 the gate's epoch after the record", "main/net/orb_claim.c",
+     "    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);\n    const esp_err_t e = owner_write(next, o);",
+     "    const esp_err_t e = owner_write(next, o);\n    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);"),
+    ("BF12 the move counted as the same owner", "main/net/orb_claim.c", "orb_claim_core_owner_changed(&s_sm, s_move_via)", "orb_claim_core_owner_changed(&s_sm, false)"),
+    ("BF12 the handover's purge dropped", "main/net/orb_claim.c", "        if (s_hooks.owner_purge) s_hooks.owner_purge();   /* BF §12: before the new token's first call */\n", ""),
+    ("BF12 the reset runs in a setup boot", "main/net/orb_claim.c", "    if (s_setup_boot) {\n        ESP_LOGI(TAG, \"reset content: owed;", "    if (false) {\n        ESP_LOGI(TAG, \"reset content: owed;"),
+    ("BF12 the owed reset forgotten at boot", "main/net/orb_claim.c", "        orb_claim_reset_content();                  /* BF §12 H12.5: before the dial's first theme */\n", ""),
+    ("BF12 an unreadable owner record trusted as 0", "main/net/orb_claim.c", "            s_owner_epoch = ORB_OWNER_EPOCH_LOST;", "            s_owner_epoch = 0;"),
+    ("BF12 the job never clears its mark", "main/art/orb_theme.c", "    if (done) done();\n", ""),
+    ("BF12 the boot loads the list before the epoch", "main/net/orb_net.c", "    s_auth.epoch = epoch;\n    gate_store_load_locked();", "    gate_store_load_locked();\n    s_auth.epoch = epoch;"),
+    ("BF12 the boot never purges", "main/net/orb_net.c", "    const int purged = orb_auth_purge_epoch(&s_auth);\n    if (purged) gate_store_save_locked();\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n",
+     "    const int purged = 0;\n    xSemaphoreGive(s_auth_mu);\n    if (purged)\n"),
     # SM: the site move's record rules (docs/specs/sm-site-move-firmware.md)
     ("SM the gone move rewinds the origin anyway", "main/net/orb_claim.c",
      "    if (word) {\n        xSemaphoreTake(s_mu, portMAX_DELAY);\n        snprintf(s_origin, sizeof s_origin, \"%s\", from);   /* home: the next call's default */\n        xSemaphoreGive(s_mu);\n    }\n",

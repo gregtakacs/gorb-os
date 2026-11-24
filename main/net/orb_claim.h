@@ -24,6 +24,11 @@ typedef struct {
     bool (*post_load)(void);       /* O4: run orb_claim_load_on_radio() on the radio task */
     void (*post_done)(void);       /* a claim ended (its line printed): NET_CMD_CLAIM_DONE */
     void (*linked)(void);          /* O3: CLAIM-OK was printed; the claim opens one session */
+    /* BF §12 (radio task, inside the owner change): the gate's epoch moves to `epoch` (under its
+     * own lock: the old owner's callers are refused from here), and after the link commits the
+     * callers of every other epoch leave the paired list. */
+    void (*owner_epoch)(uint32_t epoch);
+    void (*owner_purge)(void);
 } orb_claim_hooks_t;
 
 /** Once, from orb_net_start, before the serial door opens. Loads the stored link. */
@@ -69,8 +74,21 @@ bool orb_claim_link_get(orb_claim_link_t *out);
 
 /** B12: the handover's new link replaces the stored one (radio task: internal stack, flash
  *  ok) — one blob, one commit, so a power cut leaves the old record or the new one — and the
- *  RAM copy with it. ESP_OK when it is stored; anything else leaves the old record as it was. */
-esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link);
+ *  RAM copy with it. BF §12: a handover is an owner change, so the owner epoch moves first
+ *  (with `owed`, ORB_OWNER_OWED_* for resetContent / forgetWifi) and the old owner's callers are
+ *  purged after the commit. ESP_OK when it is stored; anything else leaves the old record. */
+esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed);
+
+/** BF §12: the owner epoch, read once from `storage`/orb.site/epoch (any task with an internal
+ *  stack; orb_net's gate calls it first, before it loads the paired list). 0 when the orb has
+ *  never changed owner; ORB_OWNER_EPOCH_LOST when the record cannot be read (fail closed). */
+uint32_t orb_claim_owner_boot(void);
+
+/** BF §12: the owed marks (ORB_OWNER_OWED_*) an owner change left that have not finished. */
+uint8_t orb_claim_owed(void);
+
+/** BF §12: the owed work `bit` finished; its mark leaves the record (internal stack only). */
+void orb_claim_owed_done(uint8_t bit);
 
 /** B12/B15: the content reset a new owner's link asks for (resetContent): every theme, the
  *  places and the home location go, in one job on the jobs worker (retried while it is busy). */

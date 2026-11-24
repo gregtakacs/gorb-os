@@ -397,6 +397,7 @@
   "orb.err.no_page": {"text": "this app has no page on this orb"},
   "orb.err.sd_busy": {"text": "the card is busy: try again in a moment"},
   "orb.err.no_address": {"text": "the orb could not read this request's address: try again"},
+  "orb.err.paired_before_owner_change": {"text": "this orb has a new owner since this was paired: pair again"},
   "orb.err.already_provisioning": {"text": "already provisioning"},
   "orb.err.app_installed": {"text": "the app is installed: uninstall it first"},
   "orb.err.app_not_known": {"text": "no app by that name is known to this dial"},

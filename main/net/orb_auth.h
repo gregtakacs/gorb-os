@@ -44,8 +44,10 @@ extern "C" {
 #define ORB_AUTH_LASTUSE_FLUSH_S 3600   /* §2: last_use hits NVS once an hour per caller */
 #define ORB_AUTH_RESET_TTL_S   120      /* a reset card lives this long */
 #define ORB_AUTH_RESET_ARM_MS  1500     /* a press this soon after the request is ignored */
-/* v1 + count + 8 records of 88 B + the trailing SHA-256. */
-#define ORB_AUTH_BLOB_MAX      738
+/* v2 + count + 8 records of 92 B + the trailing SHA-256 (BF §12: the record's owner epoch). A
+ * v1 blob (8 records of 88 B, 738 B) still loads, every caller at epoch 0. */
+#define ORB_AUTH_BLOB_MAX      770
+#define ORB_AUTH_BLOB_V1_SIZE  738
 
 /* page-auth-design §3.2: the page sessions. A row is (slug, a 128-bit token, the caller's id,
  * the client's address), idle-expiring and capped, in s_auth (PSRAM), never in the blob. */
@@ -118,6 +120,7 @@ typedef struct {
     uint8_t  id[8], secret[32];
     char     name[ORB_AUTH_NAME_MAX + 1];
     uint32_t created, last_use, last_use_saved;
+    uint32_t epoch;                           /* BF §12: the owner epoch it was paired in */
 } orb_caller_t;
 
 /**
@@ -153,6 +156,11 @@ typedef struct orb_auth {
     /* page-auth §3.2: the open pages. RAM only — never in the blob, so a reboot starts with
      * none; wiped with the caller that opened them and with the whole list. */
     orb_page_sess_t pages[ORB_AUTH_PAGE_SESSIONS];
+    /* BF §12 (docs/specs/bf-v191-bench-fixes-firmware.md §12): the orb's current owner epoch. An
+     * INPUT, set by orb_net under s_auth_mu from the claim module's record (at boot, and the
+     * moment an owner change commits); never in this blob. A caller paired in any other epoch
+     * is refused 401 paired_before_owner_change, and orb_auth_purge_epoch drops it. */
+    uint32_t epoch;
 } orb_auth_t;
 
 /* ---- state ---- */
@@ -163,6 +171,11 @@ void orb_auth_boot_hex(const orb_auth_t *a, char out[33]);
 /** Factory reset: list emptied, the pairing and any reset card dropped, dirty so the blob gets
  *  rewritten. */
 void orb_auth_clear(orb_auth_t *a);
+
+/** BF §12: drop every caller (phone, manager, SDK, bearer and signed key) paired in an epoch
+ *  that is not a->epoch, with its page sessions and its nonce store (a reset card one of them
+ *  asked for is dropped by the card's own prune, which finds its caller gone). Dirty when anything went, so the blob gets rewritten. The number dropped. */
+int  orb_auth_purge_epoch(orb_auth_t *a);
 
 /* ---- vocabulary ---- */
 

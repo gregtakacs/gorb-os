@@ -643,6 +643,10 @@ int main(void)
         else if (!strcmp(w, "take")) v_take();
         else if (!strcmp(w, "arm")) v_arm();
         else if (!strcmp(w, "clear")) { orb_auth_clear(&A); say("%u", (unsigned)A.ncallers); }
+        /* BF §12: the owner epoch (the glue's input), a caller's own, and the purge */
+        else if (!strcmp(w, "epoch")) { A.epoch = (uint32_t)strtoul(T(), NULL, 10); say("%u", (unsigned)A.epoch); }
+        else if (!strcmp(w, "cepoch")) { int i = (int)LL(); A.callers[i].epoch = (uint32_t)strtoul(T(), NULL, 10); say("%u", (unsigned)A.callers[i].epoch); }
+        else if (!strcmp(w, "purge")) { int n = orb_auth_purge_epoch(&A); say("%d %u %d", n, (unsigned)A.ncallers, (int)A.dirty); }
         else if (!strcmp(w, "blob")) v_blob();
         else if (!strcmp(w, "kinit")) { A.k_tok = ORB_AUTH_KNOB_TOKENS; A.k_next = 0; A.k_last = 0; say("1"); }
         else if (!strcmp(w, "dump")) {
@@ -652,9 +656,9 @@ int main(void)
             else {
                 tohex(c->id, 8, id);
                 tohex(c->secret, 32, sec);
-                snprintf(S1, sizeof S1, "%s;%s;%s;%u;%u;%u;%u;%u;%s", id, sec,
+                snprintf(S1, sizeof S1, "%s;%s;%s;%u;%u;%u;%u;%u;%s;%u", id, sec,
                          orb_auth_kind_name(c->kind), (unsigned)c->type, (unsigned)c->scopes,
-                         c->created, c->last_use, c->last_use_saved, c->name);
+                         c->created, c->last_use, c->last_use_saved, c->name, (unsigned)c->epoch);
             }
             emit();
         }
@@ -1779,8 +1783,8 @@ def t_blob():
     P.v("setc", 2, ROWS["bearer"][0], "Remote", "key", 2, 16, hx(ROWS["bearer"][1]), EPOCH, 0)
     hexed = P.v("blob", "w")[2]
     blob = bytes.fromhex(hexed)
-    check(len(blob) == 738, "the blob is %d bytes, §2 says 738" % len(blob))
-    check(blob[0] == 1 and blob[1] == 3, "the blob's version and count: %r" % blob[:2])
+    check(len(blob) == 770, "the blob is %d bytes, BF §12's v2 says 770" % len(blob))
+    check(blob[0] == 2 and blob[1] == 3, "the blob's version and count: %r" % blob[:2])
     # A reload into a spent orb brings every field back, and the state says it is stored.
     P.v("wipe")
     P.v("init")
@@ -1796,14 +1800,14 @@ def t_blob():
     check(v.status == 0, "a reloaded caller cannot sign: %r" % v)
     check(P.v("dirty")[1] == "0", "a reload left the list dirty")
     # Every byte is inside the check: one flip anywhere loads nothing at all.
-    for off in (0, 1, 2, 45, 100, 300, 600, 737):
+    for off in (0, 1, 2, 45, 100, 2 + 92 + 88, 300, 600, 737, 769):
         bad = bytearray(blob)
         bad[off] ^= 0x01
         P.v("setc", 5, "5a5a5a5a5a5a5a5a", "Canary", "phone", 0, 31, hx(bytes([9] * 32)), EPOCH, 0)
         check(P.v("blob", "r", bad.hex())[1].startswith("0"), "a flip at %d was accepted" % off)
         check(int(P.v("count")[1]) == 0, "a rejected blob left %d callers behind" % int(P.v("count")[1]))
-    for n in (0, 1, 737, 739, 1476):
-        check(P.v("blob", "r", hexed[:2 * n] if n < 738 else hexed + "00" * (n - 738))[1]
+    for n in (0, 1, 737, 738, 769, 771, 1540):
+        check(P.v("blob", "r", hexed[:2 * n] if n < 770 else hexed + "00" * (n - 770))[1]
               .startswith("0"), "a blob %d bytes long was accepted" % n)
     # §11's trailing garbage: the writer's exact length is the only accepted one, so a
     # valid blob with bytes after it — even a whole second blob — loads nothing at all.
@@ -1815,10 +1819,11 @@ def t_blob():
     # A blob whose records do not match its count, and one that is an erased page.
     forged = bytearray(blob)
     forged[1] = 2
-    h = hashlib.sha256(bytes(forged[:706])).hexdigest()
-    check(P.v("blob", "r", forged[:706].hex() + h)[1].startswith("0"), "a wrong count was accepted")
-    check(P.v("blob", "r", "ff" * 738)[1].startswith("0"), "an erased page was accepted")
-    check(P.v("blob", "r", "00" * 738)[1].startswith("0"), "an all-zero page was accepted")
+    h = hashlib.sha256(bytes(forged[:738])).hexdigest()
+    check(P.v("blob", "r", forged[:738].hex() + h)[1].startswith("0"), "a wrong count was accepted")
+    for n in (738, 770):
+        check(P.v("blob", "r", "ff" * n)[1].startswith("0"), "an erased page of %d was accepted" % n)
+        check(P.v("blob", "r", "00" * n)[1].startswith("0"), "an all-zero page of %d was accepted" % n)
     # A record that could not have been written: a signed key whose scopes byte reaches
     # past the five, or says none. The hash is made to fit, so only the record can refuse it.
     clean_list()
@@ -1826,9 +1831,9 @@ def t_blob():
     kblob = bytes.fromhex(P.v("blob", "w")[2])
     for scopes in (0x21, 0x80, 0x00):
         forged = bytearray(kblob)
-        forged[2 + 88 + 40 + 2] = scopes                      # slot 1's flags: kind, type, scopes
-        h = hashlib.sha256(bytes(forged[:706])).hexdigest()
-        check(P.v("blob", "r", forged[:706].hex() + h)[1].startswith("0"),
+        forged[2 + 92 + 40 + 2] = scopes                      # slot 1's flags: kind, type, scopes
+        h = hashlib.sha256(bytes(forged[:738])).hexdigest()
+        check(P.v("blob", "r", forged[:738].hex() + h)[1].startswith("0"),
               "a stored key with scopes 0x%02x was accepted" % scopes)
         check(int(P.v("count")[1]) == 0,
               "a stored key with scopes 0x%02x left %d callers behind" % (scopes, int(P.v("count")[1])))
@@ -1855,6 +1860,159 @@ def t_blob():
     check(P.v("dirty", EPOCH + 3600)[1] == "0", "orb_auth_saved left it dirty")
 
 
+def v1_of(blob2):
+    """The v1.9.0 shape of a v2 blob: version 1, records of 88 B (no epoch), its own hash."""
+    body = bytes([1, blob2[1]]) + b"".join(blob2[2 + i * 92:2 + i * 92 + 88] for i in range(8))
+    return body + hashlib.sha256(body).digest()
+
+
+def t_owner_epoch():
+    """BF §12 (docs/specs/bf-v191-bench-fixes-firmware.md §12): an owner change signs out every
+    caller paired before it, the moment the gate's epoch moves, and the purge drops them."""
+    PH, PHS = ROWS["phone"]
+    KY, KYS = ROWS["key"]
+    BR, BRS = ROWS["bearer"]
+    BEARER = "Bearer orbk_%s_%s" % (BR, BRS.hex())
+    knob = json.dumps({"turn": 1}, separators=(",", ":")).encode()
+
+    def setup():
+        clean_list()
+        P.v("setc", 1, PH, "Phone", "phone", 0, 31, hx(PHS), EPOCH, 0)
+        P.v("setc", 2, KY, "Kettle", "key", 1, 31, hx(KYS), EPOCH, 0)
+        P.v("setc", 3, BR, "Remote", "key", 2, 16, hx(BRS), EPOCH, 0)
+        P.v("kinit")
+        P.v("save")
+
+    setup()
+    # H12.12 first: nothing has changed owner, so everyone works at epoch 0.
+    check(gate("GET", "/api/v1/paired", cid=PH, secret=PHS).status == 0, "H12.12 a phone at epoch 0 is refused at epoch 0")
+    check(gate("POST", "/api/v1/control/knob", body=knob, auth=BEARER).status == 0, "H12.12 a bearer key at epoch 0 is refused")
+    # The owner changes: the gate's epoch moves (before the link commits, under the gate's lock).
+    P.v("epoch", 1)
+    who = [("phone", PH, PHS), ("manager", MGR_ID, MGR_SEC), ("signed key", KY, KYS)]
+    doors = [("GET", "/api/v1/paired", b""), ("POST", "/api/v1/name", json.dumps({"name": "Mine"}).encode()),
+             ("POST", "/api/v1/config", b'{"tz":"UTC"}'), ("POST", "/api/v1/control/knob", knob),
+             ("GET", "/api/v1/status", b"")]
+    for name, cid, sec in who:
+        for m, path, body in doors:
+            v = gate(m, path, body=body, cid=cid, secret=sec)
+            if path == "/api/v1/status":
+                check(v.status == 0, "H12.1 the open status door is not the epoch's: %s %r" % (name, v))
+                continue
+            check(v.status == 401 and v.code == "paired_before_owner_change",
+                  "H12.1/H12.2/H12.3 the old owner's %s at %s %s: %r" % (name, m, path, v))
+    v = gate("POST", "/api/v1/control/knob", body=knob, auth=BEARER)
+    check(v.status == 401 and v.code == "paired_before_owner_change", "H12.3 a bearer key minted before the change: %r" % v)
+    v = gate("POST", "/api/v1/config", body=b"{}", auth=BEARER)
+    check(v.status == 401 and v.code == "paired_before_owner_change",
+          "H12.3 the bearer's refusal comes before its class (no hint of what it may do): %r" % v)
+    # Only the record's own holder learns why: a forged signature or a stranger's bearer is as before.
+    v = gate("GET", "/api/v1/paired", cid=PH, secret=bytes([0x55] * 32))
+    check(v.status == 401 and v.code == "bad_signature", "H12.1 a forged signature for an old caller says why: %r" % v)
+    v = gate("POST", "/api/v1/control/knob", body=knob, auth="Bearer orbk_%s_%s" % (BR, "00" * 32))
+    check(v.status == 401 and v.code == "unpaired", "H12.3 a wrong bearer secret learns the epoch: %r" % v)
+    # The refusal spends no nonce: the same request is good again if the epoch were the caller's.
+    nonce = next_nonce()
+    v = gate("GET", "/api/v1/paired", cid=PH, secret=PHS, nonce=nonce)
+    check(v.code == "paired_before_owner_change", "H12.6 the race request: %r" % v)
+    P.v("epoch", 0)
+    check(gate("GET", "/api/v1/paired", cid=PH, secret=PHS, nonce=nonce).status == 0,
+          "H12.6 a refused request spent its nonce")
+    P.v("epoch", 1)
+    check(orb_sentence_ok(), "BF §12 the refusal's sentence and status are §12.1's")
+    # H12.7: the new owner pairs a phone before the purge has run: it is the current epoch's.
+    P.v("push", hx(bytes.fromhex("c8d9eaf5b6a7c8d9") + bytes(range(0x40, 0x68))))
+    st = P.v("cable", hx("New owner"), T0)[1].split(" ")
+    check(len(st) == 2, "H12.7 the cable pair after the change: %r" % st)
+    v = gate("GET", "/api/v1/paired", cid=st[0], secret=bytes.fromhex(st[1]))
+    check(v.status == 0, "H12.7 a caller paired after the change is refused: %r" % v)
+    # The purge: every old caller, any kind, and only those.
+    check(P.v("purge")[1] == "4 1 1", "H12.1 the purge drops the four old callers, keeps the new one, and is dirty: %s"
+          % P.v("dump", 4)[1])
+    check([P.v("dump", i)[1] for i in range(4)] == ["", "", "", ""], "H12.1 an old caller's record outlived the purge")
+    check(P.v("dump", 4)[1].split(";")[9] == "1", "H12.7 the new caller is not of epoch 1")
+    v = gate("GET", "/api/v1/paired", cid=PH, secret=PHS)
+    check(v.status == 401 and v.code == "unpaired", "H12.1 after the purge the old phone is a stranger: %r" % v)
+    check(gate("GET", "/api/v1/paired", cid=st[0], secret=bytes.fromhex(st[1])).status == 0, "H12.7 the purge took the new phone")
+    blob = bytes.fromhex(P.v("blob", "w")[2])
+    check(all(bytes.fromhex(x) not in blob for x in (PH, MGR_ID, KY, BR)) and PHS not in blob and BRS not in blob,
+          "H12.1 an old caller's id or secret is still in the stored list")
+    P.v("save")
+    check(P.v("purge")[1] == "0 1 0", "a purge with nothing stale changes nothing and is not dirty")
+    # H12.8: a same-account re-claim keeps the epoch; the glue never moves it, so nothing goes.
+    setup()
+    check(P.v("purge")[1] == "0 4 0", "H12.8 the epoch unchanged, the purge keeps every caller")
+
+    # Page sessions: an old owner's open page closes with the epoch, not only with the purge.
+    setup()
+    P.v("push", tk(1))
+    check(popen(1, "gallery")[0] == 200, "the phone could not open a page")
+    check(pg("GET", "/api/v1/apps/gallery/list", tk(1)).status == 0, "the page was not admitted")
+    P.v("epoch", 2)
+    v = pg("GET", "/api/v1/apps/gallery/list", tk(1))
+    check(v.status == 403 and v.code == "page_closed", "H12.1 an old owner's page outlives the change: %r" % v)
+    setup()
+    P.v("push", tk(2))
+    check(popen(1, "gallery")[0] == 200, "the phone could not open a second page")
+    P.v("epoch", 2)
+    P.v("purge")
+    check(P.v("pbytes")[1] == "0", "H12.1 the purge left an old owner's page session's bytes behind")
+    check(P.v("pcount", T0)[1] == "0", "H12.1 the purge left an old owner's page session")
+    # A reset card asked for by an old caller goes with it (a new owner's glass is not theirs).
+    setup()
+    st, s1 = P.v("rreq", 1, 1, bodj(RESET_ASK))[:2]
+    check(st == "200", "the phone could not ask for a reset: %s %s" % (st, s1))
+    P.v("epoch", 3)
+    P.v("purge")
+    check(P.v("rglass", T0 + 2000)[1].startswith("0"), "H12.1 the old owner's reset card survived the purge: %r"
+          % P.v("rglass", T0 + 2000)[1])
+
+    # H12.4: a power cut after the commit and before the purge was written. The list on flash
+    # still holds the old callers (at epoch 0); the boot reads the new epoch first, so the very
+    # first request is refused, and the boot's own purge drops them.
+    setup()
+    stored = P.v("blob", "w")[2]
+    boot_from_rng()
+    P.v("epoch", 1)
+    check(P.v("blob", "r", stored)[1].startswith("1 4"), "H12.4 the stored list did not load")
+    clock()
+    v = gate("GET", "/api/v1/paired", cid=MGR_ID, secret=MGR_SEC)
+    check(v.status == 401 and v.code == "paired_before_owner_change", "H12.4 the first request after the cut: %r" % v)
+    check(P.v("purge")[1] == "4 0 1", "H12.4 the boot's purge did not drop the old list")
+    # H12.12: a v1.9.0 blob (no epochs) loads at epoch 0 and works until the first owner change.
+    setup()
+    P.v("cepoch", 1, 7)
+    v2 = bytes.fromhex(P.v("blob", "w")[2])
+    v1 = v1_of(v2)
+    check(len(v1) == 738, "the v1 rig is not 738 bytes")
+    boot_from_rng()
+    check(P.v("blob", "r", v1.hex())[1].startswith("1 4"), "H12.12 a v1.9.0 list did not load")
+    clock()
+    check([P.v("dump", i)[1].split(";")[9] for i in range(4)] == ["0"] * 4, "H12.12 a v1 caller is not at epoch 0")
+    check(gate("GET", "/api/v1/paired", cid=PH, secret=PHS).status == 0, "H12.12 a v1 caller cannot sign at epoch 0")
+    P.v("epoch", 1)
+    check(gate("GET", "/api/v1/paired", cid=PH, secret=PHS).code == "paired_before_owner_change",
+          "H12.12 a v1 caller outlives the first owner change")
+    bad = bytearray(v1)
+    bad[0] = 3
+    check(P.v("blob", "r", bad.hex())[1].startswith("0"), "a version-3 blob was accepted")
+    bad = bytearray(v1)
+    bad[100] ^= 1
+    check(P.v("blob", "r", bad.hex())[1].startswith("0"), "a flipped v1 blob was accepted")
+    # The epoch round-trips through the v2 blob, and is inside its hash.
+    boot_from_rng()
+    check(P.v("blob", "r", v2.hex())[1].startswith("1 4"), "the v2 list did not load")
+    check(P.v("dump", 1)[1].split(";")[9] == "7", "the stored epoch did not come back: %r" % P.v("dump", 1)[1])
+    bad = bytearray(v2)
+    bad[2 + 92 + 91] ^= 1
+    check(P.v("blob", "r", bad.hex())[1].startswith("0"), "a flipped epoch byte was accepted")
+
+
+def orb_sentence_ok():
+    return (P.v("sentence", "paired_before_owner_change")[1] == "this orb has a new owner since this was paired: pair again"
+            and P.v("statusof", "paired_before_owner_change")[1] == "401")
+
+
 def t_factory_reset():
     """§11's factory row: the list is empty in RAM, and dirty so the blob is rewritten."""
     clean_list()
@@ -1869,7 +2027,7 @@ def t_factory_reset():
     st = P.v("wait", 1, bodj({"pair": pid}))[0]
     check(st == "410", "the poll after a factory reset answered %s, not 410" % st)
     check(P.v("dirty")[1] == "1", "a factory reset did not mark the list for rewriting")
-    check(P.v("blob", "w")[2].startswith("0100"), "the blob after a reset is not an empty list")
+    check(P.v("blob", "w")[2].startswith("0200"), "the blob after a reset is not an empty list")
     # A spent boot id: the next request says stale_boot with the new one.
     v = gate("GET", "/api/v1/paired", cid=MGR_ID, secret=MGR_SEC)
     check(v.status == 401 and v.code == "unpaired", "a reset orb still knows a caller: %r" % v)
@@ -2498,7 +2656,7 @@ def t_page_sessions():
     check(P.v("pbytes")[1] != "0", "25: the rig has no sessions to leave out")
     P.v("pwipe")
     check(P.v("pbytes")[1] == "0", "25: the rig did not wipe the sessions")
-    check(P.v("blob", "w")[2] == with_rows and len(with_rows) == 2 * 738,
+    check(P.v("blob", "w")[2] == with_rows and len(with_rows) == 2 * 770,
           "25: the blob with four open pages differs from the blob with none")
 
 
@@ -2684,7 +2842,7 @@ def t_page_lint():
 
 # --------------------------------------------------------------------- the run
 TESTS = [t_vectors, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair,
-         t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob,
+         t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob, t_owner_epoch,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot, t_page_sessions, t_page_lifecycle, t_page_target, t_page_cases,
          t_page_lint]
@@ -2709,6 +2867,31 @@ def run_all():
 # the tests above: an anchor that no longer matches is itself a failure, so this
 # table cannot rot quietly.
 MUTATIONS = [
+    # BF §12: the owner epoch
+    ("BF12 a signed caller of another epoch passes",
+     '    if (a->callers[i].epoch != a->epoch) return refuse(v, 401, "paired_before_owner_change");\n    /* 10.',
+     '    /* 10.'),
+    ("BF12 a bearer key of another epoch passes",
+     '        if (a->callers[i].epoch != a->epoch) return refuse(v, 401, "paired_before_owner_change");\n        if (v->cls != ORB_AUTH_CONTROL)',
+     '        if (v->cls != ORB_AUTH_CONTROL)'),
+    ("BF12 the epoch checked before the signature (a stranger learns it)",
+     '    sign_of(a->callers[i].secret, r->method_str',
+     '    if (a->callers[i].epoch != a->epoch) return refuse(v, 401, "paired_before_owner_change");\n    sign_of(a->callers[i].secret, r->method_str'),
+    ("BF12 an old owner's page session lives on",
+     '    if (i < 0 || a->callers[i].epoch != a->epoch) return false;   /* BF §12: an old owner\'s page */',
+     '    if (i < 0) return false;'),
+    ("BF12 a new pairing is not of the current epoch",
+     '    c->epoch = a->epoch;              /* BF §12: paired under the owner the orb has right now */\n', ''),
+    ("BF12 the purge keeps the old owner's callers",
+     '        if (!c->used || c->epoch == a->epoch) continue;', '        if (!c->used || c->epoch != a->epoch) continue;'),
+    ("BF12 the purge leaves the pages open",
+     '        sess_wipe_caller(a, c->id);                /* its open pages */\n', ''),
+    ("BF12 the purge is never written",
+     '    if (gone) {\n        a->ncallers = count_callers(a);\n        a->dirty = 1;\n    }',
+     '    if (gone) {\n        a->ncallers = count_callers(a);\n    }'),
+    ("BF12 the blob drops the epoch", '        put32(r + BLOB_EPOCH, c->epoch);\n', ''),
+    ("BF12 the reader forgets the epoch", '        c->epoch = rec == BLOB_REC ? get32(r + BLOB_EPOCH) : 0;', '        c->epoch = 0;'),
+    ("BF12 a v1.9.0 list no longer loads", "(in[0] != BLOB_VERSION && in[0] != 1)", "in[0] != BLOB_VERSION"),
     ("the set-up doors open outside a setup boot (sdw)",
      '(v->cls == ORB_AUTH_WIFI_SETUP && r->setup_boot)) { v->status = 0; return; }',
      '(v->cls == ORB_AUTH_WIFI_SETUP)) { v->status = 0; return; }'),
@@ -2888,7 +3071,7 @@ MUTATIONS = [
      '        if (m && s->used && strcmp(s->slug, slug) == 0 && memcmp(s->peer, peer, 16) == 0)',
      '        (void)slug;\n        if (m && s->used && memcmp(s->peer, peer, 16) == 0)'),
     ("page: find_id is skipped at check time",
-     '    if (!s->used || find_id(a, s->caller) < 0) return false;',
+     '    const int i = s->used ? find_id(a, s->caller) : -1;\n    if (i < 0 || a->callers[i].epoch != a->epoch) return false;   /* BF §12: an old owner\'s page */',
      '    (void)a;\n    if (!s->used) return false;'),
     ("page: the token compare exits early (memcmp)",
      '        const bool m = orb_ct_eq(s->tok, t, sizeof t);',

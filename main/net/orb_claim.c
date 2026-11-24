@@ -44,6 +44,7 @@ static const char *TAG = "orb_site";   /* the tag the site's fake orb prints the
 #define CLAIM_NVS_PARTITION "storage"  /* beside the credentials (orb_net.c NET_NVS_PARTITION) */
 #define CLAIM_NVS_NAMESPACE "orb.site"
 #define CLAIM_NVS_KEY       "link"
+#define CLAIM_NVS_OWNER_KEY "epoch"    /* BF §12: the owner epoch and the owed marks, one blob */
 #define CLAIM_PATH          "/api/orb/v1/claim"
 #define TAKEOVER_PATH       "/api/orb/v1/takeover"   /* O4 §3.2: the bearer goes here alone */
 #define LINK_START_PATH     "/api/orb/v1/link/start" /* WL §2.1 */
@@ -73,6 +74,17 @@ static TaskHandle_t        s_task;
 static volatile esp_err_t  s_store_rc;
 static volatile bool       s_setup_boot;     /* BF §3: the setup screen paints the cards here */
 static volatile bool       s_load_ok;        /* O4: load_on_radio found this origin's token */
+/* BF §12: the owner record (orb_owner_rec_*), its RAM copy and the lock that orders its writes
+ * (the radio task's owner change, the jobs worker's and the radio task's owed-done). Taken before
+ * orb_net's auth mutex, never after it. */
+static SemaphoreHandle_t   s_own_mu;
+static StaticSemaphore_t   s_own_buf;
+static bool                s_owner_loaded;
+static uint32_t            s_owner_epoch;
+static uint8_t             s_owner_owed;
+/* What run_call hands the store on the radio task: this link changes the owner; the marks it owes. */
+static volatile bool       s_store_change;
+static volatile uint8_t    s_store_owed;
 
 /* PSRAM: the CPU alone reads these, never with the cache off (the radio task copies the
  * record onto its own stack before the flash write). */
@@ -141,13 +153,118 @@ static void load_link(void)
     wipe(rec, sizeof rec);
 }
 
+/* ---- BF §12: the owner record -------------------------------------------------------------- */
+
+static void owner_lock(void)
+{
+    if (!s_own_mu) s_own_mu = xSemaphoreCreateMutexStatic(&s_own_buf);   /* first use: the boot */
+    xSemaphoreTake(s_own_mu, portMAX_DELAY);
+}
+
+static void owner_unlock(void) { xSemaphoreGive(s_own_mu); }
+
+/* One blob, one entry: NVS writes it whole, so a power cut leaves the old record or the new. */
+static esp_err_t owner_write(uint32_t epoch, uint8_t owed)
+{
+    uint8_t rec[ORB_OWNER_REC_LEN];
+    const size_t n = orb_owner_rec_write(epoch, owed, rec, sizeof rec);
+    nvs_handle_t h;
+    esp_err_t e = n ? nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h)
+                    : ESP_ERR_INVALID_ARG;
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, CLAIM_NVS_OWNER_KEY, rec, n);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    return e;
+}
+
+uint32_t orb_claim_owner_boot(void)
+{
+    owner_lock();
+    if (!s_owner_loaded) {
+        s_owner_loaded = true;
+        uint8_t rec[8];
+        size_t n = sizeof rec;
+        nvs_handle_t h;
+        esp_err_t e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READONLY, &h);
+        if (e == ESP_OK) {
+            e = nvs_get_blob(h, CLAIM_NVS_OWNER_KEY, rec, &n);
+            nvs_close(h);
+        }
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            s_owner_epoch = 0;                   /* never changed owner (or upgraded from v1.9.0) */
+            s_owner_owed = 0;
+        } else if (e != ESP_OK || !orb_owner_rec_read(rec, n, &s_owner_epoch, &s_owner_owed)) {
+            /* Fail closed: no caller paired so far matches, so none keeps the orb. */
+            s_owner_epoch = ORB_OWNER_EPOCH_LOST;
+            s_owner_owed = 0;
+            ESP_LOGE(TAG, "owner: the owner record could not be read (%s); every pairing is refused",
+                     esp_err_to_name(e));
+            (void)owner_write(s_owner_epoch, s_owner_owed);
+        }
+        ESP_LOGI(TAG, "owner: epoch %u%s%s", (unsigned)s_owner_epoch,
+                 (s_owner_owed & ORB_OWNER_OWED_CONTENT) ? ", a content reset is owed" : "",
+                 (s_owner_owed & ORB_OWNER_OWED_WIFI) ? ", forgetting the network is owed" : "");
+    }
+    const uint32_t ep = s_owner_epoch;
+    owner_unlock();
+    return ep;
+}
+
+uint8_t orb_claim_owed(void)
+{
+    owner_lock();
+    const uint8_t o = s_owner_owed;
+    owner_unlock();
+    return o;
+}
+
+void orb_claim_owed_done(uint8_t bit)
+{
+    owner_lock();
+    if (s_owner_owed & bit) {
+        const uint8_t o = (uint8_t)(s_owner_owed & ~bit);
+        const esp_err_t e = owner_write(s_owner_epoch, o);
+        if (e == ESP_OK) s_owner_owed = o;
+        else ESP_LOGW(TAG, "owner: the owed mark 0x%x could not be cleared (%s)", bit, esp_err_to_name(e));
+    }
+    owner_unlock();
+}
+
+/* BF §12, the commit's first half (radio task): an owner change bumps the epoch — the RAM gate
+ * first, so the old owner's callers are refused from before the record moves, then the owner
+ * record — and the marks the change owes go down with it. Only then does the caller write the
+ * link record; NVS has no transaction across two keys, so this order is what makes a power cut
+ * between them fail safe (the old owner already locked out). ESP_OK when there was nothing to do. */
+static esp_err_t owner_commit(bool change, uint8_t owed)
+{
+    if (!change && !owed) return ESP_OK;
+    owner_lock();
+    const uint32_t next = change ? orb_owner_next(s_owner_epoch) : s_owner_epoch;
+    const uint8_t o = (uint8_t)(s_owner_owed | owed);
+    if (change && s_hooks.owner_epoch) s_hooks.owner_epoch(next);
+    const esp_err_t e = owner_write(next, o);
+    if (e == ESP_OK) {
+        s_owner_epoch = next;
+        s_owner_owed = o;
+    }
+    owner_unlock();
+    if (change)
+        ESP_LOGI(TAG, "owner: a new owner (epoch %u)%s", (unsigned)next, e == ESP_OK ? "" : "; the record was NOT stored");
+    return e;
+}
+
 void orb_claim_store_on_radio(void)
 {
     uint8_t rec[ORB_CLAIM_REC_MAX];               /* this task's internal stack: flash-safe */
     esp_err_t e = ESP_FAIL;
     const size_t n = orb_claim_rec_write(s_link, rec, sizeof rec);
+    const bool change = s_store_change;
     nvs_handle_t h;
-    if (n && nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+    if (n) e = owner_commit(change, s_store_owed);   /* BF §12: the epoch before the link */
+    if (n && e == ESP_OK &&
+        (e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h)) == ESP_OK) {
         /* One entry, one commit: NVS writes an entry whole, so a power cut leaves the old
          * record or the new one — never one claim's origin beside another's token. */
         e = nvs_set_blob(h, CLAIM_NVS_KEY, rec, n);
@@ -155,6 +272,10 @@ void orb_claim_store_on_radio(void)
         nvs_close(h);
     }
     wipe(rec, sizeof rec);
+    /* BF §12: the commit's second half, before CLAIM-OK and before any call with the new token:
+     * every caller of another epoch leaves the paired list (a crash here is fine: the epoch
+     * already refuses them, and the next boot's load purges again). */
+    if (e == ESP_OK && change && s_hooks.owner_purge) s_hooks.owner_purge();
     s_store_rc = e;
     if (s_store_sem) xSemaphoreGive(s_store_sem);
 }
@@ -348,11 +469,20 @@ static void reset_retry_cb(void *arg);
 static esp_timer_handle_t s_reset_timer;
 static int s_reset_tries;
 
+/* BF §12: the job ran to its end; the owed mark goes (the jobs worker: internal stack). */
+static void reset_done(void) { orb_claim_owed_done(ORB_OWNER_OWED_CONTENT); }
+
 /* O4 §5.3: the answer said resetContent — every theme goes, on the jobs worker. A busy worker
- * is tried again every 5 s for a minute. */
+ * is tried again every 5 s for a minute. BF §12: the owner record holds the owed mark until the
+ * job's end, so a worker that stayed busy, or a power cut mid-job, hands the reset to the next
+ * boot; a setup boot (no card mounted) always hands it to the dial's. */
 static void post_reset(void)
 {
-    if (orb_theme_post_reset_all() == ESP_OK) {
+    if (s_setup_boot) {
+        ESP_LOGI(TAG, "reset content: owed; it runs in the dial's boot (no card in a setup boot)");
+        return;
+    }
+    if (orb_theme_post_reset_all(reset_done) == ESP_OK) {
         ESP_LOGI(TAG, "reset content: the themes, places and home are being removed (the orb has a new owner)");
         return;
     }
@@ -364,7 +494,7 @@ static void post_reset(void)
         esp_timer_start_once(s_reset_timer, 5 * 1000000ULL);
         return;
     }
-    ESP_LOGE(TAG, "reset content: the jobs worker stayed busy; the themes, places and home were NOT removed");
+    ESP_LOGE(TAG, "reset content: the jobs worker stayed busy; the themes, places and home were NOT removed (owed to the next boot)");
 }
 
 static void reset_retry_cb(void *arg)
@@ -394,6 +524,10 @@ static void run_call(void)
         /* The record goes down on the radio task, and CLAIM-OK waits for its commit: the
          * page reads CLAIM-OK as "the token is stored" (o2 §2.4). */
         s_store_rc = ESP_FAIL;
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        s_store_change = orb_claim_core_owner_changed(&s_sm, s_move_via);   /* BF §12 */
+        s_store_owed = s_sm.reset ? ORB_OWNER_OWED_CONTENT : 0;
+        xSemaphoreGive(s_mu);
         (void)xSemaphoreTake(s_store_sem, 0);
         const bool got = s_hooks.post_store && s_hooks.post_store() &&
                          xSemaphoreTake(s_store_sem, pdMS_TO_TICKS(CLAIM_STORE_WAIT_MS)) == pdTRUE;
@@ -995,6 +1129,11 @@ void orb_claim_init(const orb_claim_hooks_t *hooks)
     s_store_sem = xSemaphoreCreateBinaryStatic(&s_store_buf);
     load_link();
     ESP_LOGI(TAG, "site link: %s", s_linked_origin[0] ? "linked" : "not linked");
+    (void)orb_claim_owner_boot();                   /* loaded already by the gate; a no-op then */
+    if ((orb_claim_owed() & ORB_OWNER_OWED_CONTENT) && !s_setup_boot) {
+        ESP_LOGW(TAG, "reset content: owed from the last boot");
+        orb_claim_reset_content();                  /* BF §12 H12.5: before the dial's first theme */
+    }
 }
 
 void orb_claim_serial(const char *operand)
@@ -1061,13 +1200,15 @@ bool orb_claim_link_get(orb_claim_link_t *out)
     return ok;
 }
 
-esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link)
+esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed)
 {
     uint8_t rec[ORB_CLAIM_REC_MAX];               /* this task's internal stack: flash-safe */
     esp_err_t e = ESP_ERR_INVALID_ARG;
     const size_t n = link ? orb_claim_rec_write(link, rec, sizeof rec) : 0;
     nvs_handle_t h;
-    if (n && (e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h)) == ESP_OK) {
+    if (n) e = owner_commit(true, owed);          /* BF §12: a handover is an owner change, always */
+    if (n && e == ESP_OK &&
+        (e = nvs_open_from_partition(CLAIM_NVS_PARTITION, CLAIM_NVS_NAMESPACE, NVS_READWRITE, &h)) == ESP_OK) {
         /* One entry, one commit (O1 §5): the old token is overwritten in the same write. */
         e = nvs_set_blob(h, CLAIM_NVS_KEY, rec, n);
         if (e == ESP_OK) e = nvs_commit(h);
@@ -1080,6 +1221,7 @@ esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link)
         s_cur_ok = true;
         snprintf(s_linked_origin, sizeof s_linked_origin, "%s", link->origin);
         if (s_mu) xSemaphoreGive(s_mu);
+        if (s_hooks.owner_purge) s_hooks.owner_purge();   /* BF §12: before the new token's first call */
     }
     ESP_LOGI(TAG, "site link: the handover's new link %s (%s)", e == ESP_OK ? "is stored" : "was NOT stored",
              esp_err_to_name(e));
@@ -1161,7 +1303,10 @@ void orb_claim_load_on_radio(void) {}
 void orb_claim_set_setup_boot(bool setup_boot) { (void)setup_boot; }
 void orb_claim_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 bool orb_claim_link_get(orb_claim_link_t *out) { if (out) memset(out, 0, sizeof *out); return false; }
-esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link) { (void)link; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed) { (void)link; (void)owed; return ESP_ERR_NOT_SUPPORTED; }
+uint32_t orb_claim_owner_boot(void) { return 0; }
+uint8_t orb_claim_owed(void) { return 0; }
+void orb_claim_owed_done(uint8_t bit) { (void)bit; }
 void orb_claim_reset_content(void) {}
 void orb_claim_unlink_on_radio(void) {}
 void orb_claim_link_press(bool physical) { (void)physical; }

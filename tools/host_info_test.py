@@ -144,9 +144,9 @@ def lint_checks(files):
        "orb_claim_linked()" in blk and not re.search(r"origin|token|ssid|s_name", blk))
     ck("glue: a setup boot reports the card as unknown (sd=0)", "const bool sd = !s_setup_boot && orb_sd_mounted();" in blk)
     ck("glue: hw is the base MAC, the id the claim call sends", "esp_read_mac(mac, ESP_MAC_BASE)" in blk)
-    ck("glue: the credentials flag follows the boot read, the commit, the forget and the reset",
+    ck("glue: the credentials flag follows the boot read, the commit and the forget (a factory reset reboots)",
        "s_creds_stored = creds_in_flash;" in net and "if (e1 == ESP_OK) s_creds_stored = true;" in net and
-       net.count("s_creds_stored = false;") >= 2)
+       net.count("s_creds_stored = false;") == 1)
     claim = code_only(files["main/net/orb_claim.c"])
     ck("glue: orb_claim_linked answers only whether a record is held",
        re.search(r"bool orb_claim_linked\(void\) \{ return s_linked_origin\[0\] != '\\0'; \}", claim) is not None)

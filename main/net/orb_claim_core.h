@@ -65,6 +65,7 @@ typedef struct {
     bool    pressed;            /* BF §3: a hand at the orb let this code go (CONFIRMING's yes) */
     bool    declined;           /* BF §3.3: a card was turned away at declined_us; kept by finish */
     int64_t declined_us;
+    bool    same;               /* BF §12: the 200 said sameOwner:true (a claim, never a takeover) */
 } orb_claim_sm_t;
 
 void orb_claim_core_init(orb_claim_sm_t *sm);
@@ -176,6 +177,33 @@ const char *orb_claim_core_judge(orb_claim_sm_t *sm, int transport, int status,
                                  const char *body, size_t len, bool over,
                                  uint32_t retry_after_s, int64_t now_us,
                                  orb_claim_link_t *link, uint32_t *retry_ms);
+
+/* ---- BF §12: the owner epoch (docs/specs/bf-v191-bench-fixes-firmware.md §12) -------------
+ *
+ * Every owner change bumps a u32 epoch kept beside the link record (storage / orb.site, key
+ * `epoch`), and every paired caller carries the epoch it paired in (orb_auth), so the old owner's
+ * phones, Orb Manager and keys lose the orb the moment the change commits. The same record holds
+ * the owed marks: work an owner change asked for that a power cut must not lose. */
+
+#define ORB_OWNER_REC_LEN     6            /* version, epoch (big-endian u32), owed bits      */
+#define ORB_OWNER_OWED_CONTENT 0x01        /* the content reset (themes, places, home)        */
+#define ORB_OWNER_OWED_WIFI    0x02        /* forgetWifi: the network goes after the first call */
+#define ORB_OWNER_EPOCH_LOST  0xFFFFFFFFu  /* a record that cannot be read: no caller matches  */
+
+/** Did the call that just linked change the orb's owner? True unless a plain claim's 200 said
+ *  sameOwner:true — a takeover is an owner change by definition, and so is a site move (`move`:
+ *  the far site cannot vouch for the same person). A missing key means changed: fail safe. */
+bool orb_claim_core_owner_changed(const orb_claim_sm_t *sm, bool move);
+
+/** The epoch an owner change moves to: never 0 (the upgrade's epoch) and never the lost mark. */
+uint32_t orb_owner_next(uint32_t epoch);
+
+/** The record's bytes (exactly ORB_OWNER_REC_LEN), or 0 for owed bits the reader would refuse. */
+size_t orb_owner_rec_write(uint32_t epoch, uint8_t owed, uint8_t *out, size_t cap);
+
+/** A stored record back: false (epoch and owed untouched) for anything the writer would not
+ *  have produced — a wrong length or version, unknown owed bits. */
+bool orb_owner_rec_read(const uint8_t *buf, size_t n, uint32_t *epoch, uint8_t *owed);
 
 /* ---- the NVS record (§5) ----------------------------------------------------------- */
 

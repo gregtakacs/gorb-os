@@ -1230,7 +1230,6 @@ static esp_err_t net_factory_reset(void)
     s_nvs = 0;                          /* closed by the erase; never used again */
     s_joining = false;
     s_prov_recovery_session = false;    /* there is no fallback config to recover from now */
-    s_creds_stored = false;
     s_name[0] = '\0';
     s_tz[0] = '\0';
     s_mode[0] = '\0';
@@ -3278,10 +3277,40 @@ static bool gate_auth_init(void)
     if (s_auth_mu == NULL) return false;
     orb_confirm_install_guard(net_confirm_guard_enter, net_confirm_guard_leave);  /* ki-1 */
     orb_auth_init(&s_auth, net_auth_rng);
+    /* BF §12: the owner epoch before the list, then the list, then the purge — so a power cut
+     * after an owner change committed and before its purge was written leaves the old owner's
+     * callers refused from this boot's first request, and gone from the list again here. */
+    const uint32_t epoch = orb_claim_owner_boot();
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    s_auth.epoch = epoch;
     gate_store_load_locked();
+    const int purged = orb_auth_purge_epoch(&s_auth);
+    if (purged) gate_store_save_locked();
     xSemaphoreGive(s_auth_mu);
+    if (purged)
+        ESP_LOGW(TAG, "auth: %d caller(s) paired before the owner change are signed out", purged);
     return true;
+}
+
+/* BF §12, the claim module's two hooks inside an owner change (radio task). The epoch moves
+ * under the gate's own lock, so a request is checked against the old epoch or the new one,
+ * never a mixture; the purge writes the list at once. */
+static void claim_owner_epoch(uint32_t epoch)
+{
+    if (s_auth_mu == NULL) return;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    s_auth.epoch = epoch;
+    xSemaphoreGive(s_auth_mu);
+}
+
+static void claim_owner_purge(void)
+{
+    if (s_auth_mu == NULL) return;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int purged = orb_auth_purge_epoch(&s_auth);
+    if (purged) gate_store_save_locked();
+    xSemaphoreGive(s_auth_mu);
+    ESP_LOGW(TAG, "auth: a new owner: %d caller(s) paired before are signed out", purged);
 }
 
 /* Copy the request into what the core decides on.  A header longer than its
@@ -11538,6 +11567,7 @@ esp_err_t orb_net_start(void)
     static const orb_claim_hooks_t claim_hooks = {
         .leased = claim_leased, .post_store = claim_post_store, .post_load = claim_post_load,
         .post_done = claim_post_done, .linked = claim_linked,
+        .owner_epoch = claim_owner_epoch, .owner_purge = claim_owner_purge,   /* BF §12 */
     };
     orb_claim_init(&claim_hooks);
     /* O3: Studio Mode and the check-in, after the link is loaded. A setup boot has no dial and

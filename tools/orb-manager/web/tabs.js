@@ -2402,8 +2402,10 @@ async function pairReadList() {
   } catch (e) {
     const say = String(e.message || e);
     pairNoticed(say);
+    // BF §12: an orb that changed owner signed this hub out with everything else paired before.
     state.textContent = /pair with this orb first/.test(say)
-      ? W("hub.pair.orb-manager-is-not-paired-with-this") : say;
+      ? W("hub.pair.orb-manager-is-not-paired-with-this")
+      : /has a new owner since this was paired/.test(say) ? W("hub.pair.orb-no-longer-knows-this-computer") : say;
     pairRenderList(null, "");
     return;
   }
@@ -2691,7 +2693,7 @@ function pairAuthSeen(on) {
 // pairNoticed is the sentence hook: app.js's readDeviceJSON and this face's own
 // refusals call it with anything the orb said, and one sentence means the bar.
 function pairNoticed(say) {
-  if (/pair with this orb first/.test(String(say || ""))) {
+  if (/pair with this orb first|has a new owner since this was paired/.test(String(say || ""))) {
     pairKnownFor = "";
     pairBar(true);
   }

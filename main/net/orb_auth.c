@@ -69,6 +69,9 @@ static const orb_msg_t MSGS[] = {
     { "no_page",           404, "this app has no page on this orb" },
     { "sd_busy",           503, "the card is busy: try again in a moment" },
     { "no_address",        503, "the orb could not read this request's address: try again" },
+    /* BF §12 (docs/specs/bf-v191-bench-fixes-firmware.md §12.1): the orb changed owner since
+     * this caller paired, so it holds nothing here any more. */
+    { "paired_before_owner_change", 401, "this orb has a new owner since this was paired: pair again" },
 };
 
 const char *orb_auth_sentence(const char *code)
@@ -216,6 +219,7 @@ static int new_caller(orb_auth_t *a, uint8_t kind, uint8_t type, uint8_t scopes,
     c->created = clamp_u32(now);
     c->last_use = 0;
     c->last_use_saved = 0;
+    c->epoch = a->epoch;              /* BF §12: paired under the owner the orb has right now */
     a->ncallers = count_callers(a);
     a->dirty = 1;
     return slot;
@@ -672,7 +676,8 @@ static void sess_drop(orb_page_sess_t *s) { orb_wipe(s, sizeof *s); }
  * has not run backwards from either stamp (a monotonic clock never does; fail closed if so). */
 static bool sess_live(const orb_auth_t *a, const orb_page_sess_t *s, int64_t now)
 {
-    if (!s->used || find_id(a, s->caller) < 0) return false;
+    const int i = s->used ? find_id(a, s->caller) : -1;
+    if (i < 0 || a->callers[i].epoch != a->epoch) return false;   /* BF §12: an old owner's page */
     if (now < s->last_ms || now < s->born_ms) return false;
     return now - s->last_ms <= ORB_AUTH_PAGE_IDLE_MS && now - s->born_ms <= ORB_AUTH_PAGE_MAX_MS;
 }
@@ -838,6 +843,8 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
         i = find_id(a, bid);
         if (i < 0 || a->callers[i].kind != ORB_KIND_KEY || a->callers[i].type != ORB_KEY_BEARER ||
             !orb_ct_eq(a->callers[i].secret, bsec, 32)) return refuse(v, 401, "unpaired");
+        /* BF §12: a key minted under the orb's last owner opens nothing, from the commit on */
+        if (a->callers[i].epoch != a->epoch) return refuse(v, 401, "paired_before_owner_change");
         if (v->cls != ORB_AUTH_CONTROL) return refuse(v, 403, "forbidden");
         if (knob && !orb_auth_knob_take(a, kms)) return refuse(v, 429, "slow_down");
         a->callers[i].last_use = clamp_u32(r->now);
@@ -870,6 +877,9 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     sign_of(a->callers[i].secret, r->method_str ? r->method_str : "", target, r->body, r->time,
             r->nonce, r->boot, r->caller, got);
     if (!orb_ct_eq(got, sig, 32)) return refuse(v, 401, "bad_signature");
+    /* 9b. BF §12: paired under the owner the orb has now. Checked after the signature, so only
+     * the record's own holder learns why, and before the nonce, so a refused request spends none. */
+    if (a->callers[i].epoch != a->epoch) return refuse(v, 401, "paired_before_owner_change");
     /* 10. may this caller do this thing (§6's rights) */
     if (!orb_auth_may(&a->callers[i], v->cls)) return refuse(v, 403, "forbidden");
     /* 10b. the knob's one global bucket, in front of everything it could cost (§7) */
@@ -1424,6 +1434,26 @@ bool orb_auth_card_held(orb_auth_t *a, int64_t now)
 }
 
 /* The Settings PAIRED page's second press (§9): the record goes, RAM and NVS at once. */
+int orb_auth_purge_epoch(orb_auth_t *a)
+{
+    size_t i;
+    int gone = 0;
+    if (!a) return 0;
+    for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
+        orb_caller_t *c = &a->callers[i];
+        if (!c->used || c->epoch == a->epoch) continue;
+        sess_wipe_caller(a, c->id);                /* its open pages */
+        orb_wipe(&a->replay[i], sizeof a->replay[i]);   /* its nonce store */
+        orb_wipe(c, sizeof *c);                    /* id, secret, name: nothing of it is kept */
+        gone++;
+    }
+    if (gone) {
+        a->ncallers = count_callers(a);
+        a->dirty = 1;
+    }
+    return gone;
+}
+
 bool orb_auth_remove_index(orb_auth_t *a, int i)
 {
     if (i < 0 || i >= ORB_AUTH_MAX_CALLERS || !a->callers[i].used) return false;
@@ -1821,8 +1851,10 @@ bool orb_auth_knob_take(orb_auth_t *a, int64_t now_ms)
  * and last_use as big-endian 32, name 33, three bytes left zero — and the SHA-256 of all of it.
  * Fixed and flat so a reader cannot be talked into a shorter name or a bigger count, and so an
  * erased page (all 0xff) fails at once. */
-#define BLOB_REC       88
-#define BLOB_VERSION    1
+#define BLOB_REC       92          /* v2: + the owner epoch (BF §12), big-endian */
+#define BLOB_REC_V1    88
+#define BLOB_VERSION    2
+#define BLOB_EPOCH     88
 #define BLOB_ID         0
 #define BLOB_SECRET     8
 #define BLOB_FLAGS     40
@@ -1843,10 +1875,12 @@ static uint32_t get32(const uint8_t *p)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static size_t blob_size(void)
+static size_t blob_size_of(size_t rec)
 {
-    return 2u + (size_t)ORB_AUTH_MAX_CALLERS * BLOB_REC + 32u;
+    return 2u + (size_t)ORB_AUTH_MAX_CALLERS * rec + 32u;
 }
+
+static size_t blob_size(void) { return blob_size_of(BLOB_REC); }
 
 size_t orb_auth_blob_write(const orb_auth_t *a, uint8_t *out, size_t cap)
 {
@@ -1870,6 +1904,7 @@ size_t orb_auth_blob_write(const orb_auth_t *a, uint8_t *out, size_t cap)
         put32(r + BLOB_CREATED, c->created);
         put32(r + BLOB_USE, c->last_use);
         memcpy(r + BLOB_NAME, c->name, sizeof c->name);
+        put32(r + BLOB_EPOCH, c->epoch);
     }
     orb_sha256(out, n - 32, out + n - 32);
     return n;
@@ -1889,16 +1924,18 @@ static size_t blob_name_len(const uint8_t *r)
  * outside the enums, or a key with no scopes, each loads as an empty list (§2) and nothing else. */
 bool orb_auth_blob_read(orb_auth_t *a, const uint8_t *in, size_t n)
 {
-    const size_t want = blob_size();
+    /* BF §12: a v1 blob (the v1.9.0 list, no epochs) reads as every caller at epoch 0 */
+    const size_t rec = in && n >= 1 && in[0] == 1 ? BLOB_REC_V1 : BLOB_REC;
+    const size_t want = blob_size_of(rec);
     uint8_t dig[32], seen[ORB_AUTH_MAX_CALLERS][8];
     size_t i, used = 0;
 
-    if (!a || !in || n != want || in[0] != BLOB_VERSION) goto bad;
+    if (!a || !in || n != want || (in[0] != BLOB_VERSION && in[0] != 1)) goto bad;
     orb_sha256(in, n - 32, dig);
     if (!orb_ct_eq(dig, in + n - 32, 32)) goto bad;
     if (orb_is_zero32(in + n - 32)) goto bad;            /* an erased page, hash and all */
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
-        const uint8_t *r = in + 2 + i * BLOB_REC;
+        const uint8_t *r = in + 2 + i * rec;
         if (r[BLOB_FLAGS + 3] == 0) continue;
         if (r[BLOB_FLAGS + 3] != 1) goto bad;
         memcpy(seen[used++], r + BLOB_ID, 8);
@@ -1908,7 +1945,7 @@ bool orb_auth_blob_read(orb_auth_t *a, const uint8_t *in, size_t n)
         for (size_t j = i + 1; j < used; j++)
             if (memcmp(seen[i], seen[j], 8) == 0) goto bad;
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
-        const uint8_t *r = in + 2 + i * BLOB_REC;
+        const uint8_t *r = in + 2 + i * rec;
         const uint8_t kind = r[BLOB_FLAGS], type = r[BLOB_FLAGS + 1], scopes = r[BLOB_FLAGS + 2];
         if (r[BLOB_FLAGS + 3] == 0) continue;
         if (kind < ORB_KIND_MANAGER || kind > ORB_KIND_KEY) goto bad;
@@ -1921,7 +1958,7 @@ bool orb_auth_blob_read(orb_auth_t *a, const uint8_t *in, size_t n)
     }
     memset(a->callers, 0, sizeof a->callers);
     for (i = 0; i < ORB_AUTH_MAX_CALLERS; i++) {
-        const uint8_t *r = in + 2 + i * BLOB_REC;
+        const uint8_t *r = in + 2 + i * rec;
         orb_caller_t *c = &a->callers[i];
         if (r[BLOB_FLAGS + 3] == 0) continue;
         memcpy(c->id, r + BLOB_ID, 8);
@@ -1933,6 +1970,7 @@ bool orb_auth_blob_read(orb_auth_t *a, const uint8_t *in, size_t n)
         c->created = get32(r + BLOB_CREATED);
         c->last_use = get32(r + BLOB_USE);
         memcpy(c->name, r + BLOB_NAME, ORB_AUTH_NAME_MAX);
+        c->epoch = rec == BLOB_REC ? get32(r + BLOB_EPOCH) : 0;
     }
     a->ncallers = (uint8_t)used;
     orb_auth_saved(a);

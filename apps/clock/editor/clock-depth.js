@@ -1,0 +1,41 @@
+// The clock editor's depth table (clock-bench-phase1-design §4.3): for each inspector pane, the
+// fields shown first (look, at most five) and the ones behind Fine-tune (fine); every field not
+// listed is in the Watchmaker drawer, unchanged. Keys are the fields' words keys. Zion's file.
+// Data only: the lint (tools/orb-manager/web/runtime/_selftest/data-lint.js) refuses anything
+// but this one statement; the clock's walk (headless-words.test.js) refuses a key no field has.
+(window.OrbData = window.OrbData || {})["depth:clock"] = {
+  "hand": { "look": ["clock.style", "clock.seconds-style", "clock.colour", "clock.length", "clock.look"],
+            "fine": ["clock.width", "clock.lume", "clock.shading", "clock.shows", "clock.aligned-to", "clock.angle", "clock.distance", "clock.name"] },
+  "handset": { "look": ["clock.finish", "clock.lume", "clock.cast-shadows"],
+               "fine": ["clock.shading", "clock.seconds-style", "clock.distance", "clock.softness", "clock.opacity"] },
+  "dial": { "look": ["clock.classic", "clock.vivid", "clock.custom", "clock.finish", "clock.scales"],
+            "fine": ["clock.texture", "clock.direction", "clock.skeleton", "clock.quick-set"] },
+  "timing": { "look": ["clock.motion", "clock.frame-rate"],
+              "fine": ["clock.plan", "clock.balance-beats"] },
+  "geartrain": { "look": ["clock.metal"],
+                 "fine": ["clock.rear-wheels", "clock.spokes", "clock.train-angle"] },
+  "movement": { "look": ["clock.plate"],
+                "fine": ["clock.image"] },
+  "light": { "look": ["clock.mood"],
+             "fine": ["clock.strength", "clock.temperature"] },
+  "case": { "look": ["clock.metal"],
+            "fine": ["clock.insert-colour", "clock.screen-lines"] },
+  "sound": { "look": ["clock.voice", "clock.pattern", "clock.chime-hour"],
+             "fine": ["clock.beat", "clock.chime-q1", "clock.chime-half", "clock.chime-q3"] },
+  "subdial": { "look": ["clock.style", "clock.colour", "clock.radius"],
+               "fine": ["clock.vivid", "clock.custom", "clock.rim", "clock.angle", "clock.distance", "clock.name"] },
+  "window": { "look": ["clock.format", "clock.style", "clock.typeface", "clock.text-colour"],
+              "fine": ["clock.text-size", "clock.case", "clock.background", "clock.angle", "clock.distance", "clock.name"] },
+  "moon": { "look": ["clock.style", "clock.moon-colour", "clock.radius"],
+            "fine": ["clock.background", "clock.ring-colour", "clock.angle", "clock.distance", "clock.name"] },
+  "flare": { "look": ["clock.kind", "clock.text", "clock.typeface", "clock.foreground", "clock.size"],
+             "fine": ["clock.weight", "clock.style", "clock.letter-spacing", "clock.angle", "clock.distance", "clock.name"] },
+  "opening": { "look": ["clock.shape", "clock.style", "clock.radius"],
+               "fine": ["clock.frame-colour", "clock.through-it", "clock.angle", "clock.distance", "clock.name"] },
+  "wheel": { "look": ["clock.shows", "clock.form", "clock.typeface", "clock.disc-colour", "clock.figures"],
+             "fine": ["clock.figure-size", "clock.outer-diameter", "clock.inner-diameter", "clock.direction", "clock.name"] },
+  "cutout": { "look": ["clock.wheel", "clock.shape", "clock.frame"],
+              "fine": ["clock.width", "clock.height", "clock.move-across", "clock.move-down", "clock.magnifier", "clock.name"] },
+  "index": { "look": ["clock.style"],
+             "fine": ["clock.wheel", "clock.colour", "clock.width", "clock.glow", "clock.name"] }
+};

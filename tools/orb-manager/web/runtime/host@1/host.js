@@ -19,6 +19,9 @@
  *     pictureKey(),                  // optional: what the pictures are drawn over now; a new key
  *                                    // draws the start's tiles again (Radar's, once home's map comes)
  *     steps: [[key, label]],         // the editing steps, between Start and Render
+ *     nav,                           // optional: 'list' when the app's own list reaches every pane
+ *                                    // (clock-bench-phase1 §5.2): the steps become a Go to menu
+ *                                    // and the fit's panel opens Render; else the step tabs
  *     parts: [{id, label, icon, note(d), also: [step]}],   // the left pane, bottom to top; picking
  *                                    // one opens its step (also: other steps it stays lit for)
  *     eyes,                          // false: the parts cannot be hidden in the preview
@@ -674,12 +677,17 @@
         back: function () { try { root.parent.postMessage({ type: 'theme.close' }, '*'); } catch (e) { /* not framed */ } },
         backTip: W('host.back-to-the-themes-page'), crumb: A.title,
         name: chosen ? { value: d.name, placeholder: W('host.theme-name'), title: W('host.the-theme-s-name-on-the-orb'), onChange: function (e) { upd('name', e.target.value); } } : null,
-        steps: chosen ? STEPS.map(function (s) { return { label: s[1], cls: s[0] === step ? 'on' : '', pick: function () { if (s[0] === 'start') setStartPick(''); setStep(s[0]); } }; }) : [],
+        // nav 'list' (clock-bench-phase1 §5.2): the app's list does the navigating, so the steps
+        // are a compact Go to menu; without it, the step tabs
+        steps: chosen && A.nav !== 'list' ? STEPS.map(function (s) { return { label: s[1], cls: s[0] === step ? 'on' : '', pick: function () { if (s[0] === 'start') setStartPick(''); setStep(s[0]); } }; }) : [],
+        goTo: chosen && A.nav === 'list' ? { label: W('host.go-to'), tip: W('host.go-to-tip'), value: step,
+          opts: STEPS.map(function (s) { return { v: s[0], label: s[1] }; }),
+          pick: function (v) { if (v === 'start') setStartPick(''); if (STEPS.some(function (s) { return s[0] === v; })) setStep(v); } } : null,
         undo: chosen ? { on: function () { ses.undo(); }, tip: W('host.undo'), op: ses.undoStack.length ? 1 : 0.35 } : null,
         redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
         extra: chosen && step !== 'start' ? [{ label: (resetArm ? W('host.press-again-to-reset') : W('host.reset-to-basename', { basename: baseName })), title: W('host.put-this-theme-back-to-the-start-it'), on: reset }] : [],
         saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
-        fit: chosen ? fit : null, primary: chosen ? { label: W('host.send-to-orb'), on: send, title: W('host.bake-and-send-this-theme') } : null,
+        fit: chosen ? (A.nav === 'list' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null, primary: chosen ? { label: W('host.send-to-orb'), on: send, title: W('host.bake-and-send-this-theme') } : null,
       }),
       h(S.Pane, { side: 'left' }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
       h(S.Stage, null,

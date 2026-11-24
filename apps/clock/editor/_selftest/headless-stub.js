@@ -158,6 +158,7 @@ require(require('./runtime-paths.js').BAKER);
 require(require('./runtime-paths.js').WORDS);
 require(require('./runtime-paths.js').KIT_WORDS);
 require(path.join(DIR, 'clock-words.en.js'));   // the clock's words, first in editor.json's modules
+require(path.join(DIR, 'clock-depth.js'));   // its depth table, second (clock-bench-phase1 §4.3)
 require(require('./runtime-paths.js').SEND);
 require(require('./runtime-paths.js').SESSION);
 require(require('./runtime-paths.js').PREVIEW);

@@ -59,6 +59,25 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(text(by(t, 'div', 'st-fit')[0]) === 'Fits · 15 fps' && btns[btns.length - 1].props.onClick === send && text(btns[btns.length - 1]) === 'Send to orb', 'the fit dot, and the primary action last');
   const bare = render(S.TopBar, { crumb: 'Radar' });
   ok(!by(bare, 'button').length && !by(bare, 'input').length, 'a bare top bar draws only its crumb and steps');
+  // nav 'list' (clock-bench-phase1 §5.2, P2-3): the steps as a compact Go to menu, Render from the fit's panel
+  const went = [];
+  const gt = render(S.TopBar, { crumb: 'Clock', goTo: { label: 'Go to', tip: 'Jump', value: 'dial', opts: [{ v: 'start', label: 'Start' }, { v: 'dial', label: 'Dial' }, { v: 'render', label: 'Render' }], pick: (v) => went.push(v) } });
+  const gsel = by(gt, 'select')[0];
+  ok(!by(by(gt, 'nav')[0], 'button').length && gsel && gsel.props.value === 'dial' && gsel.kids.map(text).join() === 'Start,Dial,Render' && gsel.props['aria-label'] === 'Go to' && /Go to/.test(text(by(gt, 'label', 'st-goto')[0])),
+    'with goTo the steps are one Go to menu, the step in it marked, no step tabs');
+  gsel.props.onChange({ target: { value: 'render' } });
+  ok(went.join() === 'render', 'choosing in it goes to that step', went.join());
+  let rendered = 0;
+  STATE.next = true;
+  const fp = render(S.FitButton, { fit: { dot: 'x', text: 'Fits', panel: [{ label: 'Rows', text: '3 of 24' }], go: { label: 'Open Render', tip: 't', on: () => rendered++ } } });
+  STATE.next = undefined;
+  const goB = by(fp, 'button', 'st-fit-go')[0];
+  ok(goB && text(goB) === 'Open Render', 'the fit\u2019s panel offers Render', goB && text(goB));
+  STATE.set = undefined; goB.props.onClick();
+  ok(rendered === 1 && STATE.set === false, 'pressing it opens Render and closes the panel');
+  STATE.next = true;
+  ok(!by(render(S.FitButton, { fit: { dot: 'x', text: 'Fits', panel: [{ label: 'Rows', text: '3' }] } }), 'button', 'st-fit-go').length, 'without it the panel is the readings alone');
+  STATE.next = undefined;
 }
 
 // ---- panes, stage, glass, toolbar
@@ -253,6 +272,51 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   const G2 = render(S.Fields, { fields: [K.H('Arm'), K.Nt('', 'about arms'), K.Nt('Rule', 'a labelled note')] });
   ok(by(G2, 'div', 'st-sec')[0].props.title === 'about arms' && by(G2, 'div', 'st-row').length === 1 && by(by(G2, 'div', 'st-row')[0], 'span', 'st-tip')[0].props.title === 'a labelled note',
     'under a head it is the head’s; a labelled note keeps a row with only its mark');
+  // ---- three depths (clock-bench-phase1 §4.3, §5.1, P2-1): Look open, Fine-tune folded, Watchmaker a drawer
+  const L = (key, t) => ({ key, text: t, hint: '', tag: '' });
+  const dfs = [K.Tx(L('t.name', 'Name'), 'x', set), K.H(L('t.shape', 'Shape'), null, { open: false, toggle: () => {} }), K.Sl(L('t.style', 'Style'), 'a', [{ v: 'a', label: 'A' }], set),
+    K.mk({ label: ' ', isChips: true, opts: [{ label: 'Play', pick: set }] }), K.Rg(L('t.width', 'Width'), 1, 0, 2, 1, set, '1'), K.Nt('', 'about width'),
+    K.H(L('t.paint', 'Paint')), K.Co(L('t.colour', 'Colour'), '#112233', set, '', 'x'), K.Rg(L('t.glow', 'Glow'), 1, 0, 2, 1, set, '1'), K.Rg(L('t.wear', 'Wear'), 1, 0, 2, 1, set, '1')];
+  const plain = render(S.Fields, { fields: dfs });
+  ok(!by(plain, 'button', 'st-dhead').length && by(plain, 'div', 'st-sec').length === 2 && by(plain, 'div', 'st-row').length === 4,
+    'an app that passes no depth draws as today: its own section folds, no depth heads', by(plain, 'div', 'st-row').length);
+  const dep = { look: ['t.style', 't.colour'], fine: ['t.width', 't.colour', 't.nothing'] };
+  const g = S.depthGroups(dfs, dep), keysOf = (a) => a.map((f) => (f.isHead ? '#' : '') + (f.key || '·')).join(',');
+  ok(keysOf(g.look) === '#t.shape,t.style,·,#t.paint,t.colour' && keysOf(g.fine) === '#t.shape,t.width,·' && keysOf(g.wm) === 't.name,#t.paint,t.glow,t.wear',
+    'a table puts each row in its depth, under the head it stood under; a row with no key stays with the row before it; a key in two depths takes the shallower; the rest is Watchmaker',
+    keysOf(g.look) + ' / ' + keysOf(g.fine) + ' / ' + keysOf(g.wm));
+  ok(g.look.concat(g.fine, g.wm).filter((f) => f.isRow).length === dfs.filter((f) => f.isRow).length, 'no row is lost and none is drawn twice');
+  ok(S.depthGroups([K.mk({ label: ' ', isChips: true, opts: [] }), K.Rg(L('t.width', 'Width'), 1, 0, 2, 1, set, '1')], dep).fine.length === 2 && S.depthGroups([K.Nt('lonely', 'x')], dep).wm.length === 1,
+    'a row with no key first in its section goes with the next keyed row; alone, to Watchmaker');
+  ok(g.look.concat(g.fine).filter((f) => f.isHead).every((f) => f.fold === null), 'a section head inside a depth stands open (the depths fold now)');
+  const toggled = [];
+  const shut2 = render(S.Fields, { fields: dfs, depth: dep, fold: { fine: false, wm: false, toggle: (w) => toggled.push(w) } });
+  const dh = by(shut2, 'button', 'st-dhead');
+  ok(dh.length === 2 && text(dh[0]).indexOf('Fine-tune') === 0 && /^Fine-tune1 control/.test(text(dh[0])) && text(dh[1]).indexOf('Watchmaker') === 0 && /3 controls/.test(text(dh[1])) && dh.every((b) => b.props['aria-expanded'] === 'false'),
+    'Fine-tune and the Watchmaker drawer: each a head with its count, closed', dh.map(text).join(' | '));
+  ok(by(shut2, 'div', 'st-row').length === 3 && by(shut2, 'select').length === 1, 'closed, only Look’s rows are drawn', by(shut2, 'div', 'st-row').length);
+  dh[0].props.onClick(); dh[1].props.onClick();
+  ok(toggled.join() === 'fine,wm', 'each head asks the app to open it (the fold is the app’s view state)', toggled.join());
+  const open2 = render(S.Fields, { fields: dfs, depth: dep, fold: { fine: true, wm: true, toggle: () => {} } });
+  ok(by(open2, 'div', 'st-row').length === 7 && by(open2, 'section', 'st-drawer')[0].props.className.indexOf('open') >= 0 && by(open2, 'button', 'st-dhead').every((b) => b.props['aria-expanded'] === 'true'),
+    'opened, every row is there, one press away at most', by(open2, 'div', 'st-row').length);
+  ok(!by(render(S.Fields, { fields: [K.Rg(L('t.width', 'Width'), 1, 0, 2, 1, set, '1')], depth: { look: ['t.width'] } }), 'button', 'st-dhead').length, 'an empty depth draws no head');
+  ok(S.depthTable('nope') === null && (window.OrbData['depth:demo'] = { hand: { look: ['a.b'] } }, S.depthTable('demo').hand.look[0] === 'a.b'), 'the app’s table is read from its depth file, none when it has none');
+  delete window.OrbData['depth:demo'];
+  // ---- Look as pictures (P2-2): a choice whose options carry a picture is a grid of tiles
+  const picked = [], paint = () => {};
+  const tl = K.Sl(L('t.style', 'Style'), 'b', [{ v: 'a', label: 'Arrow', draw: paint }, { v: 'b', label: 'Baton', draw: paint }, { v: 'm', label: 'Marker' }], (v) => picked.push(v));
+  ok(tl.pics === true && K.Sl('Plain', 'a', [{ v: 'a', label: 'A' }], set).pics === false && K.Ch('Four', 'a', [1, 2, 3, 4].map((n) => ({ v: 'o' + n, label: 'O' + n, draw: paint })), set).pics === true,
+    'a choice with pictures is marked for tiles (a select or a long choice); one without stays a select');
+  const TR = by(render(S.Fields, { fields: [tl] }), 'div', 'st-row')[0], tb = by(TR, 'button', 'st-tile');
+  ok(!by(TR, 'select').length && tb.length === 3 && TR.props.className.indexOf('st-tilerow') >= 0, 'drawn as tiles, one per option, on a row of their own width', tb.length);
+  ok(by(tb[0], 'canvas')[0].props.ref === paint && !by(tb[2], 'canvas').length && text(by(tb[2], 'span', 'st-tile-x')[0]) === 'M' && text(tb[1]).indexOf('Baton') >= 0,
+    'each tile paints through the option\u2019s own ref; one with no picture shows its first letter; every tile names itself');
+  ok(tb[1].props['aria-pressed'] === 'true' && tb[1].props.className.indexOf('on') >= 0 && tb[0].props['aria-pressed'] === 'false' && tb.every((b) => b.props.type === 'button'), 'the chosen tile is pressed (and says so to a screen reader)');
+  tb[2].props.onClick(); tb[0].props.onClick();
+  ok(picked.join() === 'm,a', 'pressing a tile chooses its option', picked.join());
+  const chT = by(render(S.Fields, { fields: [K.Ch('Four', 'zz', [1, 2, 3, 4].map((n) => ({ v: 'o' + n, label: 'O' + n, draw: paint })), set)] }), 'button', 'st-tile');
+  ok(chT.length === 4, 'a long choice\u2019s "nothing chosen" entry is no tile', chT.length);
 }
 {
   // §12.5: the screen, one controller for every editor: the app's state, the OS's meaning

@@ -16,6 +16,11 @@ html,body{height:100%;overflow:hidden}
 .st-steps>button:hover{color:var(--fg)}
 .st-steps>button.on{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
 .st-steps>button:focus-visible{outline-offset:-2px}
+/* nav 'list': the steps as a compact Go to menu, the list doing the navigating (change 7) */
+.st-gonav{margin:0 0 0 auto;align-items:center}
+.st-goto{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;white-space:nowrap}
+.st-goto>select{width:auto;padding:3px 6px;font-size:12px}
+.st-fit-go{grid-column:1/-1;margin-top:4px}
 .st-fit{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;white-space:nowrap;cursor:default}
 .st-dot{width:8px;height:8px;border-radius:50%;flex:none}
 .st-fitw{position:relative}
@@ -90,6 +95,25 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-sec{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--mut);padding:10px 0 2px;border-top:1px solid var(--line);margin-top:4px}
 .st-sec.st-fold{cursor:pointer;user-select:none}.st-sec.st-fold:hover{color:var(--fg)}
 .st-sec>i{font-style:normal;display:inline-block;width:14px}
+/* three depths (Clock Bench change 6): Look's rows as they are; Fine-tune and the Watchmaker
+   drawer each behind a head with its count, the prototype's "more" sections */
+.st-depth{border-top:1px solid var(--line);margin-top:10px}
+.st-dhead{display:flex;align-items:baseline;gap:8px;width:100%;background:none;border:0;border-radius:0;padding:12px 0 4px;color:var(--mut);text-align:left;cursor:pointer}
+.st-dhead>span{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
+.st-dhead>small{flex:1;font-size:12px;color:var(--dim)}
+.st-dhead>i{font-style:normal;font-size:12px;color:var(--dim)}
+.st-dhead:hover,.st-dhead:hover>i{color:var(--fg)}
+.st-dhead:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.st-depth>.st-fields{padding-top:4px}
+.st-drawer.open{background:var(--well);padding:0 8px 8px;border-radius:0 0 var(--r) var(--r)}
+.st-drawer.open>.st-dhead{padding-left:0}
+/* Look as pictures (change 6): a choice with thumbnails is a grid of tiles */
+.st-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px;margin-top:2px}
+.st-tile{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:6px 4px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--mut);font-size:11px;line-height:1.2;white-space:normal;text-align:center;overflow-wrap:anywhere;cursor:pointer}
+.st-tile:hover{border-color:var(--dim);color:var(--fg)}
+.st-tile.on{border-color:var(--fg);background:var(--card);color:var(--fg);box-shadow:inset 0 0 0 1px var(--fg)}
+.st-tile>canvas{display:block;width:100%;max-width:60px;height:auto;aspect-ratio:1/1;border-radius:50%}
+.st-tile-x{display:grid;place-items:center;width:100%;max-width:60px;aspect-ratio:1/1;border-radius:50%;background:var(--well);font:600 18px var(--display);color:var(--dim)}
 .st-cv{display:block;background:var(--well);border:1px solid var(--line);border-radius:var(--r);cursor:crosshair}
 .st-row{display:grid;grid-template-columns:96px minmax(0,1fr) 48px;gap:8px;align-items:center;min-height:28px}
 .st-row>label{color:var(--mut);font-size:12px;overflow:hidden;text-overflow:ellipsis}
@@ -101,6 +125,9 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-row.rng{grid-template-columns:96px minmax(0,1fr)}
 .st-row.rng>.st-val{display:none}
 .st-row.rng .st-cname:not(:empty){display:block;margin-top:2px}
+/* a row of tiles (Look as pictures): its label above, the tiles the row's whole width */
+.st-row.st-tilerow{grid-template-columns:minmax(0,1fr);gap:4px}
+.st-row.st-tilerow>.st-val{display:none}
 /* a row of choices: equal pills that wrap their own words, never wider than the row */
 .st-pills{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:4px}
 .st-pills>button{white-space:normal;line-height:1.2;padding:4px 6px;text-align:center;min-width:0;border-radius:var(--r)}
@@ -210,5 +237,6 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
   .st-gal{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}
   .st-row{grid-template-columns:84px minmax(0,1fr) 44px}
   .st-row.wide,.st-row.rng{grid-template-columns:84px minmax(0,1fr)}
+  .st-row.st-tilerow{grid-template-columns:minmax(0,1fr)}
   .st-lib-a{grid-template-columns:48px minmax(0,1fr) auto}
 }

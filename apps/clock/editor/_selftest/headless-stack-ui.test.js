@@ -170,5 +170,19 @@ ok(it.state.hidden.glass === true, 'the eye hides the glass on the stage');
   ok(!it.design().comps.find((c) => c.id === 'fx').font && /the defaults/.test(tf().linkText), 're-linking goes back to the default face');
 }
 
+// change 7 (clock-bench-phase1 §5.2, P2-3): the list navigates. Each row opens its own pane with no
+// step tab pressed, and the header counts the moving parts in words
+{
+  it.setState({ sel: null, selKind: null, step: 'start', tab: 'start' });
+  const panes = [];
+  for (const r of V().stackRows.filter((x) => x.isRow)) {
+    r.pick(); const v = V();
+    panes.push(r.label + '=' + (v.pane || '?'));
+  }
+  ok(panes.every((p) => !/=\?$/.test(p)), 'every row of the list opens a pane of its own: the selection decides the inspector, not a step', panes.filter((p) => /=\?$/.test(p)).join(', '));
+  ok(panes.some((p) => /=hand$/.test(p)) && panes.some((p) => /=dial$/.test(p)) && panes.some((p) => /=case$/.test(p)) && panes.some((p) => /=geartrain$/.test(p)), 'hands, the dial, the case and the movement among them', panes.join(', '));
+  ok(V().stackMoving === V().stackCap.replace(/ live rows$/, ' moving'), 'the counter reads "{rows} of {cap} moving", the same numbers as the live rows', V().stackMoving);
+}
+
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

@@ -267,6 +267,18 @@ function scrambleFile(file, extraLocale) {
   // a second locale with every key, beside it (no page picks it: it must change nothing either)
   if (extraLocale) fs.writeFileSync(file.replace(/\.en\.js$/, '.' + extraLocale + '.js'), m[1].replace(/@en"\]/, '@' + extraLocale + '"]') + JSON.stringify(out) + ';\n');
 }
+/* The depth table's two extremes (P2-1), each lint-valid: every listed field as shallow as the
+ * lint allows (a pane's first five in Look, the rest in Fine-tune), and every field in Watchmaker. */
+function depthVariants(file) {
+  const raw = fs.readFileSync(file, 'utf8'), m = /^([\s\S]*?\] = )(\{[\s\S]*\});\s*$/.exec(raw), T = JSON.parse(m[2]);
+  const shallow = {}, deep = {};
+  for (const [pane, e] of Object.entries(T)) {
+    const all = [...new Set([].concat(e.look || [], e.fine || []))];
+    shallow[pane] = { look: all.slice(0, 5), fine: all.slice(5) };
+    deep[pane] = {};
+  }
+  return [{ name: 'all-look', text: m[1] + JSON.stringify(shallow) + ';\n' }, { name: 'all-watchmaker', text: m[1] + JSON.stringify(deep) + ';\n' }];
+}
 function copyTree(from, to) {
   fs.mkdirSync(to, { recursive: true });
   for (const e of fs.readdirSync(from, { withFileTypes: true })) {
@@ -350,15 +362,20 @@ function compare(cases) {
     /* --scramble: the same cases baked by an editor whose words (the clock's and the kit's) are all
      * hostile — right-to-left and emoji, a second locale beside them — must come out with the same
      * geometry and art regions byte for byte, and the same design once its `made` stamp is set aside */
-    if (SCRAMBLE) {
-      const ed2 = path.join(tmp, 'editor-scrambled'), rt2 = path.join(tmp, 'runtime-scrambled'), dir3 = path.join(tmp, 'bakes-scrambled');
+    /* and the depth table (P2-1) cannot reach one either: the scrambled run twice, once with every
+     * field as shallow as the lint allows (each pane's first five in Look, the rest in Fine-tune),
+     * once with every field in Watchmaker (each pane's entry empty) */
+    const depths = SCRAMBLE ? depthVariants(path.join(tmp, 'editor', 'clock-depth.js')) : [];
+    for (const dv of depths) {
+      const ed2 = path.join(tmp, 'editor-scrambled-' + dv.name), rt2 = path.join(tmp, 'runtime-scrambled-' + dv.name), dir3 = path.join(tmp, 'bakes-scrambled-' + dv.name);
       copyTree(path.join(tmp, 'editor'), ed2); copyTree(RUNTIME, rt2); fs.mkdirSync(dir3, { recursive: true });
+      fs.writeFileSync(path.join(ed2, 'clock-depth.js'), dv.text);
       const words = fs.readdirSync(ed2).filter((n) => /-words\.en\.js$/.test(n));
       words.forEach((n) => scrambleFile(path.join(ed2, n), 'de'));
       scrambleFile(path.join(rt2, 'studio@1', 'words.en.js'), 'de');
-      ok(words.length >= 1, '--scramble: the packed editor carries its words file (' + words.join(', ') + ')');
-      const lint = spawnSync(process.execPath, [path.join(RUNTIME, '_selftest', 'data-lint.js')].concat(words.map((n) => path.join(ed2, n)), [path.join(rt2, 'studio@1', 'words.en.js')]), { encoding: 'utf8' });
-      ok(lint.status === 0, '--scramble: the hostile words are lint-valid, so only the lint could have stopped them', (lint.stdout || '').split('\n').filter((l) => /FAIL/.test(l)).slice(0, 3).join(' | '));
+      ok(words.length >= 1, '--scramble (' + dv.name + '): the packed editor carries its words file (' + words.join(', ') + ')');
+      const lint = spawnSync(process.execPath, [path.join(RUNTIME, '_selftest', 'data-lint.js')].concat(words.map((n) => path.join(ed2, n)), [path.join(rt2, 'studio@1', 'words.en.js'), path.join(ed2, 'clock-depth.js')]), { encoding: 'utf8' });
+      ok(lint.status === 0, '--scramble (' + dv.name + '): the hostile words and the depth table are lint-valid, so only the lint could have stopped them', (lint.stdout || '').split('\n').filter((l) => /FAIL/.test(l)).slice(0, 3).join(' | '));
       const sb = await new Promise((resolve) => {
         const child = spawn(process.execPath, [path.join(RUNTIME, '_runner', 'migrate.js'), '--runtime', rt2, '--editor', ed2,
           '--chrome', CHROME, '--bake', dir3, '--json', path.join(tmp, 'runner3.json'), '--timeout', '900'].concat(cases.map((c) => c.file)), { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -371,13 +388,13 @@ function compare(cases) {
       const res3 = (sb.json && sb.json.results) || [];
       for (const c of cases) {
         const f3 = path.join(dir3, c.name + '.orbtheme'), r3 = res3.find((r) => r.file === c.file) || {};
-        if (c.refuse) { ok(typeof r3.bake === 'string' && c.refuse.test(r3.bakeKey || '') && !fs.existsSync(f3), c.name + ': with every word scrambled it still refuses, by its entry (' + r3.bakeKey + ')', r3.bakeKey + ': ' + r3.bake); continue; }
+        if (c.refuse) { ok(typeof r3.bake === 'string' && c.refuse.test(r3.bakeKey || '') && !fs.existsSync(f3), c.name + ' (' + dv.name + '): with every word scrambled it still refuses, by its entry (' + r3.bakeKey + ')', r3.bakeKey + ': ' + r3.bake); continue; }
         if (!c.bake) continue;
-        ok(fs.existsSync(f3) && regions(c.bake).equals(regions(f3)), c.name + ': scrambled words, the same geometry and art bytes', fs.existsSync(f3) ? regions(f3).length + ' B' : (r3.bake || sb.log.slice(-300)));
+        ok(fs.existsSync(f3) && regions(c.bake).equals(regions(f3)), c.name + ' (' + dv.name + '): scrambled words, the same geometry and art bytes', fs.existsSync(f3) ? regions(f3).length + ' B' : (r3.bake || sb.log.slice(-300)));
         if (fs.existsSync(f3)) {
           let same = false, why = '';
           try { same = designOf(c.bake) === designOf(f3); } catch (e) { why = e.message; }
-          ok(same, c.name + ': and the same design, its made stamp aside', why);
+          ok(same, c.name + ' (' + dv.name + '): and the same design, its made stamp aside', why);
         }
       }
     }

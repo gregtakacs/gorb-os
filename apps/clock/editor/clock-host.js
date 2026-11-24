@@ -44,6 +44,16 @@
     '.wc-tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:var(--r);border:1px solid;cursor:pointer;font-size:11px;white-space:nowrap}',
     '.wc-grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}',
     '.wc-right{display:flex;flex-direction:column;min-height:0;height:100%}',
+    // For the whole watch (change 7): rows like the layers', under the list
+    '.st-foot:has(.wc-foot){display:block;padding:0}',
+    '.wc-foot{display:flex;flex-direction:column}',
+    '.wc-whole{display:flex;flex-direction:column;gap:2px;padding:10px 8px 8px;border-bottom:1px solid var(--line)}',
+    '.wc-whole>.ui-label{padding:0 4px 4px}',
+    '.wc-wrow{display:flex;align-items:center;gap:8px;width:100%;padding:5px 6px;border:1px solid transparent;border-radius:var(--r);background:none;color:var(--fg);text-align:left;cursor:pointer}',
+    '.wc-wrow:hover{background:var(--hover)}.wc-wrow.on{background:var(--sel);box-shadow:inset 3px 0 0 var(--accent)}',
+    '.wc-wnm{display:flex;flex-direction:column;min-width:0}.wc-wnm>b{font-weight:500}',
+    '.wc-wnm>small{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.wc-mech{display:flex;align-items:center;justify-content:space-between;padding:8px 12px}',
   ].join('\n');
   if (typeof document !== 'undefined' && document.head && !document.getElementById('wc-css')) {
     var st = document.createElement('style'); st.id = 'wc-css'; st.textContent = CSS; document.head.appendChild(st);
@@ -259,10 +269,20 @@
   function Left(c) {
     var Rv = useCtl(c); R.useEffect(afterDraw);
     var L = ctl.studioVals(Rv).studioLayers || {};
+    // change 7 (clock-bench-phase1 §5.2): under the list, For the whole watch, the settings that
+    // are no layer; then the Mechanical switch
     return h(S.Layers, L,
-      h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: CW('clock.mechanical-warn-when-the-stack-could') },
-        h('i', null), CW('clock.mechanical')),
-      h('span', { className: 'wc-warn' }, Rv.warnCount));
+      h('div', { className: 'wc-foot' },
+        list(Rv.wholeOpts).length ? h('section', { className: 'wc-whole', 'aria-label': CW('clock.whole-watch') },
+          h('div', { className: 'ui-label' }, CW('clock.whole-watch')),
+          list(Rv.wholeOpts).map(function (w) {
+            return h('button', { key: w.tab, type: 'button', className: cx('wc-wrow', w.on ? 'on' : ''), 'aria-pressed': w.on ? 'true' : 'false', onClick: w.pick, title: w.note },
+              h('span', { className: 'st-ic', 'aria-hidden': 'true' }, w.icon), h('span', { className: 'wc-wnm' }, h('b', null, w.label), h('small', null, w.note)));
+          })) : null,
+        h('div', { className: 'wc-mech' },
+          h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: CW('clock.mechanical-warn-when-the-stack-could') },
+            h('i', null), CW('clock.mechanical')),
+          h('span', { className: 'wc-warn' }, Rv.warnCount))));
   }
   function Stage(c) {
     var Rv = useCtl(c); R.useEffect(afterDraw);
@@ -308,7 +328,8 @@
           h('span', { className: 'wc-iacts' },
             Rv.hasTabReset ? h('button', { className: 'ui-ghost wc-sm', onClick: Rv.tabReset, title: Rv.tabResetLabel }, CW('clock.reset')) : null,
             Rv.hasSelAny ? h('button', { className: 'ui-ghost wc-sm', onClick: Rv.clearSel, title: Rv.clearLabel, style: { opacity: Rv.clearOp } }, '✕') : null)),
-        Rv.hasSubs ? h('div', { className: 'ui-seg wc-subs' }, list(Rv.subOpts).map(function (t, i) { return h('button', { key: i, className: t.cls, onClick: t.pick }, t.label); })) : null),
+        // nav 'list': the list and For the whole watch reach every pane, so no sub-tabs
+        Rv.hasSubs && app.nav !== 'list' ? h('div', { className: 'ui-seg wc-subs' }, list(Rv.subOpts).map(function (t, i) { return h('button', { key: i, className: t.cls, onClick: t.pick }, t.label); })) : null),
       h('div', { className: 'wc-ibody', ref: ctl.paneRef },
         Rv.isMove ? h('div', { className: 'wc-cards', style: { paddingTop: '6px' } }, list(Rv.trainOpts).map(function (t, i) {
           return h('button', { key: i, className: 'wc-card', onClick: t.pick, title: t.blurb, style: { background: t.bg, borderColor: t.bd, color: t.fg } }, h('b', null, t.name), h('span', null, t.short));
@@ -316,7 +337,9 @@
         Rv.isComps && Rv.noSel ? h(R.Fragment, null,
           h('div', { className: 'wc-hint', style: { paddingTop: '8px' } }, CW('clock.select-a-part-on-the-dial-or-in')),
           h('div', { className: 'wc-cards' }, list(Rv.catOpts).map(function (a, i) {
-            return h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label), h('span', null, a.blurb));
+            var card = h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label), h('span', null, a.blurb));
+            // the Watchmaker parts, after the everyday ones, under their own head
+            return a.group ? h(R.Fragment, { key: i }, h('div', { className: 'wc-sec' }, a.group), card) : card;
           }))) : null,
         Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112),
           h('div', { className: 'wc-sec', 'data-a': 'case-glass' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
@@ -348,6 +371,8 @@
     start: 'skeleton',
     picture: async function (d, px) { if (!ctl || !ctl.ready) await new Promise(function (r) { setTimeout(r, 300); }); return pictureOf(d, px); },
     steps: [['movement', CW('clock.movement')], ['dial', CW('layer.dial')], ['parts', CW('clock.parts')], ['finish', CW('clock.finish')]],
+    // change 7: the layer list, Add a part and For the whole watch reach every pane; the steps are a Go to menu
+    nav: 'list',
     adopt: adopt,
     // the clock's files: designContent's own shape, both ways
     toDoc: async function (d, withArt) {

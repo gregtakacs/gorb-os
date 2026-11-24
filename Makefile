@@ -20,12 +20,26 @@
 #   make check-journal-mutants the journal's rules mutated, kit and hub: every mutant caught (needs Node, Go)
 #   make check-runner   the migration runner against a scratch editor: needs Chromium
 #   make check-migrations  each app's schema fixtures, opened in its packed editor: needs Node and Chromium
+#   make rebake         re-bake stale shelf defaults with this machine's browser (tools/rebake_shelf.py)
+#   make bake-image     build tools/bake's pinned baker image — the only env a shelf bake should be made in
+#   make rebake-shelf   re-bake the shelf defaults inside that image (APPS=..., owner's uid)
+#   make rebake-shelf-check   the shelf gate (--check) inside that image, offline
 #   make hooks          enable tools/git-hooks in this clone (pre-push: the closed-path guard)
 
 PYTHON ?= python3
 NODE   ?= $(shell command -v node 2>/dev/null || ls $$HOME/.local/share/nodeenv-gorb/bin/node 2>/dev/null)
 
-.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake firmware apps hub sdk dist web runtimes
+# The baker image's tag is a hash of everything that shapes its bytes — the Dockerfile and
+# its pins list — so rebuilding after a pin bump lands under a new tag and the old one is
+# left for the checkout that still names it. See tools/bake/README.md. CI's bake-drift job
+# recomputes this same hash (cat both files, sha256, first twelve).
+BAKE_HASH := $(shell { sha256sum tools/bake/Dockerfile tools/bake/pins.txt 2>/dev/null || shasum -a 256 tools/bake/Dockerfile tools/bake/pins.txt; } | sha256sum 2>/dev/null | cut -c1-12)
+BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
+# The bake runs mounted into its own checkout as the checkout's owner, so the .orbtheme
+# files land writable by the person who will commit them; HOME and /tmp stay private.
+BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp --tmpfs /tmp:rw,nosuid
+
+.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -251,6 +265,32 @@ check-migrations:
 ## the shelf (make_default_theme.py's / rebake_shelf.py's gates), never re-runs the bakes.
 rebake:
 	$(PYTHON) tools/rebake_shelf.py
+
+## bake-image: build tools/bake's baker image — the pinned environment shelf bakes are made
+## in, so DOCKER-BOY, a laptop and CI bake the same bytes (tools/bake/README.md). The tag
+## is the hash of the Dockerfile and its pins, so a pin change cannot silently reuse a tag.
+bake-image:
+	@if [ -z "$(BAKE_HASH)" ]; then echo "bake-image: no sha256sum or shasum on PATH"; exit 1; fi
+	docker build -t $(BAKE_TAG) tools/bake
+
+## rebake-shelf: re-bake the shelf defaults (APPS ?= both, forced) inside the baker,
+## as this checkout's owner. The clock bakes with a network on purpose: its editor's
+## sheet fonts ride Google's CDN and the committed Skeleton was baked with them; flights
+## bakes under --network none, as its bake bundles every font it draws.
+APPS ?= clock flights
+rebake-shelf: bake-image
+	@for app in $(APPS); do \
+	  net=none; [ $$app = clock ] && net=bridge; \
+	  echo "rebaking $$app in $(BAKE_TAG) (--network $$net)"; \
+	  $(BAKE_RUN) --network $$net $(BAKE_TAG) $(PYTHON) tools/rebake_shelf.py $$app || exit 1; \
+	done
+
+## rebake-shelf-check: the shelf gate (--check: stamps, vendored rows, the BF11 label
+## battery) run inside the baker image, offline. It proves this image can check the shelf;
+## the byte-level proof that it can *make* it is CI's bake-drift job (and tools/bake/
+## README.md's by-hand pair): copy the shelf, force rebake-shelf, run tools/bake/bake_drift.py.
+rebake-shelf-check: bake-image
+	$(BAKE_RUN) --network none $(BAKE_TAG) $(PYTHON) tools/rebake_shelf.py --check
 
 firmware:
 	idf.py build

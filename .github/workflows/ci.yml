@@ -130,3 +130,45 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           make check-host
+
+  # A shelf bake is only portable if every machine bakes in the same pinned environment, and
+  # the only proof of that is re-baking the committed bytes somewhere else: this job builds
+  # tools/bake's baker (cached under the Dockerfile+pins hash, the same twelve hexes the
+  # Makefile's BAKE_HASH computes), forces a re-bake of both defaults inside it, and holds
+  # the result to the commit with tools/bake/bake_drift.py — every byte except the wall-clock
+  # stamps a re-bake must move (bake time, serial, and the CRCs over them). `git diff
+  # --exit-code` cannot be that gate across days: the stamps always move.
+  bake-drift:
+    name: baker image and shelf drift
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
+        id: tag
+        run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # The docker driver, not docker-container: the image must land in the daemon the
+      # later `make rebake-shelf…` steps run their own (cache-hit) builds against.
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: tools/bake
+          load: true
+          tags: gorb-os-bake:${{ steps.tag.outputs.value }}
+          cache-from: type=gha,scope=baker-${{ steps.tag.outputs.value }}
+          cache-to: type=gha,mode=max,scope=baker-${{ steps.tag.outputs.value }}
+      - name: The shelf gate inside the baker, offline
+        run: make rebake-shelf-check
+      - name: Forced re-bake, held to the commit stamps aside
+        run: |
+          cp -a tools/orb-manager/themes /tmp/shelf-committed
+          make rebake-shelf
+          python3 tools/bake/bake_drift.py /tmp/shelf-committed tools/orb-manager/themes
+      - name: The re-bake moved only the shelf defaults
+        run: |
+          git diff --name-only > /tmp/rebake-moved
+          if grep -qvE '^tools/orb-manager/themes/(skeleton|flights-scope)\.orbtheme$' /tmp/rebake-moved; then
+            echo "the bake touched more than the two shelf defaults:"
+            cat /tmp/rebake-moved
+            exit 1
+          fi
+          git diff --exit-code -- tools/orb-manager/themes/vendored.json

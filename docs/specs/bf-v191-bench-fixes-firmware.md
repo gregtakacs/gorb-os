@@ -160,6 +160,44 @@ Size: S–M (about 150 lines of core plus 60 of glue). Files: `main/net/orb_scan
 `main/net/orb_net.c` (scan glue, SCAN verb, SCAN_DONE post), `tools/host_scan_test.py` (new),
 `main/CMakeLists.txt`.
 
+**As built (step 2, 2026-11-24).** `main/net/orb_scan_core.{c,h}` (226 lines),
+`tools/host_scan_test.py` (12 cases, 12 mutants), and the glue in `orb_net.c`. §2.2.1's split was
+taken one step further than drawn: the core answers every call with what to do — `DO_START`, `WAIT`,
+`LIST`, `FREE`, `PRINT` — plus the state to settle to, the seconds to arm the one-shot for, and the
+line to print, so the glue (`scan_answer()`) applies answers and makes no transition of its own. Four
+notes on where that landed differently from the sketch:
+
+- §2.2.2's `joining` is `s_joining || s_boot_connect_live`. The boot's own connect of the pair in
+  flash is the one BF1 measures, and nothing tracked it: the latch is set where `s_boot_join` is set,
+  and cleared by both endings of the join — `on_ip()` and the `STA_DISCONNECTED` arm — which also post
+  `NET_CMD_SCAN_TICK` so a deferred scan starts on the radio task rather than from an event handler.
+- One one-shot (`s_scan_timer`) serves the 8 s, the 2 s and the 15 s. The core keeps all three
+  deadlines and answers with the soonest, in whole seconds **rounded up** — so a 2 s retry never eats
+  the settle timeout, and a deadline with 300 ms left is never armed for 0 and lost (M10).
+- The 15 s of §2.2.6 belongs to a console ask; the page keeps the handler's existing 20 s, and the
+  driver's refusal (`ESP_ERR_WIFI_STATE`) restarts the console's 8 s deferral under the same 15 s
+  rather than ending the ask. A page-only wait is dropped on a refusal: §2.1's silent 409 is what a
+  phone gets today, and its Rescan is a fresh ask.
+- §2.2.7's phone fix rides `orb_scan_core_deferred()`: a BUSY with a deferred start behind it answers
+  the same `{"status":"scanning"}` the SCANNING arm answers, and a BUSY with nothing behind it stays
+  the 409. The handler still owns the 409-vs-scanning choice, which is why `?fresh` during a join now
+  posts `NET_CMD_SCAN` and lets the core turn the arm into a deferral.
+
+§2.2.3's rule is the one that was broken all along: `scan_boot_begin()` no longer early-returns on
+BUSY (that line is what dropped every later SCAN of the bench's first pass), and the console's
+one-shot flag is cleared by `orb_scan_core_wants_console()` rather than only by the mirror, so a
+timeout ending releases it too. `scan_on_air()` is unchanged — a deferred scan is not on the air and
+must not hold the hub's lane. The SCAN verb still posts `NET_CMD_SCAN_BOOT` and sets
+`s_serial_scan_wanted` (the 2026-10-15 fix, which `tools/orb-manager/scancmd_test.go` pins).
+
+A1.1–A1.8 pass on host: `python3 tools/host_scan_test.py --mutations` (twelve mutants — BUSY once
+per ask, the 15 s armed, the empty retry, the status retry, the mid-scan no-op, the late DONE freeing
+only, the deferral, the refused page not left pending, the disassociation release, rounding up, the
+8 s from the first ask, and re-arming from BUSY — each of which turns the suite red). A1.9 is open
+until the bench run: the shape to look for is `SCAN-ARMED`, `PROVSCAN-BUSY`, then `PROVSCAN` lines
+and `PROVSCAN-END n>0` within 8 s of the first, on the first pass of *Change network* after an
+over-the-air update from v1.9.0.
+
 ---
 
 ## 3. BF2/BF6 — the cable claim without a window

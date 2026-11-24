@@ -143,6 +143,10 @@ idf_component_register(
         # WL (docs/specs/wl-wifi-link-firmware.md): the Wi-Fi link's decisions, pure C, compiled
         # verbatim by tools/host_link_test.py; its glue is in orb_claim.c.
         "net/orb_link_core.c"
+        # BF1 (docs/specs/bf-v191-bench-fixes-firmware.md §2): the Wi-Fi scan's defer, retry and
+        # settle decisions. Pure C, no IDF include, so tools/host_scan_test.py compiles it verbatim;
+        # the glue stays in orb_net.c, which owns the driver calls and the log line.
+        "net/orb_scan_core.c"
         "net/orb_claim.c"
         # O3 delivery (docs/specs/o3-delivery-firmware.md): Studio Mode, the work poll, the
         # report, the check-in; the core is pure C, compiled verbatim by tools/host_studio_test.py.

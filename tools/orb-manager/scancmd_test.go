@@ -34,14 +34,23 @@ func TestSerialScanVerbPostsTheArmedScan(t *testing.T) {
 	}
 
 	// Anchored on the opening brace, because the same signature appears earlier as a
-	// forward declaration and the body is the thing under test.
-	collect := cBlock(t, src, "static void scan_collect(void)\n{")
+	// forward declaration and the body is the thing under test. BF1 (§2 of
+	// docs/specs/bf-v191-bench-fixes-firmware.md) gave the function the driver's status, so
+	// the anchor carries its signature: the pin is about the guard and the mirror, and a
+	// rename of the signature is exactly the drift this line should catch.
+	collect := cBlock(t, src, "static void scan_collect(int status)\n{")
 	if !strings.Contains(collect, "s_scan_state != SCAN_SCANNING") {
 		t.Errorf("scan_collect() no longer refuses an unarmed scan, and that guard is the whole reason "+
 			"the armed post is mandatory:\n%s", collect)
 	}
 	if !strings.Contains(collect, "s_serial_scan_wanted") {
 		t.Error("scan_collect() no longer mirrors PROVSCAN rows for a serial-armed scan")
+	}
+	// BF1 §2.2.4: the status has to reach the decisions, or an aborted scan reads as an empty
+	// room. scan_collect(void) taking no status is the shape this pin refuses now.
+	if !strings.Contains(collect, "status") {
+		t.Error("scan_collect() no longer reads the SCAN_DONE status, so a scan the driver aborted " +
+			"around a connect is still reported as a room with no networks")
 	}
 }
 

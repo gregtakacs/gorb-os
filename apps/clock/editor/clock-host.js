@@ -359,8 +359,10 @@
    * scale/<field> inside it), dial/<field> (the design's), cfg/shColor (the shadows'). An address
    * whose part is gone answers undefined, and its link is dropped. ---- */
   var ART = ['wd', 'sf', 'mk', 'bg'];
-  var COMP_F = /^comp:([A-Za-z0-9_-]{1,32})\/(color|outline|glow|wbg|wink|accent|moonColor|moonColor2|moonBg|bg|discColor|textColor|scale\/(?:color|rim|color12|colorQ))$/;
+  var COMP_F = /^comp:([A-Za-z0-9_-]{1,32})\/(color|outline|glow|wbg|wink|accent|moonColor|moonColor2|moonBg|bg|discColor|textColor|scale\/(?:color|rim|color12|colorQ|glow))$/;
   var DIAL_F = /^dial\/(color|overlay|bezelInk|handLume|(?:wd|sf|mk|bg)(?:Key|FinishColor|FinishKey))$/;
+  // a picture's adjustments (Y3): its colourise colour and its wash's two ends, inside <p>Adj
+  var ADJ_F = /^dial\/(wd|sf|mk|bg)Adj(Tint|From|To)$/;
   var str = function (v) { return v == null ? '' : String(v); };
   function colourAt(d, addr) {
     var de = d && d.design, m = COMP_F.exec(String(addr || ''));
@@ -369,8 +371,17 @@
       if (!c) return undefined;
       if (m[2] === 'outline') return c.outline ? str(c.outline.color) : undefined;
       if (m[2] === 'glow') return c.glow ? str(c.glow.color) : 'none';
+      if (m[2] === 'scale/glow') return c.scale ? (c.scale.glow ? str(c.scale.glow.color) : 'none') : undefined;
       if (m[2].indexOf('scale/') === 0) return c.scale ? str(c.scale[m[2].slice(6)]) : undefined;
       return str(c[m[2]]);
+    }
+    m = ADJ_F.exec(String(addr || ''));
+    if (m) {
+      if (!de) return undefined;
+      var ad = de[m[1] + 'Adj'] || {};
+      if (m[2] === 'Tint') return ad.tint ? str(ad.tint.color) : 'none';
+      if (m[2] === 'From') return ad.grad ? str(ad.grad.from) : 'none';
+      return ad.grad && ad.grad.from ? str(ad.grad.to || 'none') : undefined;   // the wash's far end, once it has a near one
     }
     m = DIAL_F.exec(String(addr || ''));
     if (m) return !de ? undefined : m[1] === 'overlay' ? E().overlayOf(de) : str(de[m[1]]);
@@ -384,8 +395,17 @@
       var c = n.design.comps.filter(function (q) { return String(q.id) === m[1]; })[0];
       if (m[2] === 'outline') c.outline = Object.assign({}, c.outline, { color: hex });
       else if (m[2] === 'glow') c.glow = Object.assign({ color: hex, blur: 3 }, c.glow || {}, { color: hex });
+      else if (m[2] === 'scale/glow') c.scale.glow = Object.assign({ color: hex, blur: 3, opacity: 0.8 }, c.scale.glow || {}, { color: hex });
       else if (m[2].indexOf('scale/') === 0) c.scale[m[2].slice(6)] = hex;
       else c[m[2]] = hex;
+      return n;
+    }
+    m = ADJ_F.exec(addr);
+    if (m) {
+      var ad = Object.assign({}, n.design[m[1] + 'Adj']);
+      if (m[2] === 'Tint') ad.tint = Object.assign({}, ad.tint, { color: hex });
+      else ad.grad = Object.assign({}, ad.grad, m[2] === 'From' ? { from: hex } : { to: hex });
+      n.design[m[1] + 'Adj'] = ad;
       return n;
     }
     m = DIAL_F.exec(addr);
@@ -415,6 +435,7 @@
           if (f[0] === 'rim' && !plots) return;
           add(at + 'scale/' + f[0], f[0] === 'color' && plots ? 'lume' : f[1], CW('clock.part-field', { part: nm, field: CW('clock.scale') + ' · ' + CW(f[2]) }));
         });
+        if (c.scale && c.scale.glow) add(at + 'scale/glow', 'lume', CW('clock.part-field', { part: nm, field: CW('clock.scale') + ' · ' + CW('clock.glow-colour') }));
         return;
       }
       if (c.type === 'index') add(at + 'color', 'accent', lab('clock.colour'));
@@ -427,6 +448,13 @@
     var dl = CW('layer.dial');
     add('dial/color', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.colour') }));
     ART.forEach(function (p) { if (de[p + 'FinishBlend'] && de[p + 'FinishBlend'] !== 'off') add('dial/' + p + 'FinishColor', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.blend-colour') })); });
+    // a picture's colourise and wash colours, once set (Y3): they colour the picture, so the dial's
+    ART.forEach(function (p) {
+      var ad = de[p + 'Adj'] || {};
+      if (ad.tint && ad.tint.color) add('dial/' + p + 'AdjTint', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.colourise') }));
+      if (ad.grad && ad.grad.from) add('dial/' + p + 'AdjFrom', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.gradient-from') }));
+      if (ad.grad && ad.grad.from && ad.grad.to) add('dial/' + p + 'AdjTo', 'dial', CW('clock.part-field', { part: dl, field: CW('clock.gradient-to') }));
+    });
     add('dial/overlay', 'accent', CW('clock.the-os-s-overlay'));
     if (de.bezelInk != null || (d && E().BEZEL && E().BEZEL[d.caseStyle]) || (d && d.caseStyle === 'insert')) add('dial/bezelInk', 'case', CW('clock.insert-colour'));
     add('dial/handLume', 'lume', CW('clock.part-field', { part: CW('clock.hand-set'), field: CW('clock.lume') }));

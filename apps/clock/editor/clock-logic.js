@@ -2727,7 +2727,7 @@ class Component extends DCLogic {
     {
       const gw = sc.glow || null;
       const putG = (patch) => this.setScale(id, { glow: patch === null ? null : Object.assign({ color: E.isHex(sc.color) ? sc.color : E.LUME_INK, blur: 3, opacity: 0.8 }, gw || {}, patch) });
-      F.push(Co(CW.label('clock.glow-colour'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true }));
+      F.push(Co(CW.label('clock.glow-colour'), gw ? gw.color : 'none', (v) => putG(/^#[0-9a-f]{6}$/i.test(v) ? { color: v } : null), CW('clock.none'), null, { none: true, noAuto: true, addr: 'comp:' + id + '/scale/glow' }));
       if (gw) F.push(Rg(CW.label('clock.glow-softness'), +gw.blur || 3, 0.5, 8, 0.5, (v) => putG({ blur: +v }), CW('clock.value-px', { value: +gw.blur || 3 })),
         Rg(CW.label('clock.glow-strength'), gw.opacity == null ? 0.8 : +gw.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gw.opacity == null ? 0.8 : +gw.opacity) * 100) + '%'),
         Nt('', CW('clock.a-soft-light-behind-the-print')));
@@ -4631,10 +4631,10 @@ class Component extends DCLogic {
         const hexv = (v) => (/^#[0-9a-f]{6}$/i.test(v) ? v : null);
         out.push(Rg(CW.label('clock.darken'), +ad.darken || 0, 0, 1, 0.05, (v) => putA({ darken: +v }), Math.round((+ad.darken || 0) * 100) + '%'),
           Rg(CW.label('clock.blur'), +ad.blur || 0, 0, 8, 0.5, (v) => putA({ blur: +v }), CW('clock.value-px', { value: +ad.blur || 0 })),
-          Co(CW.label('clock.colourise'), tn0 ? tn0.color : 'none', (v) => putA({ tint: hexv(v) ? { color: hexv(v) } : null }), CW('clock.none'), 'adj-tint', { none: true, noAuto: true }));
+          Co(CW.label('clock.colourise'), tn0 ? tn0.color : 'none', (v) => putA({ tint: hexv(v) ? { color: hexv(v) } : null }), CW('clock.none'), 'adj-tint', { none: true, noAuto: true, addr: 'dial/' + p + 'AdjTint' }));
         if (tn0) out.push(Rg(CW.label('clock.colourise-strength'), tn0.amount == null ? 1 : +tn0.amount, 0, 1, 0.05, (v) => putA({ tint: Object.assign({}, tn0, { amount: +v }) }), Math.round((tn0.amount == null ? 1 : +tn0.amount) * 100) + '%'));
-        out.push(Co(CW.label('clock.gradient-from'), ad.grad && ad.grad.from ? ad.grad.from : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { from: hexv(v) }) : null }), CW('clock.none'), 'adj-from', { none: true, noAuto: true }));
-        if (ad.grad && ad.grad.from) out.push(Co(CW.label('clock.gradient-to'), isHexColor(ad.grad.to) ? ad.grad.to : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { to: hexv(v) }) : null }), CW('clock.none'), 'adj-to', { none: true, noAuto: true }));
+        out.push(Co(CW.label('clock.gradient-from'), ad.grad && ad.grad.from ? ad.grad.from : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { from: hexv(v) }) : null }), CW('clock.none'), 'adj-from', { none: true, noAuto: true, addr: 'dial/' + p + 'AdjFrom' }));
+        if (ad.grad && ad.grad.from) out.push(Co(CW.label('clock.gradient-to'), isHexColor(ad.grad.to) ? ad.grad.to : 'none', (v) => putA({ grad: hexv(v) ? Object.assign({}, ad.grad, { to: hexv(v) }) : null }), CW('clock.none'), 'adj-to', { none: true, noAuto: true, addr: 'dial/' + p + 'AdjTo' }));
         if (gr0) out.push(Rg(CW.label('clock.angle'), Math.round(+gr0.angle || 0), 0, 359, 1, (v) => putA({ grad: Object.assign({}, gr0, { angle: Math.round(+v) }) }), Math.round(+gr0.angle || 0) + '\u00b0'),
           Rg(CW.label('clock.gradient-strength'), gr0.amount == null ? 1 : +gr0.amount, 0, 1, 0.05, (v) => putA({ grad: Object.assign({}, gr0, { amount: +v }) }), Math.round((gr0.amount == null ? 1 : +gr0.amount) * 100) + '%'));
         out.push(Nt('', CW('clock.adjustments-run-on-the-picture-before')));

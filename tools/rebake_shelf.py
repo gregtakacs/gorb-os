@@ -10,8 +10,10 @@ beside flights v1.2.6 and offered an Update that changed nothing.
     python3 tools/rebake_shelf.py            # re-bake every stale default (any Chrome/Chromium)
     python3 tools/rebake_shelf.py clock      # re-bake one app's default, stale or not
     python3 tools/rebake_shelf.py --check    # no browser: each default's design names the
-                                             # release in its app's version.txt, and every
-                                             # vendored default holds to its row
+                                             # release in its app's version.txt, every
+                                             # vendored default holds to its row, and the
+                                             # shelf's bytes answer the dial's element
+                                             # reader (BF11) — so this needs a C compiler
 
 The bakes are the apps' own headless drivers, so a shelf theme is the bytes the editor's
 Send would make: the clock's through _selftest/bank3-drive.html (with the editor's sound
@@ -134,6 +136,37 @@ def _bake_flights(v, keep):
 BAKE = {"clock": bake_clock, "flights": bake_flights}
 
 
+def label_battery():
+    """BF11: the themes on the shelf, asked the dial's question about their labels.
+
+    --check used to read only stamps. A shelf theme whose clear label ships an empty
+    panel — which is what four of the five here did through v1.9.1, and the dial refused
+    to draw them (BF11) — is stale in a way no version string shows, so the bytes are in
+    scope now. The check is the host suite, with both flags: `--mutations` so the gate
+    includes the dropped-exception mutant (the regression itself) and the two vocabulary
+    ids, and `--pre-fix` so it asserts the bench's A11.1 tally on the reader with the
+    exception deleted. --check is therefore no longer a stamps-only command and needs a C
+    compiler; its help and this docstring say so.
+
+    Returns (a refusal sentence or None, the line the summary prints). A tree with no
+    C source — the tools-only copy tools/host_vendored_shelf_test.py builds to test the
+    stamps — has no reader to compile, and says so instead of claiming labels bind.
+    """
+    if not os.path.isfile(os.path.join(ROOT, "main", "art", "orb_elems.c")):
+        return None, "label battery skipped: no main/art in this tree"
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "host_orbelems_test.py"),
+                            "--mutations", "--pre-fix"],
+                           capture_output=True, text=True, timeout=1800)
+    except OSError as e:
+        return "the shelf battery could not run: %s" % e, ""
+    if r.returncode == 0:
+        return None, "every shelf label binds"
+    fails = [ln.strip()[5:] for ln in r.stdout.splitlines() if ln.strip().startswith("FAIL")]
+    return ("the shelf's own themes do not all bind: %s"
+            % (fails[0] if fails else (r.stdout.strip().splitlines() or ["no output"])[-1])), ""
+
+
 def main():
     args = sys.argv[1:]
     if args == ["--check"]:
@@ -143,12 +176,16 @@ def main():
         vbad = va.verify_themes(ROOT, DEFAULTS)
         for b in vbad:
             sys.stderr.write("refused: %s\n" % b)
-        if not bad and not vbad:
+        lrefuse, lnote = label_battery()
+        if lrefuse:
+            sys.stderr.write("refused: %s\n" % lrefuse)
+        if not bad and not vbad and not lrefuse:
             rows = va.load_themes(ROOT)
             print("shelf defaults current — " + ", ".join("%s %s" % (DEFAULTS[s], app_version(s)) for s in DEFAULTS)
                   + "; vendored %d%s" % (len(rows), ": " * bool(rows) + ", ".join(
-                      "%s %s" % (r["file"], r["app_version"]) for r in rows)))
-        return 1 if bad or vbad else 0
+                      "%s %s" % (r["file"], r["app_version"]) for r in rows))
+                  + "; " + lnote)
+        return 1 if bad or vbad or lrefuse else 0
     try:
         themed = {r["app"] for r in va.load_themes(ROOT)}
         vendored = {r["slug"] for r in va.load(ROOT)} | themed

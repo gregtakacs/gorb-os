@@ -139,8 +139,16 @@ static orb_elems_ans_t seat(const orb_bundle_sec_t *sec, const orb_bundle_elem_t
     /* An extent of 0 means "take the class's own default" (theme_schema), so the
      * plane's extent is the truth and the row raises no claim to contradict it. A row
      * that DOES claim one has to agree with the pixels it points at, or the table and
-     * the bank describe different layers and the draw would be torn. */
-    if (e->w && e->h && (sp.w != e->w || sp.h != e->h)) {
+     * the bank describe different layers and the draw would be torn.
+     *
+     * BF11's one exception: a label whose panel draws nothing ships an empty frame and
+     * keeps its own extent, so the two disagree because the baker meant them to. The
+     * rule is orb_elems.h's, written once for every reader of a table to call —
+     * orb_clock3.c's walk and orb_stage.c's pick loop call the same one — and `clear`
+     * below carries the row's own w x h rather than the frame's, which is what the
+     * caller composes onto. Anything else that disagrees stays torn. */
+    const bool clear = ORB_ELEMS_CLEAR_LABEL(cls, e->kind, &sp);
+    if (!clear && e->w && e->h && (sp.w != e->w || sp.h != e->h)) {
         say(why, cap, "%s slot %u is %ux%u in the table and %lux%lu in the bank: the two "
                       "describe different layers, so neither can be drawn",
             cls_word(cls), (unsigned)slot, (unsigned)e->w, (unsigned)e->h,

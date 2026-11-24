@@ -760,6 +760,51 @@ Size: S (the fix) + S (the battery). Files: `main/art/orb_elems.c`, `main/stage/
 (calls the shared rule), `tools/host_orbelems_test.py`, `tools/rebake_shelf.py`, `RELEASING.md`
 (one line). Order: step 10.
 
+**As built (step 10, 2026-11-24).** The rule is one `static inline bool orb_elems_clear_label()`
+in `main/art/orb_elems.h` plus the `ORB_ELEMS_CLEAR_LABEL()` macro that takes the four bank words
+and returns it — not a `main/art/orb_elems.c` static as §11.2 drew it, so two files join the list
+above: the header carries the rule, and `main/art/orb_clock3.c` now calls it instead of spelling
+the exception a second time. Three translation units ask
+the question (`seat()`, the stage's pick arm, clock3's walk), the header already carries its
+neighbours (`orb_stage_clk_slot_kind`, `orb_clock3_parse_meta`), and a suite that links `orb_clock3.c`
+alone would otherwise need the reader object in as well. Two consequences of where the rule lives,
+both checked: it needs the class, so `ORB_ELEMS_CLS_AUX 8u` and `ORB_ELEMS_AUX_TEXT 2u` are now in the
+header, mirrored against the bundle table's own `aux_class` field word, `clk_types.h`'s `AUX_*`, and the
+editor's `theme_schema.py` — and mutants that break either id go red, so the day the vocabulary moves the
+rule will not read a class as another class in silence. `orb_elems_clear_label_elem()` takes a resolved
+record for callers that already hold one.
+
+A clear label answers `ORB_ELEMS_OK` with the row's own extent, a 0x0 plane and `size 0` (so `masked
+= 1`), and leaves `e->plane_*` and `e->size` at 0: the stage draws those rows through the shared font.
+The exemption is from the extent comparison and nothing else — a label row whose bank row claims bytes
+still fails the reader's size guard first, because a 0x0 plane is `masked` only at 0 B. §11.3's hostile
+vectors say so: the label's own bank row claiming 12 B, an AUX row of a kind that is not text at a 0x0
+frame, and a plate row at a 0x0 frame all stay torn, each one naming its own defect. And every clear
+label the shelf actually ships is class 8 shape 2 — the rule's kind half is not dead code, and the
+battery prints the two counts per theme so the two halves cannot be confused.
+
+The battery is 629 checks (649 with `--mutations --pre-fix`): the five `.orbtheme` files the shelf ships,
+a four-row fixture (slug `auxtest`, ABI 6 — the 0x0 pairing has existed only since v6, which is the
+version every theme here is baked at), and four hostile vectors. The fourth is the bench's own
+`clock:0` — the label row with its class word forged to TEXT, a font row claiming 240x23 at a 0x0 frame,
+torn like the boot log said.
+`--pre-fix` builds the reader with the exception removed and *asserts* A11.1 rather than describing it:
+the four themed sections the bench refused — flights, radar, weather, pomodoro, by name, the fifth being
+Skeleton — fail the battery with the refusal counts that log wrote, 9, 9, 9 and 4, and Skeleton's zero
+refusals hold unchanged. Restating that tally wrongly makes the suite red, so the assertion is not a
+caption.
+With the fix every one of them answers `refused=0 bad=0`: flights binds 38 rows of which 9 are clear
+labels, radar 15/9, weather 51/9, pomodoro 7/4, skeleton 7/0 — and the pre-fix run refuses exactly those
+nine, nine, nine and four, which is the bench's own tally. The count is read off what the reader
+answered, not off the row's kind: flights and radar each carry eleven AUX text rows, and the two in each
+that are not clear labels — flights' slots 24 and 38, radar's 11 and 18 — are panels the baker did ship,
+99036 B and 66300 B, 43200 B and 82080 B, and they answer their own extent either way. `tools/rebake_shelf.py --check` now runs
+that suite with both flags — so the release gate carries the mutant battery and the pre-fix
+assertion, not just the walk — and refuses with the first line it failed on; a tree with no
+`main/art` — the tools-only copy `tools/host_vendored_shelf_test.py` builds — skips the battery and says
+so in the summary instead of claiming labels bind. Thirteen mutants, all caught, including the dropped
+exception and both vocabulary ids. A11.4 stays the bench's.
+
 ## 12. BF12 — SECURITY: an owner change leaves the old owner's devices in control
 
 **Evidence.** findings 4.1. After the claimable claim at 23:31-23:32

@@ -49,6 +49,58 @@
 extern "C" {
 #endif
 
+/* The two ids the rules below name, spelled here rather than included. The class
+ * column's home is orb_assets.h and the kind's is clk_types.h, and each drags an ESP
+ * header with it: a reader that must compile on the host with nothing but
+ * orb_bundle.h cannot include either, so it carries the pair the way the .c files
+ * beside it do (orb_clock3.c's CLS_AUX, orb_elems.c's CLS_*). The mirrors are pinned
+ * where they can fail — host_orbelems_test.py's mirror_checks lifts them against
+ * orb_assets.h's enum text, clk_types.h's own #define and theme_schema's vocabulary. */
+#define ORB_ELEMS_CLS_AUX   8u   /* orb_assets.h's ORB_ASSET_AUX, D34's append      */
+#define ORB_ELEMS_AUX_TEXT  2u   /* clk_types.h's CLK_SHAPE_TEXT, theme_schema's
+                                  * SHAPE_TEXT: an AUX row that carries glyphs      */
+
+/** BF11: is this bank frame empty in every one of its columns?
+ *
+ *  The frame of a label whose panel draws nothing: 0x0 in 0 B, with no delta rect.
+ *  Spelled once here because three readers need to agree on it — orb_elems.c's seat()
+ *  before its extent check, orb_clock3.c's catalogue walk, and orb_stage.c's pick
+ *  loop after a row resolves. */
+static inline bool orb_elems_empty_frame(uint32_t size, uint32_t frame_w, uint32_t frame_h,
+                                         int16_t diffx, int16_t diffy)
+{
+    return size == 0u && frame_w == 0u && frame_h == 0u && diffx == 0 && diffy == 0;
+}
+
+/** BF11: is this row a label with no panel?
+ *
+ *  A glyph label whose panel draws nothing ships that empty frame: the baker writes no
+ *  pixels because there is nothing to paint behind the text, and the row keeps its own
+ *  extent so the caller knows how big a plane to compose. That is a table and a bank
+ *  that disagree by design, which every extent check must be told once. orb_clock3.c
+ *  learned it in b0abeb4b and orb_elems.c had not, so the four shelf themes drew
+ *  without their labels while the clock drew fine (BF11).
+ *
+ *  The rule is class AUX, kind TEXT, and the bank's frame empty: anything else that
+ *  disagrees is torn and says so — an image row at 0x0, a text row at 0x0 that still
+ *  claims bytes, a font row at 0x0, a row of any other class at 0x0. Callers that hold
+ *  the resolved record (orb_stage.c, which never reads the catalogue's delta columns)
+ *  pass 0,0 for the pair: an empty frame names no pixels, so its rect is moot.
+ *  theme_schema.check_label_panel is this rule's host mirror, and the shelf battery in
+ *  host_orbelems_test.py checks the two against the same shipped rows. */
+static inline bool orb_elems_clear_label(uint32_t cls, uint32_t kind, uint32_t size,
+                                         uint32_t frame_w, uint32_t frame_h,
+                                         int16_t diffx, int16_t diffy)
+{
+    return cls == ORB_ELEMS_CLS_AUX && kind == ORB_ELEMS_AUX_TEXT
+           && orb_elems_empty_frame(size, frame_w, frame_h, diffx, diffy);
+}
+
+/** The same rule for a caller holding the catalogue row itself. */
+#define ORB_ELEMS_CLEAR_LABEL(cls, kind, sp) \
+    orb_elems_clear_label((uint32_t)(cls), (uint32_t)(kind), (sp)->size, (sp)->w, \
+                          (sp)->h, (sp)->diffx, (sp)->diffy)
+
 /* The answers, in the order a caller meets them. Two misses stay separate words for
  * orb_assets.h's reason: "nobody filed that slot" is a bake fault and "the theme
  * bound it empty" is a theme author's choice, and only the second is guidance. */
@@ -99,6 +151,24 @@ typedef struct {
  *  the defect into it, bounded by `cap`; a NULL `why` asks for the answer alone. */
 orb_elems_ans_t orb_elems_at(const orb_bundle_sec_t *sec, uint16_t cls, uint16_t slot,
                              uint32_t frame, orb_elem_t *out, char *why, size_t cap);
+
+/** BF11's rule, asked of the answer instead of the catalogue row: is this resolved
+ *  row a label whose panel draws nothing?
+ *
+ *  `orb_elems_at` answers OK for one — the row's own extent, its frame's offset, and a
+ *  size and plane extent of none. Every reader that then decides what to DRAW with it
+ *  asks this same question, which is why it is written once: the stage's pick loop
+ *  (`orb_stage.c`) refuses such a row when its composed plane was never allocated, and
+ *  a second spelling of "empty frame" there is how BF11 happened — orb_clock3.c was
+ *  taught the exception in b0abeb4b and orb_elems.c was not.
+ *
+ *  The delta columns are not carried on the answer, and are carried as 0,0 here: an
+ *  empty frame names no pixels, so its rect is moot either way. */
+static inline bool orb_elems_clear_label_elem(const orb_elem_t *e)
+{
+    return e != NULL && orb_elems_clear_label(e->cls, e->kind, e->size, e->plane_w,
+                                              e->plane_h, 0, 0);
+}
 
 /** R6's rule, in one call: the frame after `frame` for this element. One tick
  *  advances one frame; EF_LOOP wraps and a clear flag clamps at the last frame, so an

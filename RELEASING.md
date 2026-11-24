@@ -31,6 +31,10 @@ tell users how to get past the warning.
    the release's notes in `docs/releases/<tag>.md` and preview them with
    `tools/release_notes.sh <tag>`: the workflow puts them at the top of the release and
    refuses a tag without them ([docs/releases/README.md](docs/releases/README.md)).
+   `python3 tools/rebake_shelf.py --check` also walks every theme on the shelf through the
+   device's own element reader (BF11: a clear label's empty panel is a panel, not a torn
+   bundle), asserts the reader's mutant battery and the bench's pre-fix refusal counts, so
+   it needs the C toolchain and not just the stamps.
 2. Tag and push. The tag must equal `version.txt`. For a hub-only rebuild of the same
    OS, add a suffix, e.g. `v1.2.6-2`.
    ```sh

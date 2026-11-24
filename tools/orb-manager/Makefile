@@ -29,7 +29,7 @@ MODULE    := github.com/gregtakacs/gorb-os/tools/orb-manager
 VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release vendor-runtime vendor-check release dist web runtimes winres usb-doc-test
+.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release firmware-check vendor-runtime vendor-check release dist web runtimes winres usb-doc-test
 
 all: test build
 
@@ -40,9 +40,14 @@ BUNDLE := internal/firmware/bundle/orb-firmware.zip
 MANIFEST := flasher_args.json
 
 ## firmware: re-pack the embedded firmware bundle from this clone's build dir.
-## The bundle is committed, so a plain `make build` needs no ESP-IDF: this target
-## is the release step you run after `idf.py build` when the firmware changed.
-## The test suite refuses a bundle that disagrees with $(BUILD_DIR) when
+## Dev convenience (docs/specs/bf-v191-bench-fixes-firmware.md, spec 21): a release
+## builds its firmware once in the release workflow and embeds that build, so this
+## target exists for the bench and for `make flash`, not to bless a release. It is
+## still what a manual `make release` from a checkout embeds, so a release TAG is
+## refused when its carried bundle is stale — cut it from a commit where this target
+## (via the packer's own route, see RELEASING.md step 1) is current, and check with
+## `make firmware-check`. The bundle is committed, so a plain `make build` needs no
+## ESP-IDF. The test suite refuses a bundle that disagrees with $(BUILD_DIR) when
 ## ORB_BUILD_DIR is set, so a stale bundle cannot slip through unnoticed.
 ## A build stamped -dirty is refused; ALLOW_DIRTY=1 packs it for a bench build that
 ## is never committed.
@@ -76,6 +81,16 @@ firmware:
 firmware-release:
 	@version=$$(sed 's/-[0-9]*$$//' $(REPO)/version.txt); \
 	packaging/orb-firmware.sh "$$version" $(BIN_DIR)/firmware $(BUILD_DIR)
+
+## firmware-check: the spec 21 gates, on a laptop, before you tag. Proves the checker's
+## rules on a throwaway repo, then applies the tag gate (A21.2) to this checkout: the
+## committed bundle's stamp commit must not differ from HEAD on any firmware source
+## path. A release workflow run refuses that mismatch on the tag itself; running it
+## here first turns a refused tag into an un-pushed one.
+firmware-check:
+	@python3 $(REPO)/tools/release_bundle_check.py --self-test
+	@python3 $(REPO)/tools/release_bundle_check.py --stamp-check \
+	  --bundle $(BUNDLE) --ref HEAD
 
 ## library: mirror the two shelf kinds beside one built executable, the ladder rung
 ## library.go:libLadder names "beside the executable". This is the dev layout: a `make

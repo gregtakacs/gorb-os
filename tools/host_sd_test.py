@@ -1233,6 +1233,339 @@ def caps_lint():
     return rc
 
 
+# The v1.9.0 arena served ONLY the task holding the card lock and only asks of
+# 1024 B or less; the bench's 00:13:56 mkdir came from a task that did not hold
+# the lock, met the general heap (largest block 1280 B), and lost the card
+# mid-store. Fix 4 serves any task, up to 4096 B, under the arena's own mutex,
+# and names every ask that still ends up on the general heap. This compiles the
+# shipped file against a first-fit multi_heap stub and a fake task table and
+# asks it for exactly those sizes from tasks that do not own the lock.
+DMA_C = P("main", "sd", "orb_sd_dma.c")
+DMA_H = P("main", "sd", "orb_sd_dma.h")
+
+DMA_STUBS = {
+    "esp_attr.h": "#pragma once\n#define IRAM_ATTR\n#define EXT_RAM_BSS_ATTR\n",
+    "esp_heap_caps.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
+                       "#define MALLOC_CAP_DMA 0x80\n#define MALLOC_CAP_SPIRAM 0x1\n"
+                       "#define MALLOC_CAP_INTERNAL 0x10\n#define MALLOC_CAP_8BIT 0x20\n"
+                       "#define MALLOC_CAP_DEFAULT 0x180\n",
+    "esp_log.h": "#pragma once\n#include <stdio.h>\n#include <stdarg.h>\n"
+                 "void fake_log(const char *lvl, const char *tag, const char *fmt, ...);\n"
+                 "#define ESP_LOGE(t, ...) fake_log(\"E\", t, __VA_ARGS__)\n"
+                 "#define ESP_LOGW(t, ...) fake_log(\"W\", t, __VA_ARGS__)\n"
+                 "#define ESP_LOGI(t, ...) fake_log(\"I\", t, __VA_ARGS__)\n",
+    "esp_private/cache_utils.h": "#pragma once\n#include <stdbool.h>\n"
+                                 "_Bool spi_flash_cache_on;\n"
+                                 "static inline bool spi_flash_cache_enabled(void) { return spi_flash_cache_on; }\n",
+    "freertos/FreeRTOS.h": "#pragma once\n#include <stdint.h>\n#include <stdbool.h>\n"
+                           "typedef void *TaskHandle_t; typedef int portMUX_TYPE;\n"
+                           "#define portMUX_INITIALIZER_UNLOCKED 0\n"
+                           "#define portENTER_CRITICAL_SAFE(m) ((void)(m))\n"
+                           "#define portEXIT_CRITICAL_SAFE(m) ((void)(m))\n",
+    "freertos/task.h": "#pragma once\n#include \"freertos/FreeRTOS.h\"\n"
+                       "TaskHandle_t xTaskGetCurrentTaskHandle(void);\n"
+                       "const char *pcTaskGetName(TaskHandle_t x);\n"
+                       "bool xPortInIsrContext(void);\n",
+    "multi_heap.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
+                    "typedef void *multi_heap_handle_t;\n"
+                    "multi_heap_handle_t multi_heap_register(void *pool, size_t size);\n"
+                    "void *multi_heap_malloc(multi_heap_handle_t h, size_t size);\n"
+                    "void *multi_heap_aligned_alloc(multi_heap_handle_t h, size_t size, size_t align);\n"
+                    "void multi_heap_free(multi_heap_handle_t h, void *p);\n"
+                    "size_t multi_heap_free_size(multi_heap_handle_t h);\n"
+                    "size_t multi_heap_minimum_free_size(multi_heap_handle_t h);\n"
+                    "size_t multi_heap_get_allocated_size(multi_heap_handle_t h, void *p);\n",
+}
+
+DMA_HARNESS = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_private/cache_utils.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "multi_heap.h"
+#include "orb_sd_dma.h"
+
+/* ---- fakes: tasks, a log, the general heap, and a first-fit multi_heap ---- */
+typedef struct { const char *name; } ftask;
+static ftask g_t[4] = { { "sdspi" }, { "holder" }, { "mkdir" }, { "http" } };
+static int g_cur;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &g_t[g_cur]; }
+const char *pcTaskGetName(TaskHandle_t x) { return ((ftask *)x)->name; }
+bool xPortInIsrContext(void) { return false; }
+_Bool spi_flash_cache_on = true;
+
+static char g_logs[32][256];
+static int g_nlog;
+void fake_log(const char *lvl, const char *tag, const char *fmt, ...)
+{
+    va_list ap;
+    char *slot = g_logs[g_nlog % 32];
+    snprintf(slot, 32, "%s %s: ", lvl, tag);
+    va_start(ap, fmt);
+    vsnprintf(slot + strlen(slot), 256 - strlen(slot), fmt, ap);
+    va_end(ap);
+    g_nlog++;
+}
+static int logs_with(const char *needle)
+{
+    int n = 0;
+    for (int i = 0; i < g_nlog && i < 32; i++) if (strstr(g_logs[i], needle)) n++;
+    return n;
+}
+static void logs_reset(void) { g_nlog = 0; }
+
+/* The general heap: what the card must not have to meet. Every ask that lands
+ * here is one the fix line is supposed to name. */
+static int g_general_asks;
+void *__real_heap_caps_aligned_alloc(size_t a, size_t n, uint32_t c)
+{ (void)a; (void)c; g_general_asks++; void *p = NULL; posix_memalign(&p, 64, n); return p; }
+void __real_heap_caps_free(void *p) { free(p); }
+void *__real_heap_caps_malloc(size_t n, uint32_t c)
+{ (void)c; g_general_asks++; return malloc(n); }
+void *__real_heap_caps_calloc(size_t k, size_t n, uint32_t c)
+{ (void)c; g_general_asks++; return calloc(k, n); }
+void *__real_heap_caps_aligned_calloc(size_t a, size_t k, size_t n, uint32_t c)
+{ (void)a; (void)c; g_general_asks++; return calloc(k, n); }
+void *__real_heap_caps_realloc(void *p, size_t n, uint32_t c)
+{ (void)c; g_general_asks++; return realloc(p, n); }
+void *__real_heap_caps_realloc_default(void *p, size_t n)
+{ g_general_asks++; return realloc(p, n); }
+size_t __real_heap_caps_get_allocated_size(void *p) { (void)p; return 0; }
+
+/* first-fit heap with real heads: a block of N bytes costs (16 + (N+7)/8*8), the
+ * same price the IDF multi_heap charges (a 16 B control head, then the payload
+ * padded to 8), and it is what makes a 4608 B arena hold one 4 KB read beside
+ * the slot's 516 B buffer and nothing more. */
+typedef struct { size_t off, n; int used; } seg;
+typedef struct { uint8_t *base; size_t cap; seg s[24]; int n; } mh;
+multi_heap_handle_t multi_heap_register(void *pool, size_t size)
+{
+    mh *h = calloc(1, sizeof *h);
+    h->base = pool; h->cap = size;
+    h->s[0] = (seg){ 0, size, 0 }; h->n = 1;
+    return h;
+}
+static void merge(mh *h)
+{
+    for (int i = 0; i + 1 < h->n; )
+        if (!h->s[i].used && !h->s[i + 1].used) {
+            h->s[i].n += h->s[i + 1].n;
+            memmove(&h->s[i + 1], &h->s[i + 2], (h->n - i - 2) * sizeof(seg));
+            h->n--;
+        } else i++;
+}
+static size_t price(size_t n, size_t align)
+{
+    /* A 16 B head, the payload padded to 8, and the whole block rounded to 16 so
+     * every offset stays 16-aligned and an aligned ask is met by construction. */
+    if (align > 16) return 0;
+    const size_t body = 16 + (n + 7) / 8 * 8;
+    return (body + 15) / 16 * 16;
+}
+static void *mget(mh *h, size_t size, size_t align)
+{
+    const size_t need = price(size, align);
+    if (!need) return NULL;
+    for (int i = 0; i < h->n; i++) {
+        const size_t off = h->s[i].off, room = h->s[i].n;
+        if (h->s[i].used || room < need) continue;
+        if (room > need + price(1, 4)) {           /* split, leaving a usable tail */
+            memmove(&h->s[i + 1], &h->s[i], (h->n - i) * sizeof(seg));
+            h->n++;
+            h->s[i] = (seg){ off, need, 1 };
+            h->s[i + 1] = (seg){ off + need, room - need, 0 };
+        } else h->s[i].used = 1;                   /* take it whole, slack and all */
+        return h->base + h->s[i].off + 16;
+    }
+    return NULL;
+}
+void *multi_heap_malloc(multi_heap_handle_t hh, size_t size) { return mget(hh, size, 4); }
+void *multi_heap_aligned_alloc(multi_heap_handle_t hh, size_t s, size_t a) { return mget(hh, s, a); }
+void multi_heap_free(multi_heap_handle_t hh, void *p)
+{
+    mh *h = hh;
+    const size_t off = (uint8_t *)p - h->base - 16;
+    for (int i = 0; i < h->n; i++)
+        if (h->s[i].used && h->s[i].off == off) { h->s[i].used = 0; merge(h); return; }
+}
+size_t multi_heap_free_size(multi_heap_handle_t hh)
+{
+    mh *h = hh; size_t t = 0;
+    for (int i = 0; i < h->n; i++) if (!h->s[i].used) t += h->s[i].n;
+    return t;
+}
+size_t multi_heap_minimum_free_size(multi_heap_handle_t hh)
+{
+    mh *h = hh; size_t t = 0;
+    for (int i = 0; i < h->n; i++) if (!h->s[i].used && h->s[i].n > t) t = h->s[i].n;
+    return t;
+}
+size_t multi_heap_get_allocated_size(multi_heap_handle_t hh, void *p)
+{
+    mh *h = hh;
+    const size_t off = (uint8_t *)p - h->base - 16;
+    for (int i = 0; i < h->n; i++) if (h->s[i].off == off) return h->s[i].n - 16;
+    return 0;
+}
+
+#include "orb_sd_dma.c"
+
+
+static int fails, checks;
+#define CK(c, m) do { checks++; if (!(c)) { fails++; printf("FAIL %s\n", m); } \
+                      else printf("ok   %s\n", m); } while (0)
+#define DMA (MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
+static uint32_t free_b(void) { uint32_t f, m, x; orb_sd_dma_stats(&f, &m, &x); return f; }
+static uint32_t falls(void) { uint32_t f, m, x; orb_sd_dma_stats(&f, &m, &x); return x; }
+
+/* An ask's price in this heap, so every claim below is about the ARENA's free
+ * bytes and not about getting a pointer back: a fall-through returns a pointer
+ * too, from the heap the fix line exists to keep the card off. */
+static uint32_t served(void *p, uint32_t before, size_t n, size_t align)
+{
+    return p && before - free_b() == price(n, align);
+}
+
+int main(void)
+{
+    CK(orb_sd_dma_ready(), "the arena funds itself at the first card lock");
+    const uint32_t cap = free_b();
+    CK(cap == 4608, "and it is the 4608 B fix 4 sizes it (+1536 over the 3072 v1.9.0 carried)");
+
+    /* A10.3: the sizes and the callers the v1.9.0 arena refused — where 3072 B
+     * could not hold a 4096 B ask at any price, and a task outside the card lock
+     * got nothing at all. The lock's holder is task 1; none of these comes from it. */
+    orb_sd_dma_owner(&g_t[1]);
+    logs_reset();
+    uint32_t b0 = free_b();
+    g_cur = 2;                                     /* "mkdir", outside the lock */
+    void *a1024 = __wrap_heap_caps_malloc(1024, DMA);
+    CK(served(a1024, b0, 1024, 4), "a 1024 B ask from a task that does not hold the lock is paid for by the arena");
+    __wrap_heap_caps_free(a1024);
+    g_cur = 0;                                     /* "sdspi", also not the holder */
+    b0 = free_b();
+    void *a4096 = __wrap_heap_caps_aligned_alloc(16, 4096, DMA);
+    CK(served(a4096, b0, 4096, 16), "and so is the stack's largest single read, 4096 B");
+    CK(logs_with("fell through") == 0, "and neither says anything: the arena held both");
+
+    /* Over what is left, the ask falls through — counted, and named with the task
+     * that will pay the general heap's fragmentation price (fix 4's log line). */
+    logs_reset();
+    const int gen0 = g_general_asks;
+    const uint32_t falls0 = falls();
+    b0 = free_b();
+    g_cur = 3;                                     /* "http" */
+    void *busy = __wrap_heap_caps_malloc(1024, DMA);
+    CK(busy && g_general_asks > gen0 && free_b() == b0,
+       "an ask the full arena cannot hold gets its buffer from the general heap, not the arena");
+    CK(falls() == falls0 + 1, "and dma_falls counts it");
+    CK(logs_with("sd_dma: 1024 B from \"http\" fell through (arena busy)") == 1,
+       "and the line names the size, the task and the reason");
+
+    /* Past the bound: the real heap at once, and the line says "too big" — and
+     * counted, so dma_falls means "asks the arena did not hold", full stop. */
+    logs_reset();
+    const int gen1 = g_general_asks;
+    const uint32_t falls1 = falls();
+    b0 = free_b();
+    g_cur = 2;
+    void *big = __wrap_heap_caps_malloc(4097, DMA);
+    CK(big && g_general_asks > gen1 && free_b() == b0, "a 4097 B ask goes to the general heap");
+    CK(falls() == falls1 + 1, "and it counts as a fall too");
+    CK(logs_with("sd_dma: 4097 B from \"mkdir\" fell through (too big)") == 1,
+       "with the reason the fix line asks for");
+
+    /* Not the card's path at all: a PSRAM-flagged ask passes through, uncounted
+     * and unlogged. */
+    logs_reset();
+    const int gen2 = g_general_asks;
+    const uint32_t falls2 = falls();
+    void *ps = __wrap_heap_caps_malloc(512, DMA | MALLOC_CAP_SPIRAM);
+    CK(ps && g_general_asks == gen2 + 1, "a PSRAM-flagged ask passes through untouched");
+    CK(falls() == falls2 && logs_with("fell through") == 0, "and neither counts nor logs as a fall");
+    __wrap_heap_caps_free(ps);
+
+    /* The mounted card's own churn, which is what the +1536 bought room for. */
+    __wrap_heap_caps_free(a4096); __wrap_heap_caps_free(busy); __wrap_heap_caps_free(big);
+    b0 = free_b();
+    g_cur = 0;
+    void *slot = __wrap_heap_caps_malloc(516, DMA);         /* the SDSPI slot's block buffer */
+    CK(served(slot, b0, 516, 4), "the slot's 516 B block buffer sits in the arena while mounted");
+    b0 = free_b();
+    void *bounce = __wrap_heap_caps_malloc(32, DMA);        /* one SPI command bounce */
+    CK(served(bounce, b0, 32, 4), "and an SPI command bounce beside it");
+    b0 = free_b();
+    void *sec = __wrap_heap_caps_calloc(2, 512, DMA);       /* and a bounce the size of one */
+    CK(served(sec, b0, 1024, 4), "and a two-sector calloc with the slot buffer held");
+    __wrap_heap_caps_free(slot); __wrap_heap_caps_free(bounce); __wrap_heap_caps_free(sec);
+    CK(free_b() == cap, "every arena block came home: the wrapper's free() never leaks to libc");
+    b0 = free_b();
+    void *four = __wrap_heap_caps_malloc(4096, DMA);
+    CK(served(four, b0, 4096, 4), "and with the churn back, one 4 KB read fits the whole arena again");
+    __wrap_heap_caps_free(four);
+    CK(free_b() == cap, "the arena is a ring, not a ratchet");
+
+    /* The flash-cache-off rule the file inherits from heap_caps_free being IRAM:
+     * with the cache off the pass-through is silent because nothing may log. */
+    logs_reset();
+    spi_flash_cache_on = false;
+    const uint32_t falls3 = falls();
+    g_cur = 0;
+    void *hold = __wrap_heap_caps_malloc(4096, DMA);
+    g_cur = 3;
+    void *busy2 = __wrap_heap_caps_malloc(1024, DMA);
+    g_cur = 0;
+    CK(hold && busy2, "the path works with the flash cache off");
+    CK(logs_with("fell through") == 0, "and says nothing there: pcTaskGetName is not reachable");
+    CK(falls() == falls3 + 1, "but it still counted the fall");
+    __wrap_heap_caps_free(busy2); __wrap_heap_caps_free(hold);
+    spi_flash_cache_on = true;
+
+    printf("%d/%d checks\n", checks - fails, checks);
+    return fails ? 1 : 0;
+}
+'''
+
+
+def run_dma_harness():
+    """BF10 §10 A10.3: the shipped orb_sd_dma.c against fakes, on host gcc."""
+    if not (os.path.exists(DMA_C) and os.path.exists(DMA_H)):
+        sys.exit("missing main/sd/orb_sd_dma.[ch] — the arena checks have no fallback")
+    src = open(DMA_C).read()
+    with open(DMA_H) as f:
+        hdr = f.read()
+    import tempfile, shutil
+    with tempfile.TemporaryDirectory() as d:
+        inc = os.path.join(d, "inc")
+        for name, text in DMA_STUBS.items():
+            path = os.path.join(inc, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(text)
+        open(os.path.join(d, "orb_sd_dma.h"), "w").write(hdr)
+        open(os.path.join(d, "orb_sd_dma.c"), "w").write(src)
+        open(os.path.join(d, "t.c"), "w").write(DMA_HARNESS)
+        exe = os.path.join(d, "dma")
+        cc = subprocess.run(["gcc", "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function",
+                             "-I", d, "-I", inc, os.path.join(d, "t.c"), "-o", exe],
+                            capture_output=True, text=True)
+        if cc.returncode:
+            print("FAIL the card DMA arena does not compile on the host:")
+            print(cc.stderr[-2500:])
+            return 1
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        print(r.stdout, end="")
+        if r.returncode:
+            print("  (the arena harness itself reported failures)")
+        return r.returncode
+
+
 MUTATIONS = [
     # (name, which file, old text, new text). Each must make SOME check go red; a
     # pin you can delete without a failure is not a pin. Only surviving anchors.
@@ -1311,10 +1644,22 @@ MUTATIONS = [
     ("reader drops the self-checksum before trusting the name", "b3",
      "    if (w[W_HDR_CRC] != esp_rom_crc32_le(0, (const uint8_t *)zeroed, sizeof zeroed))",
      "    if (0)"),
+    # BF10 §10 fix 4: the card's DMA arena serves any task, up to 4096 B, and says
+    # so when an ask still ends up on the general heap.
+    ("arena serves only the lock holder again",      "dma",
+     "       size && size <= ORB_SD_DMA_MAX_ASK && !xPortInIsrContext();",
+     "       size && size <= ORB_SD_DMA_MAX_ASK && !xPortInIsrContext() &&\n           s_owner == xTaskGetCurrentTaskHandle();"),
+    ("the 4 KB ask is refused again",                "dma",
+     "#define ORB_SD_DMA_MAX_ASK  4096",
+     "#define ORB_SD_DMA_MAX_ASK  1024"),
+    ("the fall-through line goes silent",            "dma",
+     '    ESP_LOGW("sd_dma", "%u B from \\"%s\\" fell through (%s)", (unsigned)size,',
+     '    if (0) ESP_LOGW("sd_dma", "%u B from \\"%s\\" fell through (%s)", (unsigned)size,')
 ]
 
 _FILE_BY_WHICH = {"sd": (SD_C, lambda: sd_src), "th": (TH_C, lambda: th_src),
-                  "net": (NET_C, lambda: net_src), "b3": (B3_C, lambda: b3_src)}
+                  "net": (NET_C, lambda: net_src), "b3": (B3_C, lambda: b3_src),
+                  "dma": (DMA_C, lambda: open(DMA_C).read())}
 
 
 def run_mutations():
@@ -1328,7 +1673,7 @@ def run_mutations():
                   % (name, src.count(old))); rc = 1; continue
         tmp = tempfile.mkdtemp()
         for real in (SD_C, SD_H, TH_C, TH_H, CT_H, B3_C, B3_H, GEN_H, GEN_B, NET_C,
-                     P("tools", "orbtheme.py"), P("tools", "orbbundle.py")):
+                     DMA_C, DMA_H, P("tools", "orbtheme.py"), P("tools", "orbbundle.py")):
             d = os.path.join(tmp, os.path.relpath(os.path.dirname(real), ROOT))
             os.makedirs(d, exist_ok=True); shutil.copy(real, d)
         open(os.path.join(tmp, os.path.relpath(path, ROOT)), "w").write(src.replace(old, new, 1))
@@ -1348,6 +1693,8 @@ if "--mutations" in sys.argv:
     sys.exit(run_mutations())
 
 rc = run_harness()
+if rc == 0:
+    rc = run_dma_harness()      # BF10 §10 fix 4 / A10.3: the card's DMA arena
 if rc == 0:
     rc = caps_lint()
 if rc == 0:

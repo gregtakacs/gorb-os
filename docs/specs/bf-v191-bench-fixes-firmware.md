@@ -160,6 +160,44 @@ Size: S–M (about 150 lines of core plus 60 of glue). Files: `main/net/orb_scan
 `main/net/orb_net.c` (scan glue, SCAN verb, SCAN_DONE post), `tools/host_scan_test.py` (new),
 `main/CMakeLists.txt`.
 
+**As built (step 2, 2026-11-24).** `main/net/orb_scan_core.{c,h}` (226 lines),
+`tools/host_scan_test.py` (12 cases, 12 mutants), and the glue in `orb_net.c`. §2.2.1's split was
+taken one step further than drawn: the core answers every call with what to do — `DO_START`, `WAIT`,
+`LIST`, `FREE`, `PRINT` — plus the state to settle to, the seconds to arm the one-shot for, and the
+line to print, so the glue (`scan_answer()`) applies answers and makes no transition of its own. Four
+notes on where that landed differently from the sketch:
+
+- §2.2.2's `joining` is `s_joining || s_boot_connect_live`. The boot's own connect of the pair in
+  flash is the one BF1 measures, and nothing tracked it: the latch is set where `s_boot_join` is set,
+  and cleared by both endings of the join — `on_ip()` and the `STA_DISCONNECTED` arm — which also post
+  `NET_CMD_SCAN_TICK` so a deferred scan starts on the radio task rather than from an event handler.
+- One one-shot (`s_scan_timer`) serves the 8 s, the 2 s and the 15 s. The core keeps all three
+  deadlines and answers with the soonest, in whole seconds **rounded up** — so a 2 s retry never eats
+  the settle timeout, and a deadline with 300 ms left is never armed for 0 and lost (M10).
+- The 15 s of §2.2.6 belongs to a console ask; the page keeps the handler's existing 20 s, and the
+  driver's refusal (`ESP_ERR_WIFI_STATE`) restarts the console's 8 s deferral under the same 15 s
+  rather than ending the ask. A page-only wait is dropped on a refusal: §2.1's silent 409 is what a
+  phone gets today, and its Rescan is a fresh ask.
+- §2.2.7's phone fix rides `orb_scan_core_deferred()`: a BUSY with a deferred start behind it answers
+  the same `{"status":"scanning"}` the SCANNING arm answers, and a BUSY with nothing behind it stays
+  the 409. The handler still owns the 409-vs-scanning choice, which is why `?fresh` during a join now
+  posts `NET_CMD_SCAN` and lets the core turn the arm into a deferral.
+
+§2.2.3's rule is the one that was broken all along: `scan_boot_begin()` no longer early-returns on
+BUSY (that line is what dropped every later SCAN of the bench's first pass), and the console's
+one-shot flag is cleared by `orb_scan_core_wants_console()` rather than only by the mirror, so a
+timeout ending releases it too. `scan_on_air()` is unchanged — a deferred scan is not on the air and
+must not hold the hub's lane. The SCAN verb still posts `NET_CMD_SCAN_BOOT` and sets
+`s_serial_scan_wanted` (the 2026-10-15 fix, which `tools/orb-manager/scancmd_test.go` pins).
+
+A1.1–A1.8 pass on host: `python3 tools/host_scan_test.py --mutations` (twelve mutants — BUSY once
+per ask, the 15 s armed, the empty retry, the status retry, the mid-scan no-op, the late DONE freeing
+only, the deferral, the refused page not left pending, the disassociation release, rounding up, the
+8 s from the first ask, and re-arming from BUSY — each of which turns the suite red). A1.9 is open
+until the bench run: the shape to look for is `SCAN-ARMED`, `PROVSCAN-BUSY`, then `PROVSCAN` lines
+and `PROVSCAN-END n>0` within 8 s of the first, on the first pass of *Change network* after an
+over-the-air update from v1.9.0.
+
 ---
 
 ## 3. BF2/BF6 — the cable claim without a window
@@ -661,6 +699,41 @@ Size: M. Files: `main/net/orb_tls_mem.{c,h}`, `main/app/orb_app_net.c`, `main/sd
 `main/util/orb_panic.c`, `main/net/orb_net.c` (status key), `tools/host_tls_mem_test.py` (new),
 `tools/host_sd_test.py`, `tools/bench/heap_soak.py`, `tools/host_heap_soak_test.py`. Order: step 9.
 
+**As built (step 9, 2026-11-24).** The mark is a thread-local pointer, not a table:
+`ORB_TLS_PSRAM_TLS_INDEX` is 1 in `orb_tls_mem.h` (index 0 is IDF's own — the head of
+`tcb.h`), and two guards keep the collision impossible rather than unlikely: an `#error` in
+`orb_tls_mem.c` when `configNUM_THREAD_LOCAL_STORAGE_POINTERS` is under 2, and the A10.6 case
+of the new suite, which compiles the shipped file with that count at 1 and demands the refusal.
+`sdkconfig.defaults` raises the FreeRTOS count to 2. `ORB_TLS_PSRAM_TASKS` and its slot table
+are gone entirely, so fix 1's fallback was not needed and the `table full` sentence ships
+nowhere: there is nothing to give back and the mark dies with the task. A PSRAM refusal for an
+opted-in task logs fix 2's sentence once a minute — `W tls_mem: PSRAM refused <n> B for
+"<task>"; internal instead`, named with `orb_task_rename()` like the heapmin line — and the
+suite drives it by stubbing the allocator to NULL. The opt-in guard (A10.4) lives in
+`tools/host_tls_mem_test.py` as `check_tls_optin()`, because the spec names no new
+`check_*.py`: it scans `main/**/*.c` for callers of `orb_https_new` or `esp_http_client_init`
+whose own file never calls `orb_tls_mem_psram_for_me()`, exempting only `orb_tls_mem.c` itself;
+`orb_https.c` is shared plumbing, not a task, and is not exempt. A fixture caller in a
+non-opting fixture file names red, and stripping the call from the shipped `orb_app_net.c`
+names red too. Fix 4's arena is 4608 B, serves any task's ask up to 4096 B under its own
+mutex, and an ask it will not serve is logged per ask as `W sd_dma: <n> B from "<task>" fell
+through (arena busy|too big)` — too-big asks count in `dma_falls` as well, on the reasoning
+that the card's own buffers top out at 4096 and a larger ask is the same fall-through to see.
+Fix 5 pre-creates the appnet task and the blob task's TCB at boot. Fix 6's sentence is
+`W heapmin: internal largest <n> B for 3 min (owner of the last big alloc: <task>)` — the
+owner read from a new `orb_bigalloc_low_task()` accessor, `unknown` when bigalloc never
+marked one — and `heap_low:true` rides inside the full status's `internal{}` object, true
+only while the watch is fired; the full frame grew 6364 B → 6418 B and `host_dev_mode_test`'s
+lint bound was raised with the comment that says why. On the bench side, `heap_soak.py`
+answers `--apps-fetch`: at every reading it re-dials every GET the installed apps are
+configured with — the URLs discovered once from GET /api/v1/apps plus each app's settings
+route, so the bench fetches what the orb itself would — and records the internal `tls_live`
+read back after them in a `tls_internal_live` tsv column and summary line, the only column
+the mode adds; without the flag the heap.tsv contract is byte for byte what it was.
+`host_heap_soak_test.py` proves the mode against a two-app feed stub (one feed answering 200,
+one 500): 36/36. A10.5's 2 h soak and A10.6's pair were not run here: no orb and no IDF in
+this sandbox.
+
 ## 11. BF11 — shelf themes draw without their labels
 
 **Evidence.** `logs/20261123-234353.log:389-399` (flights: `layer table: 29 rows, 0 hidden, 9
@@ -721,6 +794,51 @@ the *new* format, and the firmware's generic reader was never taught that format
 Size: S (the fix) + S (the battery). Files: `main/art/orb_elems.c`, `main/stage/orb_stage.c`
 (calls the shared rule), `tools/host_orbelems_test.py`, `tools/rebake_shelf.py`, `RELEASING.md`
 (one line). Order: step 10.
+
+**As built (step 10, 2026-11-24).** The rule is one `static inline bool orb_elems_clear_label()`
+in `main/art/orb_elems.h` plus the `ORB_ELEMS_CLEAR_LABEL()` macro that takes the four bank words
+and returns it — not a `main/art/orb_elems.c` static as §11.2 drew it, so two files join the list
+above: the header carries the rule, and `main/art/orb_clock3.c` now calls it instead of spelling
+the exception a second time. Three translation units ask
+the question (`seat()`, the stage's pick arm, clock3's walk), the header already carries its
+neighbours (`orb_stage_clk_slot_kind`, `orb_clock3_parse_meta`), and a suite that links `orb_clock3.c`
+alone would otherwise need the reader object in as well. Two consequences of where the rule lives,
+both checked: it needs the class, so `ORB_ELEMS_CLS_AUX 8u` and `ORB_ELEMS_AUX_TEXT 2u` are now in the
+header, mirrored against the bundle table's own `aux_class` field word, `clk_types.h`'s `AUX_*`, and the
+editor's `theme_schema.py` — and mutants that break either id go red, so the day the vocabulary moves the
+rule will not read a class as another class in silence. `orb_elems_clear_label_elem()` takes a resolved
+record for callers that already hold one.
+
+A clear label answers `ORB_ELEMS_OK` with the row's own extent, a 0x0 plane and `size 0` (so `masked
+= 1`), and leaves `e->plane_*` and `e->size` at 0: the stage draws those rows through the shared font.
+The exemption is from the extent comparison and nothing else — a label row whose bank row claims bytes
+still fails the reader's size guard first, because a 0x0 plane is `masked` only at 0 B. §11.3's hostile
+vectors say so: the label's own bank row claiming 12 B, an AUX row of a kind that is not text at a 0x0
+frame, and a plate row at a 0x0 frame all stay torn, each one naming its own defect. And every clear
+label the shelf actually ships is class 8 shape 2 — the rule's kind half is not dead code, and the
+battery prints the two counts per theme so the two halves cannot be confused.
+
+The battery is 629 checks (649 with `--mutations --pre-fix`): the five `.orbtheme` files the shelf ships,
+a four-row fixture (slug `auxtest`, ABI 6 — the 0x0 pairing has existed only since v6, which is the
+version every theme here is baked at), and four hostile vectors. The fourth is the bench's own
+`clock:0` — the label row with its class word forged to TEXT, a font row claiming 240x23 at a 0x0 frame,
+torn like the boot log said.
+`--pre-fix` builds the reader with the exception removed and *asserts* A11.1 rather than describing it:
+the four themed sections the bench refused — flights, radar, weather, pomodoro, by name, the fifth being
+Skeleton — fail the battery with the refusal counts that log wrote, 9, 9, 9 and 4, and Skeleton's zero
+refusals hold unchanged. Restating that tally wrongly makes the suite red, so the assertion is not a
+caption.
+With the fix every one of them answers `refused=0 bad=0`: flights binds 38 rows of which 9 are clear
+labels, radar 15/9, weather 51/9, pomodoro 7/4, skeleton 7/0 — and the pre-fix run refuses exactly those
+nine, nine, nine and four, which is the bench's own tally. The count is read off what the reader
+answered, not off the row's kind: flights and radar each carry eleven AUX text rows, and the two in each
+that are not clear labels — flights' slots 24 and 38, radar's 11 and 18 — are panels the baker did ship,
+99036 B and 66300 B, 43200 B and 82080 B, and they answer their own extent either way. `tools/rebake_shelf.py --check` now runs
+that suite with both flags — so the release gate carries the mutant battery and the pre-fix
+assertion, not just the walk — and refuses with the first line it failed on; a tree with no
+`main/art` — the tools-only copy `tools/host_vendored_shelf_test.py` builds — skips the battery and says
+so in the summary instead of claiming labels bind. Thirteen mutants, all caught, including the dropped
+exception and both vocabulary ids. A11.4 stays the bench's.
 
 ## 12. BF12 — SECURITY: an owner change leaves the old owner's devices in control
 
@@ -1022,6 +1140,18 @@ the ring does not jump back. This covers `download()` and `seed_fetch()`.
 
 Size: S. Order: step 16.
 
+**As built (step 16, 2026-11-24).** The rule is a pure function, `int orb_studio_core_arc(orb_studio_dl_t *dl)`
+in `main/net/orb_studio_core.{c,h}`: it takes the bytes the sink has just accepted and answers with the
+whole-tenth permille the ring should show, or `-1` when there is nothing new to say — no size, a body that ran
+past its size, a ring that has not reached the next whole tenth since it was last told, a transfer that is over. The answer is kept on the handle as
+`permille`, opened at `-1` by `orb_studio_dl_begin`, so a resume recomputes from `got` and the ring carries on
+where it stood instead of jumping back, which is what A17.1's resume case checks. `dl_sink` makes the one call,
+`orb_edge_arc_set()`, after an upload that returned successfully; it stays the only voice that moves the ring
+during a download, so `download()` and `seed_fetch()` are both covered by the one place. The suite is
+`tools/host_studio_test.py` with the arc faked: monotone from 0 to 1000, at most 201 calls for one transfer, a
+size of 0 never moving it off 0. A17.2 — the ring visibly filling on the glass — is a bench row and was not
+run here.
+
 ## 18. BF18 — Flights' "set home" line is clipped and points at a missing tab
 
 **Evidence.** findings 6.0b (greg: "…et home to the hub (Orb tab…").
@@ -1045,6 +1175,35 @@ Orb tab: home is set under **Location**.
 
 Size: XS. Files: `apps/flights/main.c`, the app's version bump and its shelf rebuild (§21's one
 build). Order: step 16.
+
+**As built (step 16, 2026-11-24).** The footer's homeless arm now says `No home set`, in the warning colour it
+had, and the pointer `Orb Manager > Location` is a second line of the app's own, both held in the app's string
+table (`LAB_UNSET_1`, `LAB_UNSET_2`) so renaming the tab is one edit. Three notes on where it landed:
+
+- **The second line stands above the footer, not below it.** The ink row the footer occupies sits at y≈450,
+  where the glass leaves 125 px after §18's margin; a line below it is nearer the pole and narrower still, so
+  the pointer would have been clipped exactly as badly as the line it replaces. One row higher, at y≈421, the
+  same measure leaves 263 px and the line's 180 px are whole. Nothing else moves: the ladder's other arms keep
+  their rows.
+- The theme writes four label rows and this is a fifth, so the pointer is a widget the app builds on every
+  face, hidden by the same door the footer's arm uses, and its copy is fitted once where it is built rather
+  than every second.
+- `>` rather than the typographic `›`: the baked theme's charset has no U+203A, and a missing glyph draws a box
+  over the words that are supposed to be the answer.
+
+The app has no text-width import, so `main.c` carries the two advance tables it needs (`FT_ADV_14`,
+`FT_ADV_18`, one ceil'd byte per code point, the suite checks them against the montserrat sources when the SDK's
+fonts are on the machine). A line's budget is the glass's chord at the ink's own y, less `FT_EDGE` 6 px off
+either end — the 12 px of margin §18 asks for — and on a themed face the theme's own 236 px box as well, less a
+fifth, since an app cannot measure the face a theme baked. `ft_fit()` keeps the whole line when it fits, else
+the longest start that fits with `...` on it, else the bare longest start that fits — a row too narrow for both
+letters and dots tells no lie about having cut something — and else nothing. The suite is
+`tools/host_flights_text_test.py`: it lifts the copy and the width code into a host binary and measures every
+status string Flights can print against the row it is printed on, which is §18's host row and A18.2; 150 checks
+and 9 mutants. A18.1's screenshot is a bench row. The app builds (`orbsdk.py build apps/flights`: 49014 B, 51
+imports, unchanged) and carries v1.9.1; the bump re-bakes its shelf default with §18's own editor (`tools/rebake_shelf.py
+flights`, which `tools/host_vendored_shelf_test.py` holds to), and repacking the app's shelf container belongs to
+`make check-apps` and the release build, not to this branch.
 
 ## 19. BF19 — Orb Manager's firmware tab never says the firmware is signed
 
@@ -1078,6 +1237,35 @@ prints only those. Orb Manager never reads the app image's SBv2 signature sector
 Size: S–M. Files: `tools/orb-manager/firmware.go`, `internal/firmware/sbv2.go` (new) and its
 test, `web/app.js`, `web/words.en.js`, `api_test.go`. Order: step 17.
 
+**As built (step 17, 2026-11-24).** `sbv2.go` walks the app image's own packed header (the same
+walk as `orb_sig_fw_image_len` and `orbsign.py`'s `image_len`) to find the sector, reads the three
+redundant blocks, and answers one of the four states the table names. Where it landed against the
+sketch:
+
+- The trust is embedded as the release **public** keys (`trusted_keys/*.pem`, `go:embed`), and the
+  block's own `(n, e)` is rebuilt into a SPKI digest to look them up — so a block cannot claim a
+  key by copying a digest field. `TestTrustedKeysMatchCheckout` fails if the copy drifts from
+  `keys/release`, which is the same single source of truth `make trusted-keys-check` reads for the
+  orb's own list.
+- The payload carries `key` as the full 64-hex id and `short` as the spec's form (`6f4d9937…a513d1`,
+  first 8 and last 6), so the browser never slices a digest and the panel prints exactly the table's
+  example line. A lone sector (`SignatureOfSector`, no image digest to compare) may read `other-key`
+  at best: without the image it cannot claim a release signature.
+- The rules mirror `fw_check`, including where it stops rather than falling through: a present block
+  with a broken CRC is `damaged` on the spot, a foreign key type counts as signed-but-untrusted, and
+  a sector that holds no block is fw_check's "no signature block" — `unsigned`, USB only. A file that
+  is not a walkable ESP image is `damaged`, never `unsigned`: guessing "no sector" is how a torn file
+  gets offered to an orb. A merged whole-flash image is read at its ota_0 slot; a bundle with nothing
+  app-shaped in it reports `unsigned`.
+- `TestBuildPanelFieldsMatchBetweenClientAndHandler` got the key, as ordered. The suite:
+  `internal/firmware/sbv2_test.go` (A19.1's shipped-image check, A19.2's four hostile rows plus a
+  forged signature, a wrong-exponent block, an erased flash and a sector swapped between two images
+  it did not sign), `firmware_sig_test.go` (the payload half: build/upload/reset answers, and an
+  in-test re-signed bundle that must read `other-key` at the upload door), and
+  `tools/host_firmware_sigline_test.py` (A19.3: the four sentences word for word, the closed
+  state→word table, the escaping, and no line for a state the handler never answers with; it lifts
+  the functions out of app.js and runs the render in node: 43 checks, 6 mutants). `tools/orb-manager/sbv2_mutants.py` mutates the eight refusal rules; all 8 are caught.
+
 ## 20. BF20 — the site's picture of the orb is stale (the firmware's part)
 
 **Evidence.** findings 2.x (holdings: *Holds 0 apps · 2 themes · 16384.0 MB free* after a wipe,
@@ -1099,6 +1287,18 @@ first). Nothing else changes.
 | A20.1 | `tools/host_studio_test.py` | a session-open body and a seed report both hold `themes`, within the body cap at the maximum theme count |
 
 Size: S. Order: step 16, after site step 13.
+
+**As built (step 16, 2026-11-24).** One writer serves both bodies: `static void put_themes(wr_t *w, const
+orb_studio_holds_t *h, size_t reserve)` in `main/net/orb_studio_core.c` emits the array of `{id, serial}` the
+holdings pass collects, counting every element against the writer's cap with the `reserve` its caller hands it.
+`put_holds`, which already carried themes in a report, now calls it instead of spelling the loop out. The
+session-open body gained the member and the cap's respect for it: it passes a reserve of 31, the most the tail
+it still owes (`,"freeKb":999999,"ask":false}`) can cost, and it emits the member only when the board actually
+knows its themes (`h->n_themes >= 0`) — a report that cannot say says nothing rather than filing an empty list
+the site would believe. `session_open()` now asks for the themes it used to skip, and the seed report passes the
+holds it already had. The order stands: site step 13 deploys first, per §1's contract that a new member is read
+before it is sent. A20.1 is in `tools/host_studio_test.py`, which builds both bodies and checks them inside the
+cap at the maximum theme count; the picture itself is the site's half (site step 13) and not this branch's.
 
 ## 21. BF21 — one release carries two version stamps
 
@@ -1131,6 +1331,39 @@ identical by source (greg), but not by bytes, and nothing proves it.
 Size: S. Files: `.github/workflows/release.yml`, `release-check.yml`, `RELEASING.md`, `tools/orb-manager/Makefile`.
 Owner question Q12. Order: step 18.
 
+**As built (step 18, 2026-11-24).** The release now builds its firmware once. Where it landed
+against the sketch:
+
+- The one build lives in the existing `firmware` job, not inside `build` — that job exists because
+  the asset needs ESP-IDF and `ubuntu-latest` carries none, and it is already the pack-and-sign
+  site. The dependency graph inverted to match the intent: `firmware` runs first with no needs;
+  `build` needs `firmware` and, before `make release` compiles, downloads the `dist-firmware`
+  artifact into `embed-staging/`, overwrites `internal/firmware/bundle/orb-firmware.zip` with it,
+  and refuses the pair unless `tools/release_bundle_check.py --digest-check` confirms the embedded
+  bytes hash to the artifact's sha256 (A21.1 — `/api/build` reports sha256 of the embedded zip
+  bytes, `digestOf` in `internal/firmware`, so the hub's number is the asset's number by
+  construction); `sign` follows `build` and still signs the shelf apps and the committed-bundle
+  copy a manual build from the tag would embed; `publish` gained `sign` in its needs so unsigned
+  embeds can never draft. The asset upload path did not move: publish still merges `dist-*` and
+  its checksums still name exactly one firmware file.
+- The committed bundle is a dev convenience: RELEASING.md step 1 and the Makefile's `firmware`
+  comment say so, and both say the tag must still carry a current one, because a manual
+  `make release` from a checkout embeds it. The refusal is `tools/release_bundle_check.py
+  --stamp-check`, the spec's exact `git diff --quiet <stamp>..<tag>` over the six firmware source
+  paths, the stamp read from the bundle's own `images/gorb-os.bin` (`esp_app_desc_t.version`,
+  image byte 48, `v1.9.0+49cd7b1` form; a `-N` suffix does not hide the commit). It runs on the
+  tag path of `release.yml` before the IDF build, as a new `bundle-stamp` job in
+  `release-check.yml` on every published or hand-picked tag, and on a laptop via
+  `make -C tools/orb-manager firmware-check` (A21.2's hostile row is its scenario suite).
+- A21.1's dry-run row cannot be run from this sandbox (no tag push, no idf.py), so the equality is
+  enforced where it becomes true: the embed step's digest check, asserted live by
+  `tools/host_release_bundle_test.py` against the real committed bundle and the real history —
+  29 checks and 18 mutants, covering the job-order relapse, a deleted overwrite, a digest gate
+  wired to nothing, a stamp gate deleted or inverted, and the version field moved off byte 48.
+- Today's committed bundle (stamped 49cd7b1) is older than HEAD on firmware sources — the
+  bf-15..18 work — so `firmware-check` and any tag refusal on this slice are honest interim
+  state: the next release follows RELEASING.md step 1 as written and passes.
+
 ## 22. BF22 — the smaller ODDs
 
 | Finding | Evidence | Cause | Fix | Size |
@@ -1141,6 +1374,20 @@ Owner question Q12. Order: step 18.
 | one 0.66 s display flush after the Kids Watch landing | findings 2.x (`lvgl 597 ms/s` at 22:47:41) | I: the first frame of a fresh L4 theme | note only. Measure it again in A10.5's soak; act if greg saw a hitch | — |
 | `httpd_accept_conn: error in accept (128)`, once | findings 6.0 | I: socket exhaustion while Orb Manager polls (LWIP_MAX_SOCKETS 16) | watched by A10.5; no change | — |
 | the Gallery pane was not found in Orb Manager | findings 6.3 (NOT TESTED), `gallery.localhost:3780` 404 | unknown | owner question Q13 | — |
+
+**As built (step 16, 2026-11-24).** Row by row.
+
+- *the words around a cleared theme* — `main/art/orb_theme.c` logs `%d app(s) back on their plain face`, and
+  `tools/host_claim_test.py` checks the sentence and kills a mutant that puts the old one back.
+- *the 400 after every install* — untouched, as the row says: it asks for a pcap against `internal/orbfake` and
+  a real orb before anything changes, and this run has no bench.
+- *the Apps row that keeps its button and its count* — the face's own press was already honest (`tabs.js`:
+  `installRun` disables the button before the first byte leaves and re-reads the ledger when the run ends, with
+  the retry for a board that is mid-boot). The gap was the third door, `app.js`'s editor Update: it streamed an
+  install, reopened the editor and left the Apps face standing on the pre-press truth. It now re-reads it the
+  way the themes pane's own install does.
+- *the 0.66 s flush* and *the one accept error* — note-only and watched, as the rows say; no change here.
+- *the Gallery pane* — Q13: out of v1.9.1.
 
 ## Owner questions
 

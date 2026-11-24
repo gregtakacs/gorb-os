@@ -57,3 +57,6 @@ uint32_t orb_blob_used(int app_slot);
  * the first pass off it sends its bodies to the card (§70), where they stay; with no card they
  * are freed after ORB_BLOB_LINGER_S. */
 void orb_blob_note_glass(int app_slot, bool on_glass, int64_t now_us);
+/* Start blobio at boot so its internal TCB sits low in the heap (BF10 §10 fix 5);
+ * idempotent, and a refused creation leaves the lazy start in place. */
+void orb_blob_boot(void);

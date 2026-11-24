@@ -27,6 +27,8 @@
 #include "esp_private/panic_internal.h"
 #include "xtensa_context.h"
 
+#include "orb_bigalloc.h"                 /* §10 fix 6: the last big internal alloc's taker, on the heapmin line */
+
 #define PANIC_MAGIC 0x4f524251u   /* "ORBQ": the record grew (2026-11-20), an old one reads as none */
 #define BOOT_MAGIC  0x4f524242u   /* "ORBB" */
 #define PANIC_BT    12            /* frames kept; ~11 B each in the status reply */
@@ -166,7 +168,25 @@ void __wrap_esp_panic_handler(panic_info_t *info)
     __real_esp_panic_handler(info);
 }
 
-/* Once a minute: the internal-RAM line a slow leak shows up in, and the sample a panic keeps. */
+/* Once a minute: the internal-RAM line a slow leak shows up in, and the sample a panic keeps.
+ *
+ * BF10 §10 fix 6: a largest block under 8 KB is the shape the bench's failure had — a TLS
+ * record buffer refused at 17408 free-largest, a card mkdir refused at 1280 — so three
+ * minutes of it is said in one line and kept as a flag on /api/v1/status ("heap_low"), which
+ * is what the hub and the soak read while the fetches that tipped it are still invisible in
+ * the minute between samples. The name riding the line is orb_bigalloc's: who took the last
+ * tracked internal block at the pool's lowest free yet. It does NOT reboot: the orb that
+ * fragments is usually still serving, and a reboot loses the very evidence this asks for. */
+#define HEAP_LOW_BLOCK  8192u
+static volatile uint8_t  s_low_minutes;    /* consecutive heap_ticks under HEAP_LOW_BLOCK; 255 clamps */
+static volatile bool     s_heap_low;       /* the flag status reads; re-arming happens on a clear */
+
+void orb_panic_heap_low(bool *low, uint32_t *largest)
+{
+    if (low) *low = s_heap_low;
+    if (largest) *largest = s_hlargest;
+}
+
 static void heap_tick(void *arg)
 {
     (void)arg;
@@ -175,6 +195,18 @@ static void heap_tick(void *arg)
              (unsigned long)s_hfree, (unsigned long)s_hmin, (unsigned long)s_hlargest,
              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    if (s_hlargest < HEAP_LOW_BLOCK) {
+        if (s_low_minutes < UINT8_MAX) s_low_minutes++;
+        if (s_low_minutes >= 3 && !s_heap_low) {
+            s_heap_low = true;
+            const char *own = orb_bigalloc_low_task();
+            ESP_LOGW("heapmin", "internal largest %lu B for 3 min (owner of the last big alloc: %s)",
+                     (unsigned long)s_hlargest, own && own[0] ? own : "unknown");
+        }
+    } else {
+        s_low_minutes = 0;
+        s_heap_low = false;
+    }
 }
 
 void orb_panic_boot(void)

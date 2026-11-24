@@ -449,7 +449,15 @@ async function refreshBuild() {
       (b.merged ? ' <span class="tag err">' + esc(W("hub.flash.whole-flash")) + "</span>" : "") +
       '<br><span class="hint">' + esc(W("hub.flash.n-images", { n: imgs.length })) + " - " +
       imgs.map((i) => esc(W("hub.flash.image-offset-name-bytes", { offset: i.offset, name: i.name, bytes: Number(i.bytes) || 0 }))).join(" - ") +
-      (b.sha256 ? " - " + esc(W("hub.flash.sha256", { sha: String(b.sha256).slice(0, 16) })) : "") + "</span>";
+      (b.sha256 ? " - " + esc(W("hub.flash.sha256", { sha: String(b.sha256).slice(0, 16) })) : "") + "</span>" +
+      // The signature line, last because it is the one the operator acts on: an orb
+      // refuses an unsigned build over Wi-Fi, and a tab that stayed silent about it
+      // cost someone an afternoon at the bench (spec BF19). The word is chosen from a
+      // closed table of the four states the handler can answer with, and the key id
+      // interpolated into it is server text like everything else here: escaped. An
+      // answer that is not one of the four - an older hub, a field that has not
+      // landed yet - shows no line at all rather than a guess about what it means.
+      sigLine(b.signature);
     hubFirmware = b;
     gateFwButtons();
   } catch (e) { el.textContent = e.message; }
@@ -460,6 +468,26 @@ async function refreshBuild() {
 // answer, never a substitute for one: refreshBuild is what runs after any change to
 // what the hub carries.
 let hubFirmware = null;
+
+// sigLine renders the firmware's signature state as its own hint line. The table is
+// closed on purpose: a state the handler does not answer with is a bug to be caught by
+// a test, not a string to fall back to.
+function sigLine(sig) {
+  const words = {
+    "release": "hub.flash.signed-with-the-release-key",
+    "other-key": "hub.flash.signed-but-not-with-the",
+    "unsigned": "hub.flash.not-signed-an-orb-takes-it",
+    "damaged": "hub.flash.its-signature-is-damaged",
+  };
+  const k = sig && words[sig.state];
+  if (!k) return "";
+  // A release line names the key; the other three have nothing to name. A release
+  // answer with no id to show is not a reason to print the placeholder, so it shows
+  // no line: the same rule as an unknown state, read as "I cannot say this truly".
+  if (sig.state === "release" && !sig.short) return "";
+  const text = sig.state === "release" ? W(k, { key: sig.short }) : W(k);
+  return '<br><span class="hint">' + esc(text) + "</span>";
+}
 
 // ---- the flash modal ---------------------------------------------------------
 // One dialog answers "what should this board be running", and it offers only what
@@ -4306,6 +4334,10 @@ async function themeBridge(ev) {
       ok = await streamInstall(themeIP, m.app, false, null, true, false, (j, t) => { if (t) say(t); });
     } catch (e) { say(W("hub.editor.update-refused-message", { message: e.message })); return; }
     if (!ok) { say(W("hub.editor.the-update-did-not-finish-the-apps")); return; }
+    // BF22: this is an install's end too, so it re-reads the Apps face like the other two
+    // install-done handlers do. A row that still shows the pre-press button and a count that
+    // stands until a reload is the hub contradicting the board it just wrote.
+    try { await loadApps(); } catch (e) { /* the Apps face re-reads itself */ }
     say(W("hub.editor.updated-app-reopening-the-editor", { app: m.app }));
     if (pane) pane.classList.add("loading");
     frame.src = frame.src;   // a cross-origin frame cannot be reloaded from here (S2)

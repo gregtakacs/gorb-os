@@ -334,6 +334,17 @@ static bool task_up(void)
     return s_task != NULL;
 }
 
+/* BF10 §10 fix 5: boot calls this before the first app builds, so the task and
+ * its TCB sit low in the heap instead of being created between two fetches,
+ * where the hole they leave is what the next largest block pays for. The task
+ * itself waits on its notify; starting it early costs the idle tick, nothing
+ * else. A refused creation is not fatal: orb_app_net_fetch still calls task_up
+ * at the first fetch, exactly as before. */
+void orb_app_net_boot(void)
+{
+    (void)task_up();
+}
+
 /* ---- the request side (LVGL task) ------------------------------------------------ */
 
 static net_slot_t *slot_get(int slot, bool create)

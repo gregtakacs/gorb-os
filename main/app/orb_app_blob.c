@@ -553,3 +553,13 @@ static bool io_up(void)
     s_io = xTaskCreateStaticPinnedToCore(io_task, "blobio", IO_STACK, NULL, IO_PRIO, stk, tcb, IO_CORE);
     return s_io != NULL;
 }
+
+/* BF10 §10 fix 5, same as the appnet task: the boot pre-creates blobio so its
+ * internal TCB lands low in the heap, not between two fetches' churn. An app
+ * with no bodies never posts to it; the task just waits on its 500 ms tick, and
+ * its first sweep does the boot's orphan-file wipe the lazy start also did. A
+ * refused creation is not fatal: orb_blob_put/ask call io_up again as before. */
+void orb_blob_boot(void)
+{
+    (void)io_up();
+}

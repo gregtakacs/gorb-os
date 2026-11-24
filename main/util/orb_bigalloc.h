@@ -34,6 +34,10 @@
 /* Start the largest-block sampler (the hooks run from boot). */
 void orb_bigalloc_init(void);
 
+/* The task that took the block standing when internal free hit its lowest yet, "" before
+ * the first recorded low (BF10 §10 fix 6: the heapmin 3-minute line names it). */
+const char *orb_bigalloc_low_task(void);
+
 /* The JSON object (no trailing newline) into out; the bytes written, or the bytes it needed.
  * The internal table is listed only when with_int is set. */
 int orb_bigalloc_json(char *out, size_t cap, bool with_int);

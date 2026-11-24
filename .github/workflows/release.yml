@@ -10,6 +10,12 @@
 # Signing is per platform and optional: with no Azure secrets the Windows exes ship
 # unsigned, with no Apple secrets the Mac app is ad-hoc signed and not notarized, and the
 # release notes say which. RELEASING.md lists every secret and where it comes from.
+#
+# One build per release (docs/specs/bf-v191-bench-fixes-firmware.md, spec 21): the
+# firmware job builds first and builds the one firmware this release ships; the build
+# job embeds exactly those bytes before compiling the hub, so what /api/build reports
+# and what the release attaches are the same file by construction — and the build job
+# digests both and refuses the pair otherwise (tools/release_bundle_check.py).
 name: release
 
 on:
@@ -26,13 +32,18 @@ defaults:
     working-directory: tools/orb-manager
 
 jobs:
-  # The release key signs the built-in firmware bundle and the built-in shelf apps once,
-  # here (docs/specs/k1-5-release-signing.md), so every desktop build of this tag ships
-  # the same signed embeds. A by-hand run has no tag and no secret: the job skips, the
-  # build proceeds from the committed embeds, and the jobs that care say out loud that
-  # the release is unsigned. The secret is read by the one step that signs and nowhere
-  # else (RELEASING.md, "Signing (K1)").
+  # One build per release (spec 21): the firmware job runs first; the build job embeds
+  # its artifact before compiling anything, and the sign job follows the build. The
+  # release key signs the built-in shelf apps here (docs/specs/k1-5-release-signing.md),
+  # so every desktop build of this tag ships the same signed embeds. A by-hand run has
+  # no tag and no secret: the job skips, the build proceeds from the committed embeds,
+  # and the jobs that care say out loud that the release is unsigned. The secret is read
+  # by the one step that signs and nowhere else (RELEASING.md, "Signing (K1)").
+  # It also re-signs the committed bundle, which the embed step below then replaces on
+  # a release: the signed-embeds copy is what a manual build from this tag would embed,
+  # and the stamp gate in the firmware job is what refuses a tag whose copy is stale.
   sign:
+    needs: [build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     environment: release
@@ -111,10 +122,12 @@ jobs:
   # A pushed tag runs every OS. A workflow_dispatch run goes to Linux only, so the manual
   # smoke test has a package: signing, notarizing and publishing stay tag-only.
   build:
-    # A tag build waits for the signed embeds; a build must not run past a failed sign,
-    # and a by-hand run carries no sign job at all and proceeds from the committed embeds.
-    needs: [sign]
-    if: ${{ !cancelled() && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    # One build per release (spec 21): the hub compiles around the firmware this run
+    # built and signed in the firmware job, never around a bundle packed earlier; the
+    # sign job follows the build so the shelf apps and the committed-embeds copy sign
+    # after the tree they sign in is settled. A by-hand run embeds the same way, from
+    # its own unsigned firmware build.
+    needs: [firmware]
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -140,8 +153,9 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       # The signed embeds land before anything reads the tree: the version-stamp check,
-      # the suite, and `make release` must all see the files the sign job signed, and the
-      # hub compiles what the tag actually ships.
+      # the suite, and `make release` must all see the files the sign job signed. The
+      # apps stay as signed; the bundle copy is next overwritten by the embed step
+      # below, which is also what the sign job's note says it is for.
       - uses: actions/download-artifact@v8
         if: github.ref_type == 'tag'
         with:
@@ -159,9 +173,33 @@ jobs:
             "$RUNNER_TEMP/venv/bin/python3" ../../tools/orbsign.py verify-app "$app" --keys-dir ../../keys
           done
       - name: Unsigned embeds
-        if: ${{ needs.sign.result == 'skipped' }}
+        if: github.ref_type != 'tag'
         run: |
           echo "::notice::by-hand run: the built-in firmware and shelf apps are unsigned"
+      # The one build (spec 21): the release's firmware was packed and signed in the
+      # firmware job, and those exact bytes become the hub's embedded bundle before the
+      # hub compiles, replacing whatever the tree carried. The download keeps the
+      # dist-firmware name the publish merge already knows; merge-multiple flattens it
+      # so the cp takes the one orb-firmware-*.zip. The digest check is A21.1: the hub's
+      # /api/build reports sha256 of the embedded zip bytes (internal/firmware's
+      # digestOf), so comparing that digest against the artifact's proves the hub will
+      # report the release asset's own sha256 without asking a running hub.
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-firmware
+          path: tools/orb-manager/embed-staging
+          merge-multiple: true
+      - name: The hub embeds the firmware this release ships
+        run: |
+          set -eu
+          shopt -s nullglob
+          zips=(embed-staging/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] \
+            || { echo "::error::dist-firmware holds ${#zips[@]} files, and the hub embeds exactly one"; exit 1; }
+          cp "${zips[0]}" internal/firmware/bundle/orb-firmware.zip
+          want=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
+          python3 ../../tools/release_bundle_check.py --digest-check \
+            --bundle internal/firmware/bundle/orb-firmware.zip --want "$want"
       # A tag's notes open with what it brings users, written by hand in
       # docs/releases/<tag>.md (docs/releases/README.md). Checked first, so a missing file
       # fails in seconds rather than after the build and the signing.
@@ -169,9 +207,11 @@ jobs:
         if: github.ref_type == 'tag'
         working-directory: .
         run: tools/release_notes.sh --check "$GITHUB_REF_NAME"
-      # The bundled firmware is what every user flashes: its stamp must name a clean
-      # commit and declare the OS version being released (v1.2.9 first shipped as
-      # 197adaa-dirty). Runs on a by-hand run too, so a dry run catches it.
+      # The firmware the hub just embedded is what every user flashes: its stamp must
+      # name a clean commit and declare the OS version being released (v1.2.9 first
+      # shipped as 197adaa-dirty). Since spec 21 this is the release's own build, so the
+      # gate vouches for the artifact, not for a bundle committed elsewhere; it runs on a
+      # by-hand run too, so a dry run catches it.
       - name: Firmware stamp
         run: ORB_RELEASE_VERSION="$(cat ../../version.txt)" go test -count=1 -v ./internal/firmware/ -run 'BuiltInBundleIsReleasable$'
       - name: Test
@@ -256,16 +296,17 @@ jobs:
           name: dist-runtimes
           path: tools/orb-manager/bin/runtimes/orb-runtimes-*.zip
 
-  # The firmware file the release attaches (docs/specs/o0-design.md): the same build
-  # ci.yml runs on every pull request, on the same image, packed by the same script a
-  # laptop runs. Its own job because the asset needs ESP-IDF and the ubuntu-latest the
-  # build job runs on carries none; on the release path it runs on a tag, which is the
-  # only moment these bytes are published. The `dist-firmware` name is the whole
-  # publishing mechanism: publish already merges pattern: dist-* and its
-  # `sha256sum -- *` line already covers whatever lands in dist, so the checksum is
-  # written down once and the only new logic there is an assertion.
+  # The one firmware build of the release (spec 21): the same build ci.yml runs on every
+  # pull request, on the same image, packed by the same script a laptop runs, and the
+  # only firmware build this run does. It runs first: the build job embeds its artifact
+  # and the publish job attaches it, so the hub and the release asset carry one binary.
+  # Its own job because the asset needs ESP-IDF and the ubuntu-latest the build job runs
+  # on carries none. The `dist-firmware` name is the whole publishing mechanism: publish
+  # already merges pattern: dist-* and its `sha256sum -- *` line already covers whatever
+  # lands in dist, so the checksum is written down once and the only new logic there is
+  # an assertion.
   firmware:
-    needs: build
+    needs: []
     runs-on: ubuntu-24.04
     environment: release
     container: espressif/idf:v5.5.6   # ci.yml's firmware job's image, and the image's own IDF version (BUILDING.md:53)
@@ -275,6 +316,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # the build's version stamp carries the commit SHA
+      # A21.2 (spec 21): the committed bundle is a dev convenience now, but a tag cut
+      # from a commit whose bundle is stale would leave anyone building the hub by hand
+      # from that tag embedding firmware older than the tag. Refuse the tag before the
+      # IDF build burns its minutes; release_bundle_check.py --self-test covers the rule.
+      - name: The committed bundle is current with the tag
+        if: github.ref_type == 'tag'
+        working-directory: .      # the workflow default cwd is tools/orb-manager; the checker and the paths here are root-relative
+        run: |
+          python3 tools/release_bundle_check.py --stamp-check \
+            --bundle tools/orb-manager/internal/firmware/bundle/orb-firmware.zip \
+            --ref "$GITHUB_REF_NAME"
       - name: Build
         working-directory: .
         shell: bash
@@ -523,7 +575,9 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, firmware, windows, macos]
+    # sign is a need so a release whose embeds failed to sign never drafts; a skipped
+    # sign (a by-hand run) already skips publish through this job's own tag guard.
+    needs: [build, sign, windows, macos]
     runs-on: ubuntu-latest
     environment: release
     permissions:

@@ -8,6 +8,10 @@
 # went out without the orb-web file their checksums named, and the site has refused them since).
 # This catches that the moment anyone presses Publish: the same check the release job runs, on
 # what GitHub says the release actually holds. Run it by hand for any tag to check an old one.
+#
+# The second job re-runs the spec 21 bundle stamp gate (A21.2) on the tag — the release's
+# firmware job refuses the same mismatch before building; this one answers for releases
+# published from elsewhere and for the by-hand rehearsal before a tag is pushed.
 name: release-check
 
 on:
@@ -73,3 +77,32 @@ jobs:
           else
             echo "::notice::$TAG carries no sha256sums.txt.sig: nothing to verify (releases before k1-5, or unsigned by-hand drafts)"
           fi
+
+  # A21.2 (spec 21), second seat: the bundle stamp gate the release's firmware job runs
+  # before building, re-applied to the tag the event names. The bundle a tag carries was
+  # packed from the commit its stamp declares; if the tag differs from that commit on any
+  # firmware source path, checking the tag out and building the hub by hand embeds older
+  # bytes than the tag claims, so the tag is refused. tools/release_bundle_check.py
+  # --self-test proves the rule on a throwaway repo; this job applies it to the real one.
+  bundle-stamp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the stamp commit and the tag must both resolve
+          persist-credentials: false
+      - name: The tag's committed bundle is current with the tag
+        env:
+          # the tag is data, never script: it arrives as TAG and every use quotes it
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -eu
+          [ -n "$TAG" ] || { echo "::error::no tag: publish a release or run this with one"; exit 1; }
+          git checkout -q --detach "$TAG"
+          if [ ! -f tools/release_bundle_check.py ]; then
+            echo "::notice::$TAG predates the bundle stamp gate: nothing to check"
+            exit 0
+          fi
+          python3 tools/release_bundle_check.py --stamp-check \
+            --bundle tools/orb-manager/internal/firmware/bundle/orb-firmware.zip \
+            --ref "$TAG"

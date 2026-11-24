@@ -77,6 +77,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_info_core.h" /* BF §4: the INFO verb's line */
 #include "orb_studio.h"  /* O3: Studio Mode, the check-in; its NVS writes run on this task */
 #include "orb_claim_core.h"   /* O1-claim §1.1: the door's line guard */
+#include "orb_scan_core.h"    /* BF1 §2: every decision the scan makes, host-tested */
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
 #include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
@@ -233,6 +234,8 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
        NET_CMD_SCAN,          /* start the async scan — driver calls, radio task */
        NET_CMD_SCAN_DONE,     /* drain the results once the driver says done     */
        NET_CMD_SCAN_BOOT,     /* the ARMED console scan: first-boot, or a serial SCAN */
+       NET_CMD_SCAN_TICK,     /* BF1 §2.2: the scan core's deadline (arg 0), or the Wi-Fi event
+                                 that may free a deferred start (arg ORB_SCAN_EV_*) */
        NET_CMD_LEASE_WATCH,   /* associated but no lease: rearm the watch or drop it */
        NET_CMD_STORE_CREDS,   /* a lease verified the pending pair: write it to NVS now  */
        NET_CMD_AP_LEASE_POLL,   /* DIAGNOSTIC: watch the SoftAP's lease table after a join */
@@ -248,6 +251,9 @@ static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
 static esp_timer_handle_t s_ap_timer;      /* one-shot, AP expiry            */
 static esp_timer_handle_t s_watch_timer;   /* one-shot, lease watchdog       */
+/* BF1 §2.2: one one-shot for the whole scan — the 8 s of a deferral, the 2 s of a retry, and the
+ * 15 s that owes the console its ending. The core holds every deadline and says which to arm. */
+static esp_timer_handle_t s_scan_timer;
 
 static esp_netif_t   *s_sta_netif;
 static esp_netif_t   *s_ap_netif;
@@ -266,6 +272,12 @@ static volatile bool s_provisioning;   /* booted with no credentials at all */
 static volatile bool s_prov_recovery_session;
 /* The boot's own JOIN is queued behind esp_wifi_start: STA_START must not connect first. */
 static volatile bool s_boot_join;
+/* BF1 §2.2.2: that connect is in flight until a lease or a refusal answers it. The window the
+ * scan must not be started inside, and the reason a serial SCAN right after an update's reboot is
+ * the one the driver refuses: the page reaches its Wi-Fi step within seconds (§2.1). Cleared by
+ * both endings of a join, in on_ip() and the STA_DISCONNECTED arm, which is also what frees a
+ * deferred scan. */
+static volatile bool s_boot_connect_live;
 
 /* ── D2: the reboot-to-provisioning intent flag ────────────────────────────
  * One word of RTC NOINIT memory, and nothing else. Chosen over NVS because its
@@ -1395,6 +1407,7 @@ esp_err_t orb_net_apply_pending_factory_reset(void)
 static void retry_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_CONNECT, 0); }
 static void lease_watch_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_LEASE_WATCH, 0); }
 static void ap_timer_cb(void *arg)    { (void)arg; net_post(NET_CMD_AP_EXPIRED, 0); }
+static void scan_timer_cb(void *arg)  { (void)arg; net_post(NET_CMD_SCAN_TICK, 0); }
 static void arm_oneshot(esp_timer_handle_t t, uint32_t secs, const char *what)
 {
     if (!t) { ESP_LOGE(TAG, "%s timer does not exist", what); return; }
@@ -1688,9 +1701,28 @@ static void dns_stop(void)
 /* Defined below with the scan endpoints: every esp_wifi_* call belongs on the
  * radio task, so the scan lifecycle is driven from there, not from the httpd
  * handler — see the h_wifi_scan comment for what that costs a phone. */
-static void scan_begin(void);
-static void scan_collect(void);
+static esp_err_t scan_begin(void);         /* the driver call alone: settles nothing */
+static void scan_collect(int status);      /* the drain, and the core's answer to it */
 static void scan_boot_begin(void);   /* arms SCAN_SCANNING then starts, radio task */
+static void scan_answer(orb_scan_ans_t a); /* do what the scan core said, radio task */
+static int  scan_core_state(void);         /* s_scan_state, in the core's numbering */
+static bool scan_joining(void);            /* §2.2: is a connect in flight? */
+
+/* BF1 §2.2: the decisions themselves, host-tested in orb_scan_core.c. Declared up here because
+ * the radio task's dispatch below drives it. The scan state further down is the driver-facing
+ * half of the same story, and only the radio task writes either: the httpd task reads
+ * s_scan_state, and the one word orb_scan_core_deferred() answers for its 409-or-scanning
+ * choice (§2.2.7). */
+static orb_scan_core_t s_scan_core;
+
+/* §2.2.2: a lease or a refusal is the word that the join this orb started is over, which is what
+ * frees a scan deferred as BUSY. Posted, not called: the scan core belongs to the radio task, and
+ * an event handler must not touch the driver. */
+static void scan_join_over(int ev)
+{
+    s_boot_connect_live = false;
+    if (s_net_q) net_post(NET_CMD_SCAN_TICK, ev);
+}
 /* The station interface of a PROVISIONING boot is up but unclaimed: the boot
  * branch opened the AP and never asked for an association. In that state a
  * STA_DISCONNECTED event means nothing and a connect() would be pointless.
@@ -1981,11 +2013,25 @@ static void net_task_loop(void *arg)
             break;
 
         case NET_CMD_SCAN:
-            scan_begin();
+            /* The page door armed SCANNING and wants the list. ORB_SCAN_ST_IDLE is what it hands
+             * the core: that arm is an intent, not a scan on the air, and §2.2.7 lets the core
+             * turn it into a deferral so a Rescan during a join gets results, not a 409. */
+            scan_answer(orb_scan_core_request(&s_scan_core, ORB_SCAN_SRC_PAGE, ORB_SCAN_ST_IDLE,
+                                              scan_joining(), esp_timer_get_time(),
+                                              esp_timer_get_time()));
             break;
 
         case NET_CMD_SCAN_DONE:
-            scan_collect();
+            scan_collect(m.arg);      /* the status the driver posted with the event (§2.2.4) */
+            break;
+
+        case NET_CMD_SCAN_TICK:
+            /* arg 0: a deadline the core set ran out. arg ORB_SCAN_EV_*: the join ended, which may
+             * free a deferred start. The core decides both, and re-arms whatever is left. */
+            scan_answer(m.arg ? orb_scan_core_event(&s_scan_core, m.arg, scan_core_state(),
+                                                    esp_timer_get_time())
+                              : orb_scan_core_timer(&s_scan_core, scan_core_state(),
+                                                    esp_timer_get_time()));
             break;
 
         case NET_CMD_SCAN_BOOT:
@@ -2192,6 +2238,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_associated = false;
         s_rssi   = -999;
         if (reason) s_last_reason = reason;
+        scan_join_over(ORB_SCAN_EV_DISASSOC);   /* BF1 §2.2.2: a deferred scan may start now */
 #if CONFIG_ORB_NET_MDNS
         /* Withdraw the STA advertisement on the disconnect, not on the lease
          * expiry: an orb that has lost the association is unreachable right now,
@@ -2309,13 +2356,19 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         break;
     }
 
-    case WIFI_EVENT_SCAN_DONE:
+    case WIFI_EVENT_SCAN_DONE: {
         /* Post only — the event task must not call into the driver, same rule
          * the timer callbacks live by. Unconditional: even after the page gave
          * up waiting, the driver's record list still has to be freed —
-         * scan_collect() handles the not-SCANNING case. */
-        net_post(NET_CMD_SCAN_DONE, 0);
+         * scan_collect() handles the not-SCANNING case.
+         *
+         * BF1 §2.2.4: the driver's status rides the post. Nobody read it until now, and a scan the
+         * driver aborted around a connect therefore looked exactly like a room with no networks —
+         * the finding's whole first pass. */
+        const wifi_event_sta_scan_done_t *sd = data;
+        net_post(NET_CMD_SCAN_DONE, (sd != NULL && sd->status != 0) ? (int)sd->status : 0);
         break;
+    }
 
     default:
         break;
@@ -2461,6 +2514,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     const bool store_creds    = lease_verifies_creds(s_pend_valid, answers_a_join);
     s_joining      = false;
     s_assoc_fails  = 0;      /* back-off is per-outage, not per-device-life */
+    scan_join_over(ORB_SCAN_EV_GOT_IP);   /* BF1 §2.2.2: this is what frees a deferred scan */
     ESP_LOGI(TAG, "associated: config page at http://%s/", s_ip);
     stage_probe("sta-connected");
 
@@ -2583,17 +2637,20 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1284 B, full 6364 B, against the
+     * frame grows past what is claimed here. Plain 1284 B, full 6418 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
-     * internal block, so only the full figure moved; the K1/K2b integration counts K2's "auth" and
+     * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
+     * that block beside them — %s of true or false, so the full frame moved 6364 →
+     * 6418 B and the K1/K2b integration counts K2's "auth" and
      * "boot" in both frames too; sdw's "wipe" and "wipe_card" in the full frame's sd object
      * took 113 B of it; i8 bench F23/F24's "question" and the plain frame's own
      * "sd":{"wipe","wipe_card"} took the plain frame from 1054 to 1230 B; the integration-9
      * merge put the laptop line's idle "moves" and "glass" and its 383 B photo object in the
      * full frame beside all of that, 6310 B, past the old 6144 B bound, so the buffer is 7 KB:
      * PSRAM, which httpd copies out of, so the KB costs no internal RAM); the setup page's
-     * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B: the plain
-     * frame keeps about 5.8 KB of headroom, the full frame about 804 B — the full frame is
+     * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B; BF10's
+     * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B: the plain
+     * frame keeps about 5.8 KB of headroom, the full frame about 750 B — the full frame is
      * still the one to size a new diagnostic against. */
     EXT_RAM_BSS_ATTR static char json[7168];
 
@@ -2902,6 +2959,11 @@ static esp_err_t h_status(httpd_req_t *req)
     heap_caps_get_info(&dma_info, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     uint32_t sd_dma_free, sd_dma_min, sd_dma_falls;   /* the card's own DMA arena */
     orb_sd_dma_stats(&sd_dma_free, &sd_dma_min, &sd_dma_falls);
+    /* BF10 §10 fix 6: the minute-watch's flag, on the same object as the numbers
+     * it watches — true when the internal largest block has been under 8 KB for
+     * three samples, the shape every BF10 failure started from. */
+    bool heap_low = false;
+    orb_panic_heap_low(&heap_low, NULL);
     /* The OS ring's state, read live so the ledger names its owner and says whether it
      * is actually on the glass this instant (ring-design §8). /fb reads the mirror and so
      * still cannot see it — the ring, like the copy arc, is stamped only into the tiles. */
@@ -2921,7 +2983,7 @@ static esp_err_t h_status(httpd_req_t *req)
         /* F4: mbedTLS allocations the PSRAM scope is holding right now, clamped at 0:
          * the number the hub needs when a signature check fails and the heap lines
          * look fine — nonzero here says the working set is on internal after all. */
-        "\"tls_live\":%d},"
+        "\"tls_live\":%d,\"heap_low\":%s},"
         /* radar-plan §6.21: free is not enough. A big ask needs one block, and PSRAM
          * cut into pieces refuses it with plenty free (Gold, 2026-11-08: 919 KB free,
          * a 312 KB map refused) */
@@ -3026,6 +3088,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (unsigned)dma_info.total_free_bytes, (unsigned)dma_info.largest_free_block,
         (unsigned)dma_info.minimum_free_bytes,
         (int)(orb_tls_mem_internal_live() < 0 ? 0 : orb_tls_mem_internal_live()),
+        heap_low ? "true" : "false",
         (unsigned)ps_info.largest_free_block, (unsigned)ps_info.free_blocks,
         (unsigned)ps_info.allocated_blocks, (unsigned)ps_info.minimum_free_bytes,
         (unsigned)gl.size, (unsigned)gl.free, (unsigned)gl.largest, (unsigned)gl.fallbacks,
@@ -4936,6 +4999,7 @@ enum { SCAN_IDLE = 0, SCAN_SCANNING, SCAN_READY, SCAN_FAILED, SCAN_BUSY };
  * sees one settled state or the next, never a half-built reply. */
 static volatile int s_scan_state = SCAN_IDLE;
 static int64_t      s_scan_t0_us;   /* when the live scan was armed */
+/* BF1 §2.2: the decisions live in s_scan_core, declared with the scan prototypes above. */
 
 /* True while a scan this door armed is still on the air. The scan route answers
  * "scanning" at once and the radio keeps sweeping channels after the reply, so
@@ -5143,17 +5207,14 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
     }
 
     if (vlen == 4 && !memcmp(line, "SCAN", 4)) {
-        s_serial_scan_wanted = true;            /* scan_collect mirrors once, then clears */
-        /* Post the ARMED scan, not the bare one. scan_begin() starts the driver
-         * scan and leaves s_scan_state alone, because both of its other callers
-         * (the page handler and the boot scan) arm SCAN_SCANNING first — and
-         * scan_collect() drops the results of a scan nobody armed. So a SCAN on
-         * the serial door started a real radio scan, threw the AP list away at
-         * the done event, and printed no PROVSCAN-END: the hub re-pushed for its
-         * whole budget and reported no ack (bench, 2026-10-15: eight
-         * SCAN-ARMED lines, zero PROVSCAN lines, ack:false). scan_boot_begin()
-         * is the one starter that arms and starts, and it leaves an in-flight
-         * scan alone, so an eager click cannot stack scans. */
+        s_serial_scan_wanted = true;            /* the mirror owes one PROVSCAN-END */
+        /* Post the ARMED scan, not the bare one: scan_collect() prints nothing for
+         * a scan nobody armed, so the bare post read as eight SCAN-ARMED lines and
+         * no ack (bench, 2026-10-15). What BF1 §2.2 changed about
+         * this verb is what the armed post now decides: scan_boot_begin() asks the
+         * core, which starts, or defers with PROVSCAN-BUSY and starts within 8 s,
+         * or leaves a scan already on the air alone — and which owes exactly one
+         * PROVSCAN line for this request, in all cases, inside 15 s. */
         net_post(NET_CMD_SCAN_BOOT, 0);
         ESP_LOGI(TAG, "SCAN-ARMED");
         return true;
@@ -5499,10 +5560,49 @@ static void scan_fold(const wifi_ap_record_t *r)
     e->open = (r->authmode == WIFI_AUTH_OPEN);
 }
 
-/* RADIO TASK ONLY. Start the driver scan; the handler armed SCAN_SCANNING
- * before posting this, so a failure here is the only thing that settles the
- * state early. */
-static void scan_begin(void)
+/* The two state machines are one story in two numberings: orb_net.c's SCAN_* is what the doors
+ * read, the core's ORB_SCAN_ST_* is what the decisions are written against. The host suite lints
+ * both directions of every name, so neither can be renumbered without a red test. */
+static int scan_core_state(void)
+{
+    switch (s_scan_state) {
+    case SCAN_SCANNING: return ORB_SCAN_ST_SCANNING;
+    case SCAN_READY:    return ORB_SCAN_ST_READY;
+    case SCAN_FAILED:   return ORB_SCAN_ST_FAILED;
+    case SCAN_BUSY:     return ORB_SCAN_ST_BUSY;
+    default:            return ORB_SCAN_ST_IDLE;
+    }
+}
+
+static int scan_gl_state(int s)
+{
+    switch (s) {
+    case ORB_SCAN_ST_SCANNING: return SCAN_SCANNING;
+    case ORB_SCAN_ST_READY:    return SCAN_READY;
+    case ORB_SCAN_ST_FAILED:   return SCAN_FAILED;
+    case ORB_SCAN_ST_BUSY:     return SCAN_BUSY;
+    default:                   return SCAN_IDLE;
+    }
+}
+
+/* §2.2's `joining`, the one thing the core cannot see: a user's submission is in flight, or the
+ * boot's own connect of the pair in flash is. Both end at a lease or a refusal, and both are the
+ * window in which esp_wifi_scan_start() answers ESP_ERR_WIFI_STATE (§2.1). */
+static bool scan_joining(void)
+{
+    return s_joining || s_boot_connect_live;
+}
+
+/* The mirror's one-shot flag is the console's, but the core is what knows whether the console is
+ * still owed an answer: it stays set while it is, and falls the moment the ending went out. */
+static void scan_sync_console_want(void)
+{
+    if (!orb_scan_core_wants_console(&s_scan_core)) s_serial_scan_wanted = false;
+}
+
+/* RADIO TASK ONLY. The driver call, and nothing else: it settles no state, because §2.2.1 moved
+ * every transition into the core, which reads this return value. */
+static esp_err_t scan_begin(void)
 {
     /* Scanning needs the station interface. On a provisioning boot the orb came
      * up AP-only (see the note on prov_promote_apsta); add the station now, on
@@ -5512,41 +5612,67 @@ static void scan_begin(void)
     s_scan_n = 0;
     const wifi_scan_config_t sc = { .show_hidden = false };
     const esp_err_t se = esp_wifi_scan_start(&sc, /*block=*/false);
-    if (se == ESP_ERR_WIFI_STATE) {
-        /* A connect() is in flight; the driver aborts scanning in that window.
-         * Say so — the page can Rescan, where "scan failed" is a dead end. */
-        s_scan_state = SCAN_BUSY;
-        return;
-    }
-    if (se != ESP_OK) {
+    if (se != ESP_OK && se != ESP_ERR_WIFI_STATE)
         ESP_LOGE(TAG, "scan_start: %s", esp_err_to_name(se));
-        s_scan_state = SCAN_FAILED;
-    }
+    return se;
 }
 
-/* RADIO TASK ONLY. Arm and start the first-boot scan the wired-provisioning
- * door reads off the console. scan_begin() expects SCAN_SCANNING already set
- * (the httpd handler does that for a page scan), so this owns that step for the
- * boot case. A scan already in flight is left alone — the page's own scan still
- * covers the phone door. */
-static void scan_boot_begin(void)
+/* RADIO TASK ONLY. Arm and start, as §2.2.1's split asks: the state is armed here and nowhere
+ * else, so a scan the driver refused is the core's answer rather than a state nobody told anyone
+ * about — which is how a serial SCAN came to be answered with silence before BF1. */
+static void scan_start_now(void)
 {
-    if (s_scan_state == SCAN_SCANNING || s_scan_state == SCAN_BUSY) return;
     s_scan_t0_us = esp_timer_get_time();
     s_scan_state = SCAN_SCANNING;
-    scan_begin();
+    const esp_err_t se = scan_begin();
+    if (se == ESP_OK) return;
+    scan_answer(se == ESP_ERR_WIFI_STATE
+                    ? orb_scan_core_refused(&s_scan_core, esp_timer_get_time())
+                    : orb_scan_core_driver_fail(&s_scan_core, esp_timer_get_time()));
 }
 
-/* RADIO TASK ONLY, posted from WIFI_EVENT_SCAN_DONE. Draining happens here,
- * not in the event callback, for the same reason every other driver call has:
- * one task owns the radio. */
-static void scan_collect(void)
+/* RADIO TASK ONLY. Apply one answer of the core. Everything the scan does — its one-shot, its
+ * state, its console line, its driver calls — leaves through this one function, so the transitions
+ * stay the core's and this file keeps the calls (§2.2.1). The two answers that render or start are
+ * handled by their own functions and do not come back through here. */
+static void scan_answer(orb_scan_ans_t a)
 {
+    if (a.wait_s) arm_oneshot(s_scan_timer, a.wait_s, "scan");
+    else esp_timer_stop(s_scan_timer);
+    if (a.doing == ORB_SCAN_DO_START) { scan_start_now(); return; }
+    if (a.doing == ORB_SCAN_DO_FREE) esp_wifi_clear_ap_list();
+    if (a.state >= 0) s_scan_state = scan_gl_state(a.state);
+    if (a.line) ESP_LOGI(TAG, "%s", a.line);
+    scan_sync_console_want();
+}
+
+/* RADIO TASK ONLY. The console's scan: the provisioning boot's own, or a serial SCAN line off the
+ * setup page's cable. §2.2.3: a SCAN in BUSY, FAILED or READY state re-arms — the old early return
+ * on BUSY is what lost every later scan of the bench's first pass — and a scan already on the air
+ * is left alone, so an eager re-push cannot stack scans. */
+static void scan_boot_begin(void)
+{
+    const int64_t t = esp_timer_get_time();
+    /* esp_timer_get_time() IS the uptime clock, so the core's "first 20 s of a boot" (§2.2.4,
+     * §2.2.5) is the same number as its "now": one read, both answers. */
+    scan_answer(orb_scan_core_request(&s_scan_core, ORB_SCAN_SRC_CONSOLE, scan_core_state(),
+                                      scan_joining(), t, t));
+}
+
+/* RADIO TASK ONLY, posted from WIFI_EVENT_SCAN_DONE with the status the driver gave it (§2.2.4).
+ * Draining happens here, not in the event callback, for the same reason every other driver call
+ * has: one task owns the radio. Printing happens where §2.2.4 and §2.2.5 say it may: a scan the
+ * driver aborted, and an empty list inside the first 20 s of a boot, are the radio's fault until a
+ * retry says otherwise, so neither is believed twice and neither is ever called a fact. */
+static void scan_collect(int status)
+{
+    const int64_t t = esp_timer_get_time();   /* esp_timer's clock IS the uptime clock (§2.2.4) */
     if (s_scan_state != SCAN_SCANNING) {
         /* The page already timed out (or nobody started this scan): nothing
          * may read the buffer, but the driver's list still has to be freed or
-         * it leaks until the next scan. */
-        esp_wifi_clear_ap_list();
+         * it leaks until the next scan. A1.6: and a late done prints nothing,
+         * whatever the driver says about it. */
+        scan_answer(orb_scan_core_done(&s_scan_core, scan_core_state(), status, 0, t, t));
         return;
     }
 
@@ -5566,6 +5692,13 @@ static void scan_collect(void)
     /* Frees the records the cap above left unconsumed; without this the scan
      * list leaks out of the internal pool on every page refresh. */
     esp_wifi_clear_ap_list();
+
+    /* §2.2: what this drain found is the core's decision, not this function's. Anything but the
+     * settled list — a retry for an aborted scan or too-early silence, or the ending word — leaves
+     * the table unrendered and the console unprinted. */
+    const orb_scan_ans_t a = orb_scan_core_done(&s_scan_core, ORB_SCAN_ST_SCANNING, status,
+                                                s_scan_n, t, t);
+    if (a.doing != ORB_SCAN_DO_LIST) { scan_answer(a); return; }
 
     /* Strongest signal first — the AP worth joining is the one heard best.
      * Insertion sort: at most SCAN_MAX_NETWORKS entries, so no qsort comparator
@@ -5628,13 +5761,18 @@ static void scan_collect(void)
                      s_scan_tbl[i].ssid);
         ESP_LOGI(TAG, "PROVSCAN-END %d", s_scan_n);
     }
+    /* The answer went out: the one-shot has nothing left to guard, and the console's mirror flag
+     * falls with the core's want bit (§2.2.6). */
+    esp_timer_stop(s_scan_timer);
+    scan_sync_console_want();
     return;
 
 fail:
     /* Always reach a settled state: a scan left in SCANNING after a failed
      * render would spin the page until its own timeout, which is
-     * indistinguishable from a dead radio from the user's point of view. */
-    s_scan_state = SCAN_FAILED;
+     * indistinguishable from a dead radio from the user's point of view.
+     * §2.2.6: and the console's one line for it is PROVSCAN-FAIL driver. */
+    scan_answer(orb_scan_core_driver_fail(&s_scan_core, esp_timer_get_time()));
 }
 
 /* The handler never touches the driver — see the SCAN_* comment above for
@@ -5671,6 +5809,12 @@ static esp_err_t h_wifi_scan(httpd_req_t *req)
     case SCAN_READY:
         return httpd_resp_sendstr(req, s_scan_json);
     case SCAN_BUSY:
+        /* §2.2.7: a BUSY with a deferred start behind it is the same scan still coming, and the
+         * phone that tapped Rescan during a join gets what it polls for instead of the dead end
+         * §2.1 measured. A BUSY with nothing pending — the driver refused a scan of the page's own
+         * arming — is the 409 it always was, and Rescan re-asks. */
+        if (orb_scan_core_deferred(&s_scan_core))
+            return httpd_resp_sendstr(req, "{\"status\":\"scanning\"}");
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_sendstr(req, "{\"error\":\"busy\",\"code\":\"setup_busy\", \"detail\":\"association in progress\"}");
     default: /* SCAN_FAILED */
@@ -11476,6 +11620,13 @@ esp_err_t orb_net_start(void)
                                                .name = "netlease" };
     if (esp_timer_create(&watch_ta, &s_watch_timer) != ESP_OK)
         ESP_LOGE(TAG, "lease watchdog timer: creation failed — a stalled association will not recover");
+    /* BF1 §2.2: the scan's one deadline timer — a deferral's 8 s, a retry's 2 s, a console
+     * request's 15 s. The core holds all three and says which to arm, so one handle is enough;
+     * without it a deferred scan never starts and a lost scan never ends in a line. */
+    const esp_timer_create_args_t scan_ta = { .callback = scan_timer_cb, .name = "netscan" };
+    if (esp_timer_create(&scan_ta, &s_scan_timer) != ESP_OK)
+        ESP_LOGE(TAG, "scan timer: creation failed — a deferred scan will not start");
+    orb_scan_core_init(&s_scan_core);
     s_net_q = xQueueCreate(8, sizeof(net_msg_t));
     /* 3 KB, unchanged since the file opened — and the serial door's verbs now run
      * here at that size ON PURPOSE. tz/name/mode are small nvs_set_str+commits,
@@ -11530,6 +11681,10 @@ esp_err_t orb_net_start(void)
      * error check: a stranded loan would freeze the dial for the whole boot. */
     const size_t ring_lease = s_provisioning ? display_dma_borrow() : 0;
     s_boot_join = !s_provisioning && s_net_q != NULL;   /* the JOIN below connects, not STA_START */
+    /* BF1 §2.2.2: the same window, seen from the scan's side — the driver connects the pair in
+     * flash as it starts, and a serial SCAN that lands inside it is the refusal BF1 is about. Both
+     * endings of the join clear it (on_ip, and the STA_DISCONNECTED arm). */
+    s_boot_connect_live = s_boot_join;
     const esp_err_t ws_err = esp_wifi_start();
     if (ring_lease) display_dma_return();
     ESP_RETURN_ON_ERROR(ws_err, TAG, "wifi_start");

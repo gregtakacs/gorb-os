@@ -24,6 +24,12 @@ int orb_panic_json(char *out, size_t cap);
  * record; a timer also does it once a minute and logs the line "heapmin". */
 void orb_panic_note_heap(void);
 
+/* BF10 §10 fix 6: the once-a-minute watch's answer — true while the internal
+ * largest free block has stayed under 8 KB for three consecutive samples (the
+ * line "heapmin: internal largest ... for 3 min" is logged at the third), and the
+ * largest block at the last sample. /api/v1/status prints it as internal.heap_low. */
+void orb_panic_heap_low(bool *low, uint32_t *largest);
+
 /* The name of the task the panic that ended the last boot happened in; false when this boot
  * did not come out of a recorded panic. orb_svc's fault ledger reads it: an OS task's crash
  * is not the app's fault. */

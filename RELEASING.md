@@ -27,10 +27,19 @@ tell users how to get past the warning.
    and the shelf apps must be re-baked (`tools/make_factory_apps.py`). These are the
    usual flows. Commit the source before `idf.py build`: the image stamps the tree it was
    built from, and `make firmware`, the hub tests and the release all refuse a `-dirty`
-   stamp. The release also refuses a bundle whose version is not `version.txt`. Write
-   the release's notes in `docs/releases/<tag>.md` and preview them with
+   stamp. The release also refuses a bundle whose version is not `version.txt`, and (spec
+   21) refuses a tag whose bundle stamp commit differs from the tag on any firmware source
+   path — rehearse that with `make -C tools/orb-manager firmware-check`. The committed
+   bundle is a dev convenience now: a release builds its firmware once in the workflow and
+   embeds that build. It is the manual `make release` from a checkout, and anyone building
+   a tag by hand later, that still reads this file — which is why the tag carries a current
+   one. Write the release's notes in `docs/releases/<tag>.md` and preview them with
    `tools/release_notes.sh <tag>`: the workflow puts them at the top of the release and
    refuses a tag without them ([docs/releases/README.md](docs/releases/README.md)).
+   `python3 tools/rebake_shelf.py --check` also walks every theme on the shelf through the
+   device's own element reader (BF11: a clear label's empty panel is a panel, not a torn
+   bundle), asserts the reader's mutant battery and the bench's pre-fix refusal counts, so
+   it needs the C toolchain and not just the stamps.
 2. Tag and push. The tag must equal `version.txt`. For a hub-only rebuild of the same
    OS, add a suffix, e.g. `v1.2.6-2`.
    ```sh
@@ -268,12 +277,16 @@ under `keys/`: `--check` already refuses a private key there, refuses a release-
 that is not RSA-3072 with e=65537, and refuses the same key twice. A test key that
 enters `keys/` has stopped being a test key.
 
-**What a tag release now runs.** `--check` and `--release-check` on the pinned lists;
-`sign-bundle`/`sign-app` and a verify of each in the `sign` job; `verify-bundle` again in
-`build` after the overlay; `sign-bundle` + `orb-firmware.sh --check` + `verify-bundle` in
-`firmware`; `sign-sums`/`verify-sums` and `--require-sig` on both asset checks in
-`publish`; and `verify-sums-when-present` in `release-check.yml` on every published
-release. Every refusal is an `::error::` naming the file and the key.
+**What a tag release now runs.** `--check` and `--release-check` on the pinned lists,
+with `sign-bundle`/`sign-app` and a verify of each, in the `sign` job — after `build`,
+re-signing the committed embeds copy a manual build from the tag would use. The
+`firmware` job runs first (spec 21): the bundle stamp gate, the IDF build,
+`orb-firmware.sh`, `orb-firmware.sh --check`, `sign-bundle` and `verify-bundle` on the
+release's own file; then `build`, which overlays the signed shelf apps, refuses an
+embedded bundle whose digest differs from that artifact's, and compiles; then `publish`:
+`sign-sums`/`verify-sums` and `--require-sig` on both asset checks.
+`release-check.yml` runs `verify-sums-when-present` and the stamp gate again on every
+published release. Every refusal is an `::error::` naming the file and the key.
 
 
 ## Publishing the shelf apps to the site

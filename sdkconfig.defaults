@@ -348,6 +348,13 @@ CONFIG_TINYUSB_MTP_TRACE_WRITES=y
 # mbedTLS quietly uses libc calloc (internal for anything <= 16 KB).
 CONFIG_MBEDTLS_CUSTOM_MEM_ALLOC=y
 
+# BF10 §10 fix 1: the PSRAM mark for outbound TLS tasks (main/net/orb_tls_mem.c)
+# lives on the task's own TCB at the FreeRTOS thread-local index ORB_TLS_PSRAM_TLS_INDEX
+# (= 1; index 0 stays free for ESP-IDF). The IDF default of 1 is not enough, and
+# an out-of-range index is silently ignored by FreeRTOS, so the count is set here
+# and the build fails in orb_tls_mem.c if it ever drops.
+CONFIG_FREERTOS_NUM_THREAD_LOCAL_STORAGE_POINTERS=2
+
 # Lets a static buffer opt into PSRAM with EXT_RAM_BSS_ATTR. Nothing moves unless
 # it is marked; the two httpd response buffers in orb_net.c (17 KB, CPU-only,
 # copied into lwIP by the send) are, which pays for the TLS layer's statics many

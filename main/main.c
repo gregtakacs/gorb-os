@@ -23,7 +23,8 @@
 #include "orb_app.h"
 #include "orb_app_scan.h"   /* the /sd/apps drop zone registers beside the card */
 #include "orb_app_install.h"
-#include "orb_app_net.h"     /* orb_app_cred_sweep: the boot's secret sweep */
+#include "orb_app_net.h"     /* orb_app_cred_sweep: the boot's secret sweep; orb_app_net_boot */
+#include "orb_app_blob.h"    /* orb_blob_boot: the blobio task, pre-created (BF10 §10 fix 5) */
 #include "orb_jobs.h"
 #include "orb_home.h"
 #include "orb_places.h"
@@ -422,6 +423,12 @@ void app_main(void)
      * holds a runtime, so this rung is what makes an installed code app walkable. */
     orb_svc_boot_watch(boot_guard);      /* F26: each stamped app runs under the guard */
     orb_app_install_apply_code();
+    /* BF10 §10 fix 5: the two OS tasks an app's first fetch or park would create
+     * come up here instead, while the internal pool is whole — their static TCBs
+     * are exactly the long-lived runtime pieces that fragment the pool later
+     * (§10's fragmentation row). Both are idempotent and never fatal. */
+    orb_app_net_boot();
+    orb_blob_boot();
     ESP_ERROR_CHECK(orb_app_init_all());
     orb_svc_boot_watch(NULL);
 

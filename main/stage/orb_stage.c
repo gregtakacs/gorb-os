@@ -2111,10 +2111,16 @@ static void clock_layers_build(orb_app_t *self)
             d.plane = s_row[gidx].tplane;      /* a label: the plane the stage composes */
             d.art.off = LABEL_PLANE_OFF;
             d.art.bytes = (uint32_t)el.w * el.h * 3u;   /* its plane's, panel shipped or not */
-        } else if (gidx != 0xFFu && pick_cls[k] == ORB_ASSET_AUX &&
-                   (g_geo->rows[gidx].flags & CLK_FLAG_LABEL_CLEAR)) {
+        } else if (gidx != 0xFFu &&
+                   (g_geo->rows[gidx].flags & CLK_FLAG_LABEL_CLEAR) &&
+                   orb_elems_clear_label_elem(&el)) {
             /* a label with no panel and no plane (its PSRAM was refused, already said):
-             * the bank holds nothing to draw at its offset, so it claims no row */
+             * the bank holds nothing to draw at its offset, so it claims no row. BF11:
+             * this is the one rule orb_elems.h states the fact with — the same sentence
+             * seat() read the empty frame with, and the class test this loop used to
+             * spell out is inside it — so the loop that claims rows and the reader that
+             * resolved them cannot drift apart again. The flag stays the test for
+             * "which rows of this table the projection drew". */
             refused++;
             continue;
         }

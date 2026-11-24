@@ -21,6 +21,7 @@
 #include "orb_clock3.h"
 #include "orb_adpcm.h"     /* a compressed sound's plane size */
 #include "orb_disc.h"      /* a plate stored as the panel's disc */
+#include "orb_elems.h"     /* BF11: orb_elems_clear_label, the one rule for an empty frame */
 
 /* theme_schema.CLASS_NAMES, mirrored. orb_assets.h carries the same words behind
  * orb_asset_class_name[], and this file cannot reach it: that header pulls
@@ -1055,11 +1056,13 @@ const char *orb_clock3_parse(const orb_bundle_sec_t *sec, orb_clock3_io_t *io)
                 io->out_values_ver = e.src;
             } else if (e.cls == CLS_TEXT && !sp.size && !sp.w && !sp.h) {
                 /* a glyph the font does not carry (OS v1.2.17): its cells are checked above */
-            } else if (e.cls == CLS_AUX && e.kind == CLK_SHAPE_TEXT && !sp.size && !sp.w &&
-                       !sp.h && !sp.diffx && !sp.diffy) {
+            } else if (ORB_ELEMS_CLEAR_LABEL(e.cls, e.kind, &sp)) {
                 /* a label with no panel (theme_schema.check_label_panel): its clear panel
                  * shipped as an empty frame, and the stage composes onto a cleared plane
-                 * of the row's own w x h (CLK_FLAG_LABEL_CLEAR, set below) */
+                 * of the row's own w x h (CLK_FLAG_LABEL_CLEAR, set below). BF11: this is
+                 * orb_elems.h's rule, the one seat() applies to the same frame before the
+                 * extent check, so the two readers of a table cannot learn the exception
+                 * on different days again. */
             } else if (f == 0u || !delta_stream) {
                 if (sp.w != e.w || sp.h != e.h)
                     return reject("element %u is %ux%u while its plane is %lux%lu: the "

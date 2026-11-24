@@ -18,6 +18,13 @@ the physical-press rule, the NVS link record, a re-claim revoking the old token.
 
 ## 1. Why the token, and why the press
 
+> **Amended by BF §3 (v1.9.1, `docs/specs/bf-v191-bench-fixes-firmware.md` §3).** On the cable a
+> linked orb now asks before the first call, so the press comes first: when the site then answers
+> 409 with `takeover: true`, the core's ask sees that press and the takeover call goes with no
+> second card (one claim, one press). The card the Wi-Fi link's road raises after the 409 is as
+> below. A setup boot is no longer refused: the setup screen paints the card there, so §2's
+> "setup boot: owned" rule is gone. The token still goes only to the record's own origin.
+
 The site cannot see a knob. A hardware id is not a secret, so a takeover allowed on a setup code
 and a MAC would let anyone with an account take any orb from anywhere. The one secret the orb
 holds is its device token (O1 §5), so the site moves an owned orb only on a call that carries it

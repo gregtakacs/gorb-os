@@ -5302,8 +5302,8 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
 
     if (vlen == 5 && !memcmp(line, "CLAIM", 5)) {
         /* O1-claim (docs/specs/o1-claim-design.md §1-§3): the setup code and the site's
-         * origin from /setup. The module checks the window first — a first boot, or
-         * Settings -> SET UP OVER USB armed by a physical press — and answers one line. */
+         * origin from /setup, in every boot (BF §3: no window). An unlinked orb is claimed at
+         * once; a linked one asks on the glass before any call. One line answers. */
         orb_claim_serial(operand);
         return true;
     }
@@ -11354,11 +11354,9 @@ esp_err_t orb_net_start(void)
          * always been: AP open with no deadline, because there is nothing to fall
          * back to and rebooting would return here. */
         s_prov_recovery_session = creds_in_flash;
-        /* O1-claim §2: the cable CLAIM's first-boot window. A recovery session (stored
-         * credentials refused, or a re-provision asked for over the LAN) is no proof
-         * that anyone is standing at the orb, so it does not open it. */
-        orb_claim_set_first_boot(s_setup_boot && !s_prov_recovery_session);
-        orb_claim_set_setup_boot(s_setup_boot);   /* O4: no takeover card without a menu */
+        /* BF §3: the cable CLAIM has no window any more (a linked orb asks on the glass, and
+         * the setup screen paints that card), so only the boot kind is latched. */
+        orb_claim_set_setup_boot(s_setup_boot);   /* the setup screen paints the claim's cards */
 #if CONFIG_ORB_NET_MDNS
         /* Set before the AP comes up, so the very first announcement this boot
          * can make already says "provisioning" rather than making item 5's

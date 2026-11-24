@@ -5,8 +5,10 @@
  * compiles this file verbatim and drives each hostile case without a radio.
  *
  *   - the serial door's line guard: an oversize line is dropped whole (§1.1);
- *   - the CLAIM verb: its window, its two fields, the origin's grammar (§1, §2, §4.1);
- *   - the state machine IDLE -> HELD -> CALLING -> IDLE, RAM only (§3);
+ *   - the CLAIM verb: its two fields, the origin's grammar (§1, §4.1). BF §3 (v1.9.1,
+ *     docs/specs/bf-v191-bench-fixes-firmware.md): there is no window any more. An orb with
+ *     no link record is claimed at once; an orb that holds one asks on the glass first;
+ *   - the state machine IDLE -> HELD [-> CONFIRMING -> HELD] -> CALLING -> IDLE, RAM only (§3);
  *   - the claim call's body (§4) and the judgement of each answer, retries included (§4.2, §4.3);
  *   - the one NVS record: origin, orb id and device token (§5);
  *   - O4 (orb-os-net docs/specs/o4-ownership-design.md §5, gorb-os docs/specs/o4-takeover-design.md):
@@ -33,6 +35,7 @@
 #define ORB_CLAIM_BUSY_RETRIES     2      /* 429: this many more tries                      */
 #define ORB_CLAIM_BUSY_CAP_S       30     /* a Retry-After is waited at most this long      */
 #define ORB_CLAIM_BUSY_DEFAULT_S   5      /* a 429 that named no Retry-After                */
+#define ORB_CLAIM_DECLINED_WAIT_US (30LL * 1000000)  /* BF §3.3 H3.4: a turned card's quiet time */
 
 /* ---- the serial door's line guard (§1.1) ---------------------------------------- */
 
@@ -46,7 +49,7 @@ bool orb_serial_guard_feed(orb_serial_guard_t *g, const char *buf, size_t cap, b
 
 /* ---- the state machine (§3) ------------------------------------------------------ */
 
-enum { ORB_CLAIM_IDLE = 0, ORB_CLAIM_HELD, ORB_CLAIM_CALLING, ORB_CLAIM_ASKING };
+enum { ORB_CLAIM_IDLE = 0, ORB_CLAIM_HELD, ORB_CLAIM_CALLING, ORB_CLAIM_ASKING, ORB_CLAIM_CONFIRMING };
 
 typedef struct {
     int     state;
@@ -59,18 +62,33 @@ typedef struct {
     bool    offered;            /* O4: the site's 409 orb_owned said takeover:true */
     bool    takeover;           /* O4: this call is the takeover (the bearer goes) */
     bool    reset;              /* O4: the 200 said resetContent:true          */
+    bool    pressed;            /* BF §3: a hand at the orb let this code go (CONFIRMING's yes) */
+    bool    declined;           /* BF §3.3: a card was turned away at declined_us; kept by finish */
+    int64_t declined_us;
 } orb_claim_sm_t;
 
 void orb_claim_core_init(orb_claim_sm_t *sm);
 
-/** The CLAIM verb's operand (the text after "CLAIM "). Answers the whole reply line:
- *  "CLAIM-ACK" or "CLAIM-NAK <word>". The window is checked first, so a closed door
- *  answers the same to every line. */
-const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool window_open,
-                                bool allow_http, int64_t now_us);
+/** The CLAIM verb's operand (the text after "CLAIM "), in every boot (BF §3: no window).
+ *  Answers the whole reply line: "CLAIM-ACK" or "CLAIM-NAK <word>" — bad-code, bad-origin,
+ *  busy (another code is calling, asking or confirming), declined-wait (a card was turned away
+ *  less than ORB_CLAIM_DECLINED_WAIT_US ago: a nagging page cannot keep the glass). */
+const char *orb_claim_core_line(orb_claim_sm_t *sm, const char *operand, bool allow_http,
+                                int64_t now_us);
 
-/** HELD and leased: the call begins (CALLING). True when it did. */
-bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, int64_t now_us);
+/** BF §3: HELD on an orb that holds a link record (`linked`) and no press yet: HELD ->
+ *  CONFIRMING, and the glue prints CLAIM-CONFIRM and raises the card. True when it did. No
+ *  network call is made for a linked orb before this card's press. */
+bool orb_claim_core_confirm(orb_claim_sm_t *sm, bool linked);
+
+/** The card answered. yes (a physical press): CONFIRMING -> HELD with `pressed`, true. Anything
+ *  else: false, and the glue finishes the claim as CLAIM-FAIL not-confirmed; `turned` (a turn
+ *  or a long press, not a timeout or a busy glass) starts the declined quiet time. */
+bool orb_claim_core_confirmed(orb_claim_sm_t *sm, bool yes, bool turned, int64_t now_us);
+
+/** HELD and leased, and either no link record or the card's press: the call begins (CALLING).
+ *  True when it did. */
+bool orb_claim_core_start(orb_claim_sm_t *sm, bool leased, bool linked, int64_t now_us);
 
 /** WL: the Wi-Fi link's setup code for `origin` (docs/specs/wl-wifi-link-firmware.md §3):
  *  IDLE -> CALLING, the code and the origin checked by the cable's grammar. False (nothing
@@ -85,17 +103,21 @@ bool orb_claim_core_expire(orb_claim_sm_t *sm, int64_t now_us);
 /** The call ended, however: back to IDLE with the code wiped. */
 void orb_claim_core_finish(orb_claim_sm_t *sm);
 
-/** HELD, CALLING or ASKING: a setup boot's reboot waits for this to clear. */
+/** HELD, CONFIRMING, CALLING or ASKING: a setup boot's reboot waits for this to clear. */
 bool orb_claim_core_busy(const orb_claim_sm_t *sm);
 
 /* ---- O4: the takeover ------------------------------------------------------------------ */
 
-/** The call ended "owned" with the site's takeover offered: ask on the glass? Only when this
- *  was not already the takeover, the orb is not in a setup boot (no menu runs there to paint
- *  the card), and the stored record names this same origin — the token belongs to that
- *  server and is never sent to another. True moves CALLING -> ASKING. linked_origin is the
- *  stored record's origin ("" or NULL when there is none). */
-bool orb_claim_core_ask(orb_claim_sm_t *sm, const char *linked_origin, bool setup_boot);
+/** The call ended "owned" with the site's takeover offered: take it over? Only when this was
+ *  not already the takeover and the stored record names this same origin — the token belongs
+ *  to that server and is never sent to another. linked_origin is the stored record's origin
+ *  ("" or NULL when there is none). ORB_CLAIM_ASK_NO: no (the claim ends owned).
+ *  ORB_CLAIM_ASK_CARD: CALLING -> ASKING, the glue asks on the glass (the Wi-Fi link's road,
+ *  which had no cable card). ORB_CLAIM_ASK_GO (BF §3): the cable's card was already pressed for
+ *  this code, so the takeover call goes at once, no second card: CALLING as the takeover with
+ *  a fresh deadline and retry budget. A setup boot asks too: its screen paints the card. */
+enum { ORB_CLAIM_ASK_NO = 0, ORB_CLAIM_ASK_CARD, ORB_CLAIM_ASK_GO };
+int orb_claim_core_ask(orb_claim_sm_t *sm, const char *linked_origin, int64_t now_us);
 
 /** The glass answered. yes (a physical press): ASKING -> CALLING as the takeover, with a
  *  fresh deadline and retry budget; true. Anything else: false, and the glue finishes the

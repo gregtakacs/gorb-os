@@ -155,8 +155,8 @@ int main(void)
             const bool r = orb_claim_core_take(&claim, a2, a3, http, now);
             printf("TAKE %d %d ", r, claim.state); put(claim.code); putchar(' '); put(claim.origin);
             printf(" %lld\n", (long long)claim.call_us);
-        } else if (!strcmp(op, "TH")) {                   /* TH <code> <hex-origin>: a cable CLAIM line, window open */
-            const char *r = orb_claim_core_line(&claim, a, true, false, 0);
+        } else if (!strcmp(op, "TH")) {                   /* TH <code> <hex-origin>: a cable CLAIM line (BF §3: no window) */
+            const char *r = orb_claim_core_line(&claim, a, false, 0);
             printf("LINE %s\n", r);
         } else if (!strcmp(op, "TL")) {
             char t[8]; orb_link_core_tail(MAC, t, sizeof t);
@@ -835,7 +835,7 @@ def lint_checks(files, cfiles):
     tk = fn_body(glue, "takeover")
     ck("F10 O4's card names the account on this road",
        re.search(r"if \(s_link_via &&\s*orb_link_core_card\(s_card, sizeof s_card, ORB_LINK_W_TAKEOVER_BODY", tk) is not None)
-    ck("F10 O4's ask still decides", "orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot)" in tk)
+    ck("F10 O4's ask still decides", "orb_claim_core_ask(&s_sm, s_linked_origin, now_us())" in tk)
     ck("F10 the road is marked only around the claim", re.search(r"s_link_via = true;\s*run_call\(\);\s*s_link_via = false;", run) is not None)
 
     # The pace and the glass hold.

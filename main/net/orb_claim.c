@@ -71,11 +71,8 @@ static SemaphoreHandle_t   s_store_sem;
 static StaticSemaphore_t   s_store_buf;
 static TaskHandle_t        s_task;
 static volatile esp_err_t  s_store_rc;
-static volatile bool       s_first_boot;
-static volatile bool       s_setup_boot;     /* O4: no menu runs to paint a takeover card */
+static volatile bool       s_setup_boot;     /* BF §3: the setup screen paints the cards here */
 static volatile bool       s_load_ok;        /* O4: load_on_radio found this origin's token */
-static portMUX_TYPE        s_win_mux = portMUX_INITIALIZER_UNLOCKED;
-static int64_t             s_usb_until_us;
 
 /* PSRAM: the CPU alone reads these, never with the cache off (the radio task copies the
  * record onto its own stack before the flash write). */
@@ -319,18 +316,23 @@ static const char *takeover(const char *word, int blen, const char *ua)
         orb_link_core_card(s_card, sizeof s_card, ORB_LINK_W_TAKEOVER_BODY, s_lk.account,
                            ORB_LINK_W_NOHANDLE, s_origin) > 0)
         body = s_card;
-    const bool ask = orb_claim_core_ask(&s_sm, s_linked_origin, s_setup_boot);
+    const int ask = orb_claim_core_ask(&s_sm, s_linked_origin, now_us());
     xSemaphoreGive(s_mu);
-    if (!ask) return word;
-    ESP_LOGI(TAG, "CLAIM-CONFIRM");
-    const orb_confirm_t a = orb_confirm_ask(ORB_CLAIM_W_TAKEOVER_TITLE, body, ORB_CONFIRM_WAIT_MS);
-    xSemaphoreTake(s_mu, portMAX_DELAY);
-    const bool go = orb_claim_core_answered(&s_sm, a == ORB_CONFIRM_YES, now_us());
-    xSemaphoreGive(s_mu);
-    if (!go) {
-        ESP_LOGI(TAG, "takeover: not confirmed on the glass (%s)",
-                 a == ORB_CONFIRM_NO ? "turned" : a == ORB_CONFIRM_TIMEOUT ? "no answer" : "the glass was busy");
-        return "not-confirmed";
+    if (ask == ORB_CLAIM_ASK_NO) return word;
+    if (ask == ORB_CLAIM_ASK_GO) {
+        /* BF §3: the cable's card was pressed for this very code before the first call. */
+        ESP_LOGI(TAG, "takeover: the site offered it, and the glass already said yes");
+    } else {
+        ESP_LOGI(TAG, "CLAIM-CONFIRM");
+        const orb_confirm_t a = orb_confirm_ask(ORB_CLAIM_W_TAKEOVER_TITLE, body, ORB_CONFIRM_WAIT_MS);
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        const bool go = orb_claim_core_answered(&s_sm, a == ORB_CONFIRM_YES, now_us());
+        xSemaphoreGive(s_mu);
+        if (!go) {
+            ESP_LOGI(TAG, "takeover: not confirmed on the glass (%s)",
+                     a == ORB_CONFIRM_NO ? "turned" : a == ORB_CONFIRM_TIMEOUT ? "no answer" : "the glass was busy");
+            return "not-confirmed";
+        }
     }
     if (!load_bearer()) {
         wipe(s_bearer, sizeof s_bearer);
@@ -913,6 +915,26 @@ bool orb_claim_link_moving(char *out, unsigned outsz)
     return moved;
 }
 
+/* BF §3: a linked orb asks before the call. The card is K1's physical-knob ask (the menu paints
+ * it in the dial, the setup screen in a setup boot); only a press lets the code go, and a turn
+ * keeps the glass quiet for 30 s (the core's declined-wait). */
+static void confirm_card(void)
+{
+    ESP_LOGI(TAG, "CLAIM-CONFIRM");
+    const orb_confirm_t a = orb_confirm_ask(ORB_CLAIM_W_CONFIRM_TITLE, ORB_CLAIM_W_CONFIRM_BODY, ORB_CONFIRM_WAIT_MS);
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const bool yes = orb_claim_core_confirmed(&s_sm, a == ORB_CONFIRM_YES, a == ORB_CONFIRM_NO, now_us());
+    xSemaphoreGive(s_mu);
+    if (yes) {
+        ESP_LOGI(TAG, "claim: confirmed on the glass");
+        return;
+    }
+    ESP_LOGI(TAG, "claim: not confirmed on the glass (%s)",
+             a == ORB_CONFIRM_NO ? "turned" : a == ORB_CONFIRM_TIMEOUT ? "no answer" : "the glass was busy");
+    ESP_LOGI(TAG, "CLAIM-FAIL not-confirmed");
+    finish("not-confirmed");
+}
+
 static void claim_task(void *arg)
 {
     (void)arg;
@@ -920,20 +942,26 @@ static void claim_task(void *arg)
     for (;;) {
         /* Idle: asleep until a CLAIM or a lease. Held: awake each second for the expiry. */
         ulTaskNotifyTake(pdTRUE, orb_claim_busy() ? pdMS_TO_TICKS(1000) : portMAX_DELAY);
-        const int64_t now = now_us();
+        int64_t now = now_us();
         const bool leased = s_hooks.leased && s_hooks.leased();
         xSemaphoreTake(s_mu, portMAX_DELAY);
+        const bool linked = s_linked_origin[0] != '\0';
         const bool expired = orb_claim_core_expire(&s_sm, now);
-        const bool go = orb_claim_core_start(&s_sm, leased, now);
-        if (go) {
-            memcpy(s_held, s_sm.code, sizeof s_held);
-            memcpy(s_origin, s_sm.origin, sizeof s_origin);
-        }
+        const bool ask = orb_claim_core_confirm(&s_sm, linked);
         xSemaphoreGive(s_mu);
         if (expired) {
             ESP_LOGI(TAG, "CLAIM-FAIL expired");
             finish("expired");
         }
+        if (ask) confirm_card();                   /* up to 60 s; the press, or the claim ends */
+        now = now_us();
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        const bool go = orb_claim_core_start(&s_sm, leased, linked, now);
+        if (go) {
+            memcpy(s_held, s_sm.code, sizeof s_held);
+            memcpy(s_origin, s_sm.origin, sizeof s_origin);
+        }
+        xSemaphoreGive(s_mu);
         if (go) run_call();
         if (orb_claim_link_state() == ORB_LINK_STARTING) link_run();   /* WL: a hand pressed, or SM: the site moved */
     }
@@ -952,34 +980,7 @@ static bool task_up(void)
     return s_task != NULL;
 }
 
-/* ---- the window ------------------------------------------------------------------------- */
-
-static bool window_open(void)
-{
-    if (s_first_boot) return true;
-    taskENTER_CRITICAL(&s_win_mux);
-    const bool open = now_us() < s_usb_until_us;
-    taskEXIT_CRITICAL(&s_win_mux);
-    return open;
-}
-
-void orb_claim_usb_window(bool open)
-{
-    taskENTER_CRITICAL(&s_win_mux);
-    s_usb_until_us = open ? now_us() + ORB_CLAIM_USB_WINDOW_US : 0;
-    taskEXIT_CRITICAL(&s_win_mux);
-    ESP_LOGI(TAG, "set up over USB: %s", open ? "open for 5 minutes" : "closed");
-}
-
-int orb_claim_usb_window_left_s(void)
-{
-    taskENTER_CRITICAL(&s_win_mux);
-    const int64_t left = s_usb_until_us - now_us();
-    taskEXIT_CRITICAL(&s_win_mux);
-    return left > 0 ? (int)((left + 999999) / 1000000) : 0;
-}
-
-void orb_claim_set_first_boot(bool first_boot) { s_first_boot = first_boot; }
+/* ---- the boot kind ----------------------------------------------------------------------- */
 
 void orb_claim_set_setup_boot(bool setup_boot) { s_setup_boot = setup_boot; }
 
@@ -998,13 +999,13 @@ void orb_claim_init(const orb_claim_hooks_t *hooks)
 
 void orb_claim_serial(const char *operand)
 {
-    if (!s_mu) {                                    /* no init, no claim: the door is shut */
-        ESP_LOGI(TAG, "CLAIM-NAK not-in-setup");
+    if (!s_mu) {                                    /* no init, no claim: the module never came up */
+        ESP_LOGI(TAG, "CLAIM-FAIL orb-error");
         return;
     }
-    const bool win = window_open();
+    /* BF §3: every boot takes the line. On a linked orb the card's press is the guard. */
     xSemaphoreTake(s_mu, portMAX_DELAY);
-    const char *reply = orb_claim_core_line(&s_sm, operand, win, CLAIM_ALLOW_HTTP, now_us());
+    const char *reply = orb_claim_core_line(&s_sm, operand, CLAIM_ALLOW_HTTP, now_us());
     const bool held = s_sm.state == ORB_CLAIM_HELD;
     xSemaphoreGive(s_mu);
     ESP_LOGI(TAG, "%s", reply);
@@ -1035,14 +1036,15 @@ void orb_claim_describe(char *out, unsigned outsz)
 {
     if (!out || !outsz) return;
     const int st = s_sm.state;
-    if (st == ORB_CLAIM_CALLING)   snprintf(out, outsz, "linking to the site...");
-    else if (st == ORB_CLAIM_HELD) snprintf(out, outsz, "setup received; waiting for Wi-Fi");
-    else if (s_last[0] && strcmp(s_last, "ok")) snprintf(out, outsz, "last try: %s", s_last);
+    if (st == ORB_CLAIM_CALLING || st == ORB_CLAIM_ASKING) snprintf(out, outsz, "%s", ORB_CLAIM_W_D_CALLING);
+    else if (st == ORB_CLAIM_CONFIRMING) snprintf(out, outsz, "%s", ORB_CLAIM_W_D_CONFIRMING);
+    else if (st == ORB_CLAIM_HELD) snprintf(out, outsz, "%s", ORB_CLAIM_W_D_HELD);
+    else if (s_last[0] && strcmp(s_last, "ok")) snprintf(out, outsz, ORB_CLAIM_W_D_LAST, s_last);
     else if (s_linked_origin[0]) {
         const char *host = strstr(s_linked_origin, "://");
-        snprintf(out, outsz, "linked to %s", host ? host + 3 : s_linked_origin);
+        snprintf(out, outsz, ORB_CLAIM_W_D_LINKED, host ? host + 3 : s_linked_origin);
     }
-    else                           snprintf(out, outsz, "not linked to a site");
+    else                           snprintf(out, outsz, "%s", ORB_CLAIM_W_D_NONE);
 }
 
 /* ---- O3: the link's reader and eraser ------------------------------------------------------- */
@@ -1149,7 +1151,6 @@ void orb_claim_flashing(bool setup_boot)
 #else  /* !CONFIG_ORB_NET_ENABLE: no radio, no claim */
 
 void orb_claim_init(const orb_claim_hooks_t *hooks) { (void)hooks; }
-void orb_claim_set_first_boot(bool first_boot) { (void)first_boot; }
 void orb_claim_serial(const char *operand) { (void)operand; }
 void orb_claim_flashing(bool setup_boot) { (void)setup_boot; }
 void orb_claim_on_lease(void) {}
@@ -1158,8 +1159,6 @@ bool orb_claim_linked(void) { return false; }
 void orb_claim_store_on_radio(void) {}
 void orb_claim_load_on_radio(void) {}
 void orb_claim_set_setup_boot(bool setup_boot) { (void)setup_boot; }
-void orb_claim_usb_window(bool open) { (void)open; }
-int  orb_claim_usb_window_left_s(void) { return 0; }
 void orb_claim_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 bool orb_claim_link_get(orb_claim_link_t *out) { if (out) memset(out, 0, sizeof *out); return false; }
 esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link) { (void)link; return ESP_ERR_NOT_SUPPORTED; }

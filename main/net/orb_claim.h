@@ -1,12 +1,13 @@
 #pragma once
 /**
  * orb_claim — the cable claim's glue (docs/specs/o1-claim-design.md): the serial verbs
- * CLAIM and FLASHING, the claim call's task, the device-token record in `storage`, and
- * the window Settings -> SET UP OVER USB opens. Every decision is orb_claim_core's.
+ * CLAIM and FLASHING, the claim call's task and the device-token record in `storage`. BF §3
+ * (v1.9.1): CLAIM is taken in every boot; a linked orb asks on the glass before it calls.
+ * Every decision is orb_claim_core's.
  *
  * Threads: orb_claim_serial / orb_claim_flashing / orb_claim_store_on_radio run on the
- * radio task (orb_net's serial mailbox); orb_claim_on_lease on the default event loop;
- * orb_claim_usb_window* on the LVGL task; the call on its own task. One mutex guards
+ * radio task (orb_net's serial mailbox); orb_claim_on_lease on the default event loop; the
+ * call and the cards on its own task. One mutex guards
  * the state machine.
  */
 #include <stdbool.h>
@@ -28,10 +29,8 @@ typedef struct {
 /** Once, from orb_net_start, before the serial door opens. Loads the stored link. */
 void orb_claim_init(const orb_claim_hooks_t *hooks);
 
-/** The first-boot half of the window (§2): a setup boot with no stored credentials. */
-void orb_claim_set_first_boot(bool first_boot);
-
-/** O4: this boot is a setup boot (first or recovery): no menu runs, so no takeover card. */
+/** This boot is a setup boot (first or recovery): no menu runs (the setup screen paints the
+ *  cards, BF §3) and the card is never mounted. */
 void orb_claim_set_setup_boot(bool setup_boot);
 
 /** CLAIM's operand (radio task). Prints CLAIM-ACK or CLAIM-NAK <word>. */
@@ -53,17 +52,11 @@ void orb_claim_store_on_radio(void);
  *  origin being called. */
 void orb_claim_load_on_radio(void);
 
-/** SET UP OVER USB (LVGL task): open for ORB_CLAIM_USB_WINDOW_US, or close. */
-#define ORB_CLAIM_USB_WINDOW_US (5LL * 60 * 1000000)
-void orb_claim_usb_window(bool open);
-/** Seconds left in the window, 0 when it is closed. */
-int  orb_claim_usb_window_left_s(void);
-
 /** BF §4: a link record is held (INFO's link=). Says nothing of which account or origin. */
 bool orb_claim_linked(void);
 
-/** The page's words for the claim (LVGL task): linked to a site, a claim going, or the
- *  last result. Copies at most outsz bytes; never the token. */
+/** The LINK page's row for the cable claim (LVGL task, BF §3): linked to a site, a claim held,
+ *  confirming or going, or the last result. Copies at most outsz bytes; never the token. */
 void orb_claim_describe(char *out, unsigned outsz);
 
 /* ---- O3: the link's one reader and its one eraser (docs/specs/o3-delivery-firmware.md) ---- */

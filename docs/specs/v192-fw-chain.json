@@ -1,0 +1,132 @@
+{
+  "name": "v192-fw",
+  "repo": "../..",
+  "base": "release/v1.9.2",
+  "gate": "make check-sandbox",
+  "step_gate": "make check-host",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "v192-fw-1-boot-words",
+      "spec": "docs/specs/v192-fw-1-boot-words.md",
+      "hard": false,
+      "scope": [
+        "main/display/orb_boot_words.c",
+        "main/display/orb_boot_words.h",
+        "main/display/orb_boot_overlay.c",
+        "main/net/words.en.json",
+        "main/main.c",
+        "main/sd/orb_sdw.c",
+        "main/art/orb_theme.c",
+        "main/net/orb_claim.c",
+        "main/net/orb_net.c",
+        "main/CMakeLists.txt",
+        "tools/host_boot_words_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_boot_words_test.py | tail -2 && ! grep -rn 'orb_boot_overlay(\"' main/main.c main/sd/orb_sdw.c main/art/orb_theme.c main/net/orb_claim.c | grep -v '%.6s' && make check-host"
+    },
+    {
+      "name": "v192-fw-2-erase-progress",
+      "spec": "docs/specs/v192-fw-2-erase-progress.md",
+      "hard": true,
+      "scope": [
+        "main/sd/orb_sd.h",
+        "main/sd/orb_sd.c",
+        "main/sd/orb_sdw.c",
+        "main/main.c",
+        "tools/host_sdw_erase_test.py",
+        "tools/host_sdw_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_sdw_erase_test.py | tail -2 && python3 tools/host_sdw_test.py | tail -1 && make check-sandbox"
+    },
+    {
+      "name": "v192-fw-3-holdings-truth",
+      "spec": "docs/specs/v192-fw-3-holdings-truth.md",
+      "hard": false,
+      "scope": [
+        "main/net/orb_studio.c",
+        "main/net/orb_studio_core.c",
+        "main/net/orb_info_core.c",
+        "tools/host_studio_test.py",
+        "tools/host_info_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_studio_test.py | tail -2 && python3 tools/host_info_test.py | tail -1 && make check-host"
+    },
+    {
+      "name": "v192-fw-4-report-journal",
+      "spec": "docs/specs/v192-fw-4-report-journal.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio.c",
+        "main/net/orb_studio.h",
+        "main/net/orb_studio_core.c",
+        "main/net/orb_studio_core.h",
+        "tools/host_report_journal_test.py",
+        "tools/host_studio_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_report_journal_test.py | tail -2 && python3 tools/host_studio_test.py | tail -1 && make check-sandbox"
+    },
+    {
+      "name": "v192-fw-5-store-and-window",
+      "spec": "docs/specs/v192-fw-5-store-and-window.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio.c",
+        "main/net/orb_studio_core.c",
+        "main/net/orb_studio_core.h",
+        "main/net/words.en.json",
+        "tools/host_studio_test.py",
+        "tools/host_claim_test.py",
+        "tools/host_link_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_studio_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && python3 tools/host_orb_page_words_test.py | tail -1 && make check-sandbox"
+    },
+    {
+      "name": "v192-fw-6-menu-studio-item",
+      "spec": "docs/specs/v192-fw-6-menu-studio-item.md",
+      "hard": false,
+      "scope": [
+        "main/menu/menu_view.c",
+        "main/app/orb_link_badge.c",
+        "main/app/orb_link_badge.h",
+        "main/net/orb_studio.c",
+        "main/net/words.en.json",
+        "tools/host_menu_test.py",
+        "tools/host_link_pill_test.py",
+        "tools/host_orbchrome_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && make check-host"
+    },
+    {
+      "name": "v192-fw-7-dma-flood",
+      "spec": "docs/specs/v192-fw-7-dma-flood.md",
+      "hard": false,
+      "scope": [
+        "main/sd/orb_sd_dma.c",
+        "main/sd/orb_sd_dma.h",
+        "main/net/orb_net.c",
+        "main/display/display.c",
+        "tools/host_sd_dma_fall_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_sd_dma_fall_test.py | tail -2 && make check-host"
+    },
+    {
+      "name": "v192-fw-8-hub-pairing-erase",
+      "spec": "docs/specs/v192-fw-8-hub-pairing-erase.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/erase_guards_test.go",
+        "tools/orb-manager/README.md",
+        "main/net/orb_auth.c",
+        "tools/host_auth_test.py",
+        "tools/host_auth_gate_test.py"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_auth_test.py | tail -2 && make -C tools/orb-manager check | tail -3 && make check-sandbox"
+    }
+  ]
+}

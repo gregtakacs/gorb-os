@@ -1,0 +1,491 @@
+# v1.9.2 firmware design: the bench findings round (fw area)
+
+Source: the owner's v1.9.2 fix list (`v192-scope-source.md`, the log since the v1.9.1 cut at
+`21441c72`). This design covers the **firmware and release-side half** of the items assigned to
+the `fw` area; the site (`orb-os-net`) half of BF33, BF38, the editor findings and the account
+page are not here. Style and the shared wire-contract idiom follow
+`docs/specs/bf-v191-bench-fixes-firmware.md`; everything below is written against the tree at
+`21441c72`, and every file:line cited was read there.
+
+This is a design document: no product code here. The steps it plans are
+`docs/specs/v192-fw-1-boot-words.md` through `docs/specs/v192-fw-8-hub-pairing-erase.md`,
+chained by `docs/specs/v192-fw-chain.json`.
+
+## 0. Owner rulings (binding, quoted from the source)
+
+Each ruling is quoted word for word and given a number the step specs reuse. Rulings from the
+v1.9.1 round that already stand (`R1…R8` of `bf-v191-bench-fixes-firmware.md`) still stand.
+
+1. **BF26 — the erase never leaves an empty chip.** "greg's intent (BF4): erase should leave the
+   'lonely' / 'I used to be an orb' firmware, not an empty chip. My mistake: I designed (b) as a
+   bare erase. Fix: erase = full erase then flash the lonely image; never leave an empty chip."
+2. **BF31 — the erase shows on the glass.** "the blank stretch was the clean-slate SD-card erase.
+   Fix: show 'Erasing the SD card…' (with progress) on the glass during it." And the wider BF31:
+   "show something on the glass from the first moment (boot splash / 'starting up' before the
+   long first-boot work: NVS format, SD card, assets)".
+3. **R6 stands (from the v1.9.1 round, restated by the owner):** "clean-slate install erases the
+   SD card WITHOUT a knob press (only in the setup boot right after a clean-slate install over the
+   cable); every other SD erase keeps the press." Step 2 must not move this boundary.
+4. **R8 stands:** "a linked orb sends telemetry REGARDLESS of 'Check for updates': it still dials
+   in once a day; that setting only stops the automatic update notice." Steps 3–5 build on the
+   daily check-in this rules in.
+5. **BF36 — linking always opens the standard window.** "linking an orb (cable claim, Wi-Fi link,
+   or the glass 'Link this orb?' press) starts the STANDARD 15-minute Studio Mode window, not
+   45 s; Done/Link pages say 'Studio Mode is on for 15 minutes; send a design now'."
+6. **BF37 — the major menu item.** "a MAJOR menu item beside 'phone connect' (not buried in
+   Settings), with two states and their own icons + flows: UNLINKED orb -> 'Link to account'
+   (shows the code + QR, today's LINK TO ACCOUNT flow); LINKED orb -> 'Studio Mode' (one press:
+   turns on the 15-min window, green pill, returns to the last active app). ... icons are visual
+   design work (Claude, not the local worker)."
+7. **D.4 — a send stores, it does not switch** (bench line, binding for this round): "a Flights
+   design sent while on the clock SWITCHED the glass to Flights (should store, not show); the
+   site's report was honest."
+8. **D-queued — a queued send must leave 'Queued' when it lands** (bench line): "a send made
+   while Studio Mode was off stays 'Queued' in the editor after it landed and shows."
+9. **BF35 / D.5 — the site's picture of the holdings is wrong** (bench lines): "'Holds 0 apps' is
+   wrong while the clock is installed -> holdings report/refresh after the seed (BF20) not
+   reaching the site", and D.5: "/me/orbs '0 apps' vs 7 on the orb; /setup cards disagree
+   (0 themes / 4 themes / 11 apps)".
+10. **B-wording — a refused pairing says the true sentence** (bench line): "Orb Manager's
+    refused-pairing wording says 'Pairing needed … the orb may be mid-boot' (should be 'This orb
+    no longer knows this computer: pair again') and floods '5 of 5 sessions open' while refused."
+
+## 1. The shared wire contract (v1.9.2)
+
+Lines the site round (`orb-os-net`) and this firmware round both code against. Same idiom as §1
+of the v1.9.1 contract.
+
+### 1.1 Device doors (orb ↔ `/api/orb/v1/*`)
+
+- `POST /api/orb/v1/report` — **v1.9.2:** a report may now arrive more than once for one `dl_id`
+  (the firmware journals an unacked delivery report and resends it: step 4). The site must treat
+  a repeated report for a `dl_id` it already answered for this session as idempotent: answer
+  `ok`, move nothing. The report body shape is unchanged: `holds` always carries both `themes`
+  and `apps` when present (**v1.9.2 fix: the check-in body carries `themes` too**, step 3).
+- `worn` in the report — **v1.9.2:** the `wornWhy` word set gains `"store-only"`: a theme/app
+  delivery that installed and deliberately did not switch (step 5). Full set: `no-app`,
+  `app-refused`, `card-held`, `overtaken`, `glass-held`, `timeout`, `app-held`, `store-only`.
+  A studio send on a linked orb always answers `worn:false, wornWhy:"store-only"` in v1.9.2;
+  the words the site shows for it must say *saved*, never *failed*.
+- Studio Mode window — **v1.9.2:** every link path (cable claim, Wi-Fi link, glass press) opens
+  the **standard 15-minute** session (`ORB_STUDIO_IDLE_US`, already 15 min at
+  `main/net/orb_studio_core.h:44`). The site's claim window must carry `window: 900` in the claim
+  answer; the 45 s claim window is gone. (Firmware never had a 45 s window — BF36's 45 s was the
+  site's claim TTL; the contract row is what keeps the two from drifting again.)
+- `ORB-INFO` serial line — **v1.9.2:** `themes=` counts installed shelf themes, `apps=` counts
+  installed apps, both from the same reader the report uses (step 3), so bench and site agree.
+
+### 1.2 Hub doors (site/desktop ↔ hub `/api/*`)
+
+- The hub offers **one** end-of-orb-life door: `POST /api/lonely` (whole-chip erase + lonely
+  image + NVS/storage region erase, `confirm:"LONELY"`). There is no `/api/wipe` and there will
+  not be one (`tools/orb-manager/wipe.go` header, `main.go:1401`); the bare ROM wipe stays in
+  `cmd/orbflash -mode wipe` for headless bench recovery. **v1.9.2 contract row: a `/setup`
+  "Erase orb" step calls `POST /api/lonely` and nothing else** — this is ruling 1, and step 8
+  guards it with a hub test.
+- A pairing refusal caused by an owner change answers 401 with the firmware sentence "this orb
+  has a new owner since this was paired: pair again" (`main/net/orb_auth.c:74`,
+  `main/net/words.en.json:400`). The hub must surface exactly ruling 10's sentence for it on
+  **every** surface that can see it — step 8.
+
+## 2. BF29 — missing words on the install and flashing screens (step 1)
+
+**Current behaviour.** On v1.9.0 the /setup "Erase orb" run showed "updating ov xxxs" on the
+glass with holes where words should be. The re-check note ("re-check on v1.9.1 before fixing")
+is honored: v1.9.1's label family (BF11) is fixed, and what remains is the boot overlay's own
+word path. The overlay paints with a compiled-in 5×7 ASCII font
+(`main/display/orb_boot_overlay.c:41`); any byte outside 0x20–0x7E renders as `?` (`band_text`,
+`main/display/orb_boot_overlay.c:212-215`) — the file's own comment names the em dash and the
+store sentences. The stage strings callers pass are C literals, not words: `"starting"`,
+`"mapping"`, `"ready"` (`main/main.c:275,291,358`), `"erasing sd card"` (`main/sd/orb_sdw.c:209`),
+`"updating over usb"` (`main/net/orb_claim.c:1432`), `"updating"` (`main/net/orb_net.c:6403`),
+and the upload stages in `main/art/orb_theme.c:1947,1953,1987,2019,2917,2959`. Two defects fall
+out: (a) a stage string carrying a UTF-8 character (the ellipsis ruling 2 asks for, an em dash)
+paints `?` glyphs — the reported symptom; (b) the words live in code, which the repo's word rule
+forbids — user-facing words belong in `main/net/words.en.json`, checked by the host suite family
+(`tools/host_err_words_test.py`, `tools/host_orb_page_words_test.py`).
+
+**Design.** A small word+fold layer owned by the overlay:
+
+- New keys in `main/net/words.en.json`: `orb.boot.starting`, `orb.boot.mapping`,
+  `orb.boot.ready`, `orb.boot.erasing-sd-card` (text exactly `Erasing the SD card…` — ruling 2's
+  words, with the real ellipsis), `orb.boot.updating-usb` (`Updating over USB…`),
+  `orb.boot.storing`, `orb.boot.store-failed`, plus keys for the `orb_theme.c` upload stages.
+- New `main/display/orb_boot_words.{c,h}`: an enum `orb_boot_word_id_t`, `orb_boot_word(id)`
+  returning the display string, and `orb_boot_fold_ascii(char *s)` folding the UTF-8 the word
+  file can carry (`…`→`...`, en/em dash→`-`, curly quotes→straight). `orb_boot_overlay()` folds
+  a local copy itself before painting, so every caller — including composed free-form lines like
+  `"theme load failed %.6s"` (`main/main.c:314`) — is covered at once, and any remaining
+  non-ASCII still becomes `?` exactly as today. Literal callers move to
+  `orb_boot_overlay_word(ORB_BOOT_*)`.
+- Free-form lines that embed a runtime value (`"updating: step %d of %d"` at
+  `main/net/orb_studio.c:1784`, `"theme load failed %.6s"`) keep their format strings in code
+  **around** a word, never inside one: the word sits in `words.en.json` and the number rides on
+  it at the call site.
+
+**Acceptance.** A new host suite `tools/host_boot_words_test.py` (new on purpose:
+`tools/host_boot_overlay_test.py` sits on `check-sandbox`'s skip list for `strlcpy`, and step 1's
+evidence must run in the sandbox): compiles `orb_boot_words.c` with gcc under the same idiom the
+other host suites use. (1) every `orb.boot.*` key in `words.en.json` maps to exactly one enum id
+and back — the err-words test's drift check, both directions; (2) the fold turns
+`Erasing the SD card…` into a 0x20–0x7E-only string that fits the overlay's 47-byte budget
+(`s_last_stage[48]`, `orb_boot_overlay.c:193`), and leaves pure ASCII byte-identical; (3) hostile
+rows: a lone `…` at the end, an em dash mid-word, a byte that is neither foldable nor ASCII
+(U+200E) → one `?`, a string that would fold past 47 bytes truncates on a character boundary and
+never mid-sequence, a malformed UTF-8 lead byte followed by garbage paints `?`s and does not read past
+the terminator; (4) grep guard: `orb_boot_overlay("` with a literal appears only in the
+`%.Ns`/composed family the section names, never for a stage word. `idf.py build` green.
+
+## 3. BF31 — the glass speaks from the first moment, and through the erase (step 2)
+
+**Current behaviour.** After a full install over the cable the dial stays black "a good while".
+The overlay ladder itself already starts early — `display_panel_early()` then
+`orb_boot_overlay("starting", …)` (`main/main.c:274-275`) — so the blank stretch is **inside the
+setup boot** (`setup_boot()`, taken at `main/main.c:278-282`), where the long job is the
+clean-slate SD-card erase. `orb_sdw_boot()` paints `orb_boot_overlay("erasing sd card", 0, 0, 0)`
+(`main/sd/orb_sdw.c:209`) — no total, so no bar and no percent, and the format-mount worker
+(`orb_sd_format_mounted`) reports nothing to it. Ruling 2 is the fix sentence; ruling 3 (R6) is
+the boundary the step must not move: the press-free erase stays legal only in the setup boot
+right after a clean-slate cable install, and step 2 changes no gate that reads the R6 fresh flag.
+
+**Design.**
+
+- Progress plumbing through the erase: `orb_sd_format_mounted()` grows a progress callback
+  argument (a `void (*pct)(void *ctx, unsigned done, unsigned total)` like the store stages
+  already use) and the format loop calls it per partition-erase unit; `orb_sdw_boot()` passes a
+  thunk that repaints `orb_boot_overlay_word(ORB_BOOT_ERASING_SD_CARD)` with `done/total` —
+  which lights the bar and the `NN% ddd/dddKB` line under the stage (overlay layout,
+  `orb_boot_overlay.c:5-13`) and honors the overlay's own 10 Hz stamp rule.
+- "From the first moment": the setup-boot path paints `orb.boot.starting` **before** its first
+  slow call (NVS format on the fresh flag, then the erase): today the first paint in a setup
+  boot is whatever the menu shell or `orb_sdw_boot()` reaches first. The step asserts by grep
+  that `setup_boot()`'s first display-affecting call is `display_panel_early()` + the word, and
+  adds it if not (`main/main.c`'s `setup_boot()`).
+- The `NNs` tail (a 4 s-old frame appends seconds, `orb_boot_overlay.c:11`) already answers
+  "measure where the time goes": with progress painting, a stuck erase now reads as a frozen
+  `0%` plus a running clock instead of black glass.
+- Word: the erase stage is the step-1 word `orb.boot.erasing-sd-card`, so the ellipsis folds
+  right (steps 1 and 2 meet only in `words.en.json` and the ids header; step 2 builds on step 1).
+
+**Acceptance.** Host: the format worker is already exercised through the existing host seams
+where it is testable; the new part is the thunk, and a small pure function
+`orb_sdw_erase_progress(done,total,&overlay_done,&overlay_total)` normalizes the figures (total
+0 → percent 0, done clamped to total, monotone) goes to `tools/host_sdw_erase_test.py` with
+hostile rows (done > total, total at the card's largest partition count, wrap of a `uint32_t`
+byte counter). Bench rows in the spec's own words, run by the worker where hardware allows and
+otherwise filed NOT TESTED: (1) clean-slate install over the cable on a v1.9.1 orb → the glass
+shows `Erasing the SD card…` with a moving bar within 2 s of the first erase call and reaches
+the setup menu within the same screen, no black stretch; (2) a **non**-setup-boot SD erase (menu
+wipe) still asks for the knob press first and then paints the same progress (ruling 3); (3) a
+forged-fresh board (`erase-all` from `orbflash`, no install behind it) still refuses the press-
+free erase exactly as R6 built it. The R6 flag tests (`tools/host_sdw_*` family, as built in
+v1.9.1) still pass untouched.
+
+## 4. BF35 / D.5 — the holdings truth (step 3)
+
+**Current behaviour.** The site's picture says `Holds 0 apps` while a clock is installed, and
+the /setup cards disagree with each other. Three separate wrong reads, one root: the three
+reporters do not share one reader. (a) The check-in body — the only thing a linked orb sends
+daily under ruling 4 — is built by `orb_studio_core_checkin_body()` with **no** `themes`
+(`main/net/orb_studio_core.c`, `put_holds`), while the session body carries them; the caller
+passes `holds_of(&hd, false)` (`main/net/orb_studio.c`, check-in path). The bench saw exactly
+this: Themes 0, clock installed. (b) After a seed or a store (BF20's path) nothing re-reports —
+`report()` is called at delivery outcomes and session events only, so a seed that lands outside
+a session is invisible until the next session (and the site's `0 apps` right after claim, BF34
+sighting, is the same hole). (c) `ORB-INFO` counts themes from the slot/bank view
+(`main/net/orb_info_core.c`: `themes=`/`apps=` from `orb_theme_*` getters) while the report
+counts the installed-app manifest and the theme bank list — the /setup disagreement (0/4/11) is
+two of those three disagreeing with each other.
+
+**Design.**
+
+- One reader: a single `orb_studio_holds_t` gatherer, `holds_of()` (`main/net/orb_studio.c`) —
+  already the report's source — becomes the only holdings reader: the check-in body passes
+  `holds_of(&hd, true)` so `themes` is present there too (its `gather_themes()` already exists,
+  used by the session body). Contract row §1.1.
+- Report-after-change: a dirty flag bumped wherever the holds set mutates (store complete,
+  delivery installed, seed installed, app removed), checked by the same task that runs the daily
+  check-in: a dirty linked orb posts `report()` with the fresh holds within its next dial
+  window (not a new door — the existing report door, §1.1). An unlinked orb just marks it; the
+  next claim session's body carries the truth.
+- `ORB-INFO` re-uses the same gatherer so the serial line, the site and /setup cannot disagree.
+  The INFO formatter keeps its `themes=`/`apps=` names (the bench parses them).
+- Hostile rows belong with the body writers (they serialize untrusted names): a theme slug
+  straight from a store carrying `"` or `\` or a control byte must arrive in the report escaped
+  (the existing `put_str` path) and a 32-name/over-long-name holdings set must fit or drop
+  whole entries with the `holds_truncated:true` shape the session body already uses — the
+  check-in body gains the same rule, never a half-written name.
+
+**Acceptance.** Host: extend the studio-core body suite (`tools/host_studio_*` family already
+covers the session body) with: check-in body carries a non-empty `themes` array when a theme is
+held and `"themes":[]` (not absent) when none; the holds-dirty flag round-trips (set → report →
+clear → set); INFO and report built from the same fake holds set print the same counts; the
+truncation row. Bench: after a seed-on-claim and after a /setup store, `/me/orbs` on the site
+shows the same counts the glass's INFO line prints, without opening a session (ruling 4's daily
+check-in may be the carrier — the wait is at most one dial).
+
+## 5. D-queued — a delivery report that does not land comes back (step 4)
+
+**Current behaviour.** A send made while Studio Mode was off lands on the orb (the check-in
+order carries it, the glass shows it) and the editor stays `Queued` forever. The report that
+would move the site's row is fire-and-forget: `report()` (`main/net/orb_studio.c`) POSTs once
+and, on a failed post **or a body that overflows the send budget**, drops it — the delivered
+outcome (`delivered_worn()` → `report(&r)`, `main/net/orb_studio.c:740-757`) is gone with it.
+The site can only flip `Queued` on a report it receives. The v1.9.1 contract already makes a
+fetch re-deliverable until the orb has *confirmed* it; a delivery can therefore complete while
+its confirmation is lost, which is precisely the stuck `Queued`.
+
+**Design.** A journal of owed reports, small and boring:
+
+- One pending report in NVS (namespace `orb_studio`, key `rpt_pend`): the CBOR-less plain form
+  the report builder already accepts — `dl_id`, outcome, sentence (folded to the existing
+  96-byte cap), holds snapshot generation marker (counts only, not the lists — the lists ride
+  the fresh gather at resend time, §4), `tries`. Written **before** the POST attempt, cleared
+  after the site's `ok`; a power loss between the two is a re-send, which §1.1 says the site
+  takes idempotently.
+- Resend points: the next successful session open, the next daily check-in (ruling 4 guarantees
+  the dial even with updates off), and an immediate retry on the same session after a failed
+  post, with the fetch-retry backoff idiom the delivery poller uses (2 polls, then the session
+  boundary). Three owed-report attempts over three boundaries drops the journal with a
+  `W studio: owed report for %s dropped` line — the site's own re-poll of holds then heals the
+  row, because the check-in now carries themes (§4).
+- Overflow is a failure, not silence: `report()` currently truncates or skips when the body
+  would not fit (the `holds_truncated` path); that path now **also** journals, because a
+  dropped outcome is the bug being fixed.
+- The editor side (`Queued` → `Saved`) is the site round's half; the contract row §1.1
+  (idempotent re-report) is what makes this side safe to build first.
+
+**Acceptance.** Host suite (studio report family, new file `tools/host_report_journal_test.py`
+if the serializer seam is cleaner as its own suite — the step spec decides; both names are in
+step 4's scope): a journal written and read back survives a simulated restart (the reader must
+take a torn record: half the key/value pairs, a `dl_id` longer than `ORB_STUDIO_ID_MAX`, a
+sentence with a NUL byte — each is *discarded*, never posted); an ack clears it; three failed
+attempts drop it exactly once; a resend re-gathers holds instead of reserializing the old lists.
+Bench: with Studio Mode off, send a design; kill Wi-Fi for the first dial, restore it; the
+editor's chip leaves `Queued` at the next dial and the site shows the send as saved
+(`worn:false`, reason `store-only`, §6).
+
+## 6. D.4 + BF36 — a send stores; a link opens the full window (step 5)
+
+**Current behaviour (D.4).** `take_delivery()` installs a theme and then `wait_worn()`
+(`main/net/orb_studio.c:760-792`) waits up to 10 s for the glass to *switch to the app that
+wears it*, with the core verdict `orb_studio_core_worn()` (`main/net/orb_studio_core.c:1320-1349`)
+mapping `show × route` onto `worn`/`wornWhy`. On the bench the clock was worn, a Flights design
+arrived, and the glass jumped to Flights — the v1.9.1 rule ("deliveries wear themselves when the
+glass lets them", BF7/BF8's design) meeting a send that the owner meant as *store*. Ruling 7
+settles it: **store, never switch**.
+
+**Design (D.4).** The studio delivery path stops asking for a switch: on a linked orb, after a
+successful install the report carries `worn:false, wornWhy:"store-only"` with no `wait_worn()`
+call at all — the new word joins `WORN_WHYS` (`orb_studio_core.c:1320`) and
+`orb_studio_core_worn_why_ok()` accepts it (the hostile gate for the site's parser). The wear
+*request* machinery (`orb_theme_show_fate`, `input_router_watch_fate`) stays exactly as BF8
+built it: it is still how the glass-side "wear this" press answers, and the claim-seeded clock
+(BF13's starter theme) still wears itself — ruling 5's window is only useful if the seeded clock
+shows; what changes is that a **send** no longer switches a worn face. The `worn` column the
+site's Holds card reads therefore says `store-only` for studio sends, and the site's words for
+it (its half) must read *saved, press it on the orb's Themes to show it*.
+
+**Current behaviour (BF36) and design.** Firmware's window **is already the standard 15 min**
+(`ORB_STUDIO_IDLE_US`, `orb_studio_core.h:44`), and the cable claim opens exactly one session
+through `s_hooks.linked` (`main/net/orb_claim.c:606`, O3) — the firmware had no 45 s window;
+the 45 s was the site's claim TTL. Two firmware obligations remain for ruling 5: (a) the
+**glass Link page** and the post-link answer must say the window words — new
+`words.en.json` strings `orb.link.studio-on-15` = `Studio Mode is on for 15 minutes; send a
+design now`, painted on the Link success overlay and shown by the LINK TO ACCOUNT page after a
+press-linked orb answers; (b) the session-open on link must survive the handover: the
+`s_reopen` path (`orb_studio.c:108,434`) already re-opens a session a relink closed, and the
+step pins it with a test row — link on the glass while a session runs → one session open after,
+15-min clock restarted.
+
+**Acceptance.** Host: `WORN_WHYS` round-trip (the new word accepted, a near-miss `storeonly`
+rejected, `orb_studio_core_worn` never *produces* `store-only` — only the delivery path names
+it, so the pure function's rows keep their old set); a delivery-succeeded fake answers
+`worn:false,store-only` with no `show` request logged; the claim seed path's unit rows still
+answer worn. Word drift check: `orb.link.studio-on-15` in `words.en.json` and everywhere the
+page templates render it (the existing page-words suite family). Bench: claim Bronze over the
+cable → within one second a Studio Mode session is open (INFO/hub card agree), send a design at
+minute 14 → it lands; send while the glass shows the clock → clock still on the glass after,
+Holds shows the new theme, `worn:false (store-only)`, and the Themes strip can wear it by hand.
+
+## 7. BF37 — the major menu item: Link to account / Studio Mode (step 6)
+
+**Current behaviour.** Both states exist but are buried: the LINK TO ACCOUNT page hangs off
+Settings (`main/menu/menu_view.c`, the PG_LINK service page — `back_cur 7` in the page table
+around `menu_view.c:3640-3700`), and Studio Mode opens from its own service page PG_STUDIO
+(`back_cur 6`) or a dial to the site. A linked orb shows nothing about Studio Mode on the top
+page; an unlinked orb gives no code/QR from the top page. The green pill the ruling asks for
+exists in another context: `main/app/orb_link_badge.{c,h}` paints the link-status pill and the
+held note card (`orb_link_badge_note`) — the visual idiom to reuse, not rebuild.
+
+**Design.** One new top-level row in the main page's row list (`menu_view.c`'s top-page dynamic
+run, beside the phone-connect row — ruling 6's "beside 'phone connect'"):
+
+- Label from the words the menu already uses: unlinked → `Link to account`; linked →
+  `Studio Mode`. Icon slots take the **named placeholders** `ICON_LINK_MAJOR` /
+  `ICON_STUDIO_MAJOR` (ruling 6: icons are visual design work; the plumbing must compile and
+  lay out with the placeholder in place, and the real art drops in without touching this
+  step's logic).
+- Press, unlinked: enters today's LINK TO ACCOUNT page verbatim (the code + QR flow) — the row
+  is a door, not a duplicate of the page.
+- Press, linked: **one press** does all three things: opens the standard session through the
+  same ask the PG_STUDIO service page uses (so the 15-min window and the §1.1 window row hold),
+  raises the green pill while the session is open, and leaves the menu the way its own back row
+  leaves it — `input_router_menu_exit()` (`main/menu/menu_view.c:2246,3511,3998`) already
+  returns to the app the menu came from, which is ruling 6's "returns to the last active app"
+  mechanism. No new last-app state is invented.
+- The pill rides the existing badge plumbing: `orb_link_badge` grows one *studio-open* state
+  (green) drawn on the same band path, raised by a session-open/close hook pair rather than a
+  poll (the studio module already calls its hooks at `session_open()`/close,
+  `main/net/orb_studio.c:1236`).
+- Page-table hygiene: the new row claims its own `back_cur` slot; the two service pages keep
+  working exactly as today (the row beside them is a shortcut, not a replacement).
+
+**Acceptance.** Host: the menu page-table suite (`tools/host_menu_*` family) grows rows for the
+new item's two labels + placeholder ids, its enter-target (PG_LINK page vs the studio ask), and
+a `back_cur` collision check; the badge state test: studio-open sets/clears the pill through the
+hook pair, twice open → one pill. Bench: Bronze linked → top row reads `Studio Mode`, press →
+pill green, glass back on the clock in under a second, site says session open (window 15 min);
+after a release → the same row reads `Link to account` and press shows the code + QR page.
+
+## 8. The 12,057 fall-throughs — the DMA arena flood (step 7)
+
+**Current behaviour.** The v1.9.1 bench soak logged **12,057 `card DMA arena busy` fall-throughs
+in 52 min** with everything else healthy (no TLS/OOM errors, largest internal block steady
+12–14 KB). The counter is `fell_through()` (`main/sd/orb_sd_dma.c`), which logs every allocation
+that asked the 4,608-byte SD DMA arena and gave up. Reading the call sites, the flood is not the
+SD card's: `too_big_fall()` counts **every internal-DMA allocation over `MAX_ASK` (4,096 B)**,
+and the display tile ring asks exactly that — 18,640-byte tile allocations on every repaint
+(`main/display/display.c:774`, the ring paths at `:1500-1562`). So the "loop" the finding asks
+us to find is the paint path itself: each ring allocation logs its `too big` fall-through on the
+way to the heap path it should have asked for in the first place. At ~1 line per frame the
+count is exactly the size of a soak.
+
+**Design.**
+
+- The ring allocation stops asking the arena: `display.c` takes its tiles through the plain
+  internal-heap / PSRAM allocator directly (the arena serves SD-DMA-able small blocks; an
+  18,640 B ask can never be served by a 4,608 B arena — a call bug, not a contention symptom).
+  Where a tile genuinely needs DMA-able memory the step routes it through `orb_sd_dma` asks
+  inside `MAX_ASK`, which the arena serves without falling.
+- The log coalesces regardless, so one noisy caller can never flood again: `fell_through()`
+  counts per source tag, logs the **first** occurrence of each source verbatim, then at most
+  one summary line per 60 s (`W sd_dma: 12051 more from "display" (too big)`), and the running
+  counts land in the `/api/v1/log` readout (`orb_net.c:8020` family) so a soak can read them
+  without the log.
+- Hostile rows the fall path deserves: an ask of exactly 4,096 still served (boundary), 4,097
+  coalesced-logged once and counted, a source tag at the 24-byte cap, the 60 s window boundary.
+
+**Acceptance.** Host: a new `tools/host_sd_dma_fall_test.py` over the extracted coalescer (no
+`host_sd_dma_*` suite exists today): counts move on the rows above; a caller registered twice
+shares its counter; the `dma_falls` total never moves. Bench: a 10-minute clock + weather
+watch → the serial capture shows **one** fall-through line for the display source and no
+repeats; the step spec's as-built note records the before/after numbers.
+
+## 9. BF26 + the refused-pairing wording + the session-line flood (step 8)
+
+**Current behaviour.** BF26's FAIL itself happened on the site's /setup (orb-os-net's half):
+that step ran a bare erase and left a boot-looping empty chip. The hub in **this** repo already
+does ruling 1's thing — `POST /api/lonely` = full erase + lonely image + NVS/storage erase
+(`tools/orb-manager/lonely.go`), no `/api/wipe` anywhere (`wipe.go` header; `main.go:1401` says
+it out loud) — but three gaps let the family recur: (a) nothing **guards** that shape: the
+embedded `lonely.bin` could go stale or empty (README:557's own warning — `go:embed` freezes it
+at build time), and no door-inventory test fails if a bare-wipe door ever appears; (b) ruling
+10's sentence exists (`words.en.js:197 hub.pair.orb-no-longer-knows-this-computer`, mapped at
+`web/tabs.js:2408`) but **only on the Pair tab**; the bench hit the refusal on the fleet/location
+card path, which showed `hub.page.pairing-needed` (`words.en.js:47`) plus the mid-boot excuse
+(`hub.loc.the-location-did-not-load-message`, `words.en.js:443`) — a refusal dressed as a
+mid-boot, and its retry ladder (`homeWake`, `tabs.js:234-242`, `HOME_WAKE_MAX 24` beats at 5 s)
+keeps dialing an orb that has already answered "new owner" — which is also the engine behind the
+`5 of 5 sessions open` flood: every retry consumes one of the orb's five httpd sessions
+(`main/net/orb_net.c:5036`) and the firmware prints its full-table warning (`orb_net.c:5096`,
+throttled to one per 10 s) while the retries hold them.
+
+**Design.**
+
+- One refusal sentence, everywhere: a single `pairRefusalText(say)` helper in `tabs.js` (the
+  regex pair `pairReadList` uses today moves into it) used by every surface that renders a hub
+  refusal — pair tab, fleet card, location card, console error lines — and the retry ladders
+  (`homeWake`, status poll) **stop** on a refusal: a pairing refusal is a final answer, not a
+  mid-boot (the ladder retires and shows ruling 10's sentence verbatim). One new word row if
+  the fleet card needs its own frame; the sentence itself is already in `words.en.js`.
+- Firmware side of the flood: the refusal answer gets `Connection: close` (401s from
+  `orb_auth.c`'s deny path), so a refused caller cannot pin one of the five sessions across
+  keep-alive; the full-table warning keeps its 10 s throttle. With the hub ladder stopped the
+  flood cannot recur from the retry engine, and the line stays because a genuinely busy orb
+  should still say so.
+- Guards as tests: a hub test that fails if any route outside `/api/lonely` erases flash
+  (walking the mux table), and a lonely-embed test — `lonely.bin` non-empty, starts with the
+  ESP image magic `0xE9`, sha256 pinned in the test (bump with a rebuild; the pin is the
+  staleness tripwire README:557 asks for).
+
+**Acceptance.** Go: `make -C tools/orb-manager check` — the new door-inventory test, the embed
+test, and the existing `lonely_test.go`/`security_test.go` family green; the refusal-stop
+asserted where the web tests run today (`ui_test.go`/`editor_gate_test.go` patterns — the step
+spec names the file it grows). Firmware: the deny-path header row is covered by the auth host
+family. Bench: refuse a re-pair on an owner-changed orb → the card says exactly `This orb no
+longer knows this computer: pair again`, no second dial inside 30 s, and the serial line
+`5 of 5 sessions open` never appears during the refusal. `/setup` half (site): contract row §1.2
+— its Erase step hits `/api/lonely`.
+
+## 10. F.1 — no Wi-Fi scan in Settings: documented, not built
+
+The bench's F.1 step ("watch the Settings Wi-Fi scan") could not run because **no such feature
+exists in v1.9.1 and none is planned**: the Settings page's Wi-Fi section shows the connection
+state and a `Set up again` button (`main/net/settings.html:327-331`, its row text at `:997`, the
+button at `:2489-2493`), which reboots into provisioning. What *does* scan is the phone-facing
+dial page, and only in a setup boot — the flow the /setup site page drives (four networks
+scanned is the bench's own recovery-install sighting). The scan serializer stays in the firmware
+either way (`main/net/orb_scan_core.c`), so a future Settings scan has its data path. **No
+step**: this section is the answer the finding asks for — the finding was the test plan, not the
+orb. If the owner wants a linked-orb scan later it is its own slice, behind the same card-busy
+rules (`sd_busy` refusal, `orb_auth.c:67`).
+
+## 11. BF21 — one release, one build: verify-only
+
+Already fixed in this tree: the workflow runs firmware → sign → build (`9f1130f6`), the sign job
+embeds the firmware job's signed zip behind a digest gate and never re-signs it, and
+`k1-5-verify.sh` checks a release-signed tree against `keys/` (`21441c72`). The plan holds as
+designed; no step. The chain's last step ends on the repo gate, which runs the workflow-check
+host suite and `tools/release_bundle_check.py` family where the sandbox allows; the CI-only
+parts stay CI-only and this design does not pretend otherwise.
+
+## 12. Step order (firmware)
+
+Eight steps, each one coherent change, each under ~1,500 lines. Verifies are written by hand in
+`docs/specs/v192-fw-chain.json`; the repo gate is `make check-sandbox` and the quick step check
+is `make check-host` (`Makefile:63` and `:89`). Hard steps touch a boundary (erase, claims,
+pairings, tokens, untrusted answers) and run the full gate.
+
+| # | spec | finding(s) | files (core) | hard |
+|---|------|-----------|--------------|------|
+| 1 | `v192-fw-1-boot-words.md` | BF29 | `main/display/orb_boot_words.{c,h}`, `orb_boot_overlay.c`, `main/net/words.en.json`, stage callers, `tools/host_boot_words_test.py` | no |
+| 2 | `v192-fw-2-erase-progress.md` | BF31 (+rulings 2,3) | `main/sd/orb_sd.[ch]`, `main/sd/orb_sdw.c`, `main/main.c`, `tools/host_sdw_erase_test.py` | yes |
+| 3 | `v192-fw-3-holdings-truth.md` | BF35/D.5 | `main/net/orb_studio.c`, `orb_studio_core.c`, `orb_info_core.c`, `tools/host_studio_test.py`, `tools/host_info_test.py` | no |
+| 4 | `v192-fw-4-report-journal.md` | D-queued | `main/net/orb_studio.c`, journal helpers, `tools/host_report_journal_test.py` | yes |
+| 5 | `v192-fw-5-store-and-window.md` | D.4, BF36 | `main/net/orb_studio.c`, `orb_studio_core.c/.h`, `words.en.json` (link copy), studio/link tests | yes |
+| 6 | `v192-fw-6-menu-studio-item.md` | BF37 | `main/menu/menu_view.c`, `main/app/orb_link_badge.[ch]`, `tools/host_menu_test.py`, `tools/host_orbchrome_test.py` | no |
+| 7 | `v192-fw-7-dma-flood.md` | soak flood | `main/display/display.c`, `main/sd/orb_sd_dma.[ch]`, `tools/host_sd_dma_fall_test.py` | no |
+| 8 | `v192-fw-8-hub-pairing-erase.md` | BF26, B-wording, session flood | `tools/orb-manager/web/tabs.js`, `words.en.js`, hub Go tests, `main/net/orb_auth.c`, deny-path tests | yes |
+
+Order logic: 1 is vocabulary everything else paints; 2 hangs on 1's word; 3–5 deepen one dial
+thread (holdings → owed reports → send/window semantics) and must land in that order; 6 rides 5
+(session ask + pill); 7 is independent; 8 closes the hub/release surface last (it is also the
+plan's last step, so it runs the full gate on its own).
+
+## 13. Owner questions
+
+No blocker; each picks an option and marks it.
+
+- **Q1 (step 5):** does the claim-seeded starter clock still *wear itself* on first boot, or does
+  store-only cover that too? **Pick: it still wears** — BF13's starter face rule predates D.4,
+  and a 15-minute window with nothing on the glass would read as the old BF13 bug. Bench says
+  the seed showed, so the ruling is about *sends*.
+- **Q2 (step 7):** the tile ring is the biggest internal-DMA ask; PSAM-first is picked, with
+  internal RAM only where the panel driver requires DMA-capable memory. If the panel path in
+  fact needs the ring in internal DMA RAM, the step falls back to coalesced logging only and
+  records that in its as-built note.
+- **Q3 (step 8):** pinning `lonely.bin`'s sha256 in a hub test trips every intentional rebuild,
+  which is the point; if the owner would rather diff it in review, the pin becomes a length+magic
+  check. **Pick: pin.**
+

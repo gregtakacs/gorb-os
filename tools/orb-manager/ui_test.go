@@ -1947,3 +1947,109 @@ func TestThePageHasNoSiteDoor(t *testing.T) {
 		}
 	}
 }
+
+// v1.9.2 §9 (docs/specs/v192-fw-design.md, ruling 10): a pairing refusal is one honest sentence
+// on every hub surface, and a final answer to every retry ladder. The bench read the old shape
+// as `pairing needed` plus the loc card's mid-boot excuse plus a homeWake ladder still dialing
+// an orb that had already said "new owner" — a refusal dressed as a mid-boot, burning one of
+// the orb's five httpd sessions per beat. Three things keep that class out of the code:
+//
+//   - the two refusal sentences are mapped in tabs.js's pairRefusalText and nowhere else, so no
+//     surface can compose its own excuse around a sentence the orb already said;
+//   - every surface that renders a refusal routes through it (the pair tab's state line, the
+//     home card, the app face's re-read, the fleet tile, the refused tail, the console tail);
+//   - every ladder asks pairRefused/refusalAnswered before scheduling another beat, and a
+//     refusal retires the timer instead. The B12 handover sentences must NOT be in the pair:
+//     a handover 401 is the mid-boot-shaped case the ladders exist for.
+func TestPairingRefusalIsOneSentenceAndEveryLadderStopsAtIt(t *testing.T) {
+	tabs := readWebFileRaw(t, "tabs.js")
+	app := readWebFileRaw(t, "app.js")
+	// The one mapper, and its two sentences. Exact literals: the tests above already fail if
+	// either sentence's words drift out of sync with the firmware's refusal table, and this
+	// pins that they arrive at one place.
+	for _, want := range []string{
+		"function pairRefusalText(say)",
+		`if (/has a new owner since this was paired/.test(s)) return W("hub.pair.orb-no-longer-knows-this-computer");`,
+		`if (/pair with this orb first/.test(s)) return W("hub.pair.orb-manager-is-not-paired-with-this");`,
+		"function pairRefused(say)",
+	} {
+		if !strings.Contains(tabs, want) {
+			t.Errorf("tabs.js lost %q — the refusal's sentence stops being one sentence", want)
+		}
+	}
+	if n := strings.Count(tabs, "has a new owner since this was paired"); n != 1 {
+		t.Errorf("the owner-change sentence is matched in %d places; §9 keeps it in pairRefusalText alone", n)
+	}
+	if n := strings.Count(tabs, "pair with this orb first"); n != 1 {
+		t.Errorf("the never-paired sentence is matched in %d places; §9 keeps it in pairRefusalText alone", n)
+	}
+	// Every surface renders through the mapper, not around it.
+	for _, want := range []string{
+		"state.textContent = pairRefusalText(say);", // the Pairing face's state line
+		"cur.textContent = pairRefusalText(say);",   // the home card's line
+		"st.textContent = pairRefusalText(say);",    // the Apps face's re-read line
+		"what.textContent = pairRefusalText(say);",  // the switch-over bar's hint line
+	} {
+		if !strings.Contains(tabs, want) {
+			t.Errorf("tabs.js lost %q — a refusal surface is composing its own words again", want)
+		}
+	}
+	// The ladders stop. Each stop is the pair: the question asked, and the timer retired.
+	if !strings.Contains(tabs, "if (pairRefused(say)) {") || !strings.Contains(tabs, "stopHomeWake();") {
+		t.Error("loadHome is back to re-dialling a board that has already refused this hub")
+	}
+	// The Apps face's twenty-second second beat is the second ladder, and the refusal branch
+	// is what skips it.
+	if !strings.Contains(tabs, "if (st && pairRefused(say))") {
+		t.Error("the app re-read dials its second beat over a refusal")
+	}
+	// app.js asks the same question through the tabs.js mapper (guarded, because app.js loads
+	// first) and stops both of its ladders with it.
+	for _, want := range []string{
+		"function refusalWords(say)",
+		"function refusalAnswered(say)",
+		`typeof pairRefusalText === "function"`,
+	} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js lost %q — this side stopped spelling refusals through the one mapper", want)
+		}
+	}
+	// loadOrb's wake ladder: the refusal branch retires the orb-wake timer with the card's
+	// own line, before the no-orb-answering sentence is written.
+	if !strings.Contains(app, "if (refusalAnswered((e && e.message) || e)) {") {
+		t.Error("loadOrb's wake wait is back to beating on a refused board")
+	}
+	wakeStop := strings.Index(app, "if (refusalAnswered((e && e.message) || e)) {")
+	ladderArm := strings.Index(app, `W("hub.orb.no-orb-answering-at-ip-message-it"`)
+	if wakeStop >= 0 && ladderArm > wakeStop {
+		// fine: the excuse sits after the refusal branch, which is where the ladder reads
+	} else if wakeStop >= 0 && ladderArm >= 0 && ladderArm < wakeStop {
+		t.Error("loadOrb names the no-answer excuse before it asks whether the board refused")
+	}
+	if !strings.Contains(app, "row.textContent = refusalWords((e && e.message) || e);") ||
+		!strings.Contains(app, "clearTimeout(pollTimer);") {
+		t.Error("the status poll backs off over a refusal instead of retiring on one")
+	}
+	// The fleet tile and the refused tail render through the mapper too.
+	for _, want := range []string{
+		`refusalWords((o.refusalSaid && said(o.refusalSaid)) || o.refusal || "")`,
+		"reason: refusalWords(f.reason)",
+		"state.textContent = refusalWords(said(ev));",
+	} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js lost %q — a refusal surface is spelling its own excuse", want)
+		}
+	}
+	// And the excuses §9 retires stay behind the question: the mid-boot sentence may only be
+	// reached after pairRefused said no, so a refusal never wears it. (index.html's static
+	// pairbar tag is markup the next answer overwrites, and pairNoticed writes the real
+	// sentence into the bar's hint line beside it.)
+	refusal := strings.Index(tabs, "if (pairRefused(say))")
+	midboot := strings.Index(tabs, "hub.loc.the-location-did-not-load-message")
+	if refusal < 0 {
+		t.Error("loadHome no longer asks the refusal question on its way to the mid-boot excuse")
+	}
+	if refusal >= 0 && midboot >= 0 && refusal > midboot {
+		t.Error("loadHome names the mid-boot excuse before it asks whether the board refused")
+	}
+}

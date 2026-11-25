@@ -376,6 +376,8 @@
   "orb.boot.upload.updating": {"text": "updating"},
   "orb.boot.upload.rebooting": {"text": "rebooting"},
   "orb.boot.upload.removing": {"text": "removing"},
+  "orb.link.row-account": {"text": "Link to account"},
+  "orb.link.row-studio": {"text": "Studio Mode"},
   "orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now"},
   "orb.err.wrong_host": {"text": "this orb answers only to its own address"},
   "orb.err.unpaired": {"text": "pair with this orb first"},

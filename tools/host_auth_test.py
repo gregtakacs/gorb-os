@@ -77,6 +77,11 @@ DRIVER_C = r"""
 
 #include "orb_auth.h"
 
+/* v1.9.2 §9 (docs/specs/v192-fw-design.md, ruling 10): the connection posture a refusal asks for.
+   orb_auth.c answers it; orb_auth.h is the firmware's header, so the driver — like the writer in
+   orb_net.c — declares the half it calls. */
+bool orb_auth_refusal_close(const char *code);
+
 #define CLASS_COUNT 18
 static const char *const CLASS_NAMES[CLASS_COUNT] = {
     "open", "captive", "pairing", "wifi_setup", "wifi", "firmware", "never", "debug",
@@ -582,6 +587,7 @@ int main(void)
         }
         else if (!strcmp(w, "sentence")) { const char *ss = orb_auth_sentence(T()); say(ss ? "%s" : "", ss ? ss : ""); }
         else if (!strcmp(w, "statusof")) say("%d", orb_auth_status_of(T()));
+        else if (!strcmp(w, "closeof")) say("%d", orb_auth_refusal_close(T()) ? 1 : 0);
         else if (!strcmp(w, "refusal")) {
             char buf[ORB_AUTH_REFUSAL_MAX + 16];
             char rcode[24];
@@ -2381,11 +2387,20 @@ def t_vocab():
     """§8's table: the core's words are the design's words, and its refusals always fit."""
     for code, (status, text) in MSGS.items():
         check(P.v("statusof", code)[1] == str(status), "status_of(%s) != %d" % (code, status))
+        # v1.9.2 §9 (ruling 10): the connection posture follows the status, not the code — every
+        # 401 (the caller is not one of ours, and no retry on the same socket changes that) asks
+        # for Connection: close; every other refusal keeps today's keep-alive.
+        check(P.v("closeof", code)[1] == ("1" if status == 401 else "0"),
+              "refusal_close(%s) is not %s (§9)" % (code, "close" if status == 401 else "keep-alive"))
         got = P.v("sentence", code)[1]
         check(got == text, "sentence(%s) is %r, §8 says %r" % (code, got, text))
     for code in ["", "nope", "Wrong_Host", "wronghost", "wrong host"]:
         check(P.v("sentence", code)[1] == "", "an unknown code %r has a sentence" % code)
         check(P.v("statusof", code)[1] == "0", "an unknown code %r has a status" % code)
+        check(P.v("closeof", code)[1] == "0", "an unknown code %r closes a connection" % code)
+    # BF §12's owner-change row is a 401 too, and §9 closes it with the rest of them.
+    check(P.v("closeof", "paired_before_owner_change")[1] == "1",
+          "refusal_close(paired_before_owner_change) is not close (§9)")
     # Every refusal fits the header's promise, the longest sentence and all.
     clean_list()
     for code in MSGS:

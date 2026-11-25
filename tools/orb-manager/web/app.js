@@ -51,6 +51,30 @@ function said(j, field) {
   return j ? j[field || "error"] : undefined;
 }
 
+// refusalWords renders a refusal through the one wording the Pairing face owns: tabs.js's
+// pairRefusalText maps the two sentences a pairing refusal is made of, and every surface on this
+// side of the page asks it — the fleet tile's refusal, the refused tail, the card's headline, the
+// console's error line (v1.9.2 §9, ruling 10). So an orb that changed owner is refused with the
+// true sentence everywhere it is visible, never with a composed excuse. Anything that is not a
+// pairing refusal passes through untouched. The typeof guard is the idiom this file already uses
+// for the pairing face's halves: app.js loads before tabs.js, and a page without that face prints
+// the answer as it arrived.
+function refusalWords(say) {
+  const s = say == null ? "" : String(say);
+  if (s === "") return say;                                  // nothing to map: the answer as sent
+  const w = typeof pairRefusalText === "function" ? pairRefusalText(s) : s;
+  return w === s ? say : w;                                  // not a pairing refusal: as sent
+}
+
+// refusalAnswered is the retry ladders' question in the same words: the orb ANSWERED, and what it
+// answered was a refusal. A ladder's whole reason to exist is a board that has not answered, so a
+// refusal retires it instead of spending another beat of the orb's five httpd sessions on a board
+// that already said no (v1.9.2 §9: the second half of the session-line flood).
+function refusalAnswered(say) {
+  const s = String(say == null ? "" : say);
+  return s !== "" && refusalWords(s) !== s;
+}
+
 // ORB_TOKEN arrives inlined into index.html by the hub at serve time, one value per
 // launch. The hub demands it on every request that changes anything, alongside the
 // HttpOnly cookie the browser attaches by itself: the cookie stops a cross-site form
@@ -1053,6 +1077,19 @@ async function loadOrb(returned) {
         orbWakeTmr = 0;
         if ((current.mac || current.ip) === tok) loadOrb(returned);
       }, 1500);
+      return;
+    }
+    // v1.9.2 §9 (ruling 10): a refusal is an answer, and the pairRefusalText sentences are the
+    // orb's own words for "this hub is not paired with you any more". The card says exactly that,
+    // and the wake wait retires with it: the thirty beats below are what a board that has already
+    // refused this hub used to collect, one of its five httpd sessions at a time. Opening the
+    // card again, or reloading the page, is what re-arms a read.
+    if (refusalAnswered((e && e.message) || e)) {
+      stopOrbWake();
+      const refused = refusalWords((e && e.message) || e);
+      $("#mn-curfw").textContent = refused;
+      $("#mn-orbident").textContent = refused;
+      gateFwButtons();
       return;
     }
     $("#mn-curfw").textContent = W("hub.orb.no-orb-answering-at-ip-message-it", { ip: current.ip, message: e.message });
@@ -2891,7 +2928,7 @@ function drawRefused(list, tail) {
   for (const f of tail) {
     const li = document.createElement("li");
     li.className = "found refused";
-    li.textContent = W("hub.fleet.refused-name-reason", { name: f.name || W("hub.fleet.a-packet"), reason: f.reason });
+    li.textContent = W("hub.fleet.refused-name-reason", { name: f.name || W("hub.fleet.a-packet"), reason: refusalWords(f.reason) });
     list.appendChild(li);
   }
 }
@@ -3157,8 +3194,9 @@ function paintFound(li, o) {
   label.disabled = !!o.contended;   // a cable row opens too: its cable doors are the manage state
   // The tile is the click target, so the row itself carries whether a press does anything.
   li.classList.toggle("noclick", !!o.contended);
-  // the refusal in the hub's words when the row carries them (refusalSaid), else as sent
-  const refusal = (o.refusalSaid && said(o.refusalSaid)) || o.refusal;
+  // the refusal in the hub's words when the row carries them (refusalSaid), the pairing refusal's
+  // one sentence when it is a pairing refusal (refusalWords, v1.9.2 §9), else as sent
+  const refusal = refusalWords((o.refusalSaid && said(o.refusalSaid)) || o.refusal || "");
   label.title = !o.ip ? (refusal || W("hub.fleet.opens-over-the-cable-it-is-on"))
     : softAP ? W("hub.fleet.reachable-only-from-its-own-network")
     : o.contended ? W("hub.fleet.two-boards-both-announce-this")
@@ -5406,6 +5444,14 @@ function startPolling(ip) {
       row.textContent = W("hub.orb.this-orb-runs-fwrelease", { fwrelease: fwRelease(st.fw) || W("hub.orb.an-unknown-version") });
       pollDelay = 15000;
     } catch (e) {
+      // v1.9.2 §9: a refusal is an answer, and a final one. Retire the poll on it and show the
+      // sentence rather than backing off forever against a board that has already said no to this
+      // hub; the next card open, a return-from-silence, or a reload is what starts the poll again.
+      if (refusalAnswered((e && e.message) || e)) {
+        row.textContent = refusalWords((e && e.message) || e);
+        clearTimeout(pollTimer);
+        return;
+      }
       pollDelay = Math.min(pollDelay * 2, 240000);
     }
     pollTimer = setTimeout(tick, pollDelay);
@@ -5433,7 +5479,7 @@ async function readConsole() {
     if (ev.line) log.textContent += ev.line + "\n";
     else if (ev.log) log.textContent += said(ev, "log") + "\n";
     else if (ev.done) state.textContent = said(ev, "done");
-    else if (ev.error) state.textContent = said(ev);
+    else if (ev.error) state.textContent = refusalWords(said(ev));
     log.scrollTop = log.scrollHeight;
   });
   consoleLive = false;

@@ -580,6 +580,8 @@ bool orb_app_open_switcher(const orb_app_t *from, int step);
 bool orb_app_open_settings(void);
 /** §67.9: put the shell on its Phone page (the settings page's QR). */
 bool orb_app_open_phone(void);
+/** BF37 (v192 §7): the carousel's Link card while unlinked: the LINK TO ACCOUNT page. */
+bool orb_app_open_link(void);
 /** The cursor landed on row idx (app's own numbering). A NULL opt_focus hook is
  *  the pre-preview ABI: the shell moves its highlight and the app never hears.
  *  The hook runs on the LVGL task from the painter; like every answer here it

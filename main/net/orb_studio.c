@@ -1440,6 +1440,12 @@ static void run_order(void)
 
 static void session_close(void)
 {
+    orb_link_badge_studio_close();      /* BF37 (v192 §7): the pill's close hook. Said on every
+                                         * idle poll of the task loop and it is a cheap look at
+                                         * an empty flag when no pill stood: the drop rides the
+                                         * session's own ending, idle timer included, and a
+                                         * relink's handover that re-opens a moment later simply
+                                         * asks the pill back up — one pill, never two. */
     if (s_cli) {
         orb_https_free(s_cli);
         s_cli = NULL;
@@ -1488,6 +1494,17 @@ static void session_open(void)
     orb_studio_sm_opened(&s_sm, now_us(), esp_random());
     unlock();
     ESP_LOGI(TAG, "studio mode: in session");
+    orb_link_badge_studio_open(ORB_STUDIO_LINK_NOTE);   /* BF37 (v192 §7): the pill's open hook,
+                                                         * said once a session, on the answer that
+                                                         * opened it — never on the ask. The word
+                                                         * is ruling 5's sentence, the same bytes
+                                                         * the link's own note says (orb.link.
+                                                         * studio-on-15): one session, one pill,
+                                                         * and the note path's own budget paints
+                                                         * it. A window opened from the top row,
+                                                         * the service page, the cable claim or a
+                                                         * handover's re-open all raise the one
+                                                         * pill through this one line. */
     if (s_forget_after) { forget_now(); return; }    /* B12: forgetWifi, once the site heard the token */
     if (a == ORB_STUDIO_A_BAD) {
         ESP_LOGW(TAG, "studio mode: the session answer broke a rule; no prompt this session");

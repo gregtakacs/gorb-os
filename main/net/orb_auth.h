@@ -184,6 +184,9 @@ const char *orb_auth_kind_name(uint8_t kind);           /* "manager" "phone" "sd
 const char *orb_auth_sentence(const char *code);
 /** Its HTTP status — 409 for "full", which pair/wait answers with 410. */
 int orb_auth_status_of(const char *code);
+/* v1.9.2 §9: true when a refusal's answer closes its connection (a 401: nothing heals by
+ * retrying down the same keep-alive, and the httpd's five sessions are the orb's door). */
+bool orb_auth_refusal_close(const char *code);
 
 /* ---- the gate's decisions (design §6, §8) ---- */
 

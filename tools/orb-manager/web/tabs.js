@@ -261,7 +261,18 @@ async function loadHome(retry) {
   } catch (e) {
     // Name the failure, re-dial on the boot's clock, and re-throw so lazyTab
     // drops its mark and a press works even mid-ladder.
-    cur.textContent = W("hub.loc.the-location-did-not-load-message", { message: e && e.message ? e.message : String(e) });
+    const say = e && e.message ? e.message : String(e);
+    if (pairRefused(say)) {
+      // v1.9.2 §9 (ruling 10): the board answered, and what it answered was a refusal. A refusal
+      // is not the mid-boot this ladder was built to wait out, and every beat of it holds one of
+      // the orb's five httpd sessions — the engine behind the `5 of 5 sessions open` flood. So
+      // the ladder retires here and the card says the orb's own sentence; opening this card again,
+      // or reloading the page, is what starts a fresh read.
+      stopHomeWake();
+      cur.textContent = pairRefusalText(say);
+      throw e;
+    }
+    cur.textContent = W("hub.loc.the-location-did-not-load-message", { message: say });
     const tok = current.mac || current.ip;
     if (tok !== homeWakeTok) { homeWakeTok = tok; homeWakeN = 0; }   // a different card resets the wait
     if (homeWakeN < HOME_WAKE_MAX && !homeWakeTmr) {
@@ -1597,14 +1608,21 @@ async function installRun(e, btn, txt, name, force) {
     // mid-boot, not broken. Say so, wait the tail of the boot out, and try the
     // read once more before printing a failure over an installed app (bench,
     // 2026-10-29 PM: "would not re-read" over a board that answered a minute later).
+    // v1.9.2 §9: unless the board answered, which is what a refusal is. A refused
+    // re-read gets the refusal's sentence, and no twenty-second second beat dials a
+    // board that has already said no to this hub.
     const st = $("#mn-appstate");
-    if (st) st.textContent = W("hub.apps.text-the-board-is-not-answering-the", { text: libVerdict.text });
-    setTimeout(async () => {
-      try { await loadApps(); }
-      catch (e2) {
-        if (st) st.textContent = W("hub.apps.text-but-the-ledger-would-not-re", { text: libVerdict.text, message: e2.message });
-      }
-    }, 20000);
+    const say = err && err.message ? err.message : String(err);
+    if (st && pairRefused(say)) st.textContent = pairRefusalText(say);
+    else {
+      if (st) st.textContent = W("hub.apps.text-the-board-is-not-answering-the", { text: libVerdict.text });
+      setTimeout(async () => {
+        try { await loadApps(); }
+        catch (e2) {
+          if (st) st.textContent = W("hub.apps.text-but-the-ledger-would-not-re", { text: libVerdict.text, message: e2.message });
+        }
+      }, 20000);
+    }
   }
   return ok;
 }
@@ -2403,9 +2421,9 @@ async function pairReadList() {
     const say = String(e.message || e);
     pairNoticed(say);
     // BF §12: an orb that changed owner signed this hub out with everything else paired before.
-    state.textContent = /pair with this orb first/.test(say)
-      ? W("hub.pair.orb-manager-is-not-paired-with-this")
-      : /has a new owner since this was paired/.test(say) ? W("hub.pair.orb-no-longer-knows-this-computer") : say;
+    // v1.9.2 §9: the sentence is pairRefusalText's, so this face says the same honest word the
+    // fleet card, the location card and the console say for the same answer.
+    state.textContent = pairRefusalText(say);
     pairRenderList(null, "");
     return;
   }
@@ -2690,12 +2708,42 @@ function pairAuthSeen(on) {
     .catch(() => { pairKnownFor = ""; pairBar(true); });
 }
 
+// pairRefusalText is a pairing refusal's honest sentence, spelled from the answer that carried it
+// (v1.9.2 §9, ruling 10). The two sentences a pairing refusal is made of are mapped here and
+// nowhere else: the owner change says what it says, the never-paired answer says the hub is not
+// paired, and anything that is not one of these two comes back exactly as it arrived. Every
+// surface that renders a refusal calls this — the Pairing face's state line, the fleet card's
+// reason, the location card, the console's error tail — so no surface composes its own excuse
+// around a sentence the orb already said. Nothing is remembered and nothing is cached: the word
+// is read off the answer each time, and a hub refused again shows the sentence again.
+function pairRefusalText(say) {
+  const s = String(say == null ? "" : say);
+  if (/has a new owner since this was paired/.test(s)) return W("hub.pair.orb-no-longer-knows-this-computer");
+  if (/pair with this orb first/.test(s)) return W("hub.pair.orb-manager-is-not-paired-with-this");
+  return s;
+}
+
+// pairRefused is the retry ladders' one question, and it is the same exact pair of sentences, so
+// it stays narrow on purpose: a handover path's 401 says something else and is not a pairing
+// refusal. An orb that answered one of these two sentences ANSWERED — the ladder's mid-boot case
+// is a read that timed out, and that case is unchanged. A refusal is final: the loc and status
+// ladders retire, and re-arm only on a user action (opening the card again, reloading the page).
+function pairRefused(say) {
+  const s = String(say == null ? "" : say);
+  return s !== "" && pairRefusalText(s) !== s;
+}
+
 // pairNoticed is the sentence hook: app.js's readDeviceJSON and this face's own
 // refusals call it with anything the orb said, and one sentence means the bar.
 function pairNoticed(say) {
-  if (/pair with this orb first|has a new owner since this was paired/.test(String(say || ""))) {
+  if (pairRefused(say)) {
     pairKnownFor = "";
     pairBar(true);
+    // The bar's hint line is the refusal's own sentence rather than the generic switch-over
+    // word while a refusal is what the hub actually heard (v1.9.2 §9); the markup's static
+    // sentence returns whenever the next refusal is a different one.
+    const what = $("#mn-pairbar-what");
+    if (what) what.textContent = pairRefusalText(say);
   }
 }
 

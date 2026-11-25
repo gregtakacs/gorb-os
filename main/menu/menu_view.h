@@ -96,6 +96,10 @@ void menu_view_switcher(const orb_app_t *from, int step);
 void menu_view_open_settings(void);
 /** §67.9: open the Phone page (the settings page's QR) from the carousel. LVGL task only. */
 void menu_view_open_phone(void);
+/** BF37 (v192 §7): the carousel's Link card while unlinked — the LINK TO ACCOUNT page. */
+void menu_view_open_link(void);
+/** BF37: "Link to account" or "Studio Mode", by the orb's link (the words file's mirror). */
+const char *menu_view_link_word(void);
 
 /**
  * D38: the USB share window's claim on the dial. Call from the router's poll,

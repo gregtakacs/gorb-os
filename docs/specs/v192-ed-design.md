@@ -554,7 +554,9 @@ rather than left in a commit message.
   `flights-scope.orbtheme`, both outside its scope list. Step 1 set the precedent for exactly this
   pair on the clock. The re-bake moves no pixels: the old and new themes are the same length and
   differ in 16 bytes, all of them the header's serial/CRC/time stamps and the design region's one
-  `made` byte, and the card stem stays `flights-scope-6a0fc390cd50`.
+  `made` byte, and the card stem stays `flights-scope-6a0fc390cd50`. This branch's scope list does
+  not carry the pair, and the step refuses to widen its own list or edit its own gate: the pair
+  waits on the orchestrator's ruling, and the refusal above is the step's open question.
 - **The shallowest depth has no header to name.** The kit draws Look's rows and nothing above them
   (`studio.js`'s `g.look.map(draw('look'))`), so there is no string slot for *Basic*. It ships as a
   key and a words entry the kit does not read, so the owner's three names are all in one file and a

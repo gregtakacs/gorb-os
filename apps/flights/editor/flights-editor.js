@@ -254,6 +254,18 @@
     var S = root.OrbStudio;
     return S && typeof S.words === 'function' ? S.words('flights').label(key) : key;
   };
+  /* The words file is what all those keys name, and with no table every one of them draws as
+   * ‹flights.…› — the kit's mark for a hole. The editor's editor.json always loads
+   * flights-words.en.js before this file, and a browser has no require to reach a sibling of
+   * its own; this is only for the tools that pull this single file in on its own — the kit's
+   * pickers suite, which reads the rows built here against what the kit drew before the words
+   * moved into files (the Makefile's kit text check, Makefile:171). Borrowing the file there
+   * keeps those rows drawing the plain English they always drew; nothing on the page changes,
+   * and a key the words file itself forgot still shows ‹flights.…›, which is the point. */
+  if (typeof require === 'function' && typeof module !== 'undefined' && module &&
+    typeof OrbData !== 'undefined' && OrbData && !OrbData['words:flights@en']) {
+    try { require('./flights-words.en.js'); } catch (e) { /* nothing on a disk to borrow */ }
+  }
   // the arm's part key: its picture by length and tail, not its whole data URL, every frame
   function armKey(d) {
     return JSON.stringify(d.arm, function (k, v) { return k === 'image' && typeof v === 'string' ? v.length + ':' + v.slice(-48) : v; });
@@ -417,7 +429,7 @@
     if (step === 'scope') {
       var dLabel = { scope: 'Graticule', chart: 'Grid', sectional: 'Grid', brass: 'Bezel metal', blueprint: 'Grid', galaxy: 'Nebula' }[sc.ground];
       fields.push(K.H('Ground'));
-      fields.push(K.Ch('Ground', sc.ground, opt(B.GROUNDS.map(function (k) { return [k, B.GROUND_TITLES[k]]; })), function (v) {
+      fields.push(K.Ch(FWL('flights.scope.ground'), sc.ground, opt(B.GROUNDS.map(function (k) { return [k, B.GROUND_TITLES[k]]; })), function (v) {
         setD(function (o) { var n = clone(o), g = B.SCOPES[v]; n.scope.ground = v; if (g) { n.scope.face = g.face; n.scope.detail = g.detail; n.scope.grid = g.grid; n.scope.gridWidth = g.gridWidth; } return n; });
       }));
       if (B.SCOPES[sc.ground]) fields.push(K.Ch('', '', [{ v: 'look', label: 'Take this ground’s whole look' }], function () {
@@ -435,10 +447,10 @@
         if (sc.grid) fields.push(num('Grid weight', 'scope.gridWidth', 0.3, 4, 0.1, function (v) { return v.toFixed(1) + ' px'; }));
       }
       fields.push(K.H('Bezel ticks'));
-      fields.push(onOff('Ticks', 'scope.ticks.on', 'Shown', 'Off'));
+      fields.push(onOff(FWL('flights.scope.ticks'), 'scope.ticks.on', 'Shown', 'Off'));
       if (sc.ticks.on) {
-        fields.push(C('Colour', 'scope.ticks.colour'));
-        fields.push(pick('Style', 'scope.ticks.style', [['line', 'Lines'], ['dot', 'Dots'], ['wedge', 'Wedges']]));
+        fields.push(C(FWL('flights.scope.ticks-colour'), 'scope.ticks.colour'));
+        fields.push(pick(FWL('flights.scope.ticks-style'), 'scope.ticks.style', [['line', 'Lines'], ['dot', 'Dots'], ['wedge', 'Wedges']]));
         fields.push(pick('Every', 'scope.ticks.minor', [[0, 'Majors only'], [1, '1°'], [2, '2°'], [5, '5°'], [10, '10°']]));
         fields.push(pick('Major every', 'scope.ticks.major', [[10, '10°'], [15, '15°'], [30, '30°'], [45, '45°'], [90, '90°']]));
         fields.push(num('Length', 'scope.ticks.len', 4, 24, 1, function (v) { return v + ' px'; }));
@@ -447,7 +459,7 @@
         fields.push(onOff('Rim line', 'scope.ticks.edge', 'Drawn', 'None'));
       }
       fields.push(K.H('Bearing figures'));
-      fields.push(pick('Figures', 'scope.labels.kind', [['none', 'None'], ['cardinal', 'N E S W'], ['compass', 'N 30 60 E'], ['degrees', '030 060'], ['tens', '3 6 9']]));
+      fields.push(pick(FWL('flights.scope.figures'), 'scope.labels.kind', [['none', 'None'], ['cardinal', 'N E S W'], ['compass', 'N 30 60 E'], ['degrees', '030 060'], ['tens', '3 6 9']]));
       if (sc.labels.kind !== 'none') {
         if (sc.labels.kind !== 'cardinal') fields.push(pick('Every', 'scope.labels.every', [[30, '30°'], [45, '45°'], [90, '90°']]));
         fields.push(K.Sl('Typeface', sc.labels.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('scope.labels.face', v); }));
@@ -459,17 +471,17 @@
         fields.push(K.Nt('', 'Left clear: the header sits over north and the info card over south.'));
       }
       fields.push(K.H('Cross'));
-      fields.push(onOff('Cross', 'scope.cross.on', 'Drawn', 'None'));
+      fields.push(onOff(FWL('flights.scope.cross'), 'scope.cross.on', 'Drawn', 'None'));
       if (sc.cross.on) {
         fields.push(pick('Style', 'scope.cross.style', [['solid', 'Solid'], ['dashed', 'Dashed'], ['dashdot', 'Dash-dot'], ['hatched', 'Hatched']]));
         fields.push(C('Colour', 'scope.cross.colour'));
         fields.push(num('Opacity', 'scope.cross.opacity', 0.1, 1, 0.05, pct));
       }
       fields.push(K.H('Lubber mark'));
-      fields.push(onOff('North mark', 'scope.lubber.on', 'Drawn', 'None'));
+      fields.push(onOff(FWL('flights.scope.lubber'), 'scope.lubber.on', 'Drawn', 'None'));
       if (sc.lubber.on) fields.push(C('Colour', 'scope.lubber.colour'));
       fields.push(K.H('Range rings'));
-      fields.push(num('Rings', 'scope.rings.n', 0, 4, 1, function (v) { return v ? String(v) : 'none'; }));
+      fields.push(num(FWL('flights.scope.rings'), 'scope.rings.n', 0, 4, 1, function (v) { return v ? String(v) : 'none'; }));
       if (sc.rings.n) {
         fields.push(pick('Style', 'scope.rings.dash', [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']]));
         fields.push(num('Weight', 'scope.rings.width', 0.5, 4, 0.1, function (v) { return v.toFixed(1) + ' px'; }));
@@ -477,11 +489,11 @@
         fields.push(num('Opacity', 'scope.rings.opacity', 0.1, 1, 0.05, pct));
       }
       fields.push(K.H('Home'));
-      fields.push(num('Dot', 'scope.home.size', 0, 8, 0.5, function (v) { return v ? v + ' px' : 'none'; }));
+      fields.push(num(FWL('flights.scope.home'), 'scope.home.size', 0, 8, 0.5, function (v) { return v ? v + ' px' : 'none'; }));
       if (sc.home.size) fields.push(C('Colour', 'scope.home.colour'));
       var Ly = d.layout || {}, SWd = (d.words && d.words.scale) || {};
       fields.push(K.H('Scale'));
-      fields.push(K.Ch('Scale', Ly.scale || 'ring', opt([['ring', 'A ring at a round distance'], ['bar', 'A bar at the foot']]), function (v) { upd('layout.scale', v); }));
+      fields.push(K.Ch(FWL('flights.scope.scale'), Ly.scale || 'ring', opt([['ring', 'A ring at a round distance'], ['bar', 'A bar at the foot']]), function (v) { upd('layout.scale', v); }));
       if (Ly.scale === 'bar') {
         fields.push(C('Bar', 'scale.ink'));
         fields.push(C('Edge', 'scale.edge', { none: true }));
@@ -497,30 +509,30 @@
       fields.push(C('Colour', 'words.scale.colour'));
       fields.push(K.Nt('', 'The round length the figure shows (1, 2, 5, 10…) is the largest that fits a ring’s scope, or the bar’s longest.'));
       fields.push(K.H("The OS's overlay"));
-      fields.push(K.Co("The OS's overlay", B.overlayOf(d), function (nv) { upd('overlay', nv); }, '', 'overlay',
+      fields.push(K.Co(FWL('flights.scope.overlay'), B.overlayOf(d), function (nv) { upd('overlay', nv); }, '', 'overlay',
         { noAuto: true, preset: getIn(base, 'words.accent'), addr: 'overlay' }));
       fields.push(K.Nt('', 'The colour the orb’s own overlays — the ring, the battery, the notices — are drawn in over this look. It starts as the words’ accent; set it to something else to make the OS’s marks stand apart.'));
     } else if (step === 'map') {
       var mp = d.map, base0 = d.base;
       fields.push(K.H('Map'));
-      fields.push(onOff('Map', 'map.on', 'Under the scope', 'None'));
+      fields.push(onOff(FWL('flights.map.map'), 'map.on', 'Under the scope', 'None'));
       if (!mp.on) fields.push(K.Nt('', 'A hint of the land under the traffic: the main roads, the water, the airports and the towns, from your home map (Orb Manager makes it when home is set). It stops at the outer ring.'));
       if (mp.on) {
-        fields.push(K.Ch('Look', mp.look, opt(M.LOOKS), function (v) { setD(function (o) { var n = clone(o); n.map = M.applyLook(o.map, v, base0); return n; }); }));
+        fields.push(K.Ch(FWL('flights.map.look'), mp.look, opt(M.LOOKS), function (v) { setD(function (o) { var n = clone(o); n.map = M.applyLook(o.map, v, base0); return n; }); }));
         fields.push(K.Nt('', (M.LOOKS.find(function (l) { return l[0] === mp.look; }) || [0, 0, ''])[2] + '. A look sets the colours, lines and marks below; what is drawn stays.'));
-        fields.push(num('Strength', 'map.strength', 0.1, 1, 0.05, function (v) { return Math.abs(v - 0.5) < 0.001 ? 'the look’s own' : Math.round(v / 0.5 * 100) + '% of the look'; }));
+        fields.push(num(FWL('flights.map.strength'), 'map.strength', 0.1, 1, 0.05, function (v) { return Math.abs(v - 0.5) < 0.001 ? 'the look’s own' : Math.round(v / 0.5 * 100) + '% of the look'; }));
         fields.push(K.Nt('', 'Every opacity at once: lower keeps the map a hint under the aircraft, higher makes it a chart.'));
         fields.push(K.H('What is drawn'));
-        fields.push(pick('Water', 'map.water', [['all', 'Lakes, sea and rivers'], ['lakes', 'Lakes and sea'], ['off', 'None']]));
+        fields.push(pick(FWL('flights.map.water'), 'map.water', [['all', 'Lakes, sea and rivers'], ['lakes', 'Lakes and sea'], ['off', 'None']]));
         if (mp.water !== 'off') fields.push(pick('Lakes', 'map.lakes', M.LAKES));
-        fields.push(pick('Roads', 'map.roads', [['motorways', 'Motorways'], ['main', 'Motorways, and main roads at the nearest range'], ['off', 'None']]));
-        fields.push(pick('Airports', 'map.airports', [['runways', 'Runways at the nearest range, a symbol wider out'], ['symbols', 'A symbol'], ['off', 'None']]));
+        fields.push(pick(FWL('flights.map.roads'), 'map.roads', [['motorways', 'Motorways'], ['main', 'Motorways, and main roads at the nearest range'], ['off', 'None']]));
+        fields.push(pick(FWL('flights.map.airports'), 'map.airports', [['runways', 'Runways at the nearest range, a symbol wider out'], ['symbols', 'A symbol'], ['off', 'None']]));
         if (mp.airports !== 'off') {
           fields.push(pick('Symbol', 'map.symbol', M.SYMBOLS));
           fields.push(pick('Which', 'map.fields', [['airline', 'Airline airports'], ['all', 'Every airfield']]));
         }
-        fields.push(onOff('Town dots', 'map.dots', 'Drawn', 'None'));
-        fields.push(pick('Names', 'map.names', M.NAMES));
+        fields.push(onOff(FWL('flights.map.dots'), 'map.dots', 'Drawn', 'None'));
+        fields.push(pick(FWL('flights.map.names'), 'map.names', M.NAMES));
         if (mp.dots || mp.names !== 'off') fields.push(pick('Towns', 'map.which', [['cities', 'Cities'], ['towns', 'Cities and towns']]));
         if (mp.names !== 'off') fields.push(onOff('Airport codes', 'map.codes', 'Named', 'Not named'));
         fields.push(onOff('Built-up areas', 'map.urban', 'Tinted', 'Not tinted'));
@@ -555,8 +567,8 @@
         if (mp.dots) fields.push(pick('Town dot', 'map.town', [['dot', 'Dot'], ['ring', 'Ring'], ['square', 'Square'], ['squareLine', 'Square outline']]));
         if (mp.names !== 'off') {
           fields.push(K.H('Names'));
-          fields.push(K.Sl('Typeface', mp.nameFace || d.words.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('map.nameFace', v); }));
-          fields.push(num('Size', 'map.nameSize', 14, 22, 1, function (v) { return v + ' px'; }));
+          fields.push(K.Sl(FWL('flights.map.typeface'), mp.nameFace || d.words.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('map.nameFace', v); }));
+          fields.push(num(FWL('flights.map.size'), 'map.nameSize', 14, 22, 1, function (v) { return v + ' px'; }));
           fields.push(K.Nt('', (mp.nameFace || d.words.face) === d.words.face && (mp.nameSize | 0) === (d.words.size | 0)
             ? 'In the words’ own face and size, the names share their letters: they add nothing to the theme.'
             : 'Another face or size carries a set of letters of its own: about 150 KB more on the orb.'));
@@ -568,8 +580,8 @@
     } else if (step === 'planes') {
       var p = d.planes, custom = p.family === 'custom';
       fields.push(K.H('Planes'));
-      if (!custom) fields.push(K.Ch('Draw', p.form, opt([['types', 'By category'], ['single', 'One plane']]), function (v) { upd('planes.form', v); }));
-      fields.push(K.Ch('Family', p.family, opt(B.PRESETS.map(function (k) { return [k, a.families[k].title]; }).concat([['custom', 'Your own']])), function (v) {
+      if (!custom) fields.push(K.Ch(FWL('flights.planes.draw'), p.form, opt([['types', 'By category'], ['single', 'One plane']]), function (v) { upd('planes.form', v); }));
+      fields.push(K.Ch(FWL('flights.planes.family'), p.family, opt(B.PRESETS.map(function (k) { return [k, a.families[k].title]; }).concat([['custom', 'Your own']])), function (v) {
         setD(function (o) { var n = clone(o); n.planes.family = v; if (v === 'custom') n.planes.form = 'single'; return n; });
       }));
       if (custom) {
@@ -582,14 +594,14 @@
         }));
         fields.push(K.Nt('', 'Your own picture is one plane for every aircraft: categories need a family’s drawings.'));
       } else fields.push(K.Nt('', p.form === 'single' ? a.families[p.family].single : a.families[p.family].band));
-      fields.push(num('Size', 'planes.size', 30, 48, 1, function (v) { return (v * T.screen.MM_PER_PX).toFixed(1) + ' mm'; }));
+      fields.push(num(FWL('flights.planes.size'), 'planes.size', 30, 48, 1, function (v) { return (v * T.screen.MM_PER_PX).toFixed(1) + ' mm'; }));
       fields.push(K.H('Altitude colours'));
       fields.push(onOff(custom ? 'Tint' : 'Colours', 'planes.colour', 'By altitude', custom ? 'As drawn' : 'Off'));
       if (p.colour) a.bands.forEach(function (bd, i) {
         fields.push(K.Co(bd[0], p.bands[i], function (v) { var s = d.planes.bands.slice(); s[i] = v; upd('planes.bands', s); }, '', 'band' + i, { noAuto: true, preset: base.planes.bands[i], addr: 'planes.bands.' + i }));
       });
       fields.push(K.H('Heading'));
-      fields.push(pick('Show', 'planes.heading.style', B.HEADINGS));
+      fields.push(pick(FWL('flights.planes.heading'), 'planes.heading.style', B.HEADINGS));
       if (p.heading && p.heading.style !== 'none') {
         if (p.heading.style === 'trail') fields.push(num('Length', 'planes.heading.length', 0.3, 1, 0.05, pct));
         if (!p.colour) fields.push(C('Colour', 'planes.heading.colour'));
@@ -597,7 +609,7 @@
           (p.colour ? ', in the altitude colour.' : '.') + ' For pictures that show no direction of their own: planets, or your own round icon.'));
       }
       fields.push(K.H('Ground traffic'));
-      fields.push(K.Ch('Ground', p.ground > 0 ? 'on' : 'off', opt([['on', 'Shown'], ['off', 'Off']]), function (v) { upd('planes.ground', v === 'on' ? (p.ground > 0 ? p.ground : 0.6) : 0); }));
+      fields.push(K.Ch(FWL('flights.planes.ground'), p.ground > 0 ? 'on' : 'off', opt([['on', 'Shown'], ['off', 'Off']]), function (v) { upd('planes.ground', v === 'on' ? (p.ground > 0 ? p.ground : 0.6) : 0); }));
       if (p.ground > 0) {
         fields.push(num('Opacity', 'planes.ground', 0.1, 1, 0.05, pct));
         fields.push(onOff('Colour', 'planes.groundGrey', 'Greyscale', 'As in the air'));
@@ -612,20 +624,20 @@
         : 'The tracked aircraft past the nearest ' + B.PLANE_ROWS + ' show as dots, up to ' + B.DOT_SLOTS.length +
           (dt.show === 'bands' ? ', in their altitude colour.' : ', all one colour.')));
       fields.push(K.H('Shadow'));
-      fields.push(onOff('Shadow', 'planes.shadow.on', 'Under each', 'None'));
+      fields.push(onOff(FWL('flights.planes.shadow'), 'planes.shadow.on', 'Under each', 'None'));
       if (p.shadow && p.shadow.on) {
         fields.push(num('Softness', 'planes.shadow.blur', 0.5, 5, 0.5, function (v) { return v + ' px'; }));
         fields.push(num('Strength', 'planes.shadow.opacity', 0.1, 1, 0.05, pct));
         fields.push(K.Nt('', 'A soft shadow all round, baked into each plane: it turns with the plane, so it has no side. Each plane’s box grows by ' + (B.planeBox(d) - B.planePx(d)) + ' px.'));
       }
       fields.push(K.H('Selection ring'));
-      fields.push(pick('Style', 'planes.selStyle', B.MARKS));
+      fields.push(pick(FWL('flights.planes.sel-style'), 'planes.selStyle', B.MARKS));
       fields.push(num('Weight', 'planes.selWidth', 1, 6, 0.5, function (v) { return v + ' px'; }));
-      fields.push(C('Colour', 'planes.sel'));
+      fields.push(C(FWL('flights.planes.sel-colour'), 'planes.sel'));
       fields.push(K.H('Emergency ring'));
-      fields.push(pick('Style', 'planes.emStyle', B.MARKS));
+      fields.push(pick(FWL('flights.planes.em-style'), 'planes.emStyle', B.MARKS));
       fields.push(num('Weight', 'planes.emWidth', 1, 6, 0.5, function (v) { return v + ' px'; }));
-      fields.push(C('Colour', 'planes.em'));
+      fields.push(C(FWL('flights.planes.em-colour'), 'planes.em'));
       fields.push(K.Nt('', 'On the helicopter squawking 7700 in the preview; on the orb, round any aircraft in an emergency.'));
     } else if (step === 'words') {
       var W = d.words, Z = B.sizes(d), F = d.frames;
@@ -635,25 +647,25 @@
         return K.Sa('', text, st);
       };
       fields.push(K.H('Typeface'));
-      fields.push(K.Sl('Face', W.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('words.face', v); }));
-      fields.push(num('Size', 'words.size', 14, 22, 1, function (v) { return v + ' px'; }));
+      fields.push(K.Sl(FWL('flights.words.face'), W.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('words.face', v); }));
+      fields.push(num(FWL('flights.words.size'), 'words.size', 14, 22, 1, function (v) { return v + ' px'; }));
       fields.push(K.Nt('', 'The quiet and warning words are 2 px smaller, never under 14.'));
       fields.push(K.H('Body'));
-      fields.push(C('Colour', 'words.body')); fields.push(sample('body', 'UAL1532  B38M'));
+      fields.push(C(FWL('flights.words.body'), 'words.body')); fields.push(sample('body', 'UAL1532  B38M'));
       fields.push(K.Nt('', 'The info card, and the aircraft count while the scope roams.'));
       fields.push(K.H('Accent'));
-      fields.push(C('Colour', 'words.accent')); fields.push(C('Fades to', 'words.accent2', { none: true })); fields.push(sample('accent', '1 of 12'));
+      fields.push(C(FWL('flights.words.accent'), 'words.accent')); fields.push(C(FWL('flights.words.accent2'), 'words.accent2', { none: true })); fields.push(sample('accent', '1 of 12'));
       fields.push(K.Nt('', 'The header in Info and Zoom: the preview’s Info shows it.'));
       fields.push(K.H('Quiet'));
-      fields.push(C('Colour', 'words.quiet')); fields.push(sample('quiet', 'live  adsb.fi'));
+      fields.push(C(FWL('flights.words.quiet'), 'words.quiet')); fields.push(sample('quiet', 'live  adsb.fi'));
       fields.push(K.Nt('', 'The footer while the feed is live, and the range figure.'));
       fields.push(K.H('Warning'));
-      fields.push(C('Colour', 'words.warning')); fields.push(sample('warning', 'feed down 3 min'));
+      fields.push(C(FWL('flights.words.warning'), 'words.warning')); fields.push(sample('warning', 'feed down 3 min'));
       fields.push(K.Nt('', 'The footer when the feed is down or no home is set: Alert shows it.'));
     } else if (step === 'frames') {
       var Fr = d.frames, L = B.layout(d);
       fields.push(K.H('Frames'));
-      fields.push(pick('Style', 'frames.style', B.FRAME_STYLES));
+      fields.push(pick(FWL('flights.frames.style'), 'frames.style', B.FRAME_STYLES));
       if (Fr.style === 'picture') {
         var fit = B.pictureFit(d);
         fields.push(K.Fi('Picture', function (e) {
@@ -662,17 +674,17 @@
         }, Fr.image ? 'cut in nine to every frame' : 'none yet', 'image/png,image/svg+xml,image/webp', function (pk) { upd('frames.image', pk.url); }));
         fields.push(K.Nt('', 'Best: a PNG about ' + fit[0] + ' × ' + fit[1] + ' px (three times the card), its corners in the outer sixth. The corners keep their shape; the edges and middle stretch to the card.'));
         fields.push(num('Corners', 'frames.corner', 4, 32, 1, function (v) { return v + ' px'; }));
-        fields.push(num('Opacity', 'frames.opacity', 0.3, 1, 0.02, pct));
+        fields.push(num(FWL('flights.frames.opacity'), 'frames.opacity', 0.3, 1, 0.02, pct));
       } else if (Fr.style !== 'none') {
-        fields.push(C('Fill', 'frames.fill'));
-        fields.push(num('Opacity', 'frames.opacity', 0.3, 1, 0.02, pct));
-        fields.push(num('Edge', 'frames.edge', 0, 4, 0.25, function (v) { return v ? v + ' px' : 'none'; }));
+        fields.push(C(FWL('flights.frames.fill'), 'frames.fill'));
+        fields.push(num(FWL('flights.frames.opacity'), 'frames.opacity', 0.3, 1, 0.02, pct));
+        fields.push(num(FWL('flights.frames.edge'), 'frames.edge', 0, 4, 0.25, function (v) { return v ? v + ' px' : 'none'; }));
         if (Fr.edge && !/^(brass|silver|bronze|gold)$/.test(Fr.style)) fields.push(C('Edge colour', 'frames.line'));
       }
-      fields.push(num('Padding', 'frames.pad', 2, 16, 1, function (v) { return v + ' px'; }));
+      fields.push(num(FWL('flights.frames.pad'), 'frames.pad', 2, 16, 1, function (v) { return v + ' px'; }));
       if (Fr.style !== 'none') {
         fields.push(K.H('The card’s shadow'));
-        fields.push(onOff('Shadow', 'frames.shadow.on', 'Under it', 'None'));
+        fields.push(onOff(FWL('flights.frames.shadow'), 'frames.shadow.on', 'Under it', 'None'));
         if (Fr.shadow && Fr.shadow.on) {
           fields.push(num('Softness', 'frames.shadow.blur', 0.5, 6, 0.5, function (v) { return v + ' px'; }));
           fields.push(num('Drop', 'frames.shadow.drop', 0, 8, 1, function (v) { return v + ' px'; }));
@@ -680,8 +692,8 @@
         }
       }
       fields.push(K.H('The info card'));
-      fields.push(num('Width', 'frames.card.width', 200, 320, 4, function (v) { return v + ' × ' + L.card.inner[3] + ' px'; }));
-      fields.push(pick('Place', 'frames.card.place', [['auto', 'Auto'], ['bottom', 'Bottom'], ['top', 'Top']]));
+      fields.push(num(FWL('flights.frames.card-width'), 'frames.card.width', 200, 320, 4, function (v) { return v + ' × ' + L.card.inner[3] + ' px'; }));
+      fields.push(pick(FWL('flights.frames.card-place'), 'frames.card.place', [['auto', 'Auto'], ['bottom', 'Bottom'], ['top', 'Top']]));
       fields.push(K.Nt('', Fr.card.place === 'auto'
         ? 'Auto: at the bottom, moving to the top while the plane it describes flies under it.'
         : 'The card stays at the ' + Fr.card.place + ', over whatever flies under it.'));
@@ -709,20 +721,38 @@
     migrate: { 1: function (o) { o.design = B.upgrade1(o.design); return o; }, 2: function (o) { o.design = B.upgrade2(o.design); return o; } },
     check: checkDesign, complete: B.complete,
     blank: { note: FW('flights.blank-note'), make: function () { return B.preset('blank'); } },
-    templates: B.STARTS.map(function (k) {
-      var f = B.startInfo(k), pd = B.preset(k);
-      return { key: k, name: f.title, note: B.GROUND_TITLES[pd.scope.ground] + ' · ' + (B.ARMS.find(function (r) { return r[0] === pd.arm.kind; }) || [0, pd.arm.kind])[1],
-        make: function () { return B.preset(k); } };
-    }),
+    // the template table (v192-ed FE2): names and notes are words, per locale, and a preset the
+    // file leaves out falls back to the engine's own title and ground-and-arm blurb, exactly as
+    // the clock's getter does (clock-host.js). `recommend` is the table's, and it is what makes
+    // the host draw the start sheet (host.js: recT gates the sheet prop).
+    get templates() {
+      var tab = ((root.OrbData || {})['templates:flights@en'] || {}).names || {};
+      return B.STARTS.map(function (k) {
+        var f = B.startInfo(k), w = tab[k] || {};
+        var pd = B.preset(k);
+        return { key: k, name: w.name || f.title,
+          note: w.note || (B.GROUND_TITLES[pd.scope.ground] + ' · ' + (B.ARMS.find(function (r) { return r[0] === pd.arm.kind; }) || [0, pd.arm.kind])[1]),
+          make: function () { return B.preset(k); } };
+      });
+    },
+    get recommend() { return ((root.OrbData || {})['templates:flights@en'] || {}).recommend || undefined; },
     start: 'modern',
+    // the depth table (v192-ed FE1): the pane's entry from the app's own `depth:flights` data
+    // file, and the three names flights' depths wear. The host hands both to S.Fields; the kit
+    // folds with them, and an app that declares neither renders as flat as it does today.
+    depth: function (step) { var T = (root.OrbData || {})['depth:flights']; return (T && T[step]) || null; },
+    depthTitles: { look: FW('flights.depth.look'), fine: FW('flights.depth.fine'), wm: FW('flights.depth.wm'),
+      fineTip: FW('flights.depth.fine-tip'), wmTip: FW('flights.depth.wm-tip') },
     picture: function (d, px) { return B.thumb(d, px); },
-    steps: [['scope', 'Scope'], ['map', 'Map'], ['arm', 'Arm'], ['planes', 'Planes'], ['words', 'Words'], ['frames', 'Frames']],
+    steps: [['scope', FW('flights.step.scope')], ['map', FW('flights.step.map')], ['arm', FW('flights.step.arm')], ['planes', FW('flights.step.planes')], ['words', FW('flights.step.words')], ['frames', FW('flights.step.frames')]],
+    // the steps are a Go to menu (v192-ed FE3), the clock's own choice
+    nav: 'list',
     parts: [
-      { id: 'scope', label: 'Scope', icon: '◎', note: function (d) { return B.GROUND_TITLES[d.scope.ground]; } },
-      { id: 'map', label: 'Map', icon: '▦', note: function (d) { return d.map && d.map.on ? (M.LOOKS.find(function (l) { return l[0] === d.map.look; }) || [0, ''])[1] : 'none'; } },
-      { id: 'arm', label: 'Arm', icon: '◜', note: function (d) { return d.arm.kind === 'none' ? FW('flights.arm.none') : FW('flights.arm.kind.' + d.arm.kind) + ' · ' + FW('flights.arm.seconds', { n: B.period(d) }); } },
-      { id: 'planes', label: 'Planes', icon: '✈', note: function (d) { return d.planes.family === 'custom' ? 'your own' : A().families[d.planes.family].title; } },
-      { id: 'words', label: 'Words', icon: 'A', note: function (d) { return d.words.face; }, also: ['frames'] },
+      { id: 'scope', label: FW('flights.step.scope'), icon: '◎', note: function (d) { return B.GROUND_TITLES[d.scope.ground]; } },
+      { id: 'map', label: FW('flights.step.map'), icon: '▦', note: function (d) { return d.map && d.map.on ? (M.LOOKS.find(function (l) { return l[0] === d.map.look; }) || [0, ''])[1] : FW('flights.part.map-off'); } },
+      { id: 'arm', label: FW('flights.step.arm'), icon: '◜', note: function (d) { return d.arm.kind === 'none' ? FW('flights.arm.none') : FW('flights.arm.kind.' + d.arm.kind) + ' · ' + FW('flights.arm.seconds', { n: B.period(d) }); } },
+      { id: 'planes', label: FW('flights.step.planes'), icon: '✈', note: function (d) { return d.planes.family === 'custom' ? FW('flights.part.planes-own') : A().families[d.planes.family].title; } },
+      { id: 'words', label: FW('flights.step.words'), icon: 'A', note: function (d) { return d.words.face; }, also: ['frames'] },
     ],
     fields: fields,
     views: [

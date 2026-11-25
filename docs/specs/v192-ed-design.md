@@ -542,6 +542,46 @@ strip, the fit row carries the render link, and a schema-1 flights fixture migra
 runner with the same bytes the inline handlers make. The shelf re-bakes byte-identically
 (`python3 tools/bake/bake_drift.py`) — re-hosting a pane must not move a pixel.
 
+## Step 4's run: what the three items met on the way in
+
+Step 4 (FE1–FE3) is written. Five things the spec could not know turned up, and each is named here
+rather than left in a commit message.
+
+- **A changed app is a versioned app.** Once flights' editor bytes move, `tools/check_app_versions.py`
+  (ruling 39) refuses the re-hosted `flights.orbapp` under `v1.9.1`, and the bump it demands then
+  makes `tools/rebake_shelf.py --check` refuse the shelf theme that carried the old stamp — so the
+  step that ships FE1–FE3 also owes `apps/flights/version.txt` → `v1.9.2` and a re-baked
+  `flights-scope.orbtheme`, both outside its scope list. Step 1 set the precedent for exactly this
+  pair on the clock. The re-bake moves no pixels: the old and new themes are the same length and
+  differ in 16 bytes, all of them the header's serial/CRC/time stamps and the design region's one
+  `made` byte, and the card stem stays `flights-scope-6a0fc390cd50`. This branch's scope list does
+  not carry the pair, and the step refuses to widen its own list or edit its own gate: the pair
+  waits on the orchestrator's ruling, and the refusal above is the step's open question.
+- **The shallowest depth has no header to name.** The kit draws Look's rows and nothing above them
+  (`studio.js`'s `g.look.map(draw('look'))`), so there is no string slot for *Basic*. It ships as a
+  key and a words entry the kit does not read, so the owner's three names are all in one file and a
+  follow-up that draws the shallow header can name it from there.
+- **Rows whose label changes with the design cannot be listed.** `Tint`/`Colours`, `Face` and the
+  map's ink and number rows answer to the design they are drawn on, so they have no one key to be
+  named by; they stay literal and the kit puts them in the third drawer, which is what the clock's
+  own table already does with the arm's picture rows.
+- **`editors-smoke.js` cannot walk into an app that recommends.** Its probe presses the plain four
+  ways' `New` button, which a sheet no longer draws, so since step 1 it fails for the clock too —
+  and the check is not in `check` or `check-sandbox`, which is why it went unseen. The two-line fix
+  (press the sheet's recommended card, else its first card) was proved on this step's editor out of
+  the tree: 30 checks green for both apps, hub and web. It belongs to the suite's owner.
+- **`words-literals.js` still does not read `flights-editor.js`.** The audit was deferred on purpose:
+  the file carries the traffic fixture's callsigns, the option lists, the font names, `'Title Case'`
+  and `'Aa'`, and a naive pass refuses those as words. The audit that ships is the one the suite can
+  enforce — the flights suite fails on a key the words file forgot *and* on an entry the editor never
+  asks for. Widening `FILES` is a separate step with a carve-out list in hand.
+
+The sheet's own strings are the host's and unchanged: eyebrow *New flights*, heading *What should we
+start from?*, line *Every choice gives you a flights that already works…*, and *Start with an empty
+case* for Build your own. Three of those read badly in English and are the owner's to reword in
+`tools/orb-manager/web/words.en.js` — `a flights` for want of a plural-safe `{title}`, and the
+empty-case row, which for a watch app in a rack means the case and for flights means nothing at all.
+
 ## Step map
 
 Five steps. The order is not cosmetic: step 1 is the host work the other steps build on, and step 5

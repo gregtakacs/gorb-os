@@ -31,8 +31,8 @@
  * component's exported `diskio` include dir, and diskio_impl.h pulls FatFs's own diskio.h
  * from its `src` dir — those two are the component's whole public INCLUDE_DIRS, and main
  * already REQUIRES fatfs, so this is the component's own door and no private file is being
- * reached into. The sdmmc glue's five entries are global in diskio_sdmmc.c but only
- * partly declared there, so the externs below spell them out with their own return types. */
+ * reached into. The glue's five entries themselves are static in diskio_sdmmc.c, so the
+ * counting copy below is written against the public sdmmc API they call. */
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 
@@ -717,9 +717,9 @@ esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])
  *
  * The setup erase is FatFs `f_mkfs` on the volume we have mounted, so every sector it
  * touches goes through the diskio layer. That is the only honest place to instrument:
- * the count is real writes to the card, not a timer pretending to be one. We take the
- * sdmmc glue FatFs is already using, re-register it with the write entry wrapped, and
- * report (done, total) upward for as long as the erase runs.
+ * the count is real writes to the card, not a timer pretending to be one. We put a
+ * counting copy of the sdmmc glue on the drive the card is bound to, report (done, total)
+ * upward for as long as the erase runs, and hand the drive back to IDF's own glue after.
  *
  * `total` is an ESTIMATE of the sectors a FAT32 format writes on this geometry — the
  * MBR, the two copies of the boot region, both FATs and the first cluster of the root
@@ -727,16 +727,8 @@ esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])
  * 0 means "we cannot price this geometry", which the caller must paint as stage only:
  * the bar never lies, it is absent instead.
  */
-/* The return types are the definitions' (diskio_sdmmc.c:37,42,50,62,91): DSTATUS for the
- * two that report drive state, DRESULT for the three that move sectors. */
-extern DSTATUS ff_sdmmc_initialize(BYTE pdrv);
-extern DSTATUS ff_sdmmc_status(BYTE pdrv);
-extern DRESULT ff_sdmmc_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count);
-extern DRESULT ff_sdmmc_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count);
-extern DRESULT ff_sdmmc_ioctl(BYTE pdrv, BYTE cmd, void *buff);
-
 /* ff.c keeps this one private: the sectors the MBR's estimated geometry reserves in front
- * of the volume, i.e. the first LBA a format writes (ff.c:5773, used at ff.c:6035). */
+ * of the volume, i.e. the first LBA a format writes (ff.c:5781, used at ff.c:6043). */
 #define FMT_N_SEC_TRACK  63
 
 static struct {
@@ -744,6 +736,8 @@ static struct {
     void *ctx;
     uint32_t total;             /* sectors the format is expected to write, 0 = unknown */
     uint32_t done;              /* sectors actually counted so far */
+    BYTE     pdrv;              /* the drive the counting glue is on, while it is */
+    sdmmc_card_t *card;         /* and the card bound to it */
 } s_fmt;
 
 /*
@@ -802,26 +796,105 @@ static void fmt_report(uint32_t done)
     s_fmt.pct(s_fmt.ctx, done, s_fmt.total);
 }
 
-/* The diskio write, counted. Only a counted write moves the number: a failed one is not
- * progress, and reading the line again is the caller's job, not ours. */
-static DRESULT fmt_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)
+/*
+ * The counting glue: five entries, in diskio_sdmmc.c's own order. IDF declares its glue
+ * `static` (diskio_sdmmc.c:20,37,42,50,62,91 of IDF 5.5.6 — the version this firmware
+ * builds with), so a counting copy cannot forward to it and is written against the public
+ * sdmmc API the copy calls, entry for entry: the same calls, the same answers, our count
+ * added to the write. That is the whole difference the format sees, and it lasts only for
+ * the format: teardown is IDF's own ff_diskio_register_sdmmc(), which rebuilds IDF's own
+ * struct from IDF's own functions. Nothing else in the firmware ever runs this copy.
+ *
+ * Copying it is a real hazard, so the entries name what they copy: a future IDF that
+ * changes one of them changes this diff, and the suite in tools/host_sdw_erase_test.py
+ * still passes either way because it tests the arithmetic, not the forwarding.
+ */
+
+/* diskio_sdmmc.c's ff_sdmmc_card_available(): the card answers or the drive is noinit. */
+static DSTATUS fmt_glue_available(void)
 {
-    const DRESULT r = ff_sdmmc_write(pdrv, buff, sector, count);
+    if (s_fmt.card == NULL || sdmmc_get_status(s_fmt.card) != ESP_OK)
+        return STA_NOINIT;
+    return 0;
+}
+
+static DSTATUS fmt_glue_init(BYTE pdrv)
+{
+    (void)pdrv;
+    return fmt_glue_available();
+}
+
+/* IDF's ff_sdmmc_status checks the card only when the mount asked for it, through
+ * ff_sdmmc_set_disk_status_check (vfs_fat_sdmmc.c:164, fed by disk_status_check_enable).
+ * This firmware never sets that field, so IDF's own answer for this drive is 0; so is ours. */
+static DSTATUS fmt_glue_status(BYTE pdrv)
+{
+    (void)pdrv;
+    return 0;
+}
+
+static DRESULT fmt_glue_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count)
+{
+    if (pdrv != s_fmt.pdrv || s_fmt.card == NULL)
+        return RES_PARERR;
+    return sdmmc_read_sectors(s_fmt.card, buff, sector, count) == ESP_OK ? RES_OK : RES_ERROR;
+}
+
+/* The one entry that is more than a copy: a write that worked moves the figure. A write
+ * that failed is not progress, and reading the line again is the caller's job, not ours. */
+static DRESULT fmt_glue_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)
+{
+    if (pdrv != s_fmt.pdrv || s_fmt.card == NULL)
+        return RES_PARERR;
+    const DRESULT r = sdmmc_write_sectors(s_fmt.card, buff, sector, count) == ESP_OK ? RES_OK : RES_ERROR;
     if (r == RES_OK)
         fmt_report(s_fmt.done += count);
     return r;
 }
 
-/* The five glue entries, our write in place of theirs. IDF builds this struct privately
- * inside ff_diskio_register_sdmmc(), so the counting copy is spelled out here — every
- * other entry is the very same function, which is the point: nothing about how the format
- * reaches the card changes except that we hear about the writes. */
+/* ff.c:6086 and ff.c:6315 issue CTRL_TRIM with its result unchecked, and f_mkfs is the
+ * only thing calling in here — but a clean slate that quietly stopped discarding would be
+ * a smaller clean slate, so the case is carried over rather than dropped. */
+static DRESULT fmt_glue_ioctl(BYTE pdrv, BYTE cmd, void *buff)
+{
+    if (pdrv != s_fmt.pdrv || s_fmt.card == NULL)
+        return RES_PARERR;
+    sdmmc_card_t *card = s_fmt.card;
+    switch (cmd) {
+    case CTRL_SYNC:
+        return RES_OK;
+    case GET_SECTOR_COUNT:
+        *(DWORD *)buff = card->csd.capacity;
+        return RES_OK;
+    case GET_SECTOR_SIZE:
+        *(uint16_t *)buff = (uint16_t)card->csd.sector_size;      /* ff.c reads it as WORD */
+        return RES_OK;
+    case GET_BLOCK_SIZE:
+        return RES_ERROR;                    /* IDF's own answer: f_mkfs uses its default */
+#if FF_USE_TRIM
+    case CTRL_TRIM: {
+        /* Not a write, so it moves no figure: a trim tells the card it may forget sectors,
+         * it does not write one. Same argument diskio_sdmmc.c's ff_sdmmc_trim makes. */
+        const DWORD first = *(const DWORD *)buff;
+        const DWORD last = *((const DWORD *)buff + 1);
+        if (sdmmc_can_trim(card) != ESP_OK)
+            return RES_PARERR;
+        const sdmmc_erase_arg_t arg = sdmmc_can_discard(card) == ESP_OK ? SDMMC_DISCARD_ARG
+                                                                       : SDMMC_ERASE_ARG;
+        return sdmmc_erase_sectors(card, first, last - first + 1, arg) == ESP_OK ? RES_OK : RES_ERROR;
+    }
+#endif
+    default:
+        return RES_ERROR;
+    }
+}
+
 static const ff_diskio_impl_t s_fmt_impl_counting = {
-    .init = &ff_sdmmc_initialize,
-    .status = &ff_sdmmc_status,
-    .read = &ff_sdmmc_read,
-    .write = &fmt_write,
-    .ioctl = &ff_sdmmc_ioctl,
+    .init = &fmt_glue_init,
+    .status = &fmt_glue_status,
+    .read = &fmt_glue_read,
+    .write = &fmt_glue_write,
+    .ioctl = &fmt_glue_ioctl,
 };
 
 /*
@@ -836,10 +909,14 @@ static esp_err_t fmt_hook(const sdmmc_card_t *card, int on)
     const BYTE pdrv = ff_diskio_get_pdrv_card(card);
     if (pdrv == 0xff)
         return ESP_FAIL;
-    if (on)
+    if (on) {
+        s_fmt.pdrv = pdrv;
+        s_fmt.card = (sdmmc_card_t *)card;   /* IDF's own registration takes it non-const */
         ff_diskio_register(pdrv, &s_fmt_impl_counting);
-    else
+    } else {
         ff_diskio_register_sdmmc(pdrv, (sdmmc_card_t *)card);
+        s_fmt.card = NULL;
+    }
     return ESP_OK;
 }
 

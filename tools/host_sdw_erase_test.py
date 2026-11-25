@@ -282,6 +282,19 @@ def lints():
         fail("orb_sd.c: the counting diskio hook must go on AND come off the same drive")
     if "ff_diskio_register_sdmmc(pdrv" not in sd:
         fail("orb_sd.c: taking the hook off means re-registering IDF's own glue, not a copy of it")
+    impl = sd[sd.find("static const ff_diskio_impl_t s_fmt_impl_counting = {"):]
+    impl = impl[:impl.find("};") + 1] if impl else ""
+    if ".write = &fmt_glue_write," not in impl:
+        fail("orb_sd.c: the counting impl no longer routes writes through fmt_glue_write")
+    w = fn_body(sd, "static DRESULT fmt_glue_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)") or ""
+    if "sdmmc_write_sectors" not in w or "fmt_report(s_fmt.done += count)" not in w:
+        fail("orb_sd.c: fmt_glue_write must count the sectors the card accepted — the count "
+             "is the bar, and a failed write is not progress")
+    # The trap this step already fell into once: IDF's own sdmmc glue is `static` in
+    # diskio_sdmmc.c, so an extern-declared ff_sdmmc_* compiles and dies at the link.
+    if re.search(r"\bextern\s+\w+\s+ff_sdmmc_", sd):
+        fail("orb_sd.c: externs an ff_sdmmc_* symbol — IDF keeps those static, so the build "
+             "would fail at the link. The counting copy calls the public sdmmc API instead.")
     if "orb_sd_format_mounted(erase_pct" not in sdw or "orb_sd_format_unreadable(erase_pct" not in sdw:
         fail("orb_sdw.c: the boot step must hand the format its own progress thunk")
 

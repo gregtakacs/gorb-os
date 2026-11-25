@@ -3636,6 +3636,27 @@ void menu_view_open_phone(void)
     ESP_LOGI(TAG, "phone card open from the carousel");
 }
 
+/* BF37 (v192 §7): the carousel's Link card, unlinked — the LINK TO ACCOUNT page, the same page
+ * the top row and the service row open; back lands on the top page as the Phone card's does. */
+void menu_view_open_link(void)
+{
+    edit_end();
+    s_armed = true;
+    s_note[0] = '\0';
+    s_pg = P(PG_LINK);
+    s_cur = 0;
+    s_ui.status[0] = '\0';
+    if (s_pg->enter) s_pg->enter();
+    repaint();
+    ESP_LOGI(TAG, "link page open from the carousel");
+}
+
+/* BF37: the major door's word by the link — the top row's label and the carousel card's name. */
+const char *menu_view_link_word(void)
+{
+    return orb_studio_linked() ? ORB_MENU_W_STUDIO_MODE : ORB_MENU_W_LINK_ACCOUNT;
+}
+
 void menu_view_open_settings(void)
 {
     edit_end();

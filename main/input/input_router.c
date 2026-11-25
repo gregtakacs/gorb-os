@@ -954,6 +954,15 @@ void input_router_open_phone(void)
     ESP_LOGI(TAG, "phone card from the carousel");
 }
 
+void input_router_open_link(void)
+{
+    orb_carousel_cancel();
+    disarm_all();
+    if (set_screen(orb_app_home(), true) != ESP_OK) return;
+    if (!orb_app_open_link()) return;
+    ESP_LOGI(TAG, "link card from the carousel");
+}
+
 void input_router_open_settings(void)
 {
     orb_carousel_cancel();

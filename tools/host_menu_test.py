@@ -4346,6 +4346,17 @@ def main():
           and tcode.count("s_uninst_arm == door_subject()") == 1
           and tcode.count("s_cardrm_arm != door_subject()") == 1
           and tcode.count("s_cardrm_arm == door_subject()") == 1)
+    # BF37 (v192 §7, ruling 6): the major door is also a carousel card beside Phone, its art and
+    # its press following the link — the committed drawn cards, never a placeholder.
+    strip_src = open(os.path.join(ROOT, "main", "display", "orb_strip.c")).read()
+    check("the carousel's Link card draws Studio Mode when linked and Link to account when not",
+          "orb_ui_icon_studio_z" in strip_src and "orb_ui_icon_link_z" in strip_src
+          and "orb_studio_linked()" in strip_src
+          and "kind = IT_LINK" in strip_src)
+    check("the Link card opens LINK TO ACCOUNT unlinked and the studio window linked",
+          re.search(r"IT_LINK && !s_link_linked\)\s*\{\s*input_router_open_link\(\);", strip_src) is not None
+          and re.search(r"IT_LINK\)\s*\{.*?orb_studio_start\(true\)", strip_src, re.S) is not None
+          and "s_pg = P(PG_LINK);" in menu_src)
     check("the switch model stays dead",
           "top_item_t" not in menu_src and re.search(r"\bs_page\b", menu_src) is None
           and not re.search(r"\bcase PG_", tcode))

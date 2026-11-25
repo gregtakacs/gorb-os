@@ -26,6 +26,8 @@
 #include "orb_inflate.h"     /* a thumbnail shrunk as it streams */
 #include "orb_disc.h"
 #include "orb_ui_icons.h"   /* §61: the drawn Settings card */
+#include "orb_studio.h"     /* BF37: the Link card follows the orb's link */
+#include "menu_view.h"      /* BF37: the Link card's name is the menu row's word */
 #include "orb_app_wasm.h"   /* §61: an app's own icon */
 
 static const char *TAG = "strip";
@@ -54,7 +56,7 @@ static const char *TAG = "strip";
 /* One place on the strip: an app, or the gear (app NULL). The picture is a square in
  * wire order: the theme's preview (PV), the glass as the carousel found it (W, the app
  * it opened on, until the strip moves off it), or the gear. */
-typedef enum { IT_APP = 0, IT_SETTINGS, IT_PHONE } it_kind_t;
+typedef enum { IT_APP = 0, IT_SETTINGS, IT_PHONE, IT_LINK } it_kind_t;
 typedef struct {
     const orb_app_t *app;
     it_kind_t        kind;      /* app NULL: the Settings or the Phone card (§67.9) */
@@ -98,6 +100,8 @@ static char      s_hi_want[24];
 static TaskHandle_t s_pv_th;
 static uint16_t *s_gear;        /* PV x PV wire order, made at open, freed at close */
 static uint16_t *s_phone;       /* §67.9: the Phone card, the same way              */
+static uint16_t *s_link;        /* BF37 (v192 §7): Link to account / Studio Mode, by the link */
+static bool      s_link_linked; /* which art s_link holds: drawn at open from the link state */
 static volatile bool s_thumbs_want; /* the carousel is open: build its thumbnails */
 /* Owner, 2026-11-09: three thumbnails at most, whatever the apps — and then, with previews
  * the first thing the cache evicts and so often read off the card, one more: the app after
@@ -613,7 +617,8 @@ static const uint16_t *name_of(int i)
     lv_canvas_set_draw_buf(cv, db);
     const orb_app_t *a = s_it[i].app;
     const char *txt = a ? (a->title ? a->title : a->slug) :
-                      s_it[i].kind == IT_PHONE ? "Phone" : "Settings";
+                      s_it[i].kind == IT_PHONE ? "Phone" :
+                      s_it[i].kind == IT_LINK ? menu_view_link_word() : "Settings";
     lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
     lv_layer_t layer;
     lv_canvas_init_layer(cv, &layer);
@@ -868,6 +873,8 @@ static void strip_give_back(void)
     s_gear = NULL;
     orb_glass_free(s_phone);
     s_phone = NULL;
+    orb_glass_free(s_link);
+    s_link = NULL;
     for (int i = 0; i < MAX_ITEMS; i++) s_it[i].name = NULL;
     orb_glass_free(s_names);
     s_names = NULL;
@@ -936,7 +943,16 @@ bool orb_strip_open(const orb_app_t *from, int step)
     /* §67.9: the Phone card beside Settings, the settings page's QR for a phone; drawn by
      * tools/ui_icons like the gear, made per open and freed at close */
     if (!s_phone) s_phone = card_plane(orb_ui_icon_phone_z, orb_ui_icon_phone_n, orb_ui_icon_phone_side);
-    for (size_t i = 0; i < orb_app_count() && s_n < MAX_ITEMS - 2; i++) {
+    /* BF37 (v192 §7, ruling 6): the major door beside Phone — Link to account while unlinked,
+     * Studio Mode once linked; the art is picked at open and redrawn if the link moved since */
+    const bool linked = orb_studio_linked();
+    if (s_link && s_link_linked != linked) { orb_glass_free(s_link); s_link = NULL; }
+    if (!s_link) {
+        s_link = linked ? card_plane(orb_ui_icon_studio_z, orb_ui_icon_studio_n, orb_ui_icon_studio_side)
+                        : card_plane(orb_ui_icon_link_z, orb_ui_icon_link_n, orb_ui_icon_link_side);
+        s_link_linked = linked;
+    }
+    for (size_t i = 0; i < orb_app_count() && s_n < MAX_ITEMS - 3; i++) {
         const orb_app_t *a = orb_app_at(i);
         if (!a || a->kind == ORB_APP_KIND_SHELL) continue;
         item_t *it = &s_it[s_n];
@@ -946,6 +962,7 @@ bool orb_strip_open(const orb_app_t *from, int step)
         if (a == from) s_from_i = s_n;
         s_n++;
     }
+    if (s_link) s_it[s_n++] = (item_t){ .app = NULL, .kind = IT_LINK, .px = s_link, .side = PV };
     if (s_phone) s_it[s_n++] = (item_t){ .app = NULL, .kind = IT_PHONE, .px = s_phone, .side = PV };
     s_it[s_n] = (item_t){ .app = NULL, .kind = IT_SETTINGS, .px = s_gear, .side = PV };
     if (from == NULL || from->kind == ORB_APP_KIND_SHELL) s_from_i = s_n;
@@ -1011,6 +1028,7 @@ static void strip_trim(void)
     }
     if (s_gear && s_gear != kp) { orb_glass_free(s_gear); s_gear = NULL; freed++; }
     if (s_phone && s_phone != kp) { orb_glass_free(s_phone); s_phone = NULL; freed++; }
+    if (s_link && s_link != kp) { orb_glass_free(s_link); s_link = NULL; freed++; }
     orb_glass_free(s_names);
     s_names = NULL;
     s_name_i = -1;
@@ -1039,11 +1057,26 @@ static void finish(int64_t now)
         input_router_show(it->app);
     } else if (it->kind == IT_PHONE) {
         input_router_open_phone();
+    } else if (it->kind == IT_LINK && !s_link_linked) {
+        input_router_open_link();
+    } else if (it->kind == IT_LINK) {
+        /* BF37, ruling 6: one press — the standard window opens through the service page's own
+         * ask (O3's one-session rule holds), the green pill rises on its hook in orb_studio, and
+         * the glass goes back to the app the carousel opened over, as the menu row's exit does */
+        (void)orb_studio_start(true);
+        const orb_app_t *back = s_it[s_from_i].app;
+        if (back) {
+            orb_sched_set_running(true);
+            orb_app_cover(false);
+        } else {
+            input_router_home();
+        }
     } else {
         input_router_open_settings();
     }
     ESP_LOGI(TAG, "opened %s", it->app && it->app->slug ? it->app->slug :
-                                it->kind == IT_PHONE ? "phone" : "settings");
+                                it->kind == IT_PHONE ? "phone" :
+                                it->kind == IT_LINK ? (s_link_linked ? "studio" : "link") : "settings");
     s_t0 = now;
     s_st = ST_SETTLE;
     if (s_out_z < 1.0f) {

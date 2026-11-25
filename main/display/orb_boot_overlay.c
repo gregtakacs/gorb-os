@@ -198,10 +198,14 @@ static bool      s_warned_no_panel;
  * an honest arc costs ~18 band passes; the bar costs one, inside the same
  * "one reused buffer, nothing on the paint path" budget the section names. */
 
-/* Clear the band and stamp one ASCII string centered at its top. Unknown
- * bytes (including the em dash the store sentences use) render as '?': the
- * overlay's contract is that it always paints something legible from the word
- * it was handed, and a font with no lowercase-and-dash cover is no cover. */
+/* Clear the band and stamp one ASCII string centered at its top. Bytes that
+ * are not printable ASCII render as '?': the overlay's contract is that it
+ * always paints something legible from the word it was handed, and a font
+ * with no lowercase-and-dash cover is no cover. Since v192 §2 the ruled
+ * stage sentences arrive through orb_boot_overlay_word(), which folds the
+ * word file's typographic set to "-" and "..." before the call; a '?' here
+ * now means a character the fold set has no match for, or a direct caller
+ * handing the glass raw bytes — the rule this file's mirror suite pins. */
 /* Rows [r0, r0+n) of the band, into `out` (n rows). */
 static uint32_t band_text(const char *s, uint16_t *out, int r0, int n)
 {

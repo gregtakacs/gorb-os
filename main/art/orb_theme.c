@@ -65,6 +65,7 @@
 #include "input_router.h"       /* input_router_request/current: the task-safe screen switch */
 #include "orb_studio_core.h"    /* BF7/BF8: the show fates a delivery's report reads (worn) */
 #include "orb_boot_overlay.h"   /* the store's progress frames (§6.3) */
+#include "orb_boot_words.h"     /* the stage sentences are ruled words (v192 §2) */
 #include "display.h"            /* display_lvgl_passes: the store waits out a render before it unmaps */
 #include "freertos/task.h"      /* vTaskDelay: the park wait rides ticks, not a spin */
 #include "mbedtls/sha256.h"  /* theme_id(): sha256 over "slug/name" -> the card filename */
@@ -1903,7 +1904,7 @@ static volatile bool s_glass_held;
  * An unpark puts the dial back whole: the slot may stand armed invalid, but the
  * mapped theme is still there, and the owner is owed the face they had. */
 static const orb_app_t *s_upload_was;
-static char s_upload_stage[12];   /* the stage word park() drew; progress() repeats it */
+static char s_upload_stage[ORB_BOOT_STAGE_MAX + 1];   /* the stage word park() drew; progress() repeats it */
 
 /* The old dial must be off the glass AND out of the renderer before the bank it
  * draws from is unmapped. A fixed wait is not that: on "Kite tourbillon" one LVGL
@@ -1942,7 +1943,14 @@ bool orb_theme_upload_park(uint32_t total, const char *stage)
         if (s_upload_was) input_router_request(s_upload_was);
         return false;
     }
-    strlcpy(s_upload_stage, stage && stage[0] ? stage : "copying", sizeof s_upload_stage);
+    /* Fold before the copy: the park draws s_upload_stage through the direct
+     * orb_boot_overlay(), and "Updating over USB…" is the one upload word
+     * whose ruled text carries a typographic byte (v192 §2). */
+    char stage_folded[ORB_BOOT_STAGE_MAX + 1];
+    strlcpy(s_upload_stage,
+            orb_boot_fold_into(stage && stage[0] ? stage : orb_boot_word(ORB_BOOT_UPLOAD_COPYING),
+                               stage_folded, sizeof stage_folded),
+            sizeof s_upload_stage);
     orb_boot_overlay_backdrop();
     orb_boot_overlay(s_upload_stage, 0, total, 0);
     return true;
@@ -2016,7 +2024,7 @@ static void store_progress(void *arg, uint32_t done, uint32_t total)
 {
     (void)arg;
     job_stage("storing", done, total);
-    orb_boot_overlay("storing", done, total, 0);
+    orb_boot_overlay_word(ORB_BOOT_STORING, done, total, 0);
 }
 
 bool orb_theme_store_torn(void)
@@ -2193,7 +2201,8 @@ static void bench_evict_job(void *arg)
     int r = ORB_POOL_ERR_ARG;
     /* the dial parks first, as a removal's does: an unmap under a drawing dial panicked
      * (Bronze 2026-11-08, "Cache disabled but cached memory region accessed") */
-    if (p && s_pool && pool_io(p) && store_park_dial(input_router_current(), 0, "removing")) {
+    if (p && s_pool && pool_io(p) && store_park_dial(input_router_current(), 0,
+                                                     orb_boot_word(ORB_BOOT_UPLOAD_REMOVING))) {
         orb_sound_stop_all();
         art_bank_unmap();
         s_slot_torn = true;
@@ -2914,7 +2923,7 @@ esp_err_t orb_theme_install_bundle(const char *id, char *why, size_t whysz)
          * the old theme's pixels, so a failure here is a reboot into the base
          * face with the sentence on the glass and the row, not a resume. */
         if (s_slot_torn) {
-            orb_boot_overlay(w ? w : "store failed", 0, 0, 0);
+            orb_boot_overlay(w ? w : orb_boot_word(ORB_BOOT_STORE_FAILED), 0, 0, 0);
             if (orb_jobs_reboot_soon("theme: the store failed with the map down") != ESP_OK)
                 ESP_LOGE(TAG, "torn store but the reboot could not be armed");
         }

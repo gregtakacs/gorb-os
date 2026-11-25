@@ -57,6 +57,7 @@ idf_component_register(
         # C2 (theme-delta plan §6.2): the boot/install overlay — the one painter
         # that runs with LVGL unarmed, on esp_lcd_panel_draw_bitmap alone.
         "display/orb_boot_overlay.c"
+        "display/orb_boot_words.c"    # the boot stage sentences + ASCII fold (tools/host_boot_words_test.py)
         # The system edge arc: a copy's progress round the rim, stamped into the DMA tiles.
         "display/orb_edge_arc.c"
         # The OS ring any app may set (§64.1): pure core + the LVGL-task glue, stamped like the arc.

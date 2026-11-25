@@ -159,5 +159,77 @@ ok(global.hand3(it.design(), 'old').motion.path === 'disc' && global.hand3(it.de
      rows + ' rows' + (bad.length ? '; ' + bad[0] : ''));
 }
 
+// ---- CE6: a hand drag stands on its hour detent --------------------------------------------
+// The drag path (onDown -> onMove -> flushDrag) magnets a hand to the marker set it is read
+// against — inside the tolerance only, and not at all on Alt — and leaves a flare, an opening,
+// the balance wheel and the drag's own distance rounding exactly as they were.
+{
+  global.requestAnimationFrame = () => 1;                                 // onMove defers; the test flushes by hand
+  it.forceUpdate = () => { };
+  it.now = () => at(10, 9, 36);                                           // a fixed time keeps the hands where the aims are
+  const stageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 466, height: 466 }), setPointerCapture() { } };
+  const ev = (x, y, mod) => ({ clientX: x, clientY: y, pointerId: 1, currentTarget: stageEl, altKey: !!mod });
+  const kOf = () => { const f = it.face(); return (f.inset || 1) * (f.dynK || 1); };
+  const toScreen = (x, y) => [233 + (x - 233) * kOf(), 233 + (y - 233) * kOf()];
+  // Grab the part at its own point, so the drag carries no offset, then move the cursor to the
+  // dial point that reads (deg, dist) about the centre the part is aligned to. onDown's hit test
+  // reaching another part (a sub-dial's rim crosses a hand's) is not what is under check here,
+  // so an unarmed grab arms the same drag the grab would have armed.
+  function aim(id, deg, dist, mod) {
+    const fc = it.face(), gg = fc.lay.G[id], hd = fc.hands.find((q) => q.id === id) || gg;
+    it.drag = null; it._pend = null; it._detent = null; it._clickAt = null;
+    it.setState({ status: '' });
+    it.onDown(ev(hd.x, hd.y));
+    if (!it.drag || it.drag.id !== id) { it.drag = { kind: 'comp', id: id, ox: 0, oy: 0 }; }
+    const a = (deg + (gg.hrot || 0)) * Math.PI / 180;
+    const pt = toScreen(gg.hx + Math.sin(a) * dist - gg.x + hd.x, gg.hy - Math.cos(a) * dist - gg.y + hd.y);
+    it.onMove(ev(pt[0], pt[1], mod));
+    const pend = it._pend, armed = it.drag.id;
+    it.flushDrag();
+    const status = it.state.status, c = it.design().comps.find((q) => q.id === id);
+    it.onUp();
+    return { pend, armed, angle: c.angle, dist: c.dist, status };
+  }
+  const flux0 = () => it.setState({ designs: { flux: E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.flux.design))) }, dial: 'flux' });
+  flux0();
+  const hrId = hid('hour'), mnId = hid('minute');
+  ok(it.face().lay.G[hrId] && it.face().lay.G[hrId].hrot === 0, 'the hour hand of Flux is drag-ready at its own centre');
+  let r = aim(hrId, 88, 60);
+  ok(r.armed === hrId && r.pend.angle === 90 && r.angle === 90 && r.dist === 60,
+     'a hand dragged to 88° writes the hour: exactly 90°', JSON.stringify([r.pend, r.angle, r.dist]));
+  ok(/\b3\b/.test(r.status) && /90/.test(r.status), 'and the status line names the hour it took', r.status);
+  r = aim(hrId, 92, 60);
+  ok(r.pend.angle === 90 && r.angle === 90 && r.dist === 60, 'and one dragged to 92° writes 90° too', JSON.stringify([r.pend, r.dist]));
+  r = aim(hrId, 86, 60);
+  ok(r.pend.angle === 86 && r.angle === 86 && r.dist === 60 && !/detent/i.test(r.status),
+     'one dragged to 86° keeps 86°, and says nothing about it', JSON.stringify([r.pend, r.angle, r.status]));
+  flux0();
+  r = aim(hrId, 88, 60, true);
+  ok(r.pend.angle === 88 && r.angle === 88 && !/detent/i.test(r.status),
+     'Alt means fine: the same drag with Alt writes the raw angle', JSON.stringify([r.pend, r.angle, r.status]));
+  flux0();
+  r = aim(mnId, 88, 60);
+  ok(r.pend.angle === 90 && /\b15\b/.test(r.status),
+     'a minute hand on a sixty-marker track stands on its own detent, and is named by it', JSON.stringify([r.pend, r.status]));
+  flux0();
+  r = aim(hrId, 88, 61.3);
+  ok(r.dist === 61.5, 'the magnet leaves the distance rounding as it is (61.3 px is 61.5)', JSON.stringify([r.pend, r.dist]));
+  r = aim(hrId, 86, 61.3);
+  ok(r.dist === 61.5 && r.angle === 86, 'with the magnet off the same aim writes the same distance', JSON.stringify([r.pend, r.dist]));
+  // a part that is not a hand goes where it is put
+  it.setState({ designs: { skeleton: E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.skeleton.design))) }, dial: 'skeleton' });
+  it.addComp('flare'); it.addComp('opening'); it.addComp('opening');
+  const cs0 = it.design().comps, flId = cs0.filter((c) => c.type === 'flare').pop().id;
+  const opIds = cs0.filter((c) => c.type === 'opening').map((c) => c.id), balId = opIds[opIds.length - 1], opId = opIds[opIds.length - 2];
+  it.setComp(balId, { show: 'balance' });
+  ok(it.design().comps.find((c) => c.id === balId).show === 'balance', 'the balance wheel is an opening the drag can find');
+  r = aim(flId, 88, 110);
+  ok(r.pend.angle === 88 && r.angle === 88 && r.dist === 110, 'the same drag on a flare writes the raw angle', JSON.stringify([r.pend, r.angle]));
+  r = aim(opId, 92, 120);
+  ok(r.pend.angle === 92 && r.angle === 92 && r.dist === 120, 'and on an opening', JSON.stringify([r.pend, r.angle]));
+  r = aim(balId, 88, 120);
+  ok(r.pend && !('dist' in r.pend) && r.pend.angle === 88, 'the balance wheel still writes its angle only', JSON.stringify(r.pend));
+}
+
 console.log(fails ? fails + ' FAILED of ' + checked : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

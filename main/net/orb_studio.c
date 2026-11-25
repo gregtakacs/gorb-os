@@ -106,6 +106,15 @@ static StaticSemaphore_t  s_nvs_sem_buf;
 static bool               s_fresh_handover;/* this link came from a handover and no call answered yet */
 static bool               s_forget_after;  /* forgetWifi: once the new token's first call answered */
 static volatile bool      s_reopen;        /* the handover relinked mid-session: open it again */
+static volatile bool      s_holds_dirty;   /* BF35 (v1.9.2 §4): holds changed since the site was last told */
+
+/* BF35 (v1.9.2 §4), the one reader's three decisions and the INFO line's count publisher.
+ * This step owns the .c files only — the prototypes of what its own cut adds go here, and
+ * the v1.9.2 headers carry them from the cut forward. */
+void orb_studio_core_holds_mark(bool *dirty);
+bool orb_studio_core_holds_owed(const bool *dirty);
+void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered);
+void orb_info_holds_counted(int themes, uint32_t apps);
 
 RTC_NOINIT_ATTR static uint32_t s_rtc_owed;
 
@@ -267,7 +276,14 @@ static void holds_of(orb_studio_holds_t *h, bool themes)
     if (themes) {
         h->themes = s_themes;
         h->n_themes = gather_themes();
+    } else {
+        h->n_themes = -1;   /* not gathered: same "unlistable" shape, so nothing below lies with 0 */
     }
+    /* BF35 (v1.9.2 §4): this gather is now the one truth the site AND the INFO line read.
+     * Publish the counts to the INFO snapshot (orb_info_core.c keeps them); a themes count
+     * of -1 means the card could not be listed, and the snapshot keeps its last known
+     * number for the line rather than lying with a zero. */
+    orb_info_holds_counted(h->n_themes, (uint32_t)h->n_apps);
 }
 
 /* ---- one call ------------------------------------------------------------------------------- */
@@ -359,7 +375,10 @@ static int session_call(orb_https_method_t m, const char *path, const char *body
     }
 }
 
-/* POST /report. The answer is 204 (or 404 for a report the site already has: nothing to do). */
+/* POST /report. The answer is 204 (or 404 for a report the site already has: nothing to do).
+ * BF35 (v1.9.2 §4): the holds-dirty flag folds here — this is every in-session report's one
+ * throat, and a carried body (r->holds set, fresh off a gather) that the site answered settles
+ * the debt; refused, broken, unworn-but-held-back and does-not-fit reports all leave it owed. */
 static int report(const orb_studio_report_t *r)
 {
     const int n = orb_studio_core_report_body(s_body, sizeof s_body, r);
@@ -368,7 +387,9 @@ static int report(const orb_studio_report_t *r)
         return ORB_STUDIO_V_ANSWER;
     }
     call_t c;
-    return session_call(ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL, &c);
+    const int v = session_call(ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL, &c);
+    orb_studio_core_holds_fold(&s_holds_dirty, r->holds != NULL, v == ORB_STUDIO_V_ANSWER);
+    return v;
 }
 
 /* ---- B12: the handover (docs/specs/o3-extras-firmware.md §3) ------------------------------------ */
@@ -420,7 +441,10 @@ static bool handover(void)
     ESP_LOGI(TAG, "handover: linked to the new owner%s%s", reset ? "; reset content" : "",
              forget ? "; the network is forgotten after the first call" : "");
     orb_studio_link_changed();                       /* the new owner's name applies */
-    if (reset) orb_claim_reset_content();            /* themes, places and home (B15) */
+    if (reset) {
+        orb_claim_reset_content();                     /* themes, places and home (B15) */
+        orb_studio_core_holds_mark(&s_holds_dirty);    /* BF35: the shelves are empty now */
+    }
     orb_claim_owner_notice();                        /* BF §12: paired devices signed out */
     if (forget) s_forget_after = true;
     return true;
@@ -861,6 +885,9 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
     }
     job_wait();
     const bool refused = !strcmp(orb_theme_try_id(), committed) && orb_theme_try_why()[0];
+    orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: stored or store-refused, the next
+                                                   * body must restate holds; delivered_worn's
+                                                   * own report folds it the moment it answers */
     delivered_worn(dv, refused ? orb_theme_try_why() : NULL, refused ? NULL : wait_worn(gen0));
     return session_on();
 }
@@ -913,6 +940,8 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
         }
     }
     const bool last = !ok || x == n;
+    if (ok) orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: the app list moved; the
+                                                           * end-of-run report folds it */
     orb_studio_holds_t h = { 0 };
     if (last) holds_of(&h, true);
     else set_step(x + 1, n);
@@ -1101,6 +1130,7 @@ static int run_seed(const orb_studio_seed_t *sd)
             why = seed_app(sd, &end);
             if (!why) {
                 seed_mark(1);                           /* a later try owes only the theme */
+                orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: an app is now on the card */
                 ESP_LOGI(TAG, "seed: clock %s installed", sd->app_version);
             }
         }
@@ -1110,7 +1140,10 @@ static int run_seed(const orb_studio_seed_t *sd)
             orb_link_badge_note(gnote, 8000);
             input_router_page_activity(NULL, false);
             why = seed_theme(sd, &end, &note);
-            if (!why) ESP_LOGI(TAG, "seed: \"%s\" stored for the clock", sd->theme_name);
+            if (!why) {
+                orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: a theme is now on the card */
+                ESP_LOGI(TAG, "seed: \"%s\" stored for the clock", sd->theme_name);
+            }
         }
         set_step(0, 0);
         if (!s_alone) {
@@ -1377,7 +1410,10 @@ static void checkin(void)
         return;
     }
     orb_studio_holds_t hd;
-    holds_of(&hd, false);
+    holds_of(&hd, true);   /* BF35 (v1.9.2 §4): the daily check-in is a holdings carrier too —
+                            * the bench saw "Holds 0 apps" with the clock installed because this
+                            * gathered without themes; the body builder omits themes honestly
+                            * when the card will not list, and never prints a half-entry. */
     const orb_studio_telemetry_t t = {
         .on = orb_studio_telemetry_enabled(),   /* R1: the link's, and this call holds one */
         .uptime_s = (uint32_t)(now / 1000000),
@@ -1406,10 +1442,11 @@ static void checkin(void)
         return;
     }
     orb_studio_sm_stop(&s_csm, ORB_STUDIO_END_NONE);
-    orb_https_free(h);
     if (v == ORB_STUDIO_V_UNLINK) {
         wipe(s_resp, sizeof s_resp);
         if (key_refused(false)) {                     /* B12: the handover, once, else unlinked */
+            orb_https_free(h);
+            h = NULL;
             wipe(&s_link, sizeof s_link);
             s_checkin_at = now_us() + 5LL * 1000000;
             return;
@@ -1419,6 +1456,8 @@ static void checkin(void)
         const int ca = orb_studio_core_checkin(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX,
                                                ORB_THEME_UPLOAD_MAX, &s_cupd);
         if (s_forget_after) {
+            orb_https_free(h);
+            h = NULL;
             wipe(s_resp, sizeof s_resp);
             wipe(&s_link, sizeof s_link);
             forget_now();
@@ -1446,7 +1485,24 @@ static void checkin(void)
         }
         s_pend_resets = true;                          /* counted from this check-in on */
         if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
+        /* BF35 (v1.9.2 §4): the daily dial consumes the holds debt. A marked orb posts a
+         * holds-only report through the existing report door inside THIS dial — not a new
+         * dial, and h is still open, so it costs no handshake. A duplicate is idempotent by
+         * contract. The check-in body itself carried the same gather, so a card that would
+         * not list (n_themes < 0) owes nothing here; an unpaid debt (no answer, refused)
+         * stays marked for the next dial or the next session's report. */
+        if (orb_studio_core_holds_owed(&s_holds_dirty) && hd.n_themes >= 0) {
+            const orb_studio_report_t rr = { .holds = &hd };
+            const int rn = orb_studio_core_report_body(s_body, sizeof s_body, &rr);
+            const call_t rc = rn < 0 ? (call_t){ 0 }
+                          : call(h, ORB_HTTPS_POST, P_REPORT, s_body, rn, NULL, NULL);
+            const bool paid = rc.status == 204 || rc.status == 404;   /* 404: the site has it */
+            orb_studio_core_holds_fold(&s_holds_dirty, true, paid);
+            ESP_LOGI(TAG, "check-in: marked change owed, holds re-reported %s (themes=%d apps=%u)",
+                     paid ? "whole" : "for later", hd.n_themes, (unsigned)hd.n_apps);
+        }
     }
+    orb_https_free(h);
     wipe(s_resp, sizeof s_resp);
     wipe(&s_link, sizeof s_link);
     s_checkin_at = orb_studio_core_checkin_next(now_us(), esp_random());

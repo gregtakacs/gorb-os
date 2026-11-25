@@ -48,6 +48,13 @@ HARNESS = r"""
 
 static orb_studio_sm_t sm;
 
+/* BF35 (v1.9.2 §4): the holds-dirty seam, declared here because the header stays v1.9.1's
+ * until the v1.9.2 cut syncs it — the same forward-declaration seam the glue file uses. */
+void orb_studio_core_holds_mark(bool *dirty);
+bool orb_studio_core_holds_owed(const bool *dirty);
+void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered);
+static bool s_dirty;
+
 static int unhexb(const char *h, char *out, size_t cap)
 {
     size_t n = strlen(h);
@@ -110,6 +117,7 @@ static int parse_holds(orb_studio_holds_t *h)
     h->apps = apps; h->n_apps = parse_apps(kv("holds_apps"), apps, 64);
     h->themes = themes;
     const char *s = kv("holds_themes"); int n = 0;
+    if (s && !strcmp(s, "-")) s = NULL, n = -1;   /* BF35: "-" = the card would not list */
     while (s && *s && n < 80) {
         const char *e = strchr(s, ';'); size_t len = e ? (size_t)(e - s) : strlen(s);
         char item[128]; if (len >= sizeof item) len = sizeof item - 1;
@@ -244,6 +252,16 @@ int main(void)
                 r = orb_studio_core_report_body(out, cap, &rp);
             }
             if (r < 0) puts("BODY -1"); else printf("BODY %d %s\n", r, out);
+        }
+        else if (op == 'U') {                 /* BF35: U i | U m | U o | U f <carried> <answered> */
+            char sub = a[0];
+            if (sub == 'i') s_dirty = false;
+            else if (sub == 'm') orb_studio_core_holds_mark(&s_dirty);
+            else if (sub == 'f') { int cd, an; sscanf(a + 1, "%d %d", &cd, &an);
+                orb_studio_core_holds_fold(&s_dirty, cd != 0, an != 0); }
+            else if (sub != 'o') { puts("BAD"); continue; }
+            printf("%s %d\n", sub == 'o' ? "OWED" : "DIRTY",
+                   sub == 'o' ? (int)orb_studio_core_holds_owed(&s_dirty) : (int)s_dirty);
         }
         else if (op == 'F') { int which; sscanf(a, "%d %lld %u", &which, &now, &rnd);
             printf("SCHED %lld\n", (long long)(which == 1 ? orb_studio_core_checkin_first(now, rnd)
@@ -841,8 +859,8 @@ def core_checks(exe):
         ck("report: the token has no field to ride in", "token" not in open(CORE).read())
 
         b = body("C", tel=0, holds_fw=HF, holds_apps="clock=v1.9.0", holds_free=20480)
-        ck("check-in: telemetry off is false", b and json.loads(b[1]) == {
-            "firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}], "freeKb": 20480, "telemetry": False})
+        ck("check-in: telemetry off is false (v1.9.2: the themes ride, empty says so)", b and json.loads(b[1]) == {
+            "firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}], "themes": [], "freeKb": 20480, "telemetry": False})
         b = body("C", tel=1, up=86400, resets=0, last="poweron", heap=41, holds_fw=HF, holds_free=1)
         j = json.loads(b[1]) if b else {}
         ck("check-in: telemetry on is exactly the four fields",
@@ -851,6 +869,45 @@ def core_checks(exe):
         j = json.loads(b[1]) if b else {}
         ck("check-in: resets and heap capped, an unknown reset word is other",
            j.get("telemetry") == {"uptimeS": 1, "resets": 255, "lastReset": "other", "heapMinKb": 65535})
+
+        # ---- BF35 (v1.9.2 §4): the check-in is a holdings carrier too --------------------------------
+        b = body("C", tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes="clock-skeleton-1a2b3c4d5e6f=7;Bad Id=1", holds_free=20480)
+        j = json.loads(b[1]) if b else {}
+        ck("BF35 a check-in with a theme held carries it, in the report's shape, broken ids left out",
+           b and list(j) == ["firmware", "apps", "themes", "freeKb", "telemetry"] and
+           j["themes"] == [{"id": "clock-skeleton-1a2b3c4d5e6f", "serial": 7}] and b[0] == len(b[1]))
+        ck("BF35 the themes ride after the apps and before the free space, as everywhere else",
+           b and b[1].find('"apps"') < b[1].find('"themes"') < b[1].find('"freeKb"') < b[1].find('"telemetry"'))
+        b = body("C", tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes="-", holds_free=20480)
+        ck("BF35 a card that will not list says nothing about themes rather than an empty list",
+           b and '"themes"' not in b[1] and json.loads(b[1])["telemetry"] == {"uptimeS": 60, "resets": 1,
+                                                                              "lastReset": "sw", "heapMinKb": 400})
+        b = body("C", tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes='we"ird=1;back\\slash=2;ctrl\x01x=3;clock-skeleton-1a2b3c4d5e6f=7', holds_free=20480)
+        ck("BF35 a hostile theme id never reaches the body: the grammar filter drops the entry whole",
+           b and json.loads(b[1]).get("themes") == [{"id": "clock-skeleton-1a2b3c4d5e6f", "serial": 7}])
+        th40 = ";".join("clock-skeleton-%012x=%d" % (i, 4294967295) for i in range(40))
+        b = body("C", cap=900, tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF,
+                 holds_apps="clock=v1.9.0", holds_themes=th40, holds_free=20480)
+        j = json.loads(b[1]) if b else {}
+        ck("BF35 a 40-theme over-cap check-in set truncates whole entries, never a half name",
+           b and b[0] <= 899 and isinstance(j.get("themes"), list) and 0 < len(j["themes"]) < 40 and
+           all(len(t["id"]) == 27 and t["serial"] == 4294967295 for t in j["themes"]))
+        ck("BF35 and the truncation leaves the body a whole object with its tail",
+           b and list(j) == ["firmware", "apps", "themes", "freeKb", "telemetry"] and
+           j["freeKb"] == 20480 and j["telemetry"] == {"uptimeS": 60, "resets": 1, "lastReset": "sw", "heapMinKb": 400})
+
+        # ---- BF35: the holds-dirty flag, one RAM bool, marked and folded ------------------------------
+        ck("dirty: a boot starts owing nothing", c.op("U i") == "DIRTY 0" and c.op("U o") == "OWED 0")
+        ck("dirty: a store marks the debt", c.op("U m") == "DIRTY 1" and c.op("U o") == "OWED 1")
+        ck("dirty: marking twice is still one debt", c.op("U m") == "DIRTY 1")
+        ck("dirty: an unanswered carry does not pay it", c.op("U f 1 0") == "DIRTY 1")
+        ck("dirty: an answered carry of nothing does not pay it", c.op("U f 0 1") == "DIRTY 1")
+        ck("dirty: an answered fresh carry pays it (the set-report-clear leg)", c.op("U f 1 1") == "DIRTY 0" and c.op("U o") == "OWED 0")
+        ck("dirty: and marking again starts the round trip anew (the clear-set leg)", c.op("U m") == "DIRTY 1" and c.op("U o") == "OWED 1")
+        ck("dirty: a fold with nothing owed changes nothing", c.op("U i") == "DIRTY 0" and c.op("U f 1 1") == "DIRTY 0")
 
         # ---- the schedule (§9.1) ----------------------------------------------------------------------
         H = 3600 * SEC
@@ -1776,6 +1833,34 @@ def lint_checks(files):
                  fns.get("run_seed", "x")) is not None)
     ck("G20 and the theme inventory is only gathered when someone asked for it",
        re.search(r"if \(themes\) \{[\s\S]{0,80}gather_themes\(\);", glue) is not None)
+    # BF35 (v1.9.2 §4): one reader, and any marked change re-reports within its next dial.
+    ck("BF35 the gatherer publishes its counts to the INFO line, unlistable included",
+       re.search(r"orb_info_holds_counted\(h->n_themes, \(uint32_t\)h->n_apps\);", glue) is not None)
+    ck("BF35 an ungathered theme list is published as unlistable, never as zero",
+       re.search(r"\} else \{\s*h->n_themes = -1;", glue) is not None)
+    ck("BF35 the debt is one RAM bool: no key for it, no setter, nothing on the radio task",
+       re.search(r"static volatile bool\s+s_holds_dirty;", glue) is not None and
+       "s_holds_dirty" not in fns.get("orb_studio_nvs_on_radio", "x") and
+       "ST_KEY_DIRTY" not in glue and "holds_dirty" not in files["main/net/orb_studio.h"])
+    ck("BF35 every in-session report is a fold, paid only by a carried answer",
+       re.search(r"const int v = session_call\(ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL, &c\);\s*"
+                 r"orb_studio_core_holds_fold\(&s_holds_dirty, r->holds != NULL, v == ORB_STUDIO_V_ANSWER\);",
+                 fns.get("report", "x")) is not None)
+    ck("BF35 the check-in gathers the themes it now carries",
+       re.search(r"orb_studio_holds_t hd;\s*holds_of\(&hd, true\);", ci) is not None)
+    ck("BF35 the marked debt rides the answered check-in: one holds-only report, same dial, same door",
+       re.search(r"if \(orb_studio_core_holds_owed\(&s_holds_dirty\) && hd\.n_themes >= 0\) \{[\s\S]*?"
+                 r"const orb_studio_report_t rr = \{ \.holds = &hd \};[\s\S]*?"
+                 r"call\(h, ORB_HTTPS_POST, P_REPORT, s_body, rn[\s\S]*?"
+                 r"orb_studio_core_holds_fold\(&s_holds_dirty, true, paid\);", ci) is not None)
+    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset",
+       all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
+           for f in ("take_delivery", "update_app", "run_seed", "handover")) and
+       fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 5)
+    ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
+       "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
+       ci.count("orb_studio_core_holds_fold(") == 1)
     nr2 = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
     ck("S2 the seed mark is written on the radio task", re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*nvs_put_u8\(ST_KEY_SEED, s_seed_mark\);", nr2) is not None and
        "nvs_" not in fns.get("seed_mark", "x"))
@@ -1901,7 +1986,7 @@ MUTANTS = [
     ("a resume takes a 200", G, "            d->is200 = st == 206 &&", "            d->is200 = (st == 206 || st == 200) &&"),
     ("the handover twice", G, "    if (s_fresh_handover || !s_link.id[0] || !s_link.origin[0]) return false;", "    if (!s_link.id[0] || !s_link.origin[0]) return false;"),
     ("the handover goes on unsaved", G, "    const bool stored = radio_turn_wait() && s_relink_rc == ESP_OK;", "    const bool stored = (radio_turn_wait(), true);"),
-    ("the handover's reset dropped", G, "    if (reset) orb_claim_reset_content();            /* themes, places and home (B15) */\n", ""),
+    ("the handover's reset dropped", G, "    if (reset) {\n        orb_claim_reset_content();                     /* themes, places and home (B15) */\n        orb_studio_core_holds_mark(&s_holds_dirty);    /* BF35: the shelves are empty now */\n    }\n", ""),
     ("a refused handover keeps the link", G, "    unlink_now();\n    return false;", "    return false;"),
     ("forgetWifi before the site heard the new token", G, "    s_fresh_handover = false;                        /* the new token answered: the handover is over */\n    lock();",
      "    if (s_forget_after) { forget_now(); return; }\n    s_fresh_handover = false;\n    lock();"),
@@ -1999,6 +2084,26 @@ MUTANTS = [
      '        } else if (0) {\n            /* SM: site A\'s order to move;'),
     ("SM the order is polled and dropped", G, "take_move(s_upd.has_move, s_upd.move);", ""),
     ("SM the ordered session lingers", G, "    if (orb_claim_link_state() != ORB_LINK_IDLE) stop_for(ORB_STUDIO_END_SITE);\n", ""),
+    # BF35 (docs/specs/v192-fw-design.md §4): the holdings truth
+    ("BF35 the check-in carries no themes", CORE,
+     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);\n    }\n", ""),
+    ("BF35 a busy card answers with an empty theme list", CORE,
+     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);",
+     "    {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);"),
+    ("BF35 the check-in's tail is not reserved against truncation", CORE,
+     "put_themes(&w, h, 110);", "put_themes(&w, h, 20);"),
+    ("BF35 an unanswered carry pays the debt", CORE,
+     "    if (dirty && carried_fresh && answered) *dirty = false;\n", "    if (dirty) *dirty = false;\n"),
+    ("BF35 the debt is never paid", CORE,
+     "    if (dirty && carried_fresh && answered) *dirty = false;\n", ""),
+    ("BF35 a store does not mark", G,
+     "    orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: stored or store-refused, the next\n", ""),
+    ("BF35 the report keeps the debt to itself", G,
+     "    orb_studio_core_holds_fold(&s_holds_dirty, r->holds != NULL, v == ORB_STUDIO_V_ANSWER);\n", ""),
+    ("BF35 the INFO line keeps a second reader", G,
+     "    orb_info_holds_counted(h->n_themes, (uint32_t)h->n_apps);\n", ""),
+    ("BF35 the check-in gathers apps only", G,
+     "    holds_of(&hd, true);   /* BF35", "    holds_of(&hd, false);   /* BF35"),
 ]
 
 

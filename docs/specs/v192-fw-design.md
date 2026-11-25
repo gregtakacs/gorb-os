@@ -296,6 +296,53 @@ truncation row. Bench: after a seed-on-claim and after a /setup store, `/me/orbs
 shows the same counts the glass's INFO line prints, without opening a session (ruling 4's daily
 check-in may be the carrier — the wait is at most one dial).
 
+**As built (step 3).** Landed as designed — one reader, one bool of debt, one line. Six things
+below differ from the sketch, and the rest records what the design left to find out.
+
+- **The design's `holds_truncated:true` premise does not exist in the code.** No body writer ever
+  emitted such a flag; the shipped truncation rule *is* drop-whole-entries (`put_themes` stops at
+  the last id+serial that fits, so the array is always a prefix, never a half name). The check-in
+  body gains exactly that rule, and a suite row asserts the body stays one whole object with its
+  `freeKb` and `telemetry` tail after a 40-theme truncation. Adding a marker word would be a wire
+  change §1.1 does not list, so none was added.
+- **A card that cannot be listed sends no `themes` key at all, not `"themes":[]`.** The acceptance
+  row's `[]` is for "nothing held"; `gather_themes()` returning −1 (card busy) means *unknown*, and
+  `[]` would be the exact lie this step exists to kill. The core emits `themes` only when
+  `n_themes >= 0`, between `apps` and `freeKb` (`reserve=110` keeps the telemetry tail writable).
+- **The debt is one file-static `volatile bool`, not a struct field**, and the seam is three pure
+  functions on a `bool *` in the core (`orb_studio_core_holds_mark/_owed/_fold`) so the whole
+  round-trip is host-testable without a session. Fold clears on carried-and-answered only — an
+  unanswered 200-class, or an answered carry that carried nothing, keeps the debt.
+- **Marked at the five places the holds set actually mutates**: delivery store-complete, app
+  update ok, seed theme-stored, seed app-installed, handover content reset — and folded at the two
+  places an orb *pays*: `report()` on an ANSWER that carried the holds, and the check-in re-report.
+- **The re-report rides the check-in itself** (the acceptance text blesses the daily check-in as
+  the carrier): when the 200 answer arrives and the flag is set and the card was listable, the same
+  open client `POST`s the holds-only report body and pays it on 204/404, then folds. An unlinked or
+  unanswered orb keeps the debt; the next claim-session `report()` pays it. The live wire shape of
+  that second POST is host-unreachable (the studio harness drives bodies, not HTTP) — it is pinned
+  by lint rows here and bench row (1) below is the behavioral proof.
+- **`orb_info_core.c` needed no call-site change and no format change**: the gatherer publishes
+  `(n_themes, n_apps)` into a two-field snapshot the formatter prefers over its arguments, so the
+  `ORB-INFO` line is byte-for-byte the old line whenever counts come from the gatherer, and a
+  board with no gather yet prints what its caller passes. A busy card keeps printing the last true
+  count (`themes=-1` never overrides) rather than lying with `themes=0`. Headers are still frozen
+  at this cut, so the cross-module functions are declared locally where used, as this file already
+  did for `orb_info_line`; the v1.9.2 header cut moves them up.
+- **Host evidence**: `python3 tools/host_studio_test.py` → `all 719 checks pass` (was 697; the
+  +22 are the BF35 body rows, the mark→owed→clear→set round-trip rows on a new `U` op, the glue
+  lints, and nine new mutants); `python3 tools/host_info_test.py` → `all checks pass` (new `H` op
+  drives the snapshot, four override rows, two glue lints, three new mutants, ten of ten killed);
+  `make check-host` rc=0, `make check-sandbox` rc=0.
+- **Bench rows NOT TESTED** (no dial in this sandbox — filing, not claiming): (1) a linked orb with
+  a fresh store dials, the check-in answers, and the `POST /v1/apps/me/holds` re-report follows on
+  the same connection within the same tick, the site's `Holds` row changes with it, and the INFO
+  line on the console prints the same counts the site shows, without opening a session; (2) after a
+  seed-on-claim the same line moves from `themes=0` to the seeded count before any session is
+  opened (ruling 4's daily check-in may be the carrier — the wait is at most one dial); (3) the
+  INFO line during the re-report itself still matches the format `ORB-INFO v=1 wifi=%s link=%s
+  themes=%u apps=%u sd=%s hw=%s` byte for byte, which the bench log scrapers parse.
+
 ## 5. D-queued — a delivery report that does not land comes back (step 4)
 
 **Current behaviour.** A send made while Studio Mode was off lands on the orb (the check-in

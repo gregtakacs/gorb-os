@@ -1372,6 +1372,15 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
     put_str(&w, h->firmware);
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
+    /* BF35 (v1.9.2 §4): the daily check-in carries the themes too - the one reader's whole
+     * answer, the same shape the session body and a report's holds already use. Nothing
+     * held says `"themes":[]` (present); a card that cannot be listed now (`n_themes` -1)
+     * says nothing about its themes rather than an empty list the site would believe.
+     * ,"freeKb":8digits + ,"telemetry":{...90 max...} + NUL — the most the tail can cost. */
+    if (h->n_themes >= 0) {
+        put(&w, ",\"themes\":");
+        put_themes(&w, h, 110);
+    }
     put(&w, ",\"freeKb\":");
     putf_u(&w, clamp_kb(h->free_kb));
     if (!t || !t->on) {
@@ -1391,6 +1400,30 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
         put(&w, "}}");
     }
     return w.bad ? -1 : (int)w.n;
+}
+
+/* ---- BF35 (v1.9.2 §4): a holdings report the orb is owed ------------------------------------------- */
+
+/* A holds change this boot has not told the site about. The debt is exactly one RAM bool:
+ * surviving nothing is the design, because the boot that loses it reports its whole holds
+ * anyway (the seed's report, BF20's session open). These three decide when the debt is
+ * raised, whether a dial must pay it, and when it clears; the bool itself belongs to the
+ * task in orb_studio.c. The header stays v1.9.1's until the v1.9.2 cut syncs it. */
+void orb_studio_core_holds_mark(bool *dirty)
+{
+    if (dirty) *dirty = true;
+}
+
+bool orb_studio_core_holds_owed(const bool *dirty)
+{
+    return dirty != NULL && *dirty;
+}
+
+/* After a POST /report: it settles the debt only when the body it sent carried a fresh
+ * gather AND the site answered; a refused, broken or holds-less report leaves it owed. */
+void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered)
+{
+    if (dirty && carried_fresh && answered) *dirty = false;
 }
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */

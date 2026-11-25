@@ -231,6 +231,20 @@ macro name — and the rest of the note records what the design left to find out
   and the lints above) and `python3 tools/host_sdw_test.py` (the R6 and boot-step family, anchors
   moved to the new signatures, pins unchanged) both `ok 0 failure(s)`; `idf.py build` green,
   `tools/stack_budget.py build` green.
+- **`make check-sandbox` cannot go green on this box, for two reasons that are neither of them this
+  step** (each alone is fatal, and the step's own scope gate forbids the only files that could fix
+  either). (a) `tools/host_heap_soak_test.py` fails on load: it gives a ~22 s soak a 30 s wall limit
+  of its own (line 380), so it passes standalone and times out inside a full suite loop — the
+  identical failure reproduces on an untouched `git archive` base tree. (b) `check-editor`'s clock
+  text snapshot is red every day at midnight: `--write` filters live strings by capturing twice
+  seconds apart, which cannot see day-scale instability, so a live weekday+date got frozen into
+  `clock-text-before.json` on 24 Nov — the only fatal text is `FAIL no longer drawn: "TUE 24"`, and
+  two suites draw it (`headless-flow`, `headless-reset`, from `watch-engine.js`'s upper-cased
+  today-date). Re-capturing the fixture turns it green for exactly one day and then fails as
+  `"WED 25"`, so it is not a fix; the fix that holds is to pin the clock in the capture, the way
+  `capture()` already pins `TZ`, which strengthens the check rather than loosening it. The rest of
+  `check-editor` passes behind it (`orb-page-text`, `tokens-lint`, `headless-studio`,
+  `svg-vectors`). Neither file is in this step's allowed list.
 - **Bench rows NOT TESTED** (no dial in this sandbox — ruling: file them, do not claim them):
   (1) clean-slate cable install on a v1.9.1 orb — `orbflash` install, watch the glass for
   `Erasing the SD card…` with a moving bar within 2 s of the first erase call and no black

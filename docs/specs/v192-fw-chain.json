@@ -23,7 +23,8 @@
         "main/net/orb_net.c",
         "main/CMakeLists.txt",
         "tools/host_boot_words_test.py",
-        "tools/orb_page_words.py"
+        "tools/orb_page_words.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_boot_words_test.py | tail -2 && ! grep -rn 'orb_boot_overlay(\"' main/main.c main/sd/orb_sdw.c main/art/orb_theme.c main/net/orb_claim.c | grep -v '%.6s' && make check-host"
     },
@@ -37,7 +38,8 @@
         "main/sd/orb_sdw.c",
         "main/main.c",
         "tools/host_sdw_erase_test.py",
-        "tools/host_sdw_test.py"
+        "tools/host_sdw_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_sdw_erase_test.py | tail -2 && python3 tools/host_sdw_test.py | tail -1 && make check-sandbox"
     },
@@ -50,7 +52,8 @@
         "main/net/orb_studio_core.c",
         "main/net/orb_info_core.c",
         "tools/host_studio_test.py",
-        "tools/host_info_test.py"
+        "tools/host_info_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_studio_test.py | tail -2 && python3 tools/host_info_test.py | tail -1 && make check-host"
     },
@@ -64,7 +67,8 @@
         "main/net/orb_studio_core.c",
         "main/net/orb_studio_core.h",
         "tools/host_report_journal_test.py",
-        "tools/host_studio_test.py"
+        "tools/host_studio_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_report_journal_test.py | tail -2 && python3 tools/host_studio_test.py | tail -1 && make check-sandbox"
     },
@@ -79,7 +83,8 @@
         "main/net/words.en.json",
         "tools/host_studio_test.py",
         "tools/host_claim_test.py",
-        "tools/host_link_test.py"
+        "tools/host_link_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_studio_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && python3 tools/host_orb_page_words_test.py | tail -1 && make check-sandbox"
     },
@@ -95,7 +100,8 @@
         "main/net/words.en.json",
         "tools/host_menu_test.py",
         "tools/host_link_pill_test.py",
-        "tools/host_orbchrome_test.py"
+        "tools/host_orbchrome_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && make check-host"
     },
@@ -108,7 +114,8 @@
         "main/sd/orb_sd_dma.h",
         "main/net/orb_net.c",
         "main/display/display.c",
-        "tools/host_sd_dma_fall_test.py"
+        "tools/host_sd_dma_fall_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && python3 tools/host_sd_dma_fall_test.py | tail -2 && make check-host"
     },
@@ -125,7 +132,8 @@
         "tools/orb-manager/README.md",
         "main/net/orb_auth.c",
         "tools/host_auth_test.py",
-        "tools/host_auth_gate_test.py"
+        "tools/host_auth_gate_test.py",
+        "docs/specs/v192-fw-design.md"
       ],
       "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_auth_test.py | tail -2 && make -C tools/orb-manager check | tail -3 && make check-sandbox"
     }

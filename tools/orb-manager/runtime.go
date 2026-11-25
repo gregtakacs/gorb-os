@@ -252,6 +252,10 @@ func runtimeRefused(w http.ResponseWriter, r *http.Request, slug string, missing
 		// The frame fills the hub window (D43 §4.2), so this page wears the hub's look: the
 		// one token set and its UI faces, light or dark as the hub's ?ui= says (ui@1/theme.js),
 		// and carries its own way back: the editor's back arrow is not here to press.
+		// §ED1: that arrow's destination token is deliberately absent from this page's close.
+		// A refusal opened no editor, so there is no view to return to and nothing for a
+		// destination to mean; the hub's validator reads a close with no token as exactly the
+		// close it always was — hide the pane, re-read the list, leave the page where it stood.
 		css := `<link rel="stylesheet" href="/runtime/ui@1/tokens.css"><link rel="stylesheet" href="/runtime/fonts@1/ui-fonts.css">` +
 			`<script src="/runtime/ui@1/theme.js"></script>` +
 			`<style>body{font:15px/1.5 var(--sans);margin:0;padding:2rem;background:var(--bg);color:var(--fg);max-width:720px}` +

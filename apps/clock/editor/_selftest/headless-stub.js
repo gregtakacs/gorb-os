@@ -151,6 +151,30 @@ const DR = new Proxy(Object.assign({
 });
 win.DialRenderer = { TEETH_PER_LOOP: 12, bankFrames: (f) => f * 2, _: DR };
 
+// v192-ed step 1 (owner ruling R4): the wall clock is frozen here, for every suite that
+// runs on this stub. The composer's Live Preview row reads this.now() — the real wall
+// clock by product design (theme@1/preview.js keeps 'live' honest) — so the texts the
+// capture suites drew rolled their weekday and date at every midnight, and the clock text
+// snapshot could only ever pass on the day it was captured. A frozen clock makes the
+// captured words the same at any time of day. The instant is the pose day the snapshots
+// were first captured on, Tuesday 24 November 2026 (12:00 UTC, safe from either edge),
+// and it ticks +1 ms per read: the day cannot roll in any real run (a day of ticks is a
+// day of wall time), while the bakedMs stamp and the art and re-bake wait loops keep their
+// timing. The product's own clock is untouched; CLOCK_STUB_CLOCK_LIVE=1 lifts the freeze.
+if (!process.env.CLOCK_STUB_CLOCK_LIVE) {
+  const RealDate = Date, FROZEN_MS = Date.UTC(2026, 10, 24, 12, 0, 0);
+  let clockTicks = 0;
+  const frozenNow = () => FROZEN_MS + (++clockTicks);
+  const FrozenDate = function (...a) {
+    const d = a.length ? new RealDate(...a) : new RealDate(frozenNow());
+    return Object.setPrototypeOf(d, FrozenDate.prototype);
+  };
+  FrozenDate.prototype = RealDate.prototype;         // instances: plain Date methods, plain instanceof
+  Object.setPrototypeOf(FrozenDate, RealDate);       // Date.UTC/parse keep answering plainly
+  FrozenDate.now = frozenNow;
+  global.Date = win.Date = FrozenDate;
+}
+
 require(path.join(DIR, 'watch-engine.js'));
 // the composer's theme export needs the baker the page loads, so the UI suite exercises
 // the real themeNote path rather than the "baker not loaded" fallback

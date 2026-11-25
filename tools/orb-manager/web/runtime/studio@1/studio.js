@@ -1524,12 +1524,17 @@
     return { isGap: true, isRow: false, isHead: false, cls: g.ok ? '' : 'no', indent: g.indent || 0, label: g.label,
       dragOver: function (e) { if (e && e.preventDefault) e.preventDefault(); }, drop: function (e) { if (e && e.preventDefault) e.preventDefault(); g.drop(); } };
   };
-  /* title, cap: {text, color, tip}, rows (layerRows, with any gap), warnings: [{text}], add:
+  /* title, cap: {text, color, tip}, start: {label, title, on} (the head row's one control, at the
+   * top of the list), rows (layerRows, with any gap), warnings: [{text}], add:
    * {label, tip, on}, children: the footer (the app's switches) */
   S.Layers = function (p) {
     var cap = p.cap || {};
     return h(root.React.Fragment, null,
       h('div', { className: 'st-ph' }, h('span', { className: 'ui-label' }, p.title || W('studio.layers')),
+        // §ED1: the optional control beside the title, and the cap keeps its place at the right
+        // (.st-ph>button takes the free space). The clock's parts list and the kit's own layers
+        // pane both come through here, so it is the spine: every app's list has this one head row.
+        p.start ? h('button', { className: 'ui-ghost st-sm', onClick: p.start.on, title: p.start.title || '' }, p.start.label) : null,
         cap.text ? h('span', { className: 'ui-mono', style: { fontSize: '11px', color: cap.color }, title: cap.tip || '' }, cap.text) : null),
       h('div', { className: 'st-list' },
         list(p.rows).map(function (r, i) {

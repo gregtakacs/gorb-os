@@ -162,6 +162,9 @@ check-editor:
 	@# the data files (words, templates, depth) are data: the strict shape, the keys, the limits,
 	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
 	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js
+	@# the bake's fonts (v1.9.2-ed step 5): every dial face the engine or flights names is in the
+	@# repo's own sheet, every src is a relative file that exists, and no selftest page links the CDN
+	$(NODE) tools/check_vendor_fonts.js
 	@# and the code held to them: no words a person reads left as a literal in the clock editor, the kit
 	@# or Orb Manager's page (nor the orb's own two pages: {{key}} / W("key")) but the ones
 	@# words-literals-held.json names with their reason
@@ -279,13 +282,15 @@ bake-image:
 	docker build -t $(BAKE_TAG) tools/bake
 
 ## rebake-shelf: re-bake the shelf defaults (APPS ?= both, forced) inside the baker,
-## as this checkout's owner. The clock bakes with a network on purpose: its editor's
-## sheet fonts ride Google's CDN and the committed Skeleton was baked with them; flights
-## bakes under --network none, as its bake bundles every font it draws.
+## as this checkout's owner. Every app bakes under --network none: since v1.9.2-ed the clock's
+## bake page loads the repo's own sheet (vendor/fonts.css, staged above the page by
+## deploy_test_folder.py and asked for as ?fonts=../fonts.css) instead of Google's CDN, so the clock
+## bakes reproducibly like the rest, and bank3-drive.html's __bakeFonts line refuses a bake whose
+## faces did not load.
 APPS ?= clock flights
 rebake-shelf: bake-image
 	@for app in $(APPS); do \
-	  net=none; [ $$app = clock ] && net=bridge; \
+	  net=none; \
 	  echo "rebaking $$app in $(BAKE_TAG) (--network $$net)"; \
 	  $(BAKE_RUN) --network $$net $(BAKE_TAG) $(PYTHON) tools/rebake_shelf.py $$app || exit 1; \
 	done

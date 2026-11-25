@@ -17,7 +17,11 @@ beside flights v1.2.6 and offered an Update that changed nothing.
 
 The bakes are the apps' own headless drivers, so a shelf theme is the bytes the editor's
 Send would make: the clock's through _selftest/bank3-drive.html (with the editor's sound
-engine, D39), flights' through _selftest/bake_check.py. Each new copy passes its gate before
+engine, D39), flights' through _selftest/bake_check.py. Both apps bake offline, under
+`--network none` (Makefile's rebake-shelf): since v1.9.2-ed step 5 the clock's bake page loads the
+repo's own sheet — the hub's vendor/fonts.css, staged one level above the page as fonts.css — and
+says which faces it drew, so a bake with no network cannot ship fallback metrics by accident
+(bake_clock refuses the dial that does not report them). Each new copy passes its gate before
 it replaces the old one: make_default_theme.py's for Skeleton, bake_check.py's for flights.
 
 A vendored app (tools/orb-manager/apps/vendored.json) is baked in its own repository by the editor
@@ -76,6 +80,28 @@ def stale(slug):
     return ""
 
 
+def shelf_fonts(text):
+    """What the drive page reported about its faces, as a refusal sentence — or '' when the bake
+    proved it drew real ones (v1.9.2-ed step 5).
+
+    bank3-drive.html prints `BAKEFONTS {"Cormorant Garamond":true,"Silkscreen":true}` once its five
+    hard-waited families resolve. The bake runs under --network none, so a face reporting false is a
+    staged sheet that did not arrive: the dial would be fallback metrics, ship as the shelf default,
+    and the drift would get blamed on the next UI change. A page that reports nothing is refused for
+    the same reason — no proof is not a pass."""
+    m = re.search(r"^BAKEFONTS (\{.*\})$", text, re.M)
+    if not m:
+        return ("bank3-drive.html reported no BAKEFONTS line: a bake that cannot name the faces it "
+                "drew is a bake that may have drawn the fallbacks")
+    try:
+        got = json.loads(m.group(1))
+    except ValueError:
+        return "bank3-drive.html's BAKEFONTS line is not a JSON object: " + m.group(1)[:80]
+    dead = sorted(k for k, v in got.items() if v is not True)
+    return ("the bake's fonts did not load from the staged sheet: " + ", ".join(dead) +
+            " — refusing a dial drawn in fallback faces") if dead else ""
+
+
 def bake_clock(v):
     """Skeleton through bank3-drive.html, staged by the selftest deployer (which carries the
     editor's own clock-logic.js, so the stage is the editor as it stands), then installed by
@@ -90,7 +116,10 @@ def bake_clock(v):
     # Stage 1) holds headless Chrome's virtual clock still, so the budget never runs out and
     # only the wall clock ends it: three minutes, then orbchrome stops the browser it started
     # and everything it spawned (a leftover one holds the profile, and the next bake exits 21).
-    url = dep.drive_url(stage, chrome) + "?dial=skeleton&name=Skeleton&appv=" + v
+    # ?fonts= is the staged sheet (Do it 3): the page's own default names the in-repo path, which is
+    # right for a reviewer opening the file from a checkout and wrong for a bake folder. The page sits
+    # in <stage>/_selftest/, so the sheet it must load is ../fonts.css.
+    url = dep.drive_url(stage, chrome) + "?dial=skeleton&name=Skeleton&appv=" + v + "&fonts=../fonts.css"
     profile = oc.profile_dir(CLOCK_PROFILE_NAME, chrome)
     try:
         r = oc.run_headless(chrome, url, profile, BAKE_TIMEOUT_S,
@@ -100,6 +129,10 @@ def bake_clock(v):
         return False
     m = re.search(r'<pre id="out">(.*?)</pre>', r.stdout, re.S)
     text = (m.group(1) if m else r.stdout[-3000:]).replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
+    refused = shelf_fonts(text)
+    if refused:
+        print("  the bake failed: " + refused)
+        return False
     b64 = re.search(r"^B64:(\S+)", text, re.M)
     if "RESULT: PASS" not in text or not b64:
         print("  the bake failed:\n    " + re.sub(r"^B64:\S+", "", text, flags=re.M).strip()[-1500:].replace("\n", "\n    "))

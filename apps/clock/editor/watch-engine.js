@@ -59,8 +59,16 @@
   // by date.toDateString(), so a pose that kept the real string would be served the
   // already-cached live-date canvas (tonight's real phase) instead of this one.
   const PREVIEW_MOON = 0.34;
+  // The pose carries a fixed day too (v192-ed design, owner ruling R3): a preview date that
+  // rode the live calendar drew a different weekday-and-date on every midnight, so the shipped
+  // preview and its words rotted with the wall clock. Tuesday 24 November 2026: the day the
+  // pose's texts were first captured, a day any calendar reads. This is the PREVIEW pose only:
+  // "Live" keeps the real clock (it never calls previewDate), "Pick a time" and the glass's own
+  // picked day pass a base and keep that date, and a bake names its instant outright, so the
+  // baked bytes are unchanged (bake-parity holds).
+  const PREVIEW_DAY = [2026, 10, 24];
   function previewDate(base) {
-    const d = new Date(base ? base.getTime() : Date.now());
+    const d = base ? new Date(base.getTime()) : new Date(PREVIEW_DAY[0], PREVIEW_DAY[1], PREVIEW_DAY[2]);
     d.setHours(10, 9, 36, 0); d.__moon = PREVIEW_MOON; d.toDateString = () => 'preview-1009';
     return d;
   }

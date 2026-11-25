@@ -1178,7 +1178,8 @@ def core_checks(exe):
 # ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §5-§8, §13) ------------------------------
 
 BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c", "main/app/orb_link_badge.c",
-              "main/net/orb_claim_words.h", "main/main.c", "main/net/orb_studio.h"]
+              "main/net/orb_claim_words.h", "main/main.c", "main/net/orb_studio.h",
+              "main/net/words.en.json"]
 
 # §7.3 fates, as orb_studio_core.h numbers them
 SHOW_NONE, SHOW_PENDING, SHOW_ON_GLASS, SHOW_NO_APP, SHOW_REQUESTED = range(5)
@@ -1499,6 +1500,16 @@ def bf_lint_checks(files):
     task_b = fn_body(glue, "static void studio_task(void *arg)")
     ck("§6 ruling 5: the sentence is the ruling's, to the letter, with no trailing period",
        '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"' in glue)
+    # The words file owns the sentence: the repo's word rule (design §2, v192-fw-design.md:104-106)
+    # puts every user-facing word in main/net/words.en.json. The #define above is the compiled
+    # mirror the glass reads at the moment the window opens, and this is the row that keeps the two
+    # the same text — the drift check host_boot_words_test runs on the orb.boot.* sentences.
+    wtxt = json.loads(files["main/net/words.en.json"]).get("orb.link.studio-on-15")
+    ck("§6 the words file carries orb.link.studio-on-15",
+       isinstance(wtxt, dict) and isinstance(wtxt.get("text"), str))
+    ck("§6 the compiled mirror matches the words file byte for byte",
+       isinstance(wtxt, dict) and wtxt.get("text") ==
+       (re.search(r'#define ORB_STUDIO_LINK_NOTE "([^"]*)"', glue) or [None, None])[1])
     ck("§6 the link's own hook marks the window it opens (claim and handover call it)",
        -1 < lch.find("if (s_hooks.post_nvs)") < lch.find("s_link_arms = true;"))
     ck("§6 the sentence is painted as the link's window opens, once",
@@ -2072,6 +2083,7 @@ SOURCES = ["main/net/orb_studio_core.h", "main/net/orb_studio.c", "main/net/orb_
 G = "main/net/orb_studio.c"
 TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
+WJ = "main/net/words.en.json"
 MUTANTS = [
     # BF v1.9.1
     ("A7.4 a refused switch reads worn", CORE, '        case ORB_STUDIO_ROUTE_REFUSED:    *why = "app-refused"; return 0;', '        case ORB_STUDIO_ROUTE_REFUSED:    return 1;'),
@@ -2298,6 +2310,17 @@ MUTANTS = [
     ("§5 the check-in never resends", G,
      "        if (report_owed_over(h))\n            ESP_LOGI(TAG, \"check-in: owed report re-posted over the dial's own connection\");",
      "        /* the owed report stays home */"),
+    # v192 §6 (ruling 5): the words file owns the sentence, the #define mirrors it, and the twin row
+    # must see drift on either side.
+    ("§6 the words file's sentence drifts from the mirror", WJ,
+     '"orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now"}',
+     '"orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now."}'),
+    ("§6 the words file drops the sentence", WJ,
+     '  "orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now"},\n',
+     ""),
+    ("§6 the mirror drifts from the words file", G,
+     '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"',
+     '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes. Send a design now"'),
 ]
 
 

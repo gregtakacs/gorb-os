@@ -44,13 +44,14 @@
 static const char *TAG = "orb_studio";
 
 /* §6: the sentence a link paints when it turns Studio Mode on - ruling 5's sentence, and the only
- * glass text a link's on shows: no countdown, and the window's own close says the rest. It is the
- * text the words file's planned "orb.link.studio-on-15" entry carries, and it cannot be in that
- * file yet: the file's own verifier refuses a key outside orb.settings|setup|page|err|boot, and an
- * orb.err.* text must be the four-part no|hint|why|fix sentence, so the planned entry fails the
- * page-words suite this step's verify names. The generator widening (tools/orb_page_words.py, the
- * same edit step 1 made for orb.boot.*) is not this step's file; until it lands the sentence rides
- * the code that paints it, the key names it, and the suites pin the text. Design §6 records it. */
+ * glass text a link's on shows: no countdown, and the window's own close says the rest. The word
+ * lives in the words file, as every user-facing word does: main/net/words.en.json's
+ * "orb.link.studio-on-15", the entry the orb.link.* group was opened for (tools/orb_page_words.py
+ * carries it like the orb.boot.* stage sentences: the firmware reads these, the pages do not).
+ * The glass has no words file to read at this moment - the note goes up the second the window
+ * opens, before the page server has any reason to answer - so the entry's text is mirrored here,
+ * and host_studio_test compares the two byte for byte, the way host_boot_words_test does for the
+ * dial's sentences. Change the file, and that row fails until this line moves with it. */
 #define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"
 
 #define ST_NVS_PARTITION "storage"     /* beside the link record (orb_claim.c) */

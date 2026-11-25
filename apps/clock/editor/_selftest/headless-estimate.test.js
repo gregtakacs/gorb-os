@@ -82,6 +82,27 @@ const VECTORS = [
   ['splitPolicy3 carries est_fps and the rung when handed an estimate', (G) => { const e = still(G, 15, 1), p = pol(G, e); return p.est_fps === e.est_fps && p.rung === 15; }],
   ['and its sentence names the rate', (G) => / est \d+ fps \(/.test(pol(G, still(G, 15, 1)).sentence)],
   ['a refusal stays a refusal', (G) => G.splitPolicy3({ frames: 1, fps: 0, est: still(G, 15, 1) }).carrier === 'refuse'],
+  // ---- CE7a (v1.9.2-ED): a refusal never prints a negative allowance, and says the reason ----
+  ['a carriage a stuffed slot cannot pay speaks no negative', (G) => {
+    const p = G.splitPolicy3({ frames: 30, fps: 30, unionPx: 90000, bboxW: 300, bboxH: 300, otherB: 99000000, compB: 120000, hasCage: 1, orbital: true, carriageW: 60, carriageH: 60 });
+    return p.carrier === 'refuse' && !/-\d/.test(p.sentence) && /for the two a loop needs against the 0 B the slot leaves after 99000000 B of art and 120000 B of complication tiles/.test(p.sentence);
+  }],
+  ['and that refusal names what would free the room', (G) => {
+    const p = G.splitPolicy3({ frames: 30, fps: 30, unionPx: 90000, bboxW: 300, bboxH: 300, otherB: 99000000, compB: 120000, hasCage: 1, orbital: true, carriageW: 60, carriageH: 60 });
+    return /video seconds/.test(p.sentence) && /smaller complication tiles/.test(p.sentence);
+  }],
+  ['a carriage too big for even an empty slot keeps its honest room figure', (G) => {
+    const p = G.splitPolicy3({ frames: 30, fps: 30, unionPx: 90000, bboxW: 300, bboxH: 300, otherB: 0, compB: 0, hasCage: 1, orbital: true, carriageW: 2000, carriageH: 2000 });
+    return p.carrier === 'refuse' && !/-\d/.test(p.sentence) && /the \d+ B the slot leaves after 0 B of art/.test(p.sentence);
+  }],
+  ['a plate refusal reports a room of zero, never a debt', (G) => {
+    const p = G.splitPolicy3({ frames: 30, fps: 30, unionPx: 90000, bboxW: 300, bboxH: 300, otherB: 99000000, compB: 0 });
+    return p.carrier === 'refuse' && !/-\d/.test(p.sentence) && /exceed the 0 B the slot leaves after 99000000 B of art/.test(p.sentence);
+  }],
+  ['a carriage refusal with a non-orbital carriage still reads its own reason', (G) => {
+    const p = G.splitPolicy3({ frames: 30, fps: 30, unionPx: 90000, bboxW: 300, bboxH: 300, otherB: 99000000, compB: 0, hasCage: 1, carriageW: 60, carriageH: 60 });
+    return p.carrier === 'refuse' && !/-\d/.test(p.sentence) && /baked without it/.test(p.sentence) && /video seconds/.test(p.sentence);
+  }],
   ['bakeClock3 returns the estimate of what it wrote', (G) => { const b = G.bakeClock3(stillOpts(15, 1)); return b.est && b.est.rung === 15; }],
   // ---- 5. slice 5: the grant is baked as EF_SMOOTH (bit 7) on the turned rows ----
   ['EF_SMOOTH is bit 7', (G) => G.EF_SMOOTH === 128],
@@ -186,6 +207,9 @@ const pol = (G, est) => G.splitPolicy3({ frames: 2, fps: 4, unionPx: 0, bboxW: 0
 
 const MUTANTS = [
   ['the fixed te+dma term dropped', 'FIXED_MS: 24', 'FIXED_MS: 0'],
+  ['CE7a: the carriage refusal prints the raw remainder again', "' B for the two a loop needs against the ' + room + ' B", "' B for the two a loop needs against the ' + (cap - oth - comp) + ' B"],
+  ['CE7a: the plate refusal prints the raw remainder again', "' B exceed the ' + Math.max(0, left) + ' B'", "' B exceed the ' + left + ' B'"],
+  ['CE7a: the carriage refusal stops naming what frees room', "': fewer video seconds, or smaller complication tiles, free the room'", "''"],
   ['still hands priced by share again', 'var inkK = mover + still,', 'var inkK = mover + still * 0.3,'],
   ['the rung cap ignored', 'return Math.max(1, Math.min(R, Math.round(1000 / ms)));', 'return Math.max(1, Math.round(1000 / ms));'],
   ['fluid asks stop capping', "if (c < cap) cap = c; continue; }", "continue; }"],

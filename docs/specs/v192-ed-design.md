@@ -222,6 +222,9 @@ surfaces' labels do not claim to be the same decision. No baked byte moves (`bak
 `headless-pages.test.js`, `headless-motion.test.js`.
 
 ### CE3 — the mechanical warning switch's label is clipped
+**Shipped (step 2, 2026-11-25).** `.wc-switch` carries `min-width:0` and its label span the
+`.wc-ititle` ellipsis rule; the label is the noun **"Mechanical check"** and the old sentence is the
+row's tooltip verbatim (`clock.mechanical-warn-when-the-stack-could`). headless-flow asserts all of it.
 **Cause.** The row is the left pane's footer (`clock-host.js:282`-`285`): a `.wc-switch` button
 holding the knob `<i>`, the label text and the `R8` `st-etag`, beside a `.wc-warn` count. `.wc-mech`
 is a fixed flex row with `justify-content: space-between` (`clock-host.js:56`) and `.wc-switch` is
@@ -244,6 +247,11 @@ three tested widths; the words-length budget test passes.
 `headless-ui.test.js`, `headless-words.test.js`.
 
 ### CE4 — the sub-dial's drop has no distance of its own
+**Shipped (step 2, 2026-11-25).** Each sub-dial carries `drop` (−1..3, 0.05 steps, default 0 = today's
+drawing, exactly as §Owner rulings keep it): the face painter scales its raised halo by `(1 + drop)`
+along the shared `SH.dir`, the halo pricing grows the face by the same factor, the two
+`cast-shadows-note` entries say what is now true, and no hand twin (`F.handShadow`) reads it.
+headless-subdial asserts absence≡0, the scaling and the untouched twins.
 **Cause.** One shadow style serves two things. `shadowCfg` (`watch-engine.js:4638`-`4640`) derives
 `{ dir, deg, auto, dist, blur, op, rel, mv, kk }` from the shared `shAngle`/`shDist`/`shBlur`/`shOp`/
 `shRelief`/`shMove`, stashed as `F.shadow` (`:5444`); the hand twins consume `SH.dist` in `drawHands`
@@ -298,6 +306,14 @@ the raw angle), `headless-motion.test.js`. English-only: `clock-words.en.js` is 
 file.
 
 ### CE7 — the bake says "over" and shows a red dot with no reason, and the reason contains a negative
+**Shipped (step 2, 2026-11-25).** Both halves. `splitPolicyCore3` prints its allowance floored at 0
+(never a negative byte count) and the carriage refusal names what would free the room — fewer video
+seconds, smaller complication tiles; the `for the two a loop needs against the N B the slot leaves
+after …` clause survives intact. The refusal sentence also rides to the fit panel: `S.fitReason(txt)`
+(studio@1) keeps the app's last refusal and `S.FitButton` draws it as the panel's first row beside the
+red dot, fed at the clock's refusal handler and cleared by a bake that went through; the clock's
+`app.fit()` returns the same string as `why`. headless-estimate drives the refusals and asserts no
+`-` before a digit anywhere in them.
 **Cause.** Two halves, one lie of omission each. (a) When the baker's byte policy refuses, the clock
 puts the baker's sentence in the **status line** and stops: `pol = G.splitPolicy3(m3p)` then
 `if (pol.carrier === 'refuse') { this.setState({ status: CW('clock.not-baked-sentence', …) }); return; }`

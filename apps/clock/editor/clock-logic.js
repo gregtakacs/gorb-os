@@ -267,7 +267,10 @@ class Component extends DCLogic {
      * priced as the face grown by the drop's reach when relief is on (ESTIMATED: the drop's offset
      * and blur at its scale, not a panel measurement) */
     const relOn = !(+c.shRelief === 0) && +c.shOp > 0.01, halo = relOn ? 14 * (+c.shDist || 1) + 10 * (+c.shBlur || 1) : 0;
-    const covLift = out.covLift = covOf(crossed.filter((x) => liftedIds[x.id]).map((x) => (halo && x.size != null ? { ...x, size: +x.size + 2 * halo } : x)));
+    // CE4 (v1.9.2-ED): a face's own drop grows its halo past the shared light's reach, so
+    // the lifted re-blit is priced on the face grown by its own drop, not the plain halo.
+    const dropK = (x) => 1 + Math.max(-1, Math.min(3, +x.drop || 0));
+    const covLift = out.covLift = covOf(crossed.filter((x) => liftedIds[x.id]).map((x) => (halo && x.size != null ? { ...x, size: +x.size + 2 * halo * (relOn ? dropK(x) : 1) } : x)));
     out.liftCov = {}; crossed.forEach((x) => { if (liftedIds[x.id]) out.liftCov[x.id] = covOf([x]); });
     /* Only the MOVING gate doubles the re-blit bill: each twin is a second plate under
      * the wedge. Plate relief is art already in the statics, so shOp changes the look and
@@ -3247,7 +3250,15 @@ class Component extends DCLogic {
     const m3p = { frames: B, fps, unionPx: un, bboxW: bw, bboxH: bh, otherB: oth + glassB, compB: compB || 0, auxB: auxB || 0,
                   hasCage: !!M.cageAt, orbital, carriageW: carW, carriageH: carH };
     let pol = G.splitPolicy3(m3p);
-    if (pol.carrier === 'refuse') { this.setState({ status: CW('clock.not-baked-sentence', { sentence: pol.sentence }) }); return; }
+    if (pol.carrier === 'refuse') {
+      // CE7b (v1.9.2-ED): the toast dismisses and the next status buries it; the same
+      // sentence goes to the fit panel beside the red dot, where the owner is looking.
+      const why = CW('clock.not-baked-sentence', { sentence: pol.sentence });
+      if (window.OrbStudio && window.OrbStudio.fitReason) window.OrbStudio.fitReason(why);
+      this.setState({ status: why }); return;
+    }
+    // a bake that went through retires the row: the dot's colour and this line agree
+    if (window.OrbStudio && window.OrbStudio.fitReason) window.OrbStudio.fitReason(null);
     /* A bank the byte budget thinned re-prices the readout to the tempo that
      * actually ships, so the chip never outlives the receipt it just printed. */
     if (pol.decim > 1) this._hbFps = pol.fps;
@@ -4485,6 +4496,8 @@ class Component extends DCLogic {
         // The chip shows the baker's own predicate, so the default is never display-only.
         if (form === 'round') R(CW.label('clock.open-centre'), 'open', 0, 0.8, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'closed'));
         R(CW.label('clock.height'), 'height', -1.5, 2, 0.05, (v) => ((v < 0 ? CW('clock.sunk-value', { value: (-v).toFixed(2) }) : (v === 0 ? CW('clock.flush') : CW('clock.raised-value', { value: v.toFixed(2) })))), 1);
+        // CE4 (v1.9.2-ED): the raised face's shadow reach, on top of the shared light's own
+        R(CW.label('clock.drop'), 'drop', -1, 3, 0.05, (v) => (v ? (1 + v).toFixed(2) + '×' : CW('clock.drop-follows')), 0);
         if (sel.style === 'carbon') R(CW.label('clock.weave-angle'), 'weaveAngle', 0, 90, 1, (v) => v + '°', +D.weaveAngle || 0);
         if (sel.style === 'carbon' || sel.style === 'forged') R((sel.style === 'carbon' ? CW.label('clock.weave-size') : CW.label('clock.flake-size')), 'weaveScale', 0.4, 3, 0.05, (v) => v.toFixed(2) + '×', D.weaveScale == null ? 1 : +D.weaveScale);
         if (sel.style && sel.style !== 'enamel') R(CW.label('clock.texture'), 'tex', 0, 2.5, 0.05, (v) => v.toFixed(2) + '×', D.texture == null ? 1 : +D.texture);

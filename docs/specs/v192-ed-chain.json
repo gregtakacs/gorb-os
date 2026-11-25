@@ -121,5 +121,6 @@
       ],
       "verify": "timeout 900 make rebake-shelf && timeout 900 make rebake-shelf-check && make check-sandbox && make check-editor && cd apps/clock/editor/_selftest && node bake-parity.js && cd $(git rev-parse --show-toplevel) && node tools/check_vendor_fonts.js && test -z \"$(grep -rl fonts.googleapis apps/clock/editor/_selftest/)\" && git diff --name-only HEAD -- . | grep -v -E '^(docs/specs/|Makefile|tools/check_vendor_fonts\\.js|tools/orb\\-manager/web/runtime/vendor/fonts\\.css|tools/orb\\-manager/web/runtime/vendor/fonts/|tools/rebake_shelf\\.py|apps/clock/editor/clock\\-logic\\.js|apps/clock/editor/clock\\-words\\.en\\.js|apps/clock/editor/_selftest/deploy_test_folder\\.py|apps/clock/editor/_selftest/bank3\\-drive\\.html|apps/clock/editor/_selftest/probe\\-coverage\\.html|apps/clock/editor/_selftest/probe\\-panel\\.html|apps/clock/editor/_selftest/probe\\-stage\\.html|apps/clock/editor/_selftest/theme\\-check\\.html|apps/clock/editor/_selftest/headless\\-engine\\.test\\.js|apps/clock/editor/_selftest/make_bench_designs\\.js|apps/clock/editor/_selftest/bench/|docs/specs/clock\\-bench\\-prototypes\\.md)$' && echo 'scope clean'"
     }
-  ]
+  ],
+  "name": "v192-ed"
 }

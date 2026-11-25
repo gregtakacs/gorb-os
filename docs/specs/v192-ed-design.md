@@ -666,3 +666,10 @@ say it. Every other line number above was opened in this tree at `21441c7228c5`.
 6. **The host test suite is load-bearing for step 1 and is already the densest in the repo** (~210
    checks). Add to the kit's `headless-host.test.js` style — one `host.<api>()` call plus a DOM
    assertion — do not restructure it.
+
+## Owner answers (orchestrator, from the owner's standing rulings, 2026-11-24)
+
+- **FE3:** the WHOLE kit page set for Flights (Parts, Render, the start sheet, Versions, Your colours, the library picker, the migration runner): the owner ruled "basically it needs to match clock's look and feel" (FE3). Not the trimmed set.
+- **CE2:** merge into ONE place: the owner ruled "case and outer shine, glass, and case&glass are the same thing, we shouldn't need all three" (CE3) and that a glare photo replaces the glass (CE2). Retire the duplicated wording through `_migrate` with the design-version bump; screen lines and glare live with the glass in that one control.
+- **CE5:** (B), the tighter crop on the rim, about 2x: the owner asked for "a bigger close-up of the case edge itself probably 2x of what we show today". Make (B) the crop in use, not only a constant.
+- **Fonts:** as the audit decides; the owner ruled the fonts are copied into the repo either way.

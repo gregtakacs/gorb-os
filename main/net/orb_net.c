@@ -8029,6 +8029,24 @@ static size_t log_door_head(httpd_handle_t hd, char *out, size_t cap)
                            (unsigned)lock_max, who);
     if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
     else out[o] = '\0';
+    /* v192 §8: the card DMA arena's fall readout — the line the coalesced log
+     * exists so a soak can read instead of counting W lines. The whole block is
+     * the SD module's own rendering, asked for through a weak seam: a build (or
+     * a host harness) without the SD module linked simply has no `# sd:` line,
+     * and a fall-counting card always shows the ledger, never half of it. */
+    {
+        __attribute__((weak)) extern int orb_sd_dma_fall_line(char *, int);
+        if (&orb_sd_dma_fall_line != NULL) {
+            char sdl[640];
+            int w = orb_sd_dma_fall_line(sdl, (int)sizeof sdl);
+            if (w > 0 && (size_t)w < cap - o) {
+                memcpy(out + o, sdl, (size_t)w + 1);
+                o += (size_t)w;
+            } else if (w > 0) {
+                out[o] = '\0';           /* the door text truncates honestly */
+            }
+        }
+    }
     return o;
 }
 

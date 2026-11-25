@@ -576,6 +576,33 @@ shares its counter; the `dma_falls` total never moves. Bench: a 10-minute clock 
 watch → the serial capture shows **one** fall-through line for the display source and no
 repeats; the step spec's as-built note records the before/after numbers.
 
+**As built (step 7).** The coalescer lives between `orb_sd_dma fall coalescer
+begin/end` markers in `main/sd/orb_sd_dma.c` — pure C99, lifted verbatim by
+`tools/host_sd_dma_fall_test.py` (26 checks incl. a `--mutations` mode that
+falsifies every rule above). A source is one (task name, size bucket) pair; the
+bucket boundary is `MAX_ASK` itself, which is also the §3 wording split
+(`too big` over it, `arena busy` at or under), so the first `too big` and the
+first `arena busy` from one task are two sources and both survive. The window
+is measured from the last line a row actually printed, closes at `>= 60 s`, and
+carries the fall that closes it. The flood loop named above is
+`ring_refund()` (`main/display/display.c:768-785`): two 18,640 B
+`INTERNAL|DMA` asks (`:773-776`, TILE_BUFS of them), retried at `:1042-1046`
+and re-funded through `display_dma_return()` (`:2114`) from the card-release
+path (`main/sd/orb_sd.c:1106`) — that path alone accounted for the soak's every line;
+the SPI-bounce ask at `display.c:1586` is the second suspect and coalesces the
+same way. Counts never moved: `dma_falls` (and this module's `s_falls`) still
+count every fall, ISR-context callers still pass through unlogged, cache-off
+falls are counted into `unshown` so the readout can say what the log could not
+have shown. The `/api/v1/log` door renders `# sd:` lines through
+`orb_sd_dma_fall_line()` via a weak seam — a harness or build without the SD
+module links with no `# sd:` line rather than failing. Evicted rows fold into
+the readout (`folded`/`owed`/`lost`), a row's count saturates at 10,000 and
+prints `9999+` exactly once, and a clock that jumps backwards reopens the
+window instead of wedging it shut. **Not re-run here:** the bench 10-minute
+watch and its before/after capture (no device in this sandbox) — run it before
+closing the step.
+
+
 ## 9. BF26 + the refused-pairing wording + the session-line flood (step 8)
 
 **Current behaviour.** BF26's FAIL itself happened on the site's /setup (orb-os-net's half):

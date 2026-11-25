@@ -413,6 +413,11 @@ PROBE = r"""
 #include "orb_auth.h"
 #include "orb_crypto.h"
 
+/* v1.9.2 §9: the connection posture a refusal asks for. orb_auth.c answers it; orb_auth.h is
+   the firmware's header and the gate's own step will carry the declaration, so the probe
+   declares the half it calls, exactly as the writer in orb_net.c will. */
+bool orb_auth_refusal_close(const char *code);
+
 static int fails;
 static int seen;
 
@@ -491,6 +496,24 @@ int main(void)
     if (strcmp(orb_auth_sentence("confirm_on_glass"),
                "a confirmation is waiting on the orb's screen") != 0)
         { printf("FAIL confirm_on_glass's sentence drifted\n"); fails++; }
+    /* v1.9.2 §9 (ruling 10): a 401 refusal closes its connection — the caller is not one of
+     * ours and nothing heals by reusing the socket, while every parked connection spends one of
+     * the orb's five httpd sessions. Every other status keeps today's keep-alive: 409 `full`,
+     * `card_busy`, `reset_on_glass` and `confirm_on_glass` are retryable by design, and a 403
+     * says only that THIS call is not allowed. The writer that turns these two facts into
+     * headers is gate_refuse()/gate_answer_refusal() above; these rows pin the decision. */
+    if (!orb_auth_refusal_close("unpaired"))
+        { printf("FAIL an unpaired refusal does not close its connection\n"); fails++; }
+    if (!orb_auth_refusal_close("paired_before_owner_change"))
+        { printf("FAIL an owner-change refusal does not close its connection\n"); fails++; }
+    if (orb_auth_refusal_close("full"))
+        { printf("FAIL a full refusal closes its connection\n"); fails++; }
+    if (orb_auth_refusal_close("card_busy"))
+        { printf("FAIL a card_busy refusal closes its connection\n"); fails++; }
+    if (orb_auth_refusal_close("forbidden"))
+        { printf("FAIL a forbidden refusal closes its connection\n"); fails++; }
+    if (orb_auth_refusal_close("too_late"))
+        { printf("FAIL a too_late refusal closes its connection\n"); fails++; }
     if (orb_auth_card_held(NULL, 0))
         { printf("FAIL orb_auth_card_held(NULL) said held\n"); fails++; }
     {

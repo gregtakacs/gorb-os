@@ -92,6 +92,34 @@ int orb_auth_status_of(const char *code)
     return 0;
 }
 
+/* v1.9.2 (docs/specs/v192-fw-design.md §9, ruling 10): the connection posture a refusal asks
+ * for, which is the core's decision and not the socket layer's.
+ *
+ * A 401 out of this core is a pairing refusal: the caller is not one of ours, or its signature,
+ * clock or boot id does not check, or (the row the bench hit) the orb has a new owner since this
+ * caller paired. Nothing about any of that heals by sending again down the same keep-alive
+ * connection, and holding it is what actually costs: the httpd here runs five sessions, so one
+ * refused caller that parks on its connection is a fifth of the orb's door shut — which is the
+ * shape the bench read as the `5 of 5 sessions open` line while a hub retried a refusal on its
+ * ladder. So a 401's answer closes its connection and gives the session back.
+ *
+ * Every other refusal keeps today's keep-alive, exactly as the design's contract row says: a
+ * 409 `full`, `card_busy` or a glass card is retryable by design, and a 403 says only that this
+ * caller may not do THAT — its next request may be fine, and the orb has nothing to reclaim from
+ * its connection either way.
+ *
+ * The response writer asks this where it writes the answer — gate_refuse() and
+ * gate_answer_refusal() in main/net/orb_net.c, the two places any refusal's headers are written,
+ * beside the Retry-After they already set on slow_down:
+ *     if (orb_auth_refusal_close(code)) httpd_resp_set_hdr(req, "Connection", "close");
+ * Declared here rather than in orb_auth.h because this file is the pure core and orb_net.c is a
+ * later step's to touch: until that line is in the writer, the decision is made and tested and
+ * the header is not yet sent. */
+bool orb_auth_refusal_close(const char *code)
+{
+    return orb_auth_status_of(code) == 401;
+}
+
 const char *orb_auth_kind_name(uint8_t kind)
 {
     switch (kind) {

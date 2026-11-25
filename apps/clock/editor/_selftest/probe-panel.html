@@ -20,7 +20,12 @@
      share that differ by more than one RGB565 step in any channel.
 
      Needs Chrome started with --allow-file-access-from-files, to read the frames. -->
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Bodoni+Moda:ital,wght@0,500;0,700;1,600&family=Jost:ital,wght@0,500;0,600;0,700;1,600&family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;1,600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,600&display=swap" rel="stylesheet">
+<!-- the editor's own font sheet, from the repo, not from a CDN (v1.9.2-ed step 5): a page that
+     draws dial faces in a fallback face is not showing what the orb will draw, and a probe opened
+     with no network must show the same picture as one opened with it. `?fonts=` names another
+     sheet, as an address this page reads it by, for a run out of a staged bake folder. -->
+<script>(function () { var d = '../../../tools/orb-manager/web/runtime/vendor/fonts.css', h = new URLSearchParams(location.search).get('fonts');
+  document.write('<link rel="stylesheet" href="' + (/^[\w.\/-]+$/.test(h || '') ? h : d) + '">'); })();</script>
 <!-- the words (clock-bench-phase1-design §4.2): every sentence the engine, the logic and the kit
      say is a key; without these the page reads ‹keys› and a check on a sentence fails -->
 <script src="../words.js"></script>

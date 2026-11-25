@@ -518,6 +518,30 @@ hook pair, twice open → one pill. Bench: Bronze linked → top row reads `Stud
 pill green, glass back on the clock in under a second, site says session open (window 15 min);
 after a release → the same row reads `Link to account` and press shows the code + QR page.
 
+**As built (step 6).** One row, at the run's tail (`s_top[]`'s ninth, `menu_view.c:710`), after the
+phone-connect row and before the app run: it was appended rather than inserted because the two
+service pages' `back_cur` are pinned numbers (PG_STUDIO 6, PG_LINK 7) and the exit row is derived —
+`rows_top()` grows by the entry's own count, and `tools/host_menu_test.py` now counts nine OS rows
+and pins the order, so a later row that moves a number cannot pass quietly. Its label is state, not
+table text: `label_top()` branches on `r->act == act_link_major` and answers `orb_studio_linked()`
+with `Studio Mode` or `Link to account` (the two words are `orb.link.row-studio` /
+`orb.link.row-account` in `words.en.json`, mirrored by `ORB_MENU_W_*` macros and pinned byte for
+byte, the way step 5 pinned its sentence); `ICON_LINK_MAJOR` / `ICON_STUDIO_MAJOR` stand above the
+table naming the committed cards (`orb_ui_icon_link` / `orb_ui_icon_studio`, `main/assets/orb_ui_icons.h`
+— art round 217b03f6), which is all the plumbing can say while the list's label path
+carries no icon column. `act_link_major()` is the door: unlinked it is `go_to(PG_LINK, 0)`, what the
+row above it does; linked it is `orb_studio_start(true)` then `input_router_menu_exit()`, one press
+for the window, the pill and the way home — and O3's one-session rule means a press with a window
+open starts nothing, which is also why a second pill is unreachable from this path. The pill is the
+note card, standing: `orb_link_badge_studio_open(text)` / `_close()` ride `orb_link_badge_note`'s
+path with `ms = 0` as the sticky convention the note door itself refuses, a timed note takes the
+card transiently and the pill comes back on the note's own expiry, and a `_close()` while a timed
+note holds the card drops only the pill; the two hook calls sit in `orb_studio.c`'s `session_open()`
+(after the answer's own work) and `session_close()` (its first line), so the idle timer, a stop and a
+relink's handover all move one pill. `tools/host_menu_test.py` walks the row's two states and both
+presses (two mutants); `tools/host_link_pill_test.py` lifts the note path and walks open, idle-out,
+relink-reopen, a note over a pill, a close over a note and the refusals (seven mutants).
+
 ## 8. The 12,057 fall-throughs — the DMA arena flood (step 7)
 
 **Current behaviour.** The v1.9.1 bench soak logged **12,057 `card DMA arena busy` fall-throughs
@@ -634,7 +658,7 @@ pairings, tokens, untrusted answers) and run the full gate.
 | 3 | `v192-fw-3-holdings-truth.md` | BF35/D.5 | `main/net/orb_studio.c`, `orb_studio_core.c`, `orb_info_core.c`, `tools/host_studio_test.py`, `tools/host_info_test.py` | no |
 | 4 | `v192-fw-4-report-journal.md` | D-queued | `main/net/orb_studio.c`, journal helpers, `tools/host_report_journal_test.py` | yes |
 | 5 | `v192-fw-5-store-and-window.md` | D.4, BF36 | `main/net/orb_studio.c`, `orb_studio_core.c/.h`, `words.en.json` (link copy), studio/link tests | yes |
-| 6 | `v192-fw-6-menu-studio-item.md` | BF37 | `main/menu/menu_view.c`, `main/app/orb_link_badge.[ch]`, `tools/host_menu_test.py`, `tools/host_orbchrome_test.py` | no |
+| 6 | `v192-fw-6-menu-studio-item.md` | BF37 | `main/menu/menu_view.c`, `main/app/orb_link_badge.[ch]`, `main/net/orb_studio.c` (two hooks), `words.en.json` (two row words), `tools/host_menu_test.py`, `tools/host_link_pill_test.py` (new: the note path's pill matrix) | no |
 | 7 | `v192-fw-7-dma-flood.md` | soak flood | `main/display/display.c`, `main/sd/orb_sd_dma.[ch]`, `tools/host_sd_dma_fall_test.py` | no |
 | 8 | `v192-fw-8-hub-pairing-erase.md` | BF26, B-wording, session flood | `tools/orb-manager/web/tabs.js`, `words.en.js`, hub Go tests, `main/net/orb_auth.c`, deny-path tests | yes |
 

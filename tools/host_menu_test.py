@@ -42,6 +42,7 @@ Run:  python3 tools/host_menu_test.py
 Mutations:  python3 tools/host_menu_test.py --mutations   (each must fail the suite)
 """
 
+import json
 import os, re, subprocess, sys
 
 ROOT = (sys.argv[sys.argv.index("--root") + 1] if "--root" in sys.argv
@@ -127,11 +128,14 @@ def lifts(src):
         # them, so the lift keeps that order.
         lift(src, r"static int rows_share\(void\)[\s\S]*?"
                   r"static const char \*hint_share\(void\)\n\{[\s\S]*?\n\}", MENU_C),
-        # The page block as one lift: the top sub-table, every count, label,
+        # The page block as one lift: the major row's words and icon slots (BF37, v192 §7 — the
+        # two #define blocks stand above the sub-table that wears one of them, so the lift takes
+        # them with it), the top sub-table, every count, label,
         # title, hint, press, ordinal, enter and leave the table names, and
         # the sub-table's helpers between them. They ship as one unit, and a
         # lift that took half of them would compile a half-moved shell.
-        lift(src, r"static const menu_row_t s_top\[\][\s\S]*?"
+        lift(src, r"#define ORB_MENU_W_LINK_ACCOUNT[\s\S]*?"
+                   r"static const menu_row_t s_top\[\][\s\S]*?"
                    r"static const char \*hint_about\(void\)[^\n]*\n", MENU_C),
         # The app page's entry, the generic move, the inventory itself, and
         # the press: navigation is the shell and is now testable as such.
@@ -618,6 +622,9 @@ static bool g_st_linked = true, g_st_on, g_st_ask, g_st_checkin = true;
 static int  g_st_starts, g_st_stops;
 static char g_st_notice[64] = "";
 static bool orb_studio_on(void) { return g_st_on; }
+/* v192-fw 6: the top row reads the link edge, not the session, so the fake answers
+ * with the same flag the start door refuses on — one source for both. */
+static bool orb_studio_linked(void) { return g_st_linked; }
 static bool orb_studio_start(bool ask)
 {
     if (!g_st_linked || g_st_on) return false;
@@ -1201,26 +1208,33 @@ int main(void)
     snprintf(g_opt_label0, sizeof g_opt_label0, "diver");
     snprintf(g_opt_val0, sizeof g_opt_val0, "on the dial");
     snprintf(g_opt_label1, sizeof g_opt_label1, "neon"); g_opt_val1[0] = '\0';
-    /* Six OS rows — PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER (BF §3 took O1-claim's
+    /* Nine OS rows — PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER (BF §3 took O1-claim's
      * SET UP OVER USB out again, so STUDIO's and LINK's back_cur each moved up one; K2-4 added
      * PAIRED on top, K1-4 added DEVELOPER at the end of the run: developer mode is
      * set on the dial and nowhere else; 2026-11-01: TZ left because the hub sets
      * the home and the home the zone; 2026-11-07: PERMISSIONS and the per-app rows
-     * went into APPS, one page per app) — then the service
+     * went into APPS, one page per app), then STUDIO MODE, LINK TO ACCOUNT and BF37's
+     * state-following major row (v192 §7 ruling 6) — then the service
      * pages, then exit. Every index below is derived from top_os_rows() rather
      * than written out, because a check that hardcodes "exit is row 5" goes red
      * for the wrong reason the day the OS grows a row, and a suite that cries
      * wolf at a legitimate new row is a suite someone turns off. */
     const int OSN = top_os_rows(), EXIT = OSN;
-    /* O3 appended STUDIO MODE, then WL LINK TO ACCOUNT, last, so no back_cur above moved. */
-    ck("top page is the OS's eight rows, then exit — an app with options adds none",
-       OSN == 8 && page_rows() == 9);
-    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/STUDIO MODE/LINK TO ACCOUNT/exit",
+    /* O3 appended STUDIO MODE, then WL LINK TO ACCOUNT, last, so no back_cur above moved.
+     * BF37 (v192 §7 ruling 6) appends the major row after those two for the same reason:
+     * PG_STUDIO's and PG_LINK's back_cur stay 6 and 7 because the new row is the run's tail. */
+    ck("top page is the OS's nine rows, then exit — an app with options adds none",
+       OSN == 9 && page_rows() == 10);
+    ck("row order PAIRED/ABOUT/DISPLAY/UNITS/APPS/DEVELOPER/STUDIO MODE/LINK TO ACCOUNT/major/exit",
        !strcmp(rowline(0),"PAIRED") && !strcmp(rowline(1),"ABOUT") &&
        !strcmp(rowline(2),"DISPLAY") && !strcmp(rowline(3),"UNITS") &&
        !strcmp(rowline(4),"APPS") && !strcmp(rowline(5),"DEVELOPER") &&
        !strcmp(rowline(6),"STUDIO MODE") &&
-       !strcmp(rowline(7),"LINK TO ACCOUNT") && !strcmp(rowline(EXIT),"exit"));
+       !strcmp(rowline(7),"LINK TO ACCOUNT") &&
+       /* BF37: the row after the link's, wearing the words its state asks for — the link is
+        * held here, so this is the row's Studio Mode face; its other face, and both presses,
+        * are the walk below the service pages. */
+       !strcmp(rowline(8),"Studio Mode") && !strcmp(rowline(EXIT),"exit"));
     /* UNITS (weather-plan §2.1): four knob-edited rows and back, each naming the
      * choice in force, and an edit's range is that quantity's choices. */
     { const page_t *spg = NULL; (void)spg;
@@ -1545,6 +1559,46 @@ int main(void)
     g_lk_state = ORB_LINK_SHOWING; s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
     ck("when no move runs the header is WL's again", !strcmp(title_link(), "BCDF-GHJK"));
     g_lk_state = ORB_LINK_IDLE;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
+
+    /* ---- BF37: the major row on the top page (docs/specs/v192-fw-design.md §7, ruling 6) ---
+     * One row, two states. Unlinked it is the link's door in WORDS AND ACT: PG_LINK, code, QR,
+     * the same leave_link() the page's own walk uses. Linked it is the studio's door, and one
+     * press does all of it at once: the standard window with the update ask (orb_studio_start
+     * (true), the service page's own ask), then the way out the exit row takes. The pill that
+     * answers the window is the badge's own scene (tools/host_link_pill_test.py); the row is
+     * the door, so the walk here asks only which door the row is and what one press does. */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 8; s_busy = false; g_phys = true;
+    g_st_linked = false; g_st_on = false; g_st_starts = g_st_stops = 0;
+    g_lk_state = ORB_LINK_SHOWING; g_lk_leaves = g_lk_starts = g_lk_stops = 0;
+    ck("BF37: unlinked, the major row wears 'Link to account' - the words the spec pins",
+       !strcmp(rowline(8), "Link to account"));
+    menu_view_apply_input(0, true);
+    ck("and its press is the link page, verbatim like the row above it",
+       s_pg == &s_pages[PG_LINK] && s_cur == 0);
+    /* "Verbatim" is the whole of the claim: the row above it is `{ "LINK TO ACCOUNT", PG_LINK,
+     * NULL }`, whose press is a go_to and nothing else, so a show that was already running is
+     * still running when the door opens — the page stops a show on leaving, as WL §5 rules,
+     * and a door that stopped one early would contradict the row it copies. */
+    ck("and nothing else: a show that was running is where the page left it",
+       g_lk_state == ORB_LINK_SHOWING && g_lk_leaves == 0 && g_lk_stops == 0);
+    s_cur = 3; menu_view_apply_input(0, true);
+    ck("back from that door stops it and lands on the service row, whose back_cur ruling 6 keeps at 7",
+       s_pg == &s_pages[PG_TOP] && s_cur == 7 && g_lk_state == ORB_LINK_IDLE && g_lk_leaves >= 1);
+    s_armed = true; s_cur = 8; g_st_linked = true;
+    ck("linked, the same row wears 'Studio Mode'", !strcmp(rowline(8), "Studio Mode"));
+    g_menu_exits = 0;
+    menu_view_apply_input(0, true);
+    ck("one press opens the studio's window with the update ask", g_st_on && g_st_ask &&
+       g_st_starts == 1);
+    ck("and the same press leaves the menu the way the exit row leaves it",
+       !s_armed && g_menu_exits == 1);
+    s_pg = &s_pages[PG_TOP]; s_armed = true; s_cur = 8;   /* re-entered, window still open */
+    menu_view_apply_input(0, true);
+    ck("a second press with the window open starts no second session (O3's one-session rule),"
+       " so it raises no second pill", g_st_on && g_st_starts == 1 && g_st_stops == 0 &&
+       g_menu_exits == 2);
+    g_st_on = false; g_st_linked = true; g_menu_exits = 0;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
 
     /* ---- D19 and the themes, as an app's two sub-menus (2026-11-07) ----
@@ -3628,6 +3682,16 @@ MUTATIONS = [
     ("the top page stops counting its dynamic rows",
      "static int rows_top(void)     { return TOP_OS_N + app_rows() + 1; }",
      "static int rows_top(void)     { return TOP_OS_N + 1; }"),
+     # BF37 (v192 §7 ruling 6): the major row is one row wearing two states, so the two ways it
+     # can lie are the label not following the link and the press not following the label. The
+     # walk above reads the row's words before and after the link moves, and one press after.
+     ("BF37: the major row stops following the link",
+      "        snprintf(out, outsz, \"%s\", orb_studio_linked() ? ORB_MENU_W_STUDIO_MODE\n"
+      "                                                       : ORB_MENU_W_LINK_ACCOUNT);",
+      "        snprintf(out, outsz, \"%s\", ORB_MENU_W_LINK_ACCOUNT);"),
+     ("BF37: the major row's press stops leaving the menu",
+      "    (void)orb_studio_start(true);\n    input_router_menu_exit();",
+      "    (void)orb_studio_start(true);"),
     ("a worker result paints a list onto the title card",
      "if (!s_armed) {\n        /* Rows are already blank", "if (0) {\n        /* Rows are already blank"),
     # Cross-file: the scan now lives in the clock app. Painting from the posted
@@ -4181,8 +4245,11 @@ def main():
           "PG_PAIRED is not wired the way the pages with state are")
     check("the top page's last row is exit", ".back_to = MENU_GO_EXIT" in entry("TOP"))
     top_rows = re.search(r"menu_row_t s_top\[\] = \{([\s\S]*?)\n\};", menu_src)
-    # WL's row names its label from the words file; resolve such a macro to its text.
+    # WL's row names its label from the words file; resolve such a macro to its text. BF37's
+    # major row names its unlinked label from a macro the menu file itself mirrors from the
+    # words file, so that file resolves too.
     _words = dict(re.findall(r'#define (ORB_\w+)\s+"([^"]*)"', open(P("main", "net", "orb_claim_words.h")).read()))
+    _words.update(dict(re.findall(r'#define (ORB_\w+)\s+"([^"]*)"', menu_src)))
     labels = [q or _words.get(m, m) for q, m in re.findall(r'\{\s*(?:"([^"]+)"|(ORB_\w+)),', top_rows.group(1))] if top_rows else []
     # The order IS the glass: the owner walks this sequence, and an inserted
     # row silently retargets every back_cur literal in the table. PERMISSIONS
@@ -4192,10 +4259,45 @@ def main():
     # its row: it opens on a QR code for the orb's own page.
     # 2026-11-07: PERMISSIONS went into APPS (one page per app), and UNITS moved
     # above it, so every back_cur below was re-read against this order.
-    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, STUDIO MODE, LINK TO ACCOUNT",
+    # BF37 (v192 §7): the major row is the run's ninth, after the phone-connect row and before
+    # the app run — its label follows the orb's state, so the sub-table carries only the word an
+    # unlinked orb wears, which is also the pin that label_top swaps the other way when linked.
+    check("the OS's top rows are PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, STUDIO MODE, LINK TO ACCOUNT, the major row",
           labels == ["PAIRED", "ABOUT", "DISPLAY", "UNITS", "APPS", "DEVELOPER", "STUDIO MODE",
-                     "LINK TO ACCOUNT"],
+                     "LINK TO ACCOUNT", "Link to account"],
           ",".join(labels))
+    check("the major row carries no page target and its own press, so both states fit one row",
+          re.search(r"\{\s*ORB_MENU_W_LINK_ACCOUNT, MENU_GO_NONE, act_link_major \},",
+                    menu_src) is not None)
+    check("the major row's press opens the studio's door and leaves the menu the exit row's way",
+          re.search(r"static void act_link_major\(void\)\n\{[\s\S]*?"
+                    r"if \(!orb_studio_linked\(\)\) \{ go_to\(PG_LINK, 0\); return; \}[\s\S]*?"
+                    r"orb_studio_start\(true\);[\s\S]*?input_router_menu_exit\(\);[\s\S]*?\}",
+                    menu_src) is not None)
+    # BF37's words and icon slots: the two labels the row wears are the words file's, byte for
+    # byte (the same drift rule step 5 built for orb.link.studio-on-15), and the icon slot
+    # macros name the committed cards, which is all the plumbing may say before the art round.
+    _wtxt = json.loads(open(P("main", "net", "words.en.json")).read())
+    for _m, _k in (("ORB_MENU_W_LINK_ACCOUNT", "orb.link.row-account"),
+                   ("ORB_MENU_W_STUDIO_MODE", "orb.link.row-studio")):
+        _mir = re.search(r'#define %s\s+"((?:[^"\\]|\\.)*)"' % _m, menu_src)
+        ck_ = _mir and _mir.group(1) == _wtxt.get(_k, {}).get("text")
+        check("words: %s mirrors %s byte for byte" % (_m, _k), bool(ck_),
+              "" if ck_ else "%r != %r" % (_mir and _mir.group(1), _wtxt.get(_k)))
+    check("the row's two words are in the words file with the exact copy ruling 6 gave",
+          _wtxt.get("orb.link.row-account", {}).get("text") == "Link to account"
+          and _wtxt.get("orb.link.row-studio", {}).get("text") == "Studio Mode")
+    check("the pill's word is still step 5's entry, reused not reworded",
+          _wtxt.get("orb.link.studio-on-15", {}).get("text")
+          == "Studio Mode is on for 15 minutes; send a design now")
+    # The slots name the committed cards; and until the label path grows an icon column, the
+    # two slot lines are the file's only contact with the art — the plumbing carries names.
+    _cmt = re.sub(r"/\*[\s\S]*?\*/", "", menu_src)
+    _ic = [l for l in _cmt.splitlines() if "orb_ui_icon" in l]
+    check("the icon slots name the committed cards and the label path paints today's placeholder",
+          re.search(r"#define ICON_LINK_MAJOR\s+orb_ui_icon_link\b", _cmt) is not None
+          and re.search(r"#define ICON_STUDIO_MAJOR\s+orb_ui_icon_studio\b", _cmt) is not None
+          and len(_ic) == 2 and all(l.startswith("#define ICON_") for l in _ic))
     # K1-4: DEVELOPER is the last row of the OS run, after APPS, and its page
     # says its own parent row. It is deliberately absent from pos_restorable:
     # the page it would restore to arms on a value a restart owns.

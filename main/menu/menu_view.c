@@ -231,6 +231,7 @@ static void act_studio(int);
 static int  rows_link(void);     static void label_link(int, char *, size_t, bool *);
 static const char *title_link(void);   static const char *hint_link(void);
 static void act_link(int);       static void leave_link(void);
+static void act_link_major(void);   /* BF37 (v192 §7): the top page's state-following row */
 static int  rows_share(void);    static void label_share(int, char *, size_t, bool *);
 static const char *title_share(void);  static const char *hint_share(void);
 /* K2 §9: the pairing card's four answers, same shape as the share card's — its
@@ -651,6 +652,24 @@ static void shape_check(int rows)
  * never worked (a push-input cannot type a passphrase): ABOUT opens on a QR
  * code for the orb's own page, which is where settings grow from here on, so
  * the first row of the menu is the way to a phone. */
+/* BF37 (docs/specs/v192-fw-design.md §7, ruling 6): the two words the major row wears, by the
+ * orb's link state. Like the link's 15-minute sentence (orb_studio.c's ORB_STUDIO_LINK_NOTE)
+ * the words live in main/net/words.en.json — orb.link.row-account and orb.link.row-studio —
+ * and the row cannot read the file at label time (the label answers on the LVGL task, paint by
+ * paint, with no server ask), so these lines are the entries' compiled mirror and
+ * tools/host_menu_test.py pins the two to the same bytes. */
+#define ORB_MENU_W_LINK_ACCOUNT "Link to account"
+#define ORB_MENU_W_STUDIO_MODE  "Studio Mode"
+
+/* BF37's icon slots (ruling 6, amended 2026-11-25: the cards are drawn and committed; the
+ * plumbing names their ids and the label path picks them up when it grows an icon column,
+ * without moving this row's label branch or its press). The
+ * top page's label path carries no icon column today — the major row draws what every row with
+ * no icon draws, which is the placeholder every row with no icon draws — so the slots stand as
+ * the names of the committed cards (main/assets/orb_ui_icons.h: orb_ui_icon_link_* and
+ * orb_ui_icon_studio_*). When the label path grows an icon slot, it reads them from here. */
+#define ICON_LINK_MAJOR    orb_ui_icon_link     /* + _z / _n / _side */
+#define ICON_STUDIO_MAJOR  orb_ui_icon_studio
 static const menu_row_t s_top[] = {
     /* PAIRED (K2 §9) took the first row from ABOUT, one place up: this is the
      * page that answers "who can write to this orb right now", and the row that
@@ -684,6 +703,12 @@ static const menu_row_t s_top[] = {
     /* WL (docs/specs/wl-wifi-link-firmware.md §5): an orb set up without the site joins an
      * account over Wi-Fi. Last in the run, so no back_cur above moves. */
     { ORB_LINK_W_PAGE, PG_LINK,      NULL },
+    /* BF37 (docs/specs/v192-fw-design.md §7): the major row, after the phone-connect row and
+     * before the app run (ruling 6's "beside 'phone connect'"). Its label follows the link and
+     * its press follows the label — label_top() says which door, act_link_major() opens it. The
+     * two service rows above keep their entries: the finding was about reach, not about
+     * deleting doors — so this row rides the run's tail, where nothing's back_cur moves. */
+    { ORB_MENU_W_LINK_ACCOUNT, MENU_GO_NONE, act_link_major },
 };
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
@@ -751,6 +776,15 @@ static void label_top(int row, char *out, size_t outsz, bool *sel_hi)
      * marker along with the row. */
     if (r->to == PG_APPS && perms_denied())
         snprintf(out, outsz, "%s  *", r->label);
+    else if (r->act == act_link_major)
+        /* BF37 (v192 §7): the state-following row. The state word is the LINK, not the
+         * session: a window that opens, idles out or relink-reopens while the menu is up leaves
+         * this label reading `Studio Mode` exactly as before, because the row is the door to
+         * the studio road and the link is what makes that road exist. The words mirror
+         * orb.link.row-account / orb.link.row-studio in the words file; the icon slots this row
+         * would paint into, if the list path grew one, are named above the table. */
+        snprintf(out, outsz, "%s", orb_studio_linked() ? ORB_MENU_W_STUDIO_MODE
+                                                       : ORB_MENU_W_LINK_ACCOUNT);
     else
         snprintf(out, outsz, "%s", r->label);
 }
@@ -1103,6 +1137,24 @@ static void act_link(int row)
 }
 
 static void leave_link(void) { orb_claim_link_leave(); }
+
+/* ---- BF37: the major row's press (docs/specs/v192-fw-design.md §7, ruling 6) ----------
+ *
+ * The row is a door, and the link decides which door. Unlinked: PG_LINK verbatim — the same
+ * page the service row opens, code, QR and all; this press duplicates no path, it just stands
+ * nearer the top of the list. Linked: one press does everything ruling 6 asks — the standard
+ * window opens through the service page's own ask (orb_studio_start(true), so the site's
+ * answer carries any update waiting, and O3's one-session rule holds: a window already open
+ * says no to the second ask and the open one keeps its clock), the green pill goes up at the
+ * window's own hook inside orb_studio, and the glass leaves the way the exit row leaves, back
+ * to the app it was worn on. A second session never rides this path, so a second pill never
+ * does either. */
+static void act_link_major(void)
+{
+    if (!orb_studio_linked()) { go_to(PG_LINK, 0); return; }
+    (void)orb_studio_start(true);
+    input_router_menu_exit();
+}
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------
  *
  * The catalog is the registry's installed tier (perm_rows/perm_row), because `orb_app_at()` hides the
@@ -3670,7 +3722,9 @@ const menu_page_t s_pages[PG_N] = {
     [PG_STUDIO]  = { .rows = rows_studio, .label = label_studio, .title = title_studio,
                      .hint = hint_studio, .act = act_studio,
                      .back_to = PG_TOP, .back_cur = 6 },
-    /* WL: LINK TO ACCOUNT, the eighth of the service run; back lands on its row. */
+    /* WL: LINK TO ACCOUNT, the eighth of the service run; back lands on its row. BF37's major
+     * row is the run's ninth (v192 §7): both service pages keep their entries and their
+     * back_cur — the row beside them is a shortcut, not a replacement. */
     [PG_LINK]    = { .rows = rows_link, .label = label_link, .title = title_link,
                      .hint = hint_link, .act = act_link, .leave = leave_link,
                      .back_to = PG_TOP, .back_cur = 7 },

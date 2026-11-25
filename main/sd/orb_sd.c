@@ -27,9 +27,12 @@
 #include "sd_protocol_defs.h"
 /* The setup erase counts its own sectors (v192 §3): ff_diskio_register() is the FatFs
  * component's registration door (diskio_impl.h) and ff_diskio_get_pdrv_card() /
- * ff_diskio_register_sdmmc() are the sdmmc glue's (diskio_sdmmc.h). Both headers sit in
- * that component's exported `diskio` include dir, and main already REQUIRES fatfs, so
- * this is the component's own door and no private file is being reached into. */
+ * ff_diskio_register_sdmmc() are the sdmmc glue's (diskio_sdmmc.h). Both sit in that
+ * component's exported `diskio` include dir, and diskio_impl.h pulls FatFs's own diskio.h
+ * from its `src` dir — those two are the component's whole public INCLUDE_DIRS, and main
+ * already REQUIRES fatfs, so this is the component's own door and no private file is being
+ * reached into. The sdmmc glue's five entries are global in diskio_sdmmc.c but only
+ * partly declared there, so the externs below spell them out with their own return types. */
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 
@@ -51,6 +54,12 @@ bool orb_sd_hushed(void) { const int64_t u = s_hush_until_us; return u && esp_ti
 #if CONFIG_ORB_SD_ENABLE
 
 #define SD_HOST  SPI3_HOST   /* SPI2_HOST belongs to the CO5300 — display.c:702 */
+
+/* The volume's cluster size, in bytes: one name for it because the setup erase has to
+ * price a FAT32 format at the SAME number the mount asks for (fmt_estimate_sectors), and
+ * an estimate priced at a cluster size the card was not mounted with is a wrong estimate
+ * painted as a right one. Kept in the 16 KB form the mount config spelled it in. */
+#define ORB_SD_ALLOC_UNIT  (16 * 1024)
 
 static sdmmc_card_t      *s_card;
 static SemaphoreHandle_t  s_lock;
@@ -154,7 +163,7 @@ static esp_err_t mount_at_khz(uint32_t khz, bool format_unreadable)
          * orb_config.h, not from this number, so the ten slots cost DRAM only when
          * open. */
         .max_files              = 10,
-        .allocation_unit_size   = 16 * 1024,
+        .allocation_unit_size   = ORB_SD_ALLOC_UNIT,
     };
 
     return esp_vfs_fat_sdspi_mount(ORB_SD_BASE, &host, &slot, &mc, &s_card);
@@ -718,15 +727,17 @@ esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])
  * 0 means "we cannot price this geometry", which the caller must paint as stage only:
  * the bar never lies, it is absent instead.
  */
-extern DRESULT ff_sdmmc_initialize(BYTE pdrv);
-extern DRESULT ff_sdmmc_status(BYTE pdrv);
+/* The return types are the definitions' (diskio_sdmmc.c:37,42,50,62,91): DSTATUS for the
+ * two that report drive state, DRESULT for the three that move sectors. */
+extern DSTATUS ff_sdmmc_initialize(BYTE pdrv);
+extern DSTATUS ff_sdmmc_status(BYTE pdrv);
 extern DRESULT ff_sdmmc_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count);
 extern DRESULT ff_sdmmc_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count);
 extern DRESULT ff_sdmmc_ioctl(BYTE pdrv, BYTE cmd, void *buff);
 
-/* ff.c keeps this one private: the sectors the MBR's hidden geometry reserves in front of
- * the volume, i.e. the first LBA a format writes. 512-byte sectors, 16 per track. */
-#define FMT_N_SEC_TRACK  16
+/* ff.c keeps this one private: the sectors the MBR's estimated geometry reserves in front
+ * of the volume, i.e. the first LBA a format writes (ff.c:5773, used at ff.c:6035). */
+#define FMT_N_SEC_TRACK  63
 
 static struct {
     orb_sd_fmt_pct_t pct;
@@ -738,15 +749,16 @@ static struct {
 /*
  * Sectors a FAT32 format writes on this card, from the geometry the format itself uses.
  * The arithmetic mirrors ff.c f_mkfs for the config this build has (FF_FS_EXFAT 0,
- * FF_LBA64 0): the volume starts at sector N_SEC_TRACK, n_clst is what is left of it in
- * whole allocation units minus the two reserved clusters, and one FAT is the cluster
- * table rounded up plus its two reserved entries. MBR + VBR + backup VBR/FSINFO + both
- * FATs + one cluster of root directory is what comes off the card.
+ * FF_LBA64 0): the volume starts at FMT_N_SEC_TRACK, the FAT is priced from the cluster
+ * count the volume size gives at the mount's allocation unit (ff.c:6239-6240), and the
+ * sectors that come off the card are the MBR, the VBR plus its three partner records
+ * (backup VBR, backup FSINFO, FSINFO), both FATs, and one cluster for the root directory.
  *
  * Returns 0, meaning unknown, for anything this price does not cover: no card, a volume
- * too small to hold the metadata, a card the driver cannot write at the far end, or a
- * geometry f_mkfs would answer FAT16 for. A wrong estimate painted as a right one is the
- * failure mode the spec calls out, and 0 is how the caller learns not to draw a bar.
+ * too small to hold the metadata, a geometry f_mkfs would not answer FAT32 for, an
+ * allocation unit that is not the power of two the format assumes, or a total that does
+ * not fit the counter. A wrong estimate painted as a right one is the failure mode the
+ * spec calls out, and 0 is how the caller learns to draw no bar at all.
  */
 static uint32_t fmt_estimate_sectors(const sdmmc_card_t *card)
 {
@@ -754,25 +766,28 @@ static uint32_t fmt_estimate_sectors(const sdmmc_card_t *card)
         return 0;
     const uint64_t ss = card->csd.sector_size;
     const uint64_t cap = card->csd.capacity;
-    if (ss == 0 || ss > UINT32_MAX || cap <= (uint64_t)FMT_N_SEC_TRACK + 4)
-        return 0;                          /* no geometry, or it would underflow below */
+    if (ss == 0 || cap <= (uint64_t)FMT_N_SEC_TRACK)
+        return 0;                                 /* no geometry, or it would underflow below */
+    if ((ss & (ss - 1)) != 0 || ss > 4096)
+        return 0;                                 /* not the sector size the arithmetic assumes */
 
-    const uint64_t b_vol = FMT_N_SEC_TRACK; /* first sector past the MBR's hidden track */
-    const uint64_t sz_vol = cap - b_vol;
-    /* The mount asks for 16 KB clusters; ff.c caps an allocation unit at FF_MAX_SEC (512)
-     * sectors, so for a 512-byte sector — every SD card — that is 32 sectors. */
-    uint64_t pau = s_mount_cfg.allocation_unit_size / ss;
-    if (pau > 512)
-        pau = 512;
-    if (pau == 0)
-        pau = 1;
+    /* The format takes its allocation unit in bytes, through IDF's clamp to
+     * [ss, 128*ss] (vfs_fat_internal.h:39-48) — which leaves the 16 KB this mount asks for
+     * alone at 512- and 4096-byte sectors. f_mkfs then divides it by the sector size, and
+     * only picks a cluster size of its own when that byte figure is not a power of two; a
+     * pau that is not one here means the format no longer runs at the geometry priced
+     * below, so the answer is 0 and no bar. */
+    uint64_t pau = (uint64_t)ORB_SD_ALLOC_UNIT / ss;
+    if (pau == 0 || (pau & (pau - 1)) != 0)
+        return 0;
 
-    uint64_t n_clst = (sz_vol - 4) / pau - 2;
-    if (n_clst < 65525)
-        return 0;                          /* f_mkfs would answer FAT16: different price */
+    const uint64_t sz_vol = cap - FMT_N_SEC_TRACK;          /* the volume, past the MBR's track */
+    const uint64_t n_clst = sz_vol / pau;
+    if (n_clst <= 0xFFF5 || n_clst > 0x0FFFFFF5)
+        return 0;                                  /* f_mkfs would not answer FAT32 here */
     const uint64_t sz_fat = (n_clst * 4 + 8 + ss - 1) / ss;
     const uint64_t total = 1 + 1 + 3 + 2 * sz_fat + pau;
-    if (total == 0 || total > cap || total > UINT32_MAX)
+    if (total > cap || total > UINT32_MAX)
         return 0;
     return (uint32_t)total;
 }
@@ -836,15 +851,15 @@ esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx)
         return ESP_ERR_INVALID_STATE;
     }
     memset(&s_fmt, 0, sizeof(s_fmt));
+    const int hooked = pct != NULL && fmt_hook(s_card, 1) == ESP_OK;
     if (pct != NULL) {
         s_fmt.pct = pct;
         s_fmt.ctx = ctx;
-        s_fmt.card = s_card;
-        s_fmt.total = fmt_estimate_sectors(s_card);
-        if (fmt_hook(s_card, 1) != ESP_OK)
-            s_fmt.total = 0;               /* no hook, no counts: paint the stage only */
+        s_fmt.total = hooked ? fmt_estimate_sectors(s_card) : 0;
+        if (!hooked)
+            ESP_LOGW(TAG, "format progress: no drive to count, stage only");
         else
-            fmt_report(0);                 /* first moment: 0 of total, so the bar starts empty */
+            fmt_report(0);             /* first moment: an empty line with a target on it */
     }
     /* In place: f_mkfs on the volume the mount found, the MBR untouched. The 4 KB work
      * buffer is ff_memalloc's, PSRAM by CONFIG_FATFS_ALLOC_PREFER_EXTRAM (pinned in
@@ -853,6 +868,15 @@ esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx)
     ESP_LOGW(TAG, "formatting %s (setup erase)", s_card_id);
     const int64_t t0 = esp_timer_get_time();
     esp_err_t e = esp_vfs_fat_sdcard_format_cfg(ORB_SD_BASE, s_card, NULL);
+    /* The counting glue comes off before anything else touches the volume — the remount
+     * below may recycle the card struct this hook is registered against. Then the line is
+     * shown as the erase ended: full when it finished, wherever the count stopped when it
+     * did not, which is the difference between "the bar lied" and "the erase failed". */
+    if (hooked) {
+        fmt_hook(s_card, 0);
+        fmt_report(e == ESP_OK ? s_fmt.total : s_fmt.done);
+    }
+    memset(&s_fmt, 0, sizeof(s_fmt));
     uint64_t total = 0, avail = 0;
     if (esp_vfs_fat_info(ORB_SD_BASE, &total, &avail) != ESP_OK) {
         /* IDF's remount after f_mkfs failed and it recycled the context, card struct
@@ -873,11 +897,19 @@ esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx)
     return e;
 }
 
-esp_err_t orb_sd_format_unreadable(void)
+esp_err_t orb_sd_format_unreadable(orb_sd_fmt_pct_t pct, void *ctx)
 {
     orb_sd_lock();
     if (s_mounted || s_usb_owns || s_share_held) { orb_sd_unlock(); return ESP_ERR_INVALID_STATE; }
     ESP_LOGW(TAG, "formatting the card our own interrupted erase left unreadable");
+    /* No counts on this path, and the reason is the mount, not the effort: the format runs
+     * INSIDE esp_vfs_fat_sdspi_mount, which registers the drive it formats and takes it off
+     * again in the same call — there is no pdrv to hook from here, and no geometry to price
+     * until the card is up. So the caller gets the one report it can show by: total 0, which
+     * every consumer paints as the stage line with no bar. A card this broken has not earned
+     * a percentage. */
+    if (pct != NULL)
+        pct(ctx, 0, 0);
     /* The one formatting mount: IDF repartitions (one MBR partition over the whole card)
      * and formats only when f_mount says FR_NO_FILESYSTEM or FR_INT_ERR. */
     const esp_err_t e = mount_ladder(true);
@@ -1488,8 +1520,16 @@ esp_err_t orb_sd_remount(void)        { return ESP_ERR_NOT_SUPPORTED; }
 /* The setup erase has no card to read or format with the socket off (sdw-design §3). */
 bool      orb_sd_card_cid(uint8_t out[ORB_SD_CID_LEN]) { (void)out; return false; }
 esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])  { (void)out; return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t orb_sd_format_mounted(void)    { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t orb_sd_format_unreadable(void) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx)
+{
+    (void)pct; (void)ctx;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+esp_err_t orb_sd_format_unreadable(orb_sd_fmt_pct_t pct, void *ctx)
+{
+    (void)pct; (void)ctx;
+    return ESP_ERR_NOT_SUPPORTED;
+}
 /* The share claim has nothing to hold with the socket off, and true would be the
  * wrong lie: an orb with no card never reaches an MTP window at all. */
 void      orb_sd_share_begin(void)  { }

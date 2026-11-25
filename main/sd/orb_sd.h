@@ -110,13 +110,13 @@ esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN]);
  *  same partition, MBR untouched), then re-create the store directories. `pct` reports the
  *  format's own sector writes (v192 §3); NULL counts nothing, exactly as this call did
  *  until the erase learned to show a bar. */
-esp_err_t orb_sd_format_mounted(void (*pct)(void *ctx, uint32_t done, uint32_t total), void *ctx);
+esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx);
 /** The one formatting mount (format_if_mount_failed = true): only for a card the erase's
  *  own interrupted format left unreadable, matched by CID first. The format runs inside
  *  esp_vfs_fat_sdspi_mount, whose driver does not exist until the call is running, so this
  *  path has no sector count to report: `pct` is called once with total 0 — the honest
  *  stage-line-only frame — and the caller's own figures stop there. */
-esp_err_t orb_sd_format_unreadable(void (*pct)(void *ctx, uint32_t done, uint32_t total), void *ctx);
+esp_err_t orb_sd_format_unreadable(orb_sd_fmt_pct_t pct, void *ctx);
 
 /** Why no card is mounted, in the owner's words: no card answered, or a card answered
  *  whose format the orb cannot read (FAT32 on an MBR partition is the one it can; GPT

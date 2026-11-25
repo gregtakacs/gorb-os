@@ -200,6 +200,80 @@ static esp_err_t rec_store(const orb_sdw_rec_t *rec)
     return e;
 }
 
+/* ---- the erase's progress on the glass (v192 §3, rulings 2 and 3) ---------------------
+ *
+ * The format counts its own sector writes (orb_sd.c) and reports them here. What the
+ * glass does with a report is one rule, told as data by orb_sdw_erase_step() below so
+ * tools/host_sdw_erase_test.py can drive it through a whole erase without a card, a
+ * panel or a clock: the bar never goes backwards, never passes its target, and between
+ * the first frame and the last one arrives at most once per period. A frame rate is what
+ * the panel's own throttle rule asks for; 10 Hz is the fastest the overlay draws anyway.
+ */
+#define ORB_SDW_ERASE_PAINT_US 100000
+
+typedef struct {
+    uint32_t done;       /* the figure on the glass, already clamped */
+    uint32_t total;      /* 0: the total is unknown, so there is no bar — the stage line alone */
+    int64_t  next_us;    /* the earliest moment the next frame may be drawn */
+    bool     painted;    /* anything at all has been shown by this erase */
+} orb_sdw_erase_t;
+
+static orb_sdw_erase_t s_erase;
+
+/*
+ * Decide one frame. Pure — no clock, no panel, no globals: the caller passes the moment
+ * and takes back whether to draw. true means draw from v->done and v->total, which this
+ * has already moved to the figures the glass may show.
+ */
+static bool orb_sdw_erase_step(orb_sdw_erase_t *v, uint32_t done, uint32_t total, int64_t now_us)
+{
+    if (!total)
+        done = 0;                /* no target: the frame is the stage line, figures and all */
+    if (total && done > total)
+        done = total;                                  /* never past the target */
+    if (v->painted && total == v->total && done < v->done)
+        return false;                                  /* never backwards */
+    if (v->painted && !total && !v->total && done == v->done)
+        return false;            /* no bar, nothing moving: the line already says it all */
+    const bool last = total != 0 && done == total;     /* the frame that fills the bar */
+    if (v->painted && !last && now_us < v->next_us)
+        return false;                                  /* the 100 ms rule */
+    v->done = done;
+    v->total = total;
+    v->next_us = now_us + ORB_SDW_ERASE_PAINT_US;
+    v->painted = true;
+    return true;
+}
+
+/* The one place the erase paints. Stage and figures go together, and the seconds come
+ * from the overlay's own elapsed rule (it names them once the line has been up 4 s), so
+ * a long erase says how long it has been on the glass without this file keeping a clock. */
+static void erase_paint(void)
+{
+    orb_boot_overlay_word(ORB_BOOT_ERASING_SD_CARD, s_erase.done, s_erase.total, 0);
+}
+
+/* orb_sd's progress callback. It runs on the boot task, inside the card lock, with the
+ * format in the middle of its own write — so it decides, paints, and returns. No log line
+ * (the format task is not the place for a 10 Hz one), no allocation, no waiting. */
+static void erase_pct(void *ctx, uint32_t done, uint32_t total)
+{
+    (void)ctx;
+    if (orb_sdw_erase_step(&s_erase, done, total, esp_timer_get_time()))
+        erase_paint();
+}
+
+/* The line for an erase that will not run or did not finish: a stage word and NO figures.
+ * There is no ruled word for either case (step 1 ships the one the erase itself needed), so
+ * this is the raw stage path main.c uses for its own one-off sentences, and the figures are
+ * spelled out as the choice they are: a frame with no bar on it, so nothing can be read as
+ * a stalled one. */
+#define ORB_SDW_NO_FIGURES 0u
+static void erase_stage(const char *line)
+{
+    orb_boot_overlay(line, ORB_SDW_NO_FIGURES, ORB_SDW_NO_FIGURES, ORB_SDW_NO_FIGURES);
+}
+
 void orb_sdw_boot(void)
 {
     orb_sdw_rec_t rec;
@@ -207,7 +281,10 @@ void orb_sdw_boot(void)
 
     ESP_LOGW(TAG, "a confirmed SD card erase is waiting (%s, resume %u)",
              rec.st == ORB_SDW_REC_STARTED ? "started" : "requested", (unsigned)rec.tries);
-    orb_boot_overlay_word(ORB_BOOT_ERASING_SD_CARD, 0, 0, 0);
+    /* The first moment, before anything slow: the glass says what it is doing while the
+     * card is still being looked at, so a card that never answers leaves a true line. */
+    memset(&s_erase, 0, sizeof s_erase);
+    erase_paint();
 
     /* Look at the card. A mount that fails as ESP_FAIL is a card that answered and whose
      * filesystem FatFs refused; anything else is no card. Only a STARTED record reads an
@@ -233,6 +310,7 @@ void orb_sdw_boot(void)
         const esp_err_t ce = rec_store(&rec);
         ESP_LOGW(TAG, "SD card not erased: %s (mount %s)%s", res, esp_err_to_name(me),
                  ce == ESP_OK ? "" : " — and the request could not be cleared");
+        erase_stage("sd erase refused");     /* not a bar: nothing is being erased */
         result_set(res);
         return;
     }
@@ -244,15 +322,21 @@ void orb_sdw_boot(void)
     if (se != ESP_OK) {
         ESP_LOGE(TAG, "cannot store the erase's progress (%s) — the card is NOT erased",
                  esp_err_to_name(se));
+        erase_stage("sd erase refused");     /* the same reason: no erase is starting */
         result_set("failed");
         return;
     }
-    const esp_err_t fe = act == ORB_SDW_ACT_FORMAT ? orb_sd_format_mounted()
-                                                   : orb_sd_format_unreadable();
+    const esp_err_t fe = act == ORB_SDW_ACT_FORMAT ? orb_sd_format_mounted(erase_pct, NULL)
+                                                   : orb_sd_format_unreadable(erase_pct, NULL);
     orb_sdw_boot_done(&rec, fe == ESP_OK, &res);
     const esp_err_t ce = rec_store(&rec);
     if (fe == ESP_OK) ESP_LOGW(TAG, "SD card erased");
-    else              ESP_LOGE(TAG, "SD card erase failed: %s", esp_err_to_name(fe));
+    else {
+        /* The count stopped where the failure stopped it, which is the last honest thing a
+         * bar could show; the line says it plainly instead of leaving one frozen at 60%. */
+        ESP_LOGE(TAG, "SD card erase failed: %s", esp_err_to_name(fe));
+        erase_stage("sd erase failed");
+    }
     if (ce != ESP_OK) ESP_LOGE(TAG, "the finished erase could not clear its record (%s)",
                                esp_err_to_name(ce));
     result_set(res);

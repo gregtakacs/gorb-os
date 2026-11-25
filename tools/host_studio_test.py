@@ -406,6 +406,35 @@ int main(void)
                 orb_studio_seed_t sd; memset(&sd, 0x5a, sizeof sd); orb_studio_core_order_seed(&o, &sd);
                 printf("OSEED %d %u %s %d %u %s %s\n", sd.on, sd.app_size, sd.on ? sd.app_sha256 : "-", sd.theme,
                        sd.theme_size, sd.theme ? sd.theme_sha256 : "-", sd.theme && !sd.theme_name[0] ? "noname" : "?"); }
+            else if (!strcmp(wd, "rptw")) {         /* v192 §5: rptw <id> <outcome> <sent-hex|-> <themes> <apps> <tries> */
+                char id[80], sh[600]; int oc = 0, th = 0, ap = 0, tr = 0;
+                if (sscanf(rest, "%79s %d %599s %d %d %d", id, &oc, sh, &th, &ap, &tr) != 6) { puts("BAD"); fflush(stdout); continue; }
+                orb_studio_rpt_t r; memset(&r, 0, sizeof r);
+                snprintf(r.dl_id, sizeof r.dl_id, "%.64s", id); r.outcome = (uint8_t)oc;
+                if (strcmp(sh, "-")) { char s[300]; if (unhexb(sh, s, sizeof s) < 0) { puts("BAD"); fflush(stdout); continue; }
+                    snprintf(r.sentence, sizeof r.sentence, "%.96s", s); }
+                r.themes = (uint16_t)th; r.apps = (uint16_t)ap; r.tries = (uint8_t)tr;
+                static uint8_t out[400]; const size_t n = orb_studio_core_rpt_rec_write(&r, out, sizeof out);
+                printf("RPTW %u ", (unsigned)n); for (size_t i = 0; i < n; i++) printf("%02x", out[i]); printf("-\n"); }
+            else if (!strcmp(wd, "rptr")) {         /* rptr <hex>: a record read back, hostile bytes included */
+                char hx6[1200] = ""; static char rb[600];
+                if (sscanf(rest, "%1199s", hx6) != 1 || unhexb(hx6, rb, sizeof rb) < 0) { puts("BAD"); fflush(stdout); continue; }
+                orb_studio_rpt_t r; memset(&r, 0x5a, sizeof r);
+                const bool ok = orb_studio_core_rpt_rec_read((const uint8_t *)rb, strlen(hx6) / 2, &r);
+                printf("RPTR %d %s %u %s %u %u %u\n", ok, ok && r.dl_id[0] ? r.dl_id : "-", ok ? r.outcome : 0u,
+                       ok && r.sentence[0] ? r.sentence : "-", ok ? r.themes : 0u, ok ? r.apps : 0u, ok ? r.tries : 0u); }
+            else if (!strcmp(wd, "rpta")) {         /* rpta <tries> <heard> : what one attempt leaves owed */
+                int tr = 0, heard = 0; if (sscanf(rest, "%d %d", &tr, &heard) != 2) { puts("BAD"); fflush(stdout); continue; }
+                orb_studio_rpt_t r; memset(&r, 0, sizeof r); snprintf(r.dl_id, sizeof r.dl_id, "d1");
+                r.tries = (uint8_t)tr;
+                printf("RPTA %d\n", orb_studio_core_rpt_after(&r, heard)); }
+            else if (!strcmp(wd, "rptm")) {         /* rptm: rejects that leave no record to post */
+                orb_studio_rpt_t r; memset(&r, 0, sizeof r);
+                const bool rd = orb_studio_core_rpt_rec_read((const uint8_t *)"\x01\x02zz", 3, &r);
+                static uint8_t raw[ORB_STUDIO_RPT_REC_MAX];
+                snprintf(r.dl_id, sizeof r.dl_id, "d1"); r.tries = 255;
+                printf("RPTM %d %u %d\n", rd, (unsigned)orb_studio_core_rpt_rec_write(&r, raw, sizeof raw),
+                       (int)sizeof(orb_studio_rpt_t) <= ORB_STUDIO_RPT_REC_MAX); }
             else if (!strcmp(wd, "adopt")) { unsigned want = 0, mx = 0; long long cl = 0;
                 sscanf(rest, "%u %lld %u", &want, &cl, &mx);
                 orb_studio_dl_t dl; orb_studio_dl_begin(&dl, want);
@@ -1097,6 +1126,48 @@ def core_checks(exe):
         ck("G17 a damaged body leaves the ring short of whole, never at 100%", broke == [500])
         cut, tail = ring(10000, 1000, "R", 4000)        # the fetch broke at 10% and came back
         ck("G17 a resume carries the ring on from where it stood", cut == [100, 500] and "mono 1" in tail)
+
+        # ---- v192 §5: the owed report's record ----------------------------------------------------------
+        def rw(*args):
+            m = re.match(r"RPTW (\d+) ([0-9a-f]*)-$", c.op("@ rptw " + " ".join(str(x) for x in args)))
+            return bytes.fromhex(m.group(2)) if m and int(m.group(1)) else b""
+
+        def rr(b):
+            return c.op("@ rptr " + bytes(b).hex())
+
+        rec = rw("d1", 1, hx("the card was busy"), 3, 12, 1)
+        ck("rpt: a failed delivery's record writes and reads back whole, fields in order",
+           rec and rr(rec) == "RPTR 1 d1 1 the card was busy 3 12 1")
+        ck("rpt: the record is the owner-rec shape: version byte, then a length-prefixed id",
+           len(rec) > 3 and rec[0] == 1 and rec[1] == 2 and rec[2:4] == b"d1")
+        ck("rpt: the record fits the key's cap of 192 bytes", 0 < len(rec) <= 192)
+        rec2 = rw("d1", 0, "-", 0, 0, 1)
+        ck("rpt: an ok report with no sentence is a record too, and reads back the same",
+           rec2 and rr(rec2) == "RPTR 1 d1 0 - 0 0 1")
+        rec3 = rw("d1", 1, hx("x" * 96), 65535, 65535, 3)
+        ck("rpt: a sentence at the record's 96-byte cap rides whole, counts capped included",
+           len(rec3) == 107 and rr(rec3) == "RPTR 1 d1 1 " + "x" * 96 + " 65535 65535 3")
+        ck("rpt: a broken id, an outcome past fail and tries past the cap are no records",
+           c.op("@ rptw d1! 1 - 0 0 1").split()[1] == "0" and
+           c.op("@ rptw d1 2 - 0 0 1").split()[1] == "0" and
+           c.op("@ rptw d1 1 - 0 0 4").split()[1] == "0")
+        ck("rpt: a torn tail is rejected (a record is never silently shorter)", rr(rec[:-2]) == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: extra bytes past the tail are rejected (the walk must land on the length)",
+           rr(rec + b"\x00") == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: a bad version byte is rejected", rr(b"\x02" + rec[1:]) == "RPTR 0 - 0 - 0 0 0")
+        nul = bytes(rec[:10]) + b"\x00" + bytes(rec[11:])   # a NUL punched into the sentence
+        ck("rpt: a NUL inside a sentence is rejected", rr(nul) == "RPTR 0 - 0 - 0 0 0")
+        zid = bytes([1, 0]) + rec[2:]                      # a zero-length id
+        ck("rpt: a zero-length id is rejected", rr(zid) == "RPTR 0 - 0 - 0 0 0")
+        big = bytearray(rec); big[1] = 99                  # an id longer than the field or the record
+        ck("rpt: an over-long id is rejected", rr(bytes(big)) == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: an empty record is rejected", c.op("@ rptr -") == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: a hostile record leaves the caller nothing, and the writer refuses tries 255 too",
+           c.op("@ rptm") == "RPTM 0 0 1")
+        ck("rpt: the site's ok (204 or 404) clears the debt; a failure keeps it while a try is left",
+           c.op("@ rpta 1 1") == "RPTA 1" and c.op("@ rpta 1 0") == "RPTA 0" and c.op("@ rpta 2 0") == "RPTA 0")
+        ck("rpt: the third failed attempt drops the debt, once",
+           c.op("@ rpta 3 0") == "RPTA 2" and c.op("@ rpta 3 1") == "RPTA 1")
     finally:
         c.close()
     return fails
@@ -1853,14 +1924,56 @@ def lint_checks(files):
                  r"const orb_studio_report_t rr = \{ \.holds = &hd \};[\s\S]*?"
                  r"call\(h, ORB_HTTPS_POST, P_REPORT, s_body, rn[\s\S]*?"
                  r"orb_studio_core_holds_fold\(&s_holds_dirty, true, paid\);", ci) is not None)
-    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset",
+    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset (v192 §5: and the journal's overflow degrade)",
        all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
            for f in ("take_delivery", "update_app", "run_seed", "handover")) and
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
-       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 5)
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 6)
     ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
        "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
        ci.count("orb_studio_core_holds_fold(") == 1)
+
+    # v192 §5 (docs/specs/v192-fw-4-report-journal.md): the owed report journal.
+    rp = fns.get("report", "x")
+    nrx = fns.get("orb_studio_nvs_on_radio", "x")
+    jp = fns.get("journal_put", "x")
+    jb = fns.get("journal_before", "x")
+    ja = fns.get("journal_after", "x")
+    ck("§5 the journal is one key on the studio's own partition, a blob of the record's cap",
+       '#define ST_KEY_REPORT    "rpt_pend"' in files["main/net/orb_studio.c"] and
+       re.search(r"nvs_open_from_partition\(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h\);\s*"
+                 r"if \(e != ESP_OK\) return e;\s*e = r \? nvs_set_blob\(h, ST_KEY_REPORT, rec, n\) : nvs_erase_key\(h, ST_KEY_REPORT\);", jp) is not None and
+       "uint8_t rec[ORB_STUDIO_RPT_REC_MAX];" in jp and
+       "#define ORB_STUDIO_RPT_REC_MAX     192" in files["main/net/orb_studio_core.h"])
+    ck("§5 the attempt is journaled before the POST and settled by the answer: 204 or 404 clears it",
+       -1 < rp.find("journal_before(r, &rec)") < rp.find("session_call(ORB_HTTPS_POST, P_REPORT") < rp.find("journal_after(&rec,") and
+       rp.count("journal_after(&rec, v == ORB_STUDIO_V_ANSWER && (c.status == 204 || c.status == 404));") == 1)
+    ck("§5 a report that would not fit loses the outcome but not the debt: the degrade marks holds owed",
+       re.search(r"does not fit; not sent\"\);\s*if \(owed\) journal_degrade\(\);", rp) is not None and
+       fns.get("journal_degrade", "x").find("journal_wipe();") < fns.get("journal_degrade", "x").find("orb_studio_core_holds_mark"))
+    ck("§5 only a delivery report on a linked orb is owed, and the flash write is awaited before the POST goes",
+       re.search(r"return r->dl_id != NULL && r->dl_id\[0\] != '\\0' && orb_studio_linked\(\);", fns.get("journal_wants", "x")) is not None and
+       -1 < jb.find("s_pend_report = true;") < jb.find("radio_turn_wait()"))
+    ck("§5 the record goes and comes on the radio task, and its writer wakes the waiting poster",
+       re.search(r"if \(s_pend_report\) \{[\s\S]*?s_pend_report = false;[\s\S]*?journal_put\(rp\.dl_id\[0\] \? &rp : NULL\);\s*if \(s_nvs_sem\) xSemaphoreGive\(s_nvs_sem\);", nrx) is not None)
+    ck("§5 the third failed post drops the debt, once, in the exact words",
+       'ESP_LOGW(TAG, "owed report for %s dropped", rec->dl_id);' in ja and
+       "orb_studio_core_rpt_after" in ja and "journal_wipe();" in ja and ja.count("journal_wipe();") == 1)
+    ck("§5(a) a session that opened resends the debt after its own work, before the next beat",
+       -1 < so.find("prompt();") < so.find("report_owed();"))
+    ck("§5(c) a failed post is retried in the same session, once, at the poll's delivery block's end",
+       -1 < fn_body(glue, "static void session_poll(void)").find("if (!on) return;\n        }\n        report_owed();"))
+    ck("§5(b) the daily check-in resends over the client its dial already opened",
+       "report_owed_over(h)" in ci and "report_owed_over" not in fns.get("session_poll", "x"))
+    ck("§5 a leftover record is read at boot: kept when it reads whole on a linked orb, erased otherwise",
+       re.search(r"if \(orb_studio_core_rpt_rec_read\(jr, jn, &rec\) && orb_studio_linked\(\)\) \{\s*s_rpt = rec;\s*\} else \{\s*if \(nvs_erase_key\(h, ST_KEY_REPORT\) == ESP_OK\)", ini) is not None)
+    ck("§5 an unlinked orb owes nothing: every resend point checks the link and degrades a stale debt",
+       re.search(r"if \(!orb_studio_linked\(\)\) \{ journal_degrade\(\); return; \}", fns.get("report_owed", "x")) is not None and
+       "orb_studio_linked()" in fns.get("report_owed_over", "x"))
+    ck("§5 the mirror is one record, and the writer counts the attempt it is about to make",
+       re.search(r"static volatile bool\s+s_pend_report;", glue) is not None and
+       "EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;" in glue and
+       "s_rpt.tries + 1" in jb and jb.find("rec->tries = 1;") > jb.find("strcmp(s_rpt.dl_id"))
     nr2 = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
     ck("S2 the seed mark is written on the radio task", re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*nvs_put_u8\(ST_KEY_SEED, s_seed_mark\);", nr2) is not None and
        "nvs_" not in fns.get("seed_mark", "x"))
@@ -2104,6 +2217,32 @@ MUTANTS = [
      "    orb_info_holds_counted(h->n_themes, (uint32_t)h->n_apps);\n", ""),
     ("BF35 the check-in gathers apps only", G,
      "    holds_of(&hd, true);   /* BF35", "    holds_of(&hd, false);   /* BF35"),
+    # v192 §5: the owed report journal.
+    ("§5 the drop comes at the second failure", CORE,
+     "return r->tries >= ORB_STUDIO_RPT_TRIES_MAX ? ORB_STUDIO_RPT_DROP",
+     "return r->tries >= 2 ? ORB_STUDIO_RPT_DROP"),
+    ("§5 a heard site leaves a capped record owed", CORE,
+     "    if (heard) return ORB_STUDIO_RPT_CLEAR;\n",
+     "    if (heard && r->tries < 3) return ORB_STUDIO_RPT_CLEAR;\n"),
+    ("§5 the reader believes bytes past the tail", CORE,
+     "    if (at != n || r->tries", "    if (at > n || r->tries"),
+    ("§5 the writer believes tries past the drop", CORE,
+     "r->outcome > 1 ||\n        r->tries > ORB_STUDIO_RPT_TRIES_MAX",
+     "r->outcome > 1 ||\n        false"),
+    ("§5 the report is posted before it is journaled", G,
+     "    const bool owed = journal_wants(r) && journal_before(r, &rec);\n    const int n = orb_studio_core_report_body",
+     "    const int n = orb_studio_core_report_body"),
+    ("§5 a body that does not fit keeps no debt", G,
+     "        if (owed) journal_degrade();     /* the outcome is lost",
+     "        /* the outcome is lost"),
+    ("§5 the boot load keeps a record it could not read", G,
+     "if (orb_studio_core_rpt_rec_read(jr, jn, &rec) && orb_studio_linked()) {",
+     "if (orb_studio_core_rpt_rec_read(jr, jn, &rec) || orb_studio_linked()) {"),
+    ("§5 an unlinked orb still posts the owed report", G,
+     "    if (!orb_studio_linked()) { journal_degrade(); return; }    /* unlinked", "    if (0) { journal_degrade(); return; }    /* unlinked"),
+    ("§5 the check-in never resends", G,
+     "        if (report_owed_over(h))\n            ESP_LOGI(TAG, \"check-in: owed report re-posted over the dial's own connection\");",
+     "        /* the owed report stays home */"),
 ]
 
 

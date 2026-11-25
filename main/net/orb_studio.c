@@ -52,6 +52,7 @@ static const char *TAG = "orb_studio";
 #define ST_KEY_SITENAME  "sitename"    /* str (B11): the last site name this orb applied */
 #define ST_KEY_ORDER     ORB_STUDIO_ORDER_KEY   /* str (BF13): the seed order, kept across a reset */
 #define ST_KEY_HELDSEED  "heldseed"    /* str (BF8): the firmware that last ordered a held clock replaced */
+#define ST_KEY_REPORT    "rpt_pend"    /* v192 §5: the delivery report the site is owed, one record */
 
 #if CONFIG_ORB_CLAIM_ALLOW_HTTP
 #define ST_ALLOW_HTTP true             /* development only: the claim's own Kconfig */
@@ -107,6 +108,9 @@ static bool               s_fresh_handover;/* this link came from a handover and
 static bool               s_forget_after;  /* forgetWifi: once the new token's first call answered */
 static volatile bool      s_reopen;        /* the handover relinked mid-session: open it again */
 static volatile bool      s_holds_dirty;   /* BF35 (v1.9.2 §4): holds changed since the site was last told */
+/* v192 §5: the owed report. One record, the newest debt; the radio task keeps the flash (§16's idiom). */
+static volatile bool      s_pend_report;   /* the radio task writes s_rpt (an empty id: erases it) */
+EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;   /* the debt, this boot's copy; dl_id "" = nothing owed */
 
 /* BF35 (v1.9.2 §4), the one reader's three decisions and the INFO line's count publisher.
  * This step owns the .c files only — the prototypes of what its own cut adds go here, and
@@ -375,21 +379,164 @@ static int session_call(orb_https_method_t m, const char *path, const char *body
     }
 }
 
+/* v192 §5, declared here and built out under the heading below. */
+static bool journal_wants(const orb_studio_report_t *r);
+static bool journal_before(const orb_studio_report_t *r, orb_studio_rpt_t *rec);
+static void journal_after(const orb_studio_rpt_t *rec, bool heard);
+static void journal_wipe(void);
+static void journal_degrade(void);
+static void report_owed(void);
+
 /* POST /report. The answer is 204 (or 404 for a report the site already has: nothing to do).
  * BF35 (v1.9.2 §4): the holds-dirty flag folds here — this is every in-session report's one
  * throat, and a carried body (r->holds set, fresh off a gather) that the site answered settles
- * the debt; refused, broken, unworn-but-held-back and does-not-fit reports all leave it owed. */
+ * the debt; refused, broken, unworn-but-held-back and does-not-fit reports all leave it owed.
+ * v192 §5: a delivery report (one that names its delivery, on a linked orb) is journaled first
+ * and kept owed until 204 or 404 answers it — the record in flash counts the attempt before the
+ * POST, so a power cut between the two leaves a re-send, which the site's 404 makes harmless. */
 static int report(const orb_studio_report_t *r)
 {
+    orb_studio_rpt_t rec = { 0 };
+    const bool owed = journal_wants(r) && journal_before(r, &rec);
     const int n = orb_studio_core_report_body(s_body, sizeof s_body, r);
     if (n < 0) {
         ESP_LOGW(TAG, "report: the body does not fit; not sent");
+        if (owed) journal_degrade();     /* the outcome is lost; the holds debt rides §4's fold */
         return ORB_STUDIO_V_ANSWER;
     }
     call_t c;
     const int v = session_call(ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL, &c);
     orb_studio_core_holds_fold(&s_holds_dirty, r->holds != NULL, v == ORB_STUDIO_V_ANSWER);
+    if (owed) journal_after(&rec, v == ORB_STUDIO_V_ANSWER && (c.status == 204 || c.status == 404));
     return v;
+}
+
+/* ---- v192 §5: the owed report ------------------------------------------------------------------
+ * A D-queued send made while Studio Mode was off can die on the way: one POST, and the editor
+ * stays `Queued` forever. The record below makes the report owed until the site answers ok,
+ * across session ends and restarts, and gives it up after ORB_STUDIO_RPT_TRIES_MAX attempts.
+ * The record never posts alone: a torn or hostile one is deleted on load and never sent — a
+ * wrong report to the site is worse than the stuck chip this is about. */
+
+static bool radio_turn_wait(void);
+
+/* The journal takes a report only when it names the delivery (an update's or a seed's result
+ * has no delivery id, and the site reconciles those through the step and the holds), the orb
+ * is linked (the unlinked one owes the site nothing, §4's rule) and the record encodes. */
+static bool journal_wants(const orb_studio_report_t *r)
+{
+    return r->dl_id != NULL && r->dl_id[0] != '\0' && orb_studio_linked();
+}
+
+/* The attempt begins: count it and store it before the POST, so the flash always says how many
+ * attempts the record has carried. A record of another delivery simply becomes this one: the
+ * newest debt is the one the owner is waiting on, and the older one's holds ride the fold. */
+static bool journal_before(const orb_studio_report_t *r, orb_studio_rpt_t *rec)
+{
+    memset(rec, 0, sizeof *rec);
+    snprintf(rec->dl_id, sizeof rec->dl_id, "%.64s", r->dl_id);
+    rec->outcome = r->dl_ok ? 0 : 1;
+    if (!r->dl_ok && r->dl_sentence)
+        snprintf(rec->sentence, sizeof rec->sentence, "%.96s", r->dl_sentence);   /* cut at the record's cap */
+    if (r->holds) {                                        /* the counts are for the log line and
+                                                            * the resend's shape; the lists re-gather */
+        rec->themes = (uint16_t)(r->holds->n_themes < 0 ? 0 : r->holds->n_themes);
+        rec->apps = (uint16_t)(r->holds->n_apps > 65535 ? 65535 : r->holds->n_apps);
+    }
+    lock();
+    if (strcmp(s_rpt.dl_id, rec->dl_id) == 0 && s_rpt.tries)   /* the same debt, one attempt further */
+        rec->tries = s_rpt.tries < ORB_STUDIO_RPT_TRIES_MAX ? (uint8_t)(s_rpt.tries + 1) : s_rpt.tries;
+    else
+        rec->tries = 1;                              /* this POST is the first attempt at this debt */
+    unlock();
+    uint8_t raw[ORB_STUDIO_RPT_REC_MAX];
+    if (!orb_studio_core_rpt_rec_write(rec, raw, sizeof raw)) return false;   /* an id off §3's grammar */
+    lock();
+    s_rpt = *rec;
+    unlock();
+    s_pend_report = true;
+    return radio_turn_wait();
+}
+
+/* The attempt answered (or did not). CLEAR and DROP both erase; only DROP says so, once, and
+ * the third failure is the one that does it. KEEP needs no write: the flash already counts it. */
+static void journal_after(const orb_studio_rpt_t *rec, bool heard)
+{
+    const int act = orb_studio_core_rpt_after(rec, heard);
+    if (act == ORB_STUDIO_RPT_KEEP) return;
+    ESP_LOGI(TAG, "owed report for %s %s", rec->dl_id,
+             act == ORB_STUDIO_RPT_CLEAR ? "is closed" : "gave up after its third try");
+    journal_wipe();
+    if (act == ORB_STUDIO_RPT_DROP)
+        ESP_LOGW(TAG, "owed report for %s dropped", rec->dl_id);
+}
+
+/* The debt is over: the mirror forgets it and the radio task erases the key. */
+static void journal_wipe(void)
+{
+    lock();
+    memset(&s_rpt, 0, sizeof s_rpt);
+    unlock();
+    s_pend_report = true;
+    (void)radio_turn_wait();
+}
+
+/* The body would not fit (the card grew since the record): the outcome is lost, and what is
+ * owed is now the holds alone — the §4 debt, which the next session's or check-in's carried
+ * report pays. A dropped outcome is the bug this section exists for; a holds-only debt is not. */
+static void journal_degrade(void)
+{
+    journal_wipe();
+    orb_studio_core_holds_mark(&s_holds_dirty);
+}
+
+/* §5's resend points: the journal's own report, through the ordinary throat, the holds gathered
+ * afresh (the record keeps counts, not lists: fresh beats stale). (a) and (c) call this; the
+ * check-in calls report_owed_over with the client its dial already holds open. */
+static void report_owed(void)
+{
+    lock();
+    const orb_studio_rpt_t rec = s_rpt;
+    unlock();
+    if (!rec.dl_id[0]) return;
+    if (!orb_studio_linked()) { journal_degrade(); return; }    /* unlinked: the site owes nothing a report */
+    orb_studio_holds_t h;
+    holds_of(&h, true);
+    const orb_studio_report_t r = {
+        .dl_id = rec.dl_id, .dl_ok = rec.outcome == 0,
+        .dl_sentence = rec.outcome && rec.sentence[0] ? rec.sentence : NULL,
+        .holds = h.n_themes >= 0 ? &h : NULL,
+    };
+    (void)report(&r);
+}
+
+/* The same over an open client that is not a session's (the check-in's own h): one attempt,
+ * judged the same way, no session to ride and nothing to end if it does not land. */
+static bool report_owed_over(orb_https_t *h)
+{
+    lock();
+    const orb_studio_rpt_t rec = s_rpt;
+    unlock();
+    if (!rec.dl_id[0] || !h || !orb_studio_linked()) return false;
+    orb_studio_holds_t hh;
+    holds_of(&hh, true);
+    const orb_studio_report_t r = {
+        .dl_id = rec.dl_id, .dl_ok = rec.outcome == 0,
+        .dl_sentence = rec.outcome && rec.sentence[0] ? rec.sentence : NULL,
+        .holds = hh.n_themes >= 0 ? &hh : NULL,
+    };
+    orb_studio_rpt_t out = { 0 };
+    const bool owed = journal_before(&r, &out);
+    const int n = orb_studio_core_report_body(s_body, sizeof s_body, &r);
+    if (n < 0) {
+        ESP_LOGW(TAG, "report: the body does not fit; not sent");
+        if (owed) journal_degrade();
+        return false;
+    }
+    const call_t c = call(h, ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL);
+    const bool paid = c.status == 204 || c.status == 404;       /* the 204, or a report the site has */
+    if (owed) journal_after(&out, paid);
+    return paid;
 }
 
 /* ---- B12: the handover (docs/specs/o3-extras-firmware.md §3) ------------------------------------ */
@@ -1312,6 +1459,7 @@ static void session_open(void)
     if (s_upd.fw)
         ESP_LOGI(TAG, "firmware %s is out; it needs the cable (/setup)", s_upd.fw_version);
     prompt();
+    report_owed();                                   /* §5(a): the owed report rides the open, once its own work is done */
 }
 
 static void session_poll(void)
@@ -1351,6 +1499,7 @@ static void session_poll(void)
             s_recv_on = false;                       /* worn or not: the pill is STUDIO again */
             if (!on) return;
         }
+        report_owed();                               /* §5(c): a failed post's report, retried in this same session, once */
     }
     lock();
     orb_studio_sm_polled(&s_sm, now_us(), esp_random());
@@ -1501,6 +1650,10 @@ static void checkin(void)
             ESP_LOGI(TAG, "check-in: marked change owed, holds re-reported %s (themes=%d apps=%u)",
                      paid ? "whole" : "for later", hd.n_themes, (unsigned)hd.n_apps);
         }
+        /* v192 §5(b): and the owed delivery report rides this same dial, over the client the
+         * check-in already opened — the bench's dead-Wi-Fi send comes off `Queued` here. */
+        if (report_owed_over(h))
+            ESP_LOGI(TAG, "check-in: owed report re-posted over the dial's own connection");
     }
     orb_https_free(h);
     wipe(s_resp, sizeof s_resp);
@@ -1619,6 +1772,23 @@ static esp_err_t order_put(const orb_studio_order_t *o)
     return e;
 }
 
+/* v192 §5: the owed report's blob, on the radio task's stack. NULL = no debt: erase the key,
+ * and a key that was already gone is exactly the wanted state. */
+static esp_err_t journal_put(const orb_studio_rpt_t *r)
+{
+    uint8_t rec[ORB_STUDIO_RPT_REC_MAX];
+    size_t n = 0;
+    if (r && !(n = orb_studio_core_rpt_rec_write(r, rec, sizeof rec))) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = r ? nvs_set_blob(h, ST_KEY_REPORT, rec, n) : nvs_erase_key(h, ST_KEY_REPORT);
+    if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
 /* The order's record as stored: false when there is none (or none readable). */
 static bool order_get(nvs_handle_t h, orb_studio_order_t *o, bool *garbage)
 {
@@ -1672,6 +1842,14 @@ void orb_studio_nvs_on_radio(void)
         const orb_studio_order_t o = s_order;
         unlock();
         (void)order_put(o.kind == ORB_STUDIO_ORDER_NONE ? NULL : &o);
+    }
+    if (s_pend_report) {                             /* v192 §5: the owed report, or its erase */
+        s_pend_report = false;
+        lock();
+        const orb_studio_rpt_t rp = s_rpt;
+        unlock();
+        (void)journal_put(rp.dl_id[0] ? &rp : NULL);
+        if (s_nvs_sem) xSemaphoreGive(s_nvs_sem);    /* the writer waits on this one */
     }
     if (s_pend_forget) {                             /* B12: forgetWifi */
         s_pend_forget = false;
@@ -1744,6 +1922,20 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
                 s_order = lk;
                 s_order_due = true;
                 ESP_LOGW(TAG, "seed: the clock on this orb is held (not signed); the signed one is ordered");
+            }
+        }
+        /* v192 §5: a report the last boot owed is still owed — if the record reads. A torn or
+         * hostile one is deleted here and never posted; an unlinked orb owes the site nothing. */
+        uint8_t jr[ORB_STUDIO_RPT_REC_MAX];
+        size_t jn = sizeof jr;
+        if (nvs_get_blob(h, ST_KEY_REPORT, jr, &jn) == ESP_OK) {
+            orb_studio_rpt_t rec;
+            if (orb_studio_core_rpt_rec_read(jr, jn, &rec) && orb_studio_linked()) {
+                s_rpt = rec;
+            } else {
+                if (nvs_erase_key(h, ST_KEY_REPORT) == ESP_OK) (void)nvs_commit(h);
+                s_rpt.dl_id[0] = '\0';
+                ESP_LOGW(TAG, "owed report: the record could not be read or the link is gone; erased");
             }
         }
         const uint8_t r = nvs_u8(h, ST_KEY_RESETS, 0);

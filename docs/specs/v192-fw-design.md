@@ -361,7 +361,11 @@ its confirmation is lost, which is precisely the stuck `Queued`.
   96-byte cap), holds snapshot generation marker (counts only, not the lists — the lists ride
   the fresh gather at resend time, §4), `tries`. Written **before** the POST attempt, cleared
   after the site's `ok`; a power loss between the two is a re-send, which §1.1 says the site
-  takes idempotently.
+  takes idempotently. As-built (fw-4): the record is one plain length-prefixed blob in the
+  studio's **own** namespace (`orb.site` on partition `storage`, where every other studio key
+  already lives — a second namespace for one key would buy nothing), capped at 192 bytes
+  (`ORB_STUDIO_RPT_REC_MAX`), versioned by a leading byte like the owner record. The counts
+  are held for the log line only; a resend re-gathers the lists, per §4.
 - Resend points: the next successful session open, the next daily check-in (ruling 4 guarantees
   the dial even with updates off), and an immediate retry on the same session after a failed
   post, with the fetch-retry backoff idiom the delivery poller uses (2 polls, then the session
@@ -383,6 +387,17 @@ attempts drop it exactly once; a resend re-gathers holds instead of reserializin
 Bench: with Studio Mode off, send a design; kill Wi-Fi for the first dial, restore it; the
 editor's chip leaves `Queued` at the next dial and the site shows the send as saved
 (`worn:false`, reason `store-only`, §6).
+
+**As-built (fw-4, bench criterion).** No hardware bench was run for this step in this
+environment; the as-built path is the host-proved one: `report()` journals before the POST, so
+a dial that never connects leaves the record; `session_open` (point a), `checkin` over its own
+open client (point b) and a failed post's same-session retry (point c) resend through the
+ordinary throat with holds re-gathered; the third failed attempt erases the key and logs
+`W studio: owed report for %s dropped`, once. The clean path logs nothing about owed reports
+because nothing was ever owed: the send's post landed and no record was written. Both host
+suites pin this (`host_report_journal_test.py`, and the `§5` lint family in
+`host_studio_test.py`); the bench line above stands as the on-hardware confirmation for the
+v1.9.2 bench round.
 
 ## 6. D.4 + BF36 — a send stores; a link opens the full window (step 5)
 

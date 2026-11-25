@@ -20,6 +20,7 @@
 #include "orb_rotation.h"
 #include "esp_timer.h"
 #include "orb_boot_overlay.h"
+#include "orb_boot_words.h"
 #include "orb_app.h"
 #include "orb_app_scan.h"   /* the /sd/apps drop zone registers beside the card */
 #include "orb_app_install.h"
@@ -272,7 +273,7 @@ void app_main(void)
      * flush path is not armed until display_init(), and the LVGL task that
      * could paint is created after it. */
     ESP_ERROR_CHECK(display_panel_early());
-    orb_boot_overlay("starting", 0, 0, 0);
+    orb_boot_overlay_word(ORB_BOOT_STARTING, 0, 0, 0);
 #if CONFIG_ORB_NET_ENABLE
     /* §66: one read decides the boot before anything expensive runs. */
     if (orb_net_setup_boot()) {
@@ -288,7 +289,7 @@ void app_main(void)
      * install to carry out here: Migration 1 made the store a worker job that
      * reboots, and a boot draws the slot or the base face.
      * Deliberately not ESP_ERROR_CHECK — the clock still has to tell the time. */
-    orb_boot_overlay("mapping", 0, 0, 0);
+    orb_boot_overlay_word(ORB_BOOT_MAPPING, 0, 0, 0);
     const esp_err_t theme_err = orb_theme_boot();
     if (theme_err != ESP_OK)
         ESP_LOGE(TAG, "theme bring-up degraded (%s) — clock runs on the fallback bank",
@@ -355,7 +356,7 @@ void app_main(void)
      * read. The mount it makes is the one orb_sd_init() below would have made anyway. */
     orb_sdw_boot();
 #endif
-    orb_boot_overlay("ready", 0, 0, 0);
+    orb_boot_overlay_word(ORB_BOOT_READY, 0, 0, 0);
     ESP_ERROR_CHECK(display_init());
     /* The dial owns the glass from here, so the overlay gives back its band of
      * internal DMA RAM, held until now only for frames nobody sees again this

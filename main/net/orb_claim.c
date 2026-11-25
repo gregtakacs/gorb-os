@@ -32,6 +32,7 @@
 #include "orb_net.h"         /* WL: the orb's own name, sent with the link's start */
 #include "input_router.h"    /* WL: the link holds the carousel and the idle app off its code */
 #include "orb_theme.h"       /* FLASHING: the store door's own park (orb_theme_upload_park) */
+#include "orb_boot_words.h"  /* the park's stage word is a ruled orb.boot.* sentence */
 #include "orb_tls_mem.h"
 
 static const char *TAG = "orb_site";   /* the tag the site's fake orb prints these lines under */
@@ -1429,7 +1430,7 @@ static esp_timer_handle_t s_flash_timer;
 static void park_job(void *arg)
 {
     (void)arg;
-    if (!s_parked) s_parked = orb_theme_upload_park(0, "updating over usb");
+    if (!s_parked) s_parked = orb_theme_upload_park(0, orb_boot_word(ORB_BOOT_UPDATING_USB));
 }
 
 static void unpark_job(void *arg)

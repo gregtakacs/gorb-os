@@ -101,6 +101,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_sd_dma.h"
 #include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
 #include "orb_theme.h"
+#include "orb_boot_words.h"
 #if CONFIG_ORB_USB_MTP || CONFIG_ORB_USB_MSC
 #include "orb_usb_mtp.h"   /* §13.3: the share window has no console, so status is its only witness */
 #include "orb_usb_msc.h"   /* D38 §14: same reason, other class — the field is the mode's witness */
@@ -6400,7 +6401,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * task on its own, so the glass must already name the wait when it lands.
      * A park that loses to a raced resume says so once and the staging
      * proceeds anyway: the frames are courtesy, the image is the job. */
-    bool parked = orb_theme_upload_park((uint32_t)clen, "updating");
+    bool parked = orb_theme_upload_park((uint32_t)clen, orb_boot_word(ORB_BOOT_UPLOAD_UPDATING));
 
     esp_ota_handle_t h = 0;
     orb_restart_ota_stage("erasing", 0, (uint32_t)clen);
@@ -6584,7 +6585,7 @@ static esp_err_t h_reboot(httpd_req_t *req)
      * timer fires, and a park that loses to a raced resume just means the
      * dial shows its face until the panel goes dark — the honest fallback. */
     const esp_err_t rv = httpd_resp_sendstr(req, "{\"state\":\"rebooting\"}");
-    orb_theme_upload_park(0, "rebooting");
+    orb_theme_upload_park(0, orb_boot_word(ORB_BOOT_UPLOAD_REBOOTING));
     return rv;
 }
 /* POST /api/v1/reprov — reboot into the provisioning branch, credentials intact.

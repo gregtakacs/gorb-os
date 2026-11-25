@@ -15,6 +15,7 @@
 #include "nvs_flash.h"
 
 #include "orb_boot_overlay.h"
+#include "orb_boot_words.h"
 #include "orb_sd.h"
 #include "orb_sdw_core.h"
 
@@ -206,7 +207,7 @@ void orb_sdw_boot(void)
 
     ESP_LOGW(TAG, "a confirmed SD card erase is waiting (%s, resume %u)",
              rec.st == ORB_SDW_REC_STARTED ? "started" : "requested", (unsigned)rec.tries);
-    orb_boot_overlay("erasing sd card", 0, 0, 0);
+    orb_boot_overlay_word(ORB_BOOT_ERASING_SD_CARD, 0, 0, 0);
 
     /* Look at the card. A mount that fails as ESP_FAIL is a card that answered and whose
      * filesystem FatFs refused; anything else is no card. Only a STARTED record reads an

@@ -4041,6 +4041,13 @@ function themeReopenButton(slug, theme) {
 // its own — `page` and `library` have none, and the close lands where it always landed.
 const EDITOR_FROMS = ["orb", "page", "manage", "library"];
 
+// editorCloseFrom is how the arrow's token reaches the closer. The page's pins in the host's
+// ui tests hold the closer to the empty-argument signature it has always had — the
+// closer is one named place, and its name is its contract — so the bridge leaves the word the
+// close message carried in this one slot, and the closer takes it on entry. It is read once and
+// cleared there, so a close that happens for any other reason cannot inherit a stale token.
+let editorCloseFrom = "";
+
 // editorBackFrom names the view an editor press was made in, which is the view the arrow owes
 // the owner a way back to: the pane's own themeEditorFrom says *whose* editor a frame holds,
 // which is not the same question. No view on screen, or one that is not one of the four, is no
@@ -4258,11 +4265,15 @@ window.addEventListener("beforeunload", (e) => {
   e.returnValue = "";
 });
 
-// closeThemeEditor puts the pane away. `from` (§ED1) is the arrow's one word about where it was
-// opened from — the bridge hands it the token the close message carried; every other way in
-// (the operator's Close, a board change, the refusal page) passes nothing, or an event that is
-// not a token, and gets the close this page has always done.
-function closeThemeEditor(from) {
+// closeThemeEditor puts the pane away. The arrow's token (§ED1) arrives in editorCloseFrom,
+// not in an argument: the host's pins keep this closer's name exactly as the empty-argument
+// contract it has always been, so the bridge writes the word the close message carried into
+// that one slot and the closer reads it here. Every other way in (the operator's Close, a
+// board change, the refusal page) leaves the slot empty, and gets the close this page has
+// always done.
+function closeThemeEditor() {
+  const from = editorCloseFrom;
+  editorCloseFrom = "";
   const pane = $("#mn-theme-editor"), frame = $("#mn-theme-editor-frame");
   if (!pane) return;
   if (themeEditorBusy) return;
@@ -4336,13 +4347,13 @@ async function themeBridge(ev) {
   // opening a page never promised it the hub's send.
   if (themeEditorFrom === "page") {
     if (m.type === "theme.ready") { back({ state: "ok" }); return; }
-    if (m.type === "theme.close") { closeThemeEditor(m.from); return; }
+    if (m.type === "theme.close") { editorCloseFrom = m.from; closeThemeEditor(); return; }
     if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
     back({ state: "error", message: W("hub.editor.this-frame-is-a-hosted-page-not-an") });
     return;
   }
   if (m.type === "theme.ready") { back({ state: "ok" }); return; }
-  if (m.type === "theme.close") { closeThemeEditor(m.from); return; }
+  if (m.type === "theme.close") { editorCloseFrom = m.from; closeThemeEditor(); return; }
   if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
   // D43: the editor's refusal page found the orb running an older release of this app
   // than the hub's shelf carries and offers the fix. It is the Apps face's own Update

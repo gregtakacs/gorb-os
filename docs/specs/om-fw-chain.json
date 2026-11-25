@@ -1,0 +1,77 @@
+{
+  "name": "om-fw",
+  "repo": "../..",
+  "base": "om-fw",
+  "gate": "make check-sandbox",
+  "step_gate": "make check-host",
+  "retries": 2,
+  "timeout": 7200,
+  "steps": [
+    {
+      "name": "om-fw-1-grammar",
+      "spec": "docs/specs/om-fw-1-grammar.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio_core.h",
+        "main/net/orb_studio_core.c",
+        "main/net/orb_studio.c",
+        "tools/host_studio_test.py"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_studio_test.py | tail -3 && python3 tools/host_studio_test.py --mutations | tail -2 && grep -q 'orb_studio_core_private_ipv4' main/net/orb_studio_core.h && grep -q 'ORB_STUDIO_K_FIRMWARE' main/net/orb_studio_core.h && git diff --exit-code om-fw -- main/net/orb_net.c main/app main/net/settings.html main/net/words.en.json tools/orb-manager && make check-sandbox"
+    },
+    {
+      "name": "om-fw-2-stager",
+      "spec": "docs/specs/om-fw-2-stager.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_ota_stage.c",
+        "main/net/orb_ota_stage.h",
+        "main/net/orb_ota_policy.c",
+        "main/net/orb_ota_policy.h",
+        "main/net/orb_net.c",
+        "main/CMakeLists.txt",
+        "main/net/words.en.json",
+        "tools/host_confirm_test.py",
+        "tools/host_auth_gate_test.py",
+        "tools/host_err_words_test.py",
+        "tools/host_switch_heal_test.py",
+        "tools/host_heap_test.py",
+        "tools/host_menu_test.py",
+        "tools/host_ota_stage_test.py"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_ota_stage_test.py | tail -3 && python3 tools/host_ota_stage_test.py --mutations | tail -2 && python3 tools/host_confirm_test.py | tail -2 && python3 tools/host_confirm_test.py --mutations | tail -2 && git diff --exit-code delegate/om-fw-1-grammar -- main/sign main/net/orb_studio.c main/net/orb_studio_core.c main/net/orb_studio_core.h main/net/orb_studio.h tools/orb-manager && make check-sandbox"
+    },
+    {
+      "name": "om-fw-3-fetch-and-confirm",
+      "spec": "docs/specs/om-fw-3-fetch-and-confirm.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio.c",
+        "main/net/orb_studio_core.c",
+        "main/net/orb_studio_core.h",
+        "main/net/orb_net.c",
+        "main/net/orb_net.h",
+        "main/net/words.en.json",
+        "tools/host_studio_test.py",
+        "tools/host_om_words_test.py"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_studio_test.py | tail -3 && python3 tools/host_studio_test.py --mutations | tail -2 && python3 tools/host_om_words_test.py | tail -2 && python3 tools/host_ota_stage_test.py | tail -2 && python3 tools/host_confirm_test.py | tail -2 && git diff --exit-code delegate/om-fw-2-stager -- main/net/orb_ota_stage.c main/net/orb_ota_policy.c main/sign main/app/orb_app_install.c main/net/settings.html tools/orb-manager && make check-sandbox"
+    },
+    {
+      "name": "om-fw-4-check-now",
+      "spec": "docs/specs/om-fw-4-check-now.md",
+      "hard": false,
+      "scope": [
+        "main/net/settings.html",
+        "main/net/words.en.json",
+        "main/net/orb_net.c",
+        "main/net/orb_auth.c",
+        "tools/host_auth_gate_test.py",
+        "tools/host_err_words_test.py",
+        "tools/host_check_now_test.py"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_check_now_test.py | tail -3 && python3 tools/host_orb_page_words_test.py | tail -2 && python3 tools/host_auth_gate_test.py | tail -2 && grep -q '/api/v1/studio/check' main/net/orb_auth.c && git diff --exit-code delegate/om-fw-3-fetch-and-confirm -- main/net/orb_studio.c main/net/orb_studio_core.c main/net/orb_ota_stage.c tools/orb-manager && make check-sandbox"
+    }
+  ],
+  "notes": "OM firmware (v1.9.3), docs/specs/om-fw-design.md; site contract in orb-os-net docs/specs/om-design.md section 8. Run with DELEGATE_IMAGE=delegate-worker:gorb3."
+}

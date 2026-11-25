@@ -22,7 +22,8 @@
         "main/net/orb_claim.c",
         "main/net/orb_net.c",
         "main/CMakeLists.txt",
-        "tools/host_boot_words_test.py"
+        "tools/host_boot_words_test.py",
+        "tools/orb_page_words.py"
       ],
       "verify": "set -o pipefail && python3 tools/host_boot_words_test.py | tail -2 && ! grep -rn 'orb_boot_overlay(\"' main/main.c main/sd/orb_sdw.c main/art/orb_theme.c main/net/orb_claim.c | grep -v '%.6s' && make check-host"
     },

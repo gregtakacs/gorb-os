@@ -4032,6 +4032,24 @@ function themeReopenButton(slug, theme) {
   btn.onclick = () => openThemeEditor(row, theme);
   return btn;
 }
+// EDITOR_FROMS is this page's half of the arrow's destination (§ED1): the four `from` tokens a
+// frame it opens may carry, and the only ones the close is allowed to act on. They are the hub's
+// own view ids, the two answers its bridge already keeps, and the library the Themes face lists;
+// a token a launcher invented for its own routes is not one of them, so a forged ?from= cannot
+// move this page anywhere it would not otherwise go. It is a validator, not a list of
+// destinations: closeThemeEditor still asks show(), and show() refuses a token with no view of
+// its own — `page` and `library` have none, and the close lands where it always landed.
+const EDITOR_FROMS = ["orb", "page", "manage", "library"];
+
+// editorBackFrom names the view an editor press was made in, which is the view the arrow owes
+// the owner a way back to: the pane's own themeEditorFrom says *whose* editor a frame holds,
+// which is not the same question. No view on screen, or one that is not one of the four, is no
+// token at all — and no token is the close this page has always done.
+function editorBackFrom() {
+  const v = $$(".view").find((x) => !x.hidden);
+  return v && EDITOR_FROMS.includes(v.id) ? v.id : "";
+}
+
 async function openThemeEditor(row, theme) {
   const pane = $("#mn-theme-editor"), frame = $("#mn-theme-editor-frame");
   const title = $("#mn-theme-editor-title"), state = $("#mn-theme-editor-state");
@@ -4055,10 +4073,14 @@ async function openThemeEditor(row, theme) {
   // D43 §4.2: the editor fills the window and names the orb in its own breadcrumb, so
   // it is handed the name the hub shows (label) beside the address it dials (orb).
   const orbName = current.name || (current.row && current.row.instance) || "";
+  const fromView = editorBackFrom();
   const path = base + "?orb=" + encodeURIComponent(themeIP) + "&app=" + encodeURIComponent(row.slug) +
     (orbName ? "&label=" + encodeURIComponent(orbName) : "") +
     (theme && theme.id ? "&theme=" + encodeURIComponent(theme.id) + (theme.src === "shelf" ? "&src=shelf" : "") : "") +
-    (theme && theme.entry ? "&entry=" + encodeURIComponent(theme.entry) : "") + (theme && theme.rebake ? "&rebake=1" : "");
+    (theme && theme.entry ? "&entry=" + encodeURIComponent(theme.entry) : "") + (theme && theme.rebake ? "&rebake=1" : "") +
+    // §ED1: the arrow's destination rides in with the address, one token for the view the press
+    // came from. It comes back out on the close, and only this page's own validator reads it.
+    (fromView ? "&from=" + encodeURIComponent(fromView) : "");
   title.textContent = W("hub.themes.themeapptitle-theme-editor", { themeapptitle: themeAppTitle(row.slug) });
   state.textContent = "";
   themeEditorFrom = "orb";
@@ -4236,7 +4258,11 @@ window.addEventListener("beforeunload", (e) => {
   e.returnValue = "";
 });
 
-function closeThemeEditor() {
+// closeThemeEditor puts the pane away. `from` (§ED1) is the arrow's one word about where it was
+// opened from — the bridge hands it the token the close message carried; every other way in
+// (the operator's Close, a board change, the refusal page) passes nothing, or an event that is
+// not a token, and gets the close this page has always done.
+function closeThemeEditor(from) {
   const pane = $("#mn-theme-editor"), frame = $("#mn-theme-editor-frame");
   if (!pane) return;
   if (themeEditorBusy) return;
@@ -4252,6 +4278,13 @@ function closeThemeEditor() {
   // the origin it had been handed, so a late token cannot frame an editor behind a closed pane.
   themeEditorOrigin = "";
   editorOpenGen++;
+  // §ED1: the arrow's way home, asked of the router before the re-read below — show() re-reads
+  // the library of the view it lands on, and the card's own theme list follows either way. The
+  // token must be one of this page's own four AND a view show() answers; that return value is
+  // the guard, so `page` and `library`, which hold no view, leave the page standing where the
+  // frame stood. Only a pane that was really open moves the page: the operator's Close, a board
+  // change during boot and a click on the button that closes this pane are no destination.
+  if (wasOpen && typeof from === "string" && EDITOR_FROMS.includes(from)) show(from);
   // The editor writes the card behind this page's back (its sends dial the hub
   // directly), so the list under the pane is whatever it was before the editor opened.
   // Closing re-reads it, so a theme sent from the editor is on the list the owner returns
@@ -4303,13 +4336,13 @@ async function themeBridge(ev) {
   // opening a page never promised it the hub's send.
   if (themeEditorFrom === "page") {
     if (m.type === "theme.ready") { back({ state: "ok" }); return; }
-    if (m.type === "theme.close") { closeThemeEditor(); return; }
+    if (m.type === "theme.close") { closeThemeEditor(m.from); return; }
     if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
     back({ state: "error", message: W("hub.editor.this-frame-is-a-hosted-page-not-an") });
     return;
   }
   if (m.type === "theme.ready") { back({ state: "ok" }); return; }
-  if (m.type === "theme.close") { closeThemeEditor(); return; }
+  if (m.type === "theme.close") { closeThemeEditor(m.from); return; }
   if (m.type === "theme.busy") { themeEditorBusy = !!m.on; return; }
   // D43: the editor's refusal page found the orb running an older release of this app
   // than the hub's shelf carries and offers the fix. It is the Apps face's own Update
@@ -5562,5 +5595,7 @@ setInterval(() => { refreshPorts(); }, 5000);
 // have fired. A missing button is a hidden pane, not an error.
 {
   const b = document.getElementById("mn-theme-editor-close");
-  if (b) b.onclick = closeThemeEditor;
+  // Called with no token on purpose (§ED1): this is the operator putting the pane away, not the
+  // arrow inside an editor, and the page has no destination to go to that the press named.
+  if (b) b.onclick = () => closeThemeEditor();
 }

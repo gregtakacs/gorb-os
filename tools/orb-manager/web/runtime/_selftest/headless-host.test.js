@@ -453,6 +453,120 @@ const last = () => draws[draws.length - 1];
   }
 
 
+  // ---- §ED1: the arrow returns to where the editor was opened from, and Start again is on the
+  // spine. `from` is one opaque token read off the address with the rest of the session's state:
+  // it goes back out on the close and names the tooltip, and an unknown one is today's arrow.
+  {
+    const posted = [];
+    global.parent = { postMessage: (m) => posted.push(m) };
+    const KIT = global.OrbData['words:kit@en'];
+    const arrowOf = (H) => by(by(H.tree, 'header')[0], 'button').filter((b) => text(b).trim() === '←')[0];
+    const headRow = (H) => by(H.tree, 'div', 'st-ph')[0] || null;
+    const spine = (H) => (headRow(H) ? by(headRow(H), 'button') : []);
+    const barStart = (H) => by(by(H.tree, 'header')[0], 'button').filter((b) => text(b).trim() === 'Start over…')[0];
+    const opened = (H) => by(H.tree, 'div', 'st-sheet').length === 1 && by(H.tree, 'button', 'st-choice').length === 4;
+
+    // no token: the same close the arrow has always posted, and the same line on it
+    location.search = '?preset=sea&step=colour';
+    const H0 = mount(HOST.Editor, { app });
+    await H0.settle(20);
+    await press(H0, '←');
+    ok(posted.length === 1 && posted[0].type === 'theme.close' && posted[0].from === null,
+       'with no `from`: the arrow posts theme.close with from null', JSON.stringify(posted[0]));
+    ok(arrowOf(H0).props.title === 'Back to the Themes page', 'and it carries the line it has always carried', arrowOf(H0).props.title);
+    H0.unmount(); posted.length = 0;
+
+    // a token the kit speaks for: the destination rides out, the tooltip names the place
+    for (const tok of ['orb', 'page', 'manage', 'library', 'design', 'app', 'me']) {
+      location.search = '?preset=sea&step=colour&from=' + tok;
+      const H = mount(HOST.Editor, { app });
+      await H.settle(20);
+      const a = arrowOf(H);
+      ok(a.props.title === KIT['host.back.' + tok].text,
+         'from=' + tok + ': the tooltip says the place in the kit’s own words', a.props.title);
+      ok(!/‹/.test(a.props.title) && a.props.title !== 'Back to the Themes page', 'and no token is left without a tooltip');
+      posted.length = 0;
+      await press(H, '←');
+      ok(posted.length === 1 && posted[0].type === 'theme.close' && posted[0].from === tok,
+         'from=' + tok + ': the close carries the token, opaque, to whoever framed this', JSON.stringify(posted[0]));
+      H.unmount();
+    }
+
+    // a token the kit has no words for is today's arrow: the line it always had, and the token
+    // still goes out as it came, because whoever launched the frame is the one who reads it
+    location.search = '?preset=sea&step=colour&from=nonsense';
+    const HN = mount(HOST.Editor, { app });
+    await HN.settle(20);
+    ok(arrowOf(HN).props.title === 'Back to the Themes page', 'an unknown token leaves the arrow’s line alone', arrowOf(HN).props.title);
+    posted.length = 0;
+    await press(HN, '←');
+    ok(posted[0].from === 'nonsense', 'and its close still carries it, unread by the kit', JSON.stringify(posted[0]));
+    HN.unmount(); posted.length = 0;
+
+    // a token of no shape is no token, and the arrow posts from null as if none was ever sent
+    for (const bad of ['../orb', 'a'.repeat(40), 'A', 'x y']) {
+      location.search = '?preset=sea&step=colour&from=' + encodeURIComponent(bad);
+      const H = mount(HOST.Editor, { app });
+      await H.settle(20);
+      ok(arrowOf(H).props.title === 'Back to the Themes page', 'a token of no shape reads the old line');
+      posted.length = 0;
+      await press(H, '←');
+      ok(posted[0].from === null, 'and posts no destination', JSON.stringify(posted[0]) + '  for [' + bad + ']');
+      H.unmount();
+    }
+
+    // Start again on the spine: the parts list’s head row, one control, the bar's own words, and
+    // the same handler the Done panel's overflow item already holds (§3.3's one door).
+    location.search = '?preset=sea&step=colour';
+    const HB = mount(HOST.Editor, { app });
+    await HB.settle(20);
+    ok(!!headRow(HB) && spine(HB).length === 1, 'the head row holds exactly one control, at the top of the list',
+       spine(HB).length);
+    ok(spine(HB)[0].props.className === 'ui-ghost st-sm' && text(spine(HB)[0]) === 'Start over…',
+       'and it is the bar’s own ghost button with the bar’s own words, no new style', spine(HB)[0].props.className + ' ' + text(spine(HB)[0]));
+    ok(!!barStart(HB) && spine(HB)[0].props.onClick === barStart(HB).props.onClick,
+       'spine and overflow are wired to one handler, not to two copies of the reset');
+    ok(spine(HB)[0].props.title === barStart(HB).props.title, 'and they say the same thing', spine(HB)[0].props.title);
+    // the flag (:421-424's shape): Start over… is the only thing that records the step being left,
+    // and the sheet says so with Keep what I have. Both handles set it; neither invents its own.
+    await press(HB, 'Start over…');
+    ok(opened(HB), 'the overflow item draws the start screen again over the design on the screen');
+    ok(!!button(HB, 'Keep what I have'), 'and the sheet says the design it opened over is kept');
+
+    // the spine's handle: the same, from a clean mount, and it is gone once the sheet is open
+    HB.unmount();
+    location.search = '?preset=sea&step=colour&start=library';
+    const HC = mount(HOST.Editor, { app });
+    await HC.settle(20);
+    ok(spine(HC).length === 1, 'the spine holds it while a step is being edited');
+    spine(HC)[0].props.onClick({ stopPropagation() {} }); HC.render(); await HC.settle();
+    ok(opened(HC), 'pressing it draws the start screen again over that design', by(HC.tree, 'h2').map(text).join());
+    ok(!!button(HC, 'Keep what I have'), 'and the flag says it was opened over a design, not a fresh start');
+    ok(spine(HC).length === 0, 'on the start step the control is not drawn, where the sheet is the control');
+    await press(HC, 'Keep what I have');
+    ok(!by(HC.tree, 'div', 'st-sheet').length && lastFields.step === 'colour', 'Keep what I have goes back to the step, as the bar’s does', lastFields.step);
+    ok(spine(HC).length === 1 && spine(HC)[0].props.title === barStart(HC).props.title, 'and the spine holds it again');
+    HC.unmount();
+
+    // an app with no parts to list has no head row to hold it: the bar stays whole and the
+    // overflow item is the way, exactly as it was. host@1 serves four apps, so it must.
+    const bare = Object.assign({}, app, { title: 'Bare' });
+    delete bare.parts;
+    location.search = '?preset=sea&step=colour&from=orb';
+    const HD = mount(HOST.Editor, { app: bare });
+    await HD.settle(20);
+    ok(!headRow(HD) && !spine(HD).length, 'a component-less app draws no head row, so it draws no control in one');
+    ok(!!arrowOf(HD) && arrowOf(HD).props.title === KIT['host.back.orb'].text, 'and its bar’s arrow still says where it goes', arrowOf(HD).props.title);
+    ok(!!button(HD, 'Send to orb') && !!barStart(HD), 'the bar is usable, and Start again is in the overflow where it always was');
+    posted.length = 0;
+    await press(HD, '←');
+    ok(posted[0].from === 'orb', 'whose token it posts is the app’s, not the parts list’s', JSON.stringify(posted[0]));
+    HD.unmount();
+    location.search = '';
+    global.parent = undefined;
+  }
+
+
   // ---- Start over… (§3.3): a template picked there starts a NEW design in the unsaved slot. The
   // design being left is left exactly as it was — its entry's bytes unchanged, its journal written
   // first — and the session's history restarts for the new one, as an open's does.

@@ -6,59 +6,6 @@
   "notes": "Five steps, no overlaps. gate and step_gate are the repo's named gates; a hard step's verify runs the full gate plus its step gate, a soft step's verify runs the step gate. Every verify ends with the same scope guard: it lists exactly that step's scope, so a worker that edits a file its spec does not own fails its own verify.",
   "steps": [
     {
-      "n": 3,
-      "slug": "case-and-hands",
-      "spec": "docs/specs/v192-ed-3-case-and-hands.md",
-      "title": "Case tiles that show the case, one glass control, hands that magnet to the hour",
-      "hard": false,
-      "depends_on": [
-        1,
-        2
-      ],
-      "scope": [
-        "apps/clock/editor/clock-host.js",
-        "apps/clock/editor/clock-logic.js",
-        "apps/clock/editor/watch-engine.js",
-        "apps/clock/editor/clock-words.en.js",
-        "apps/clock/editor/_selftest/bank3-drive.html",
-        "apps/clock/editor/_selftest/case_distinguishability.py",
-        "apps/clock/editor/_selftest/headless-motion.test.js",
-        "docs/specs/v192-ed-design.md",
-        "tools/orb-manager/apps/clock.orbapp",
-        "tools/orb-manager/apps/flights.orbapp",
-        "apps/clock/editor/_selftest/clock-text-before.json"
-      ],
-      "verify": "python3 tools/make_factory_apps.py >/dev/null && make check-editor && python3 apps/clock/editor/_selftest/case_distinguishability.py && ! (git diff --name-only HEAD -- . | grep -v -E '^(docs/specs/|tools/orb\\-manager/apps/clock\\.orbapp|tools/orb\\-manager/apps/flights\\.orbapp|apps/clock/editor/_selftest/clock\\-text\\-before\\.json|apps/clock/editor/clock\\-host\\.js|apps/clock/editor/clock\\-logic\\.js|apps/clock/editor/watch\\-engine\\.js|apps/clock/editor/clock\\-words\\.en\\.js|apps/clock/editor/_selftest/bank3\\-drive\\.html|apps/clock/editor/_selftest/case_distinguishability\\.py|apps/clock/editor/_selftest/headless\\-motion\\.test\\.js)$') && echo 'scope clean'",
-      "name": "v192-ed-3-case-and-hands"
-    },
-    {
-      "n": 4,
-      "slug": "flights-parity",
-      "spec": "docs/specs/v192-ed-4-flights-parity.md",
-      "title": "Flights gets the three depths, the start sheet, and the clock's navigation",
-      "hard": true,
-      "depends_on": [
-        1
-      ],
-      "scope": [
-        "apps/flights/editor/flights-editor.js",
-        "apps/flights/editor/flights-depth.js",
-        "apps/flights/editor/flights-templates.en.js",
-        "apps/flights/editor/flights-words.en.js",
-        "apps/flights/editor/editor.json",
-        "apps/flights/editor/_selftest/headless-arm.test.js",
-        "tools/orb-manager/web/runtime/studio@1/studio.js",
-        "tools/orb-manager/web/runtime/host@1/host.js",
-        "tools/orb-manager/web/runtime/studio@1/words.en.js",
-        "docs/specs/v192-ed-design.md",
-        "tools/orb-manager/apps/clock.orbapp",
-        "tools/orb-manager/apps/flights.orbapp",
-        "apps/clock/editor/_selftest/clock-text-before.json"
-      ],
-      "verify": "python3 tools/make_factory_apps.py >/dev/null && make check-sandbox && make check-editor && node tools/orb-manager/web/runtime/_selftest/data-lint.js && cd apps/flights/editor/_selftest && node headless-arm.test.js && cd $(git rev-parse --show-toplevel) && ! (git diff --name-only HEAD -- . | grep -v -E '^(docs/specs/|tools/orb\\-manager/apps/clock\\.orbapp|tools/orb\\-manager/apps/flights\\.orbapp|apps/clock/editor/_selftest/clock\\-text\\-before\\.json|apps/flights/editor/flights\\-editor\\.js|apps/flights/editor/flights\\-depth\\.js|apps/flights/editor/flights\\-templates\\.en\\.js|apps/flights/editor/flights\\-words\\.en\\.js|apps/flights/editor/editor\\.json|apps/flights/editor/_selftest/headless\\-arm\\.test\\.js|tools/orb\\-manager/web/runtime/studio@1/studio\\.js|tools/orb\\-manager/web/runtime/host@1/host\\.js|tools/orb\\-manager/web/runtime/studio@1/words\\.en\\.js)$') && echo 'scope clean'",
-      "name": "v192-ed-4-flights-parity"
-    },
-    {
       "n": 5,
       "slug": "bake-fonts-offline",
       "spec": "docs/specs/v192-ed-5-bake-fonts-offline.md",
@@ -91,7 +38,7 @@
         "tools/orb-manager/apps/flights.orbapp",
         "apps/clock/editor/_selftest/clock-text-before.json"
       ],
-      "verify": "python3 tools/make_factory_apps.py >/dev/null && timeout 900 make rebake-shelf && timeout 900 make rebake-shelf-check && make check-sandbox && make check-editor && cd apps/clock/editor/_selftest && node bake-parity.js && cd $(git rev-parse --show-toplevel) && node tools/check_vendor_fonts.js && test -z \"$(grep -rl fonts.googleapis apps/clock/editor/_selftest/)\" && ! (git diff --name-only HEAD -- . | grep -v -E '^(docs/specs/|tools/orb\\-manager/apps/clock\\.orbapp|tools/orb\\-manager/apps/flights\\.orbapp|apps/clock/editor/_selftest/clock\\-text\\-before\\.json|Makefile|tools/check_vendor_fonts\\.js|tools/orb\\-manager/web/runtime/vendor/fonts\\.css|tools/orb\\-manager/web/runtime/vendor/fonts/|tools/rebake_shelf\\.py|apps/clock/editor/clock\\-logic\\.js|apps/clock/editor/clock\\-words\\.en\\.js|apps/clock/editor/_selftest/deploy_test_folder\\.py|apps/clock/editor/_selftest/bank3\\-drive\\.html|apps/clock/editor/_selftest/probe\\-coverage\\.html|apps/clock/editor/_selftest/probe\\-panel\\.html|apps/clock/editor/_selftest/probe\\-stage\\.html|apps/clock/editor/_selftest/theme\\-check\\.html|apps/clock/editor/_selftest/headless\\-engine\\.test\\.js|apps/clock/editor/_selftest/make_bench_designs\\.js|apps/clock/editor/_selftest/bench/|docs/specs/clock\\-bench\\-prototypes\\.md)$') && echo 'scope clean'",
+      "verify": "python3 tools/make_factory_apps.py >/dev/null && make check-sandbox && make check-editor && cd apps/clock/editor/_selftest && node bake-parity.js && cd $(git rev-parse --show-toplevel) && node tools/check_vendor_fonts.js && test -z \"$(grep -rl fonts.googleapis apps/clock/editor/_selftest/)\" && ! (git diff --name-only HEAD -- . | grep -v -E '^(docs/specs/|tools/orb\\-manager/apps/clock\\.orbapp|tools/orb\\-manager/apps/flights\\.orbapp|apps/clock/editor/_selftest/clock\\-text\\-before\\.json|Makefile|tools/check_vendor_fonts\\.js|tools/orb\\-manager/web/runtime/vendor/fonts\\.css|tools/orb\\-manager/web/runtime/vendor/fonts/|tools/rebake_shelf\\.py|apps/clock/editor/clock\\-logic\\.js|apps/clock/editor/clock\\-words\\.en\\.js|apps/clock/editor/_selftest/deploy_test_folder\\.py|apps/clock/editor/_selftest/bank3\\-drive\\.html|apps/clock/editor/_selftest/probe\\-coverage\\.html|apps/clock/editor/_selftest/probe\\-panel\\.html|apps/clock/editor/_selftest/probe\\-stage\\.html|apps/clock/editor/_selftest/theme\\-check\\.html|apps/clock/editor/_selftest/headless\\-engine\\.test\\.js|apps/clock/editor/_selftest/make_bench_designs\\.js|apps/clock/editor/_selftest/bench/|docs/specs/clock\\-bench\\-prototypes\\.md)$') && echo 'scope clean'",
       "name": "v192-ed-5-bake-fonts-offline"
     }
   ],

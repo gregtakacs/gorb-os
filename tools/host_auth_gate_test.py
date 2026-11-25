@@ -956,6 +956,14 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     # class: still the same literal when the regex runs, no corpse named in the source.
     check(re.search(r'gate_refuse\(req, "not_over_[l]an"\)', net) is None,
           "the factory route still refuses with K2's wall against LAN callers")
+    # v192 §9: both refusal writers send Connection: close on a 401, so a refused hub gives the
+    # orb's session back instead of parking on one of its five.
+    for fn in ("gate_refuse", "gate_answer_refusal"):
+        m = re.search(r"static esp_err_t %s\(httpd_req_t \*req[^)]*\)\n\{(.*?)\n\}" % fn, net, re.S)
+        check(m is not None and '"Connection", "close"' in m.group(1),
+              "%s does not send Connection: close on a 401" % fn)
+    check(re.search(r"if \(orb_auth_refusal_close\(code\)\)\s*/\*[^*]*\*/\s*httpd_resp_set_hdr\(req, \"Connection\", \"close\"\)", net) is not None,
+          "gate_refuse does not ask orb_auth_refusal_close before closing")
     check("static void factory_timer_cb" not in net,
           "the reboot timer for the LAN factory verb is still in the file")
     # The deferred intent is written in two places, both named: the serial `RESET ALL`

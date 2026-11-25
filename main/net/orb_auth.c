@@ -112,9 +112,7 @@ int orb_auth_status_of(const char *code)
  * gate_answer_refusal() in main/net/orb_net.c, the two places any refusal's headers are written,
  * beside the Retry-After they already set on slow_down:
  *     if (orb_auth_refusal_close(code)) httpd_resp_set_hdr(req, "Connection", "close");
- * Declared here rather than in orb_auth.h because this file is the pure core and orb_net.c is a
- * later step's to touch: until that line is in the writer, the decision is made and tested and
- * the header is not yet sent. */
+ * Declared in orb_auth.h; both writers send the header (the orchestrator wired them, v1.9.2). */
 bool orb_auth_refusal_close(const char *code)
 {
     return orb_auth_status_of(code) == 401;

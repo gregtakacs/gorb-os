@@ -3529,6 +3529,8 @@ static esp_err_t gate_refuse(httpd_req_t *req, const char *code)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (strcmp(code, "slow_down") == 0)
         httpd_resp_set_hdr(req, "Retry-After", "1");   /* §7: one second refills four tokens */
+    if (orb_auth_refusal_close(code))                  /* v192 §9: a 401 gives its session back */
+        httpd_resp_set_hdr(req, "Connection", "close");
     snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
     httpd_resp_set_status(req, line);
     return httpd_resp_sendstr(req, out);
@@ -3543,6 +3545,8 @@ static esp_err_t gate_answer_refusal(httpd_req_t *req, int status, const char *j
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (json && strstr(json, "\"code\":\"slow_down\""))
         httpd_resp_set_hdr(req, "Retry-After", "1");
+    if (status == 401)                                 /* v192 §9: as gate_refuse — the core's 401 */
+        httpd_resp_set_hdr(req, "Connection", "close"); /* table is orb_auth_refusal_close's rule */
     snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
     httpd_resp_set_status(req, line);
     return httpd_resp_sendstr(req, json && json[0] ? json : "{\"error\":\"refused\",\"code\":\"refused\"}");

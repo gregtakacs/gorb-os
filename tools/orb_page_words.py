@@ -38,7 +38,7 @@ NET = os.path.join(ROOT, "main", "net")
 WORDS = os.path.join(NET, "words.en.json")
 PAGES = {"settings": os.path.join(NET, "settings.html"), "setup": os.path.join(NET, "setup.html")}
 
-KEY = r"orb\.(?:settings|setup|page|boot|err)\.[a-z0-9]+(?:[._-][a-z0-9]+)*"
+KEY = r"orb\.(?:settings|setup|page|boot|link|err)\.[a-z0-9]+(?:[._-][a-z0-9]+)*"
 KEY_RE = re.compile(r"^" + KEY + r"$")
 MARK_RE = re.compile(r"\{\{(" + KEY + r")\}\}")
 W_RE = re.compile(r"\bW\(\s*([\"'])(" + KEY + r")\1")
@@ -204,9 +204,10 @@ def check(words_path=WORDS, pages=PAGES):
             inline(f.read(), words, name, u)
             used[name] = u
     every = set().union(*used.values())
-    # orb.boot.* are the dial's stage sentences (v192 §2): the firmware reads them, pages do not.
+    # orb.boot.* are the dial's stage sentences (v192 §2) and orb.link.* the link/Studio Mode notes
+    # (v192 §6): the firmware reads them, pages do not.
     idle = sorted(k for k in words if k not in every and not k.startswith("orb.err.")
-                  and not k.startswith("orb.boot."))
+                  and not k.startswith("orb.boot.") and not k.startswith("orb.link."))
     if idle:
         raise Refused("entries no page uses: %s" % ", ".join(idle[:12]))
     return words, used

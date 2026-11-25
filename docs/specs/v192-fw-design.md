@@ -181,6 +181,78 @@ forged-fresh board (`erase-all` from `orbflash`, no install behind it) still ref
 free erase exactly as R6 built it. The R6 flag tests (`tools/host_sdw_*` family, as built in
 v1.9.1) still pass untouched.
 
+**As built (step 2).** Landed as designed. Four things below differ from the sketch — where the
+count comes from, the shape of the pure function, what the refusal line is made of, and one new
+macro name — and the rest of the note records what the design left to find out.
+
+- **The count is the diskio write path, not "per partition-erase unit".** `f_mkfs` has no such
+  unit; what it has is `disk_write`, and every sector the erase really writes crosses it.
+  `orb_sd.c` registers a counting copy of the sdmmc glue on the drive the card is bound to
+  (`ff_diskio_register`, `orb_sd.c:915`), reports `(done, total)` per successful write, and hands
+  the drive back to IDF's own `ff_diskio_register_sdmmc()` before it returns (`orb_sd.c:917`).
+  The copy is needed, not lazy: IDF 5.5.6 declares its five glue entries `static`
+  (`diskio_sdmmc.c:37-91`), so a counting wrapper cannot forward to them — it calls the same
+  public `sdmmc_*` functions they call, and lives on the drive only for the length of one format.
+  A `--wrap=` link flag would have been cleaner and is not available: `main/CMakeLists.txt` is
+  outside this step's files.
+- **`total` is priced, or the bar is absent.** `fmt_estimate_sectors()` (`orb_sd.c:757`) works the
+  geometry `f_mkfs` works — `b_vol = N_SEC_TRACK = 63`, `n_clst = (cap-63)/pau`,
+  `sz_fat = (n_clst*4+8+ss-1)/ss`, FAT32 only inside `0xFFF5 < n_clst <= 0x0FFFFFF5`
+  (`ff.c:6043,6247-6251`), `pau` from `ORB_SD_ALLOC_UNIT` (16 KB, the number the mount config now
+  names once at `orb_sd.c:62` and reads at both places) — and answers **0** for every geometry it
+  would not price FAT32 for, for a card reporting no sector size or no capacity, and for a total
+  that would not fit the counter. 32 GB → 30,757 sectors. The paint rule turns `total == 0` into
+  the stage line with the figures `(0, 0)`: no bar, no percentage, never a lie (ruling 3's other
+  half).
+- **The pure function is `orb_sdw_erase_step(v, done, total, now_us)`** (`orb_sdw.c:214`), not the
+  sketched out-parameter form: the clock arrives as an argument, so the 100 ms throttle, the
+  monotone rule and the frame that fills the bar are all testable as exact frames rather than as
+  timing races. It clamps `done` to `total`, refuses a step backwards, drops a frame inside the
+  window unless it is the last one, and forces figures `(0, 0)` when the total is unknown.
+  `tools/host_sdw_erase_test.py` drives it over a whole 30,757-sector erase both forwards and
+  backwards, and the estimate against an independent Python reading of the same `ff.c` lines.
+- **An erase that will not run, or did not finish, says so in plain words.** There is no ruled
+  word for `sd erase refused` / `sd erase failed` (step 1 shipped the one word this stage needed,
+  and `words.en.json` is step 1's file), so both go through the raw `orb_boot_overlay()` stage
+  path `main.c` already uses for its composed one-off lines, with the figures spelled as
+  `ORB_SDW_NO_FIGURES` (`orb_sdw.c:269-276`): refusal on the plan's `ACT_CLEAR` and on a record
+  that cannot be stored, failure when the format returns. A failed erase paints the count where it
+  stopped, then the sentence over it — a frozen 60 % under a stage line would read as a stall.
+- **"From the first moment" needed no reordering**: `app_main` already does
+  `display_panel_early()` then `orb_boot_overlay_word(ORB_BOOT_STARTING, …)` at `main/main.c:275`
+  and `276`, ahead of `setup_boot()` (`:279`) and of `orb_sdw_boot()` (`:357`). The new suite pins
+  that order by lint instead of relying on it staying put, and `orb_sdw_boot()` now paints its own
+  first frame before it looks at the card, so a card that never answers still leaves a true line.
+- **R6 untouched**: no new NVS key, no new flag, no change on any press-gate path. The suite pins
+  the fresh bit is still RAM-only and still appears at exactly three places, and that the erase's
+  progress code names no storage, no knob and no door.
+- **Host evidence**: `python3 tools/host_sdw_erase_test.py` (lifts the two shipped functions and
+  compiles them; 13 hostile geometry rows, clamp/monotone/throttle/final-frame/`uint32`-edge rows,
+  and the lints above) and `python3 tools/host_sdw_test.py` (the R6 and boot-step family, anchors
+  moved to the new signatures, pins unchanged) both `ok 0 failure(s)`; `idf.py build` green,
+  `tools/stack_budget.py build` green.
+- **`make check-sandbox` cannot go green on this box, for two reasons that are neither of them this
+  step** (each alone is fatal, and the step's own scope gate forbids the only files that could fix
+  either). (a) `tools/host_heap_soak_test.py` fails on load: it gives a ~22 s soak a 30 s wall limit
+  of its own (line 380), so it passes standalone and times out inside a full suite loop — the
+  identical failure reproduces on an untouched `git archive` base tree. (b) `check-editor`'s clock
+  text snapshot is red every day at midnight: `--write` filters live strings by capturing twice
+  seconds apart, which cannot see day-scale instability, so a live weekday+date got frozen into
+  `clock-text-before.json` on 24 Nov — the only fatal text is `FAIL no longer drawn: "TUE 24"`, and
+  two suites draw it (`headless-flow`, `headless-reset`, from `watch-engine.js`'s upper-cased
+  today-date). Re-capturing the fixture turns it green for exactly one day and then fails as
+  `"WED 25"`, so it is not a fix; the fix that holds is to pin the clock in the capture, the way
+  `capture()` already pins `TZ`, which strengthens the check rather than loosening it. The rest of
+  `check-editor` passes behind it (`orb-page-text`, `tokens-lint`, `headless-studio`,
+  `svg-vectors`). Neither file is in this step's allowed list.
+- **Bench rows NOT TESTED** (no dial in this sandbox — ruling: file them, do not claim them):
+  (1) clean-slate cable install on a v1.9.1 orb — `orbflash` install, watch the glass for
+  `Erasing the SD card…` with a moving bar within 2 s of the first erase call and no black
+  stretch; (2) menu wipe still asks for the knob press and then paints the same bar; (3) a forged
+  fresh board — `orbflash -mode erase-all` with no install behind it — still refuses the
+  press-free erase exactly as R6 built it. Row (1) is also the measurement ruling 2 asks for: the
+  erase's own log line already times it (`formatting … (setup erase)` … `SD card erased`, `%lld us`).
+
 ## 4. BF35 / D.5 — the holdings truth (step 3)
 
 **Current behaviour.** The site's picture says `Holds 0 apps` while a clock is installed, and

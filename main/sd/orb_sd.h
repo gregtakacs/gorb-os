@@ -89,21 +89,34 @@ bool orb_sd_mounted(void);
  */
 esp_err_t orb_sd_remount(void);
 
-/* ---- the setup erase's card side (docs/specs/sdw-design.md §3) ------------------------
+/* ---- the setup erase's card side (docs/specs/sdw-design.md §3, v192 §3) ---------------
  * main/sd/orb_sdw.c's boot step is the only caller of these four: it runs before the jobs
  * worker, the network and USB, so nothing else holds a file on the volume. */
 #define ORB_SD_CID_LEN 16
+
+/** Where the erase is: sectors written so far, and sectors the FAT32 geometry says the
+ *  format will write. `total` is 0 when the figure cannot be computed for this card, and
+ *  a caller must then show the stage line with NO bar — an estimate that is not there is
+ *  not a progress figure (v192 §3's "the bar never lies"). Called from the format's own
+ *  task, with the card lock held, as often as every few KB: the callee owns its throttle.
+ *  The shape is the one the store stages use (orb_inflate_sink_t and kin). */
+typedef void (*orb_sd_fmt_pct_t)(void *ctx, uint32_t done, uint32_t total);
 
 /** The mounted card's packed CID; false when nothing is mounted. */
 bool orb_sd_card_cid(uint8_t out[ORB_SD_CID_LEN]);
 /** Attach an UNMOUNTED card raw, read its CID, and detach it again. */
 esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN]);
 /** Reformat the mounted volume in place (esp_vfs_fat_sdcard_format_cfg: f_mkfs on the
- *  same partition, MBR untouched), then re-create the store directories. */
-esp_err_t orb_sd_format_mounted(void);
+ *  same partition, MBR untouched), then re-create the store directories. `pct` reports the
+ *  format's own sector writes (v192 §3); NULL counts nothing, exactly as this call did
+ *  until the erase learned to show a bar. */
+esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx);
 /** The one formatting mount (format_if_mount_failed = true): only for a card the erase's
- *  own interrupted format left unreadable, matched by CID first. */
-esp_err_t orb_sd_format_unreadable(void);
+ *  own interrupted format left unreadable, matched by CID first. The format runs inside
+ *  esp_vfs_fat_sdspi_mount, whose driver does not exist until the call is running, so this
+ *  path has no sector count to report: `pct` is called once with total 0 — the honest
+ *  stage-line-only frame — and the caller's own figures stop there. */
+esp_err_t orb_sd_format_unreadable(orb_sd_fmt_pct_t pct, void *ctx);
 
 /** Why no card is mounted, in the owner's words: no card answered, or a card answered
  *  whose format the orb cannot read (FAT32 on an MBR partition is the one it can; GPT

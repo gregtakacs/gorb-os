@@ -506,11 +506,12 @@ def lints(t=None):
     if "static esp_err_t mount_now(void) { return mount_ladder(false); }" not in sd:
         print("FAIL orb_sd.c: mount_now() must be mount_ladder(false) — an ordinary mount never formats"); rc = 1
     trues = re.findall(r"mount_ladder\(\s*true\s*\)", sd)
-    unread = fn_body(sd, "esp_err_t orb_sd_format_unreadable(void)") or ""
+    unread = fn_body(sd, "esp_err_t orb_sd_format_unreadable(orb_sd_fmt_pct_t pct, void *ctx)") or ""
     if len(trues) != 1 or "mount_ladder(true)" not in unread:
         print("FAIL orb_sd.c: mount_ladder(true) must appear once, inside orb_sd_format_unreadable "
               "(found %d)" % len(trues)); rc = 1
-    if "esp_vfs_fat_sdcard_format" in sd.replace(fn_body(sd, "esp_err_t orb_sd_format_mounted(void)") or "", ""):
+    if "esp_vfs_fat_sdcard_format" in sd.replace(
+            fn_body(sd, "esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx)") or "", ""):
         print("FAIL orb_sd.c: esp_vfs_fat_sdcard_format* outside orb_sd_format_mounted"); rc = 1
     for name in ("orb_sd_format_mounted", "orb_sd_format_unreadable", "orb_sd_raw_cid"):
         who = main_tree_calls(name)
@@ -522,7 +523,7 @@ def lints(t=None):
     #    read only for a STARTED record --
     boot = fn_body(t["sdw"], "void orb_sdw_boot(void)") or ""
     i_store = boot.find("const esp_err_t se = rec_store(&rec);")
-    i_fmt = boot.find("orb_sd_format_mounted()")
+    i_fmt = boot.find("orb_sd_format_mounted(erase_pct")
     i_bail = boot.find("if (se != ESP_OK) {")
     if min(i_store, i_fmt, i_bail) < 0 or not (i_store < i_bail < i_fmt):
         print("FAIL orb_sdw_boot: the STARTED record must be stored, and a failed store must bail, "

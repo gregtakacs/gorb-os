@@ -1436,8 +1436,12 @@
     };
     if (!p.depth) return h('div', { className: 'st-fields' }, out.map(draw('')));
     /* three depths (clock-bench-phase1 §4.3, §5.1): Look open, Fine-tune folded until opened,
-     * Watchmaker a closed drawer; fold {fine, wm, toggle(which)} is the app's view state */
-    var g = S.depthGroups(out, p.depth), fold = p.fold || {};
+     * Watchmaker a closed drawer; fold {fine, wm, toggle(which)} is the app's view state.
+     * depthTitles {fine, wm, fineTip, wmTip} (v192-ed FE1): an app may name the two deep groups
+     * its own way; with none given the kit's words answer, so the clock reads as ever. The
+     * shallowest group is drawn with no header (below), so an app's `look` title is words the kit
+     * does not read yet — it rides in the app's own table for the day a header wants it. */
+    var g = S.depthGroups(out, p.depth), fold = p.fold || {}, dt = p.depthTitles || {};
     var group = function (which, title, tip, cls) {
       var rows = g[which], open = !!fold[which];
       if (!rows.length) return null;
@@ -1449,8 +1453,8 @@
     };
     return h('div', { className: 'st-fields st-depths' },
       g.look.map(draw('look')),
-      group('fine', W('studio.depth-fine'), W('studio.depth-fine-tip'), 'st-dfine'),
-      group('wm', W('studio.depth-watchmaker'), W('studio.depth-watchmaker-tip'), 'st-drawer'));
+      group('fine', dt.fine || W('studio.depth-fine'), dt.fineTip || W('studio.depth-fine-tip'), 'st-dfine'),
+      group('wm', dt.wm || W('studio.depth-watchmaker'), dt.wmTip || W('studio.depth-watchmaker-tip'), 'st-drawer'));
   };
   /* A pane's depth entry {look: [keys], fine: [keys]} sorts its rows into {look, fine, wm}. A row
    * whose key is listed takes that depth (a key in both, the shallower); a row with no key (a play

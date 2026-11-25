@@ -33,6 +33,8 @@ require(path.join(RT, 'theme@1', 'measure.js'));
 require(path.join(RT, 'studio@1', 'studio.js'));
 require(path.join(RT, 'maps@1', 'orbmap.js'));
 if (!capture) require(path.join(ED, 'flights-words.en.js'));
+if (!capture) require(path.join(ED, 'flights-templates.en.js'));
+if (!capture) require(path.join(ED, 'flights-depth.js'));
 require(path.join(ED, 'flights-art.js'));
 require(path.join(ED, 'flights-map.js'));
 require(path.join(ED, 'flights-bake.js'));
@@ -299,6 +301,208 @@ ok(JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8')).schema === 
     return !(m && src.indexOf("'" + m[1] + ".'") >= 0);
   });
   ok(!unused.length, 'every entry of the words file is one the editor asks for', unused.join(', '));
+}
+
+/* ---- the flights parity (v192-ed-design §FE1, §FE2, §FE3): the depth table, the start sheet,
+ * the list navigation, and the steps' and parts' words ---- */
+{
+  const S = window.OrbData;
+  const St = window.OrbStudio;
+  const app = window.FlightsEditor.app;
+  const T = S['depth:flights'];
+  const TT = S['templates:flights@en'];
+  ok(!!T && typeof T === 'object', 'the app ships a depth:flights table');
+  ok(JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8')).module.join() ===
+    ['flights-words.en.js', 'flights-templates.en.js', 'flights-depth.js', 'flights-art.js', 'flights-map.js', 'flights-bake.js', 'flights-editor.js'].join(),
+    'editor.json loads the words, the template table and the depth table, the depth beside the words as the clock\'s does');
+  const steps = (app.steps || []).map((s) => s[0]).sort();
+  ok(Object.keys(T).sort().join() === steps.join(), 'the table has an entry per step and no other pane', Object.keys(T).join(', '));
+  ok(Object.values(T).every((g) => Object.keys(g).every((t) => t === 'look' || t === 'fine') && g.look.length <= 5),
+    'every pane lists a look of at most five and a fine, nothing else');
+  ok(Object.values(T).every((g) => !g.fine.some((k) => g.look.indexOf(k) >= 0)), 'no key stands in two depths of one pane');
+  // every key of a pane is a key some field of that step carries (the lint cannot know this; the
+  // suite can): build each step's rows with the conditionals the keys ride under switched on
+  const getIn = (o, p) => p.split('.').reduce((v, k) => (v == null ? v : v[k]), o);
+  const ctx = (step, d) => ({ d: d, K: St.fieldKit({ drafts: {}, refresh: () => {}, scope: () => step }), upd: () => {}, set: () => {},
+    base: B.preset('modern'), say: () => {}, getIn: getIn, view: 'info', env: {}, ui: {}, setUi: () => {} });
+  const shown = (step, fix) => { const d = B.preset('modern'); d.scope.ticks.on = true; d.scope.cross.on = true; d.scope.rings.n = 2;
+    d.scope.home.size = 2; d.layout = { scale: 'bar' }; d.map.on = true; d.map.names = 'few'; d.map.dots = true; d.map.urban = true;
+    d.map.airports = 'runways'; d.planes.shadow = { on: true, blur: 2, opacity: 0.5 }; d.planes.ground = 0.6;
+    (fix || function () {})(d); return app.fields(step, ctx(step, d)); };
+  const keysOf = (F) => new Set(F.filter((f) => f.key).map((f) => f.key));
+  const missing = [];
+  Object.keys(T).forEach((pane) => {
+    let held;
+    if (pane === 'arm') {
+      held = keysOf(shown('arm', (d) => { d.arm = Object.assign(B.armOf('wedge', 8), { tail: 30, halo: 4, hub: Object.assign(B.hubOf('#fff'), { on: true }) }); }));
+      keysOf(shown('arm', (d) => { d.arm = Object.assign(B.armOf('picture', 8), { tail: 0, picture: Object.assign(B.pictureOf(), { image: 'data:image/png;base64,AAAA' }) }); })).forEach((k) => held.add(k));
+      keysOf(shown('arm', (d) => { d.arm = Object.assign(B.armOf('pointer', 8), { tail: 0 }); })).forEach((k) => held.add(k));
+      keysOf(shown('arm', (d) => { d.arm = Object.assign(B.armOf('needle', 8), { tail: 0 }); })).forEach((k) => held.add(k));
+    } else held = keysOf(shown(pane));
+    T[pane].look.concat(T[pane].fine).forEach((k) => { if (!held.has(k)) missing.push(pane + ': ' + k); });
+  });
+  ok(!missing.length, 'every key of the depth table is a key a field of that step really carries', missing.slice(0, 6).join(', '));
+  // the kit's no-row-lost rule over flights' rows: unlisted rows land in the third drawer, and
+  // the three groups together hold every row that went in
+  const F1 = shown('scope');
+  const rowsIn = F1.filter((f) => f.isRow && !f.isNote).length;
+  const g = St.depthGroups(F1, T.scope);
+  const rowsOut = ['look', 'fine', 'wm'].reduce((n, t) => n + g[t].filter((f) => f.isRow && !f.isNote).length, 0);
+  ok(rowsOut === rowsIn, 'grouped by its table, every row of the Scope step is somewhere', rowsIn + ' -> ' + rowsOut);
+  ok(g.wm.length > 0 && g.fine.length > 0 && g.look.length > 0, 'and the step really splits three ways',
+    'look ' + g.look.length + ', fine ' + g.fine.length + ', pilot ' + g.wm.length);
+
+  // titles: flights draws More and Pilot; without titles the kit keeps its own (the clock's line)
+  const headsOf = (node) => {
+    const out = [];
+    const walk = (n) => {
+      if (n == null || typeof n !== 'object') return;
+      if (Array.isArray(n)) { n.forEach(walk); return; }
+      const cls = String((n.props && n.props.className) || '');
+      if (/\bst-dhead\b/.test(cls)) out.push(String(((n.kids || [])[0] || {}).kids?.[0] ?? ''));
+      (n.kids || []).forEach(walk);
+    };
+    walk(node); return out;
+  };
+  const hFlights = headsOf(St.Fields({ fields: F1, depth: T.scope, depthTitles: app.depthTitles, fold: {} }));
+  ok(hFlights.length === 2 && hFlights[0] === 'More' && hFlights[1] === 'Pilot', 'the flights pane names its depths More and Pilot', hFlights.join(' / '));
+  const hKit = headsOf(St.Fields({ fields: F1, depth: T.scope, fold: {} }));
+  ok(hKit.length === 2 && hKit[0] === 'Fine-tune' && hKit[1] === 'Watchmaker', 'with no titles the kit keeps its own: the clock is untouched', hKit.join(' / '));
+  const flat = St.Fields({ fields: F1 });
+  ok(flat && flat.props.className === 'st-fields', 'a pane with no depth entry renders exactly as before');
+  ok(app.depth('no-such-pane') === null && app.depth('scope') === T.scope, 'the app hands the host the pane\'s entry, and null for no entry');
+  ok(app.depthTitles && app.depthTitles.look === 'Basic' && app.depthTitles.fine === 'More' && app.depthTitles.wm === 'Pilot',
+    'the app names its three depths Basic, More and Pilot');
+  ok(app.depthTitles.fineTip === St.words('flights')('flights.depth.fine-tip') && app.depthTitles.wmTip === St.words('flights')('flights.depth.wm-tip'),
+    'and their tips are flights words too');
+  // FE2: the table answers with a recommend, and it is a real preset the getter can build
+  ok(TT && TT.recommend === 'modern' && app.recommend === 'modern' && app.start === 'modern',
+    'the table recommends the start preset, and the app says so');
+  const tpls = app.templates;
+  ok(tpls.map((t) => t.key).join() === B.STARTS.join(), 'the getter lists every start preset', tpls.map((t) => t.key).join());
+  ok(tpls.every((t) => t.name && t.note && typeof t.make === 'function'), 'every template row carries a name, a note and a make');
+  ok(tpls.filter((t) => t.key === TT.recommend)[0].name === TT.names.modern.name &&
+     tpls.filter((t) => t.key === TT.recommend)[0].note === TT.names.modern.note,
+    'the recommended card speaks the table\'s words');
+  { // the engine's own line answers for a preset the table leaves out (and the table wins over it)
+    const save = TT.names.station; delete TT.names.station;
+    const t = app.templates.filter((x) => x.key === 'station')[0];
+    const pd = B.preset('station');
+    ok(t.name === B.startInfo('station').title && t.note === B.GROUND_TITLES[pd.scope.ground] + ' · ' + (B.ARMS.filter((r) => r[0] === pd.arm.kind)[0] || ['', pd.arm.kind])[1],
+      'a preset with no table entry falls back to the engine\'s title and ground-and-arm note', t.name + ' | ' + t.note);
+    TT.names.station = save;
+  }
+  ok(app.templates.filter((t) => t.key === app.recommend)[0].make(), 'the recommended preset builds');
+  // FE3: the clock's navigation, and labels that come from the words file
+  ok(app.nav === 'list', 'the app registers nav: list, so the bar shows Go to');
+  const src = fs.readFileSync(path.join(ED, 'flights-editor.js'), 'utf8');
+  ok(/steps: \[\['scope', FW\('flights\.step\.scope'\)/.test(src) && !/steps: \[\['scope', 'Scope'/.test(src),
+    'the steps declare their labels through the words file, not as literals');
+  const strayParts = (app.parts || []).filter((x) => x.label !== St.words('flights')('flights.step.' + x.id)).map((x) => x.id);
+  ok(!strayParts.length, 'every part label is the words file\'s answer', strayParts.join(', '));
+  ok(!/label: '(Scope|Map|Arm|Planes|Words|Frames)'/.test(src), 'no parts label is a bare literal anymore');
+  ok(!St.words.missing().filter((x) => /^flights\./.test(x)).length, 'the new keys are all in the words file', St.words.missing().join(', '));
+  const unused4 = Object.keys(S['words:flights@en']).filter((key) => src.indexOf("'" + key + "'") < 0 && !/^flights\.arm\./.test(key));
+  ok(!unused4.length, 'the words file holds no new entry the editor never asks for', unused4.join(', '));
+}
+
+/* ---- FE1 across every pane, and FE2's sheet as the kit draws it (v192-ed-design §FE1, §FE2) -- */
+{
+  const S = window.OrbData, St = window.OrbStudio, app = window.FlightsEditor.app, T = S['depth:flights'];
+  const getIn = (o, p) => p.split('.').reduce((v, k) => (v == null ? v : v[k]), o);
+  const ctx = (step, d) => ({ d: d, K: St.fieldKit({}), upd: () => {}, set: () => {}, base: B.preset('modern'),
+    say: () => {}, getIn: getIn, view: 'info', env: {}, ui: {}, setUi: () => {}, geo: {} });
+  // a design with every conditional row switched on, so a pane is measured at its fullest
+  const full = (step) => {
+    const d = B.preset('modern');
+    d.scope.ticks.on = true; d.scope.cross.on = true; d.scope.rings.n = 2; d.scope.home.size = 2;
+    d.layout = { scale: 'bar' }; d.map.on = true; d.map.names = 'few'; d.map.dots = true; d.map.urban = true;
+    d.map.airports = 'runways'; d.planes.ground = 0.6; d.planes.shadow = { on: true, blur: 2, opacity: 0.5 };
+    if (step === 'arm') d.arm = Object.assign(B.armOf('wedge', 8), { tail: 30, halo: 4, hub: Object.assign(B.hubOf('#fff'), { on: true }) });
+    return app.fields(step, ctx(step, d));
+  };
+  const bad = [];
+  Object.keys(T).forEach((pane) => {
+    const F = full(pane);
+    const node = St.Fields({ fields: F, depth: T[pane], depthTitles: app.depthTitles, fold: {} });
+    if (!/\bst-depths\b/.test(String((node.props || {}).className || ''))) bad.push(pane + ': no st-depths');
+    const g = St.depthGroups(F, T[pane]);
+    const nIn = F.filter((f) => f.isRow && !f.isNote).length;
+    const nOut = ['look', 'fine', 'wm'].reduce((m, t) => m + g[t].filter((f) => f.isRow && !f.isNote).length, 0);
+    if (nIn !== nOut) bad.push(pane + ': ' + nIn + ' rows in, ' + nOut + ' out');
+    if (!g.look.length) bad.push(pane + ': nothing at the shallowest depth');
+    if (!g.fine.length) bad.push(pane + ': nothing behind More');
+    const want = (g.fine.length ? ['More'] : []).concat(g.wm.length ? ['Pilot'] : []);
+    const heads = [];
+    const walk = (n) => {
+      if (n == null || typeof n !== 'object') return;
+      if (Array.isArray(n)) { n.forEach(walk); return; }
+      if (/st-dhead/.test(String((n.props || {}).className || ''))) heads.push(String(((n.kids || [])[0] || {}).kids?.[0] ?? ''));
+      (n.kids || []).forEach(walk);
+    };
+    walk(node);
+    if (heads.join('|') !== want.join('|')) bad.push(pane + ': heads ' + heads.join('/') + ' want ' + want.join('/'));
+  });
+  ok(!bad.length, 'each of the six panes folds three ways, names its drawers More and Pilot, and loses no row',
+    bad.slice(0, 4).join(' | '));
+
+  // FE2: every word the host reads to build the sheet, from the app; then the sheet the kit draws
+  const tpls = app.templates, rec = tpls.filter((t) => t.key === app.recommend)[0];
+  ok(!!rec && app.start === app.recommend && typeof app.blank.note === 'string' && typeof rec.name === 'string' && typeof rec.note === 'string',
+    'the app gives the host a recommendation, a start that matches it, a Build-your-own note and a named card');
+  ok(app.pilotLabel === undefined,
+    'flights names no Pilot-mode row, so the sheet keeps the kit\'s own line (kit words move in another step)');
+  // the sheet exactly as host.js:1022-1046 builds it for an app that answers `recommend`: the
+  // chrome is the host's words, the card's name and note are the app's table's
+  const HW = St.words('host'), low = 'flights';
+  const SH = { eyebrow: HW('host.sheet-eyebrow', { title: low }), heading: HW('host.sheet-heading'),
+    line: HW('host.sheet-line', { title: low }),
+    reco: { key: rec.key, name: rec.name, tag: HW('host.sheet-recommended'), note: rec.note,
+      tip: HW('host.start-from-name-note', { name: rec.name, note: rec.note }), draw: () => {}, on: () => {} },
+    myDesigns: { title: HW('host.sheet-my-designs'), note: HW('host.sheet-my-designs-note', { title: low }), on: () => {} },
+    openFile: { title: HW('host.sheet-open-file'), note: HW('host.sheet-open-file-note') },
+    galleryLine: HW('host.sheet-gallery', { title: low }),
+    gallery: tpls.map((t) => ({ key: t.key, name: t.name, short: t.note, draw: () => {}, on: () => {} })),
+    experts: { lead: HW('host.sheet-experts'), label: HW('host.sheet-empty-case'), note: app.blank.note, on: () => {} },
+    keep: null };
+  const sheet = St.StartFlow({ tiles: [], pick: '', setPick: () => {}, sheet: SH, library: {}, importFile: {} });
+  const cls = [], texts = [];
+  const walk2 = (n) => {
+    if (n == null || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(walk2); return; }
+    if (typeof n.props.className === 'string') cls.push(n.props.className);
+    if (typeof n.props.title === 'string') texts.push(n.props.title);
+    (n.kids || []).forEach((k) => { if (typeof k === 'string') texts.push(k); else walk2(k); });
+  };
+  walk2(sheet);
+  ok(cls.indexOf('st-sheet-eyebrow') >= 0 && texts.indexOf('New flights') >= 0
+    && texts.indexOf('What should we start from?') >= 0 && texts.indexOf('Or start from a finished flights') >= 0,
+    'the sheet draws its eyebrow, its heading and its gallery line, all of them the host\'s words');
+  const card = (n) => {
+    if (n == null || typeof n !== 'object') return null;
+    if (Array.isArray(n)) { for (const k of n) { const r = card(k); if (r) return r; } return null; }
+    if (/st-start-reco/.test(String(n.props.className || ''))) return n;
+    for (const k of n.kids || []) { const r = card(k); if (r) return r; }
+    return null;
+  };
+  const reco = card(sheet);
+  const cardName = ((reco.kids.filter((k) => k && k.type === 'b')[0] || {}).kids || [])[0];
+  ok(!!reco && cardName === 'Scope' && texts.indexOf(rec.note) >= 0,
+    'the recommended card is the table\'s `modern` preset, named Scope', String(cardName));
+  const gal = (function find(n) {
+    if (n == null || typeof n !== 'object') return null;
+    if (Array.isArray(n)) { for (const k of n) { const r = find(k); if (r) return r; } return null; }
+    if (/st-tpls/.test(String(n.props.className || ''))) return n;
+    for (const k of n.kids || []) { const r = find(k); if (r) return r; }
+    return null;
+  })(sheet);
+  const galTiles = [].concat.apply([], gal ? gal.kids : []);
+  ok(!!gal && galTiles.length === B.STARTS.length, 'the gallery row carries every start preset', String(galTiles.length));
+  ok(texts.indexOf('From my designs') >= 0 && texts.indexOf('Open a file') >= 0
+    && texts.indexOf('Start with an empty case') >= 0,
+    'the sheet\'s other three ways — my designs, a file, an empty case — are the host\'s words');
+  ok(texts.indexOf('Every choice gives you a flights that already works. Change anything afterwards.') >= 0,
+    'and the sheet\'s line says flights, from the host\'s {title}');
 }
 
 console.log(fails ? 'FAIL ' + fails + ' of ' + checked : 'all green (' + checked + ' checks)');

@@ -492,6 +492,11 @@
     var palS = u(H.palBlank), pal = palS[0], setPal = palS[1];
     var sheetS = u(false), palSheet = sheetS[0], setPalSheet = sheetS[1];
     var planS = u(null), palPlan = planS[0], setPalPlan = planS[1];       // Recolour's list under review
+    // the two deep folds of a component-less app's pane (v192-ed FE1): the host's view state,
+    // read by S.Fields as fold {fine, wm, toggle}; unused by an app that owns no depth table
+    var depthFoldS = u({});
+    var depthFold = { fine: !!depthFoldS[0].fine, wm: !!depthFoldS[0].wm,
+      toggle: function (which) { var n = Object.assign({}, depthFoldS[0]); n[which] = !n[which]; depthFoldS[1](n); } };
     var drafts = R.useRef({}).current, memo = R.useRef({}).current, thumbs = R.useRef({}).current, parts = R.useRef({}).current;
     var clock = R.useRef({ t: 0, dt: 0 }).current;
     var canvasRef = R.useRef(null), stateRef = R.useRef({}), live = R.useRef({});
@@ -939,7 +944,11 @@
       if (PN.right) right = PN.right(paneCtx());
       else try { fields = A.fields(step, Object.assign({ d: d, K: K, upd: upd, set: setD, base: base, say: say, getIn: getIn, view: view, env: env, ui: ui, setUi: setUi }, geoOf(geo, view))) || []; }
       catch (e) { fields = [K.Nt('', W('host.this-step-could-not-be-drawn-why', { why: err(e) }))]; }
-      if (!PN.right) right = h('div', { className: 'hs-list' }, h(S.Fields, { fields: fields }));
+      // FE1 (v192-ed): an app that declares `depth(step)` gets its pane folded into the three
+      // depths with its own titles; with none, today's flat list (host.js's own line for the clock
+      // never lands here — it owns PN.right).
+      if (!PN.right) right = h('div', { className: 'hs-list' }, h(S.Fields, { fields: fields,
+        depth: A.depth ? A.depth(step) : null, depthTitles: A.depthTitles || null, fold: depthFold }));
     }
 
     // What the bar's button and the Start screen it opens speak with: the button is the app's own
@@ -1007,9 +1016,9 @@
         : W('host.started-a-new-app-from-what', { app: A.title.toLowerCase(), what: what });
     }
     var pick = function (k, what) { fresh(function (over, leftName) { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(started(over, leftName, what)); if (over) { setOverAt(null); setChosen(true); setStep(first); } }); };
-    // the start (§8.10): four ways, one at a time; New goes straight to editing. An app that
-    // registers a `recommend` gets the prototype's sheet instead (§3.2): three cards, a gallery
-    // of six presets drawn at random, and the experts line.
+    // the start (§8.10): the sheet for an app that registers a `recommend` (§3.2) — three cards,
+    // a gallery of the app's presets, the experts line — and the plain four ways for one that
+    // does not. New and the sheet's empty-case row go straight to editing.
     var recT = A.recommend ? tmpl(A, A.recommend) : null;
     var sheet = step === 'start' ? h(S.StartFlow, {
       title: W('host.start-a-title-theme', { title: A.title.toLowerCase() }),

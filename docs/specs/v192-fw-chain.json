@@ -1,7 +1,7 @@
 {
   "name": "v192-fw",
   "repo": "../..",
-  "base": "release/v1.9.2",
+  "base": "delegate/v192-fw-design",
   "gate": "make check-sandbox",
   "step_gate": "make check-host",
   "retries": 2,

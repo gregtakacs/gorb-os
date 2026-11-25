@@ -90,8 +90,16 @@
    * · primary: {label, title, on} */
   /* the fit (§3.4): a button whose click shows its readings ({label, text} each: the moving
    * layers, the frame rate, the size); a fit with no readings is the dot and its words alone */
+  /* CE7b (v1.9.2-ED): the app's last refusal sentence, kept here because the app surface has
+   * no other road to the top bar — the host owns that row of pixels. S.fitReason(txt) sets it
+   * and reads it; S.fitReason(null) clears it, which is what a bake that went through does. */
+  var fitWhy = null;
+  S.fitReason = function (txt) { if (!arguments.length) return fitWhy; fitWhy = txt == null ? null : String(txt); return fitWhy; };
   function FitButton(p) {
     var fit = p.fit, openS = root.React.useState(false), open = openS[0], rows = list(fit.panel);
+    // CE7b (v1.9.2-ED): a refusal the app reported rides as the panel's first row, so the
+    // reason is read where the dot turned red and not only in the toast that ate it.
+    if (fitWhy) rows = [{ label: W('studio.why-the-dot-is-red'), text: fitWhy }].concat(rows);
     var dot = h('span', { className: 'st-dot', style: { background: fit.dot } });
     if (!rows.length) return h('div', { className: 'st-fit', title: fit.tip || '' }, dot, fit.text);
     return h('div', { className: 'st-fitw' },

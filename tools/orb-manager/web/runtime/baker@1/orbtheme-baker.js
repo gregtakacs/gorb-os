@@ -5746,13 +5746,19 @@
           + 'carriage that fits or ship a dial missing its tourbillon');
       var per = cArea * 3, maxSp = Math.min(TOURB_MAX, Math.floor((cap - oth - comp) / per));
       var s2 = maxSp >= 2 ? thin(B, Math.ceil(B / maxSp)) : { keyframes: 0, fps: 0, decim: 1 };
-      if (s2.keyframes < 2)
+      if (s2.keyframes < 2) {
+        // CE7a (v1.9.2-ED): the allowance is printed floored at 0 — the slot never leaves
+        // minus bytes — and the sentence names what would free room instead of an
+        // arithmetic remainder.
+        var room = Math.max(0, cap - oth - comp);
         return no('the ' + (m.orbital ? 'orbital carriage is the seconds hand' : 'carriage is a live layer this bake strips from the plate')
           + ' and does not fit: ' + B + ' frames of ' + cw + 'x' + ch + ' cost ' + (2 * per)
-          + ' B for the two a loop needs against the ' + (cap - oth - comp) + ' B the slot leaves after '
+          + ' B for the two a loop needs against the ' + room + ' B the slot leaves after '
           + oth + ' B of art' + (comp ? ' and ' + comp + ' B of complication tiles' : '')
           + (m.orbital ? ' — a plate bank cannot turn it, and this bake will not ship a frozen orbit'
-                       : ' — and the plate it would ride is baked without it'));
+                       : ' — and the plate it would ride is baked without it')
+          + ': fewer video seconds, or smaller complication tiles, free the room');
+      }
       carCost = s2.keyframes * per;
       car = { keyframes: s2.keyframes, fps: s2.fps, decim: s2.decim, bbox: [cw, ch], bytes: carCost,
               sentence: 'carriage bank at the ' + cw + 'x' + ch + ' box: ' + s2.keyframes
@@ -5781,7 +5787,7 @@
         + bankB(b2.keyframes) + ' B' + (car ? ' over the ' + carCost + ' B the carriage took; ' + car.sentence : ''));
     if (car) return out('sprite', { keyframes: 1, fps: 0, decim: 1 }, car, 'plate rides the still: ' + car.sentence);
     return no('union ' + (m.unionPx | 0) + ' px in a ' + bw + 'x' + bh + ' box fits neither carrier: '
-      + B + ' plate keyframes of ' + kf + ' B exceed the ' + left + ' B'
+      + B + ' plate keyframes of ' + kf + ' B exceed the ' + Math.max(0, left) + ' B'
       + (carCost ? ' left after the carriage took ' + carCost + ' B' : ' the slot leaves after '
         + oth + ' B of art' + (comp ? ' and ' + comp + ' B of complication tiles' : ''))
       + ', and the box is ' + (m.hasCage ? 'not local' : 'not a caged motion a carriage row can carry'));

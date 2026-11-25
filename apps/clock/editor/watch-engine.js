@@ -1454,7 +1454,11 @@
       if (c.type !== 'subdial') return;
       const g = G[c.id], r = Math.max(10, +c.size || 50);
       const s = { id: c.id, x: g.x, y: g.y, r, rot: g.rot, rim: c.rim || null, style: c.style || 'enamel', color: c.color || 'match', open: c.open > 0 ? r * Math.min(0.85, +c.open) : 0,
-        height: c.height == null ? 1 : +c.height, tex: c.tex, wa: c.weaveAngle, ws: c.weaveScale };
+        height: c.height == null ? 1 : +c.height, tex: c.tex, wa: c.weaveAngle, ws: c.weaveScale,
+        /* CE4 (v1.9.2-ED): the drop lifts this face's own cast shadow off the shared light
+         * distance — the shadow falls further (or nearer, below 0) without the plate moving.
+         * Missing and 0 are the same drawing: the factor is exactly 1. */
+        drop: Math.max(-1, Math.min(3, +c.drop || 0)) };
       /* D43 P5d.2: a face's form. A slider is a plate along a track `slideLen` px long at
        * `slideAngle` degrees (0 = the lowest value at the left), with a slot cut through it a
        * hand may ride in (faceFit sets the hand's slide to the slot). */
@@ -3217,7 +3221,7 @@
       };
       const band = (cx) => { cx.beginPath(); outline(cx, 2.5); if (s.open) { cx.moveTo(x + s.open - 2.5, y); cx.arc(x, y, s.open - 2.5, 0, TAU, true); } };
       // the drop is plate relief: the static gate (shRelief) and the shared opacity, never the moving gate
-      const ht = s.height, dir = SH ? SH.dir : away(1), dm = SH ? SH.dist : 1, bm = SH ? SH.blur : 1, om = SH ? SH.op * (SH.rel == null ? 1 : SH.rel) : 1;
+      const ht = s.height, dir = SH ? SH.dir : away(1), dm = (SH ? SH.dist : 1) * (1 + (ht > 0 ? +s.drop || 0 : 0)), bm = SH ? SH.blur : 1, om = SH ? SH.op * (SH.rel == null ? 1 : SH.rel) : 1;
       if (ht > 0) [[2, 3, 4, 0.8], [8, 13, 20, 0.7], [14, 22, 34, 0.5]].forEach(([ox, oy, b, a]) => {
         const d = Math.hypot(ox, oy) * k * ht * dm;
         ctx.save(); ctx.shadowColor = 'rgba(0,0,0,' + Math.min(1, a * om * Math.min(1, 0.4 + ht * 0.6)) + ')'; ctx.shadowBlur = b * k * Math.max(0.3, ht) * bm; ctx.shadowOffsetX = dir[0] * d; ctx.shadowOffsetY = dir[1] * d;

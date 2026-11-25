@@ -26,7 +26,10 @@
   /* ---- the clock's own styles: the layers list, the inspector's rows (from the composer) ---- */
   var CSS = [
     '.wc-warn{color:var(--warn)}',
-    '.wc-switch{display:inline-flex;align-items:center;gap:7px;background:none;border:0;padding:0;color:var(--mut)}',
+    '.wc-switch{display:inline-flex;align-items:center;gap:7px;min-width:0;background:none;border:0;padding:0;color:var(--mut)}',
+    // CE3 (v1.9.2-ED): the switch's own label is a flex child that must shrink and truncate
+    // instead of pushing the dot out of the row — same shape as .wc-ititle's first span.
+    '.wc-switch>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.wc-switch i{width:26px;height:14px;border-radius:var(--r-pill);background:var(--line-2);position:relative;flex:none}',
     '.wc-switch i::after{content:"";position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:var(--card);box-shadow:0 0 0 1px var(--line-2);transition:left .12s}',
     '.wc-switch.on{color:var(--fg)}.wc-switch.on i{background:var(--prim)}.wc-switch.on i::after{left:14px;background:var(--prim-fg);box-shadow:none}',
@@ -281,7 +284,7 @@
           })) : null,
         h('div', { className: 'wc-mech' },
           h('button', { className: cx('wc-switch', Rv.mechCls), onClick: Rv.toggleMech, title: CW('clock.mechanical-warn-when-the-stack-could') },
-            h('i', null), CW('clock.mechanical'), Rv.mechTag ? h('small', { className: 'st-etag' }, Rv.mechTag) : null),
+            h('i', null), h('span', null, CW('clock.mechanical')), Rv.mechTag ? h('small', { className: 'st-etag' }, Rv.mechTag) : null),
           h('span', { className: 'wc-warn' }, Rv.warnCount))));
   }
   function Stage(c) {
@@ -576,7 +579,11 @@
       // the rate the design asks, and _devPace's estimate of what the glass holds
       var inp = ctl.stackInput(), rc = inp && root.OrbStack ? root.OrbStack.rowCount(inp) : { rows: 0, cap: 24 };
       var b = ctl.budget ? ctl.budget() : null, want = b ? (b.dev && b.dev.need) || b.fps : 0, pace = b && b.dev && b.dev.pace ? b.dev.pace : want;
-      return { rows: rc.rows, cap: rc.cap, want: want, pace: pace };
+      // CE7b (v1.9.2-ED): the refusal sentence rides back on this same object — the baker's
+      // words, composed once through clock.not-baked-sentence's {sentence} at the refusal —
+      // so the fit panel's row needs no new global and the Send button never moves.
+      var why = root.OrbStudio && root.OrbStudio.fitReason ? root.OrbStudio.fitReason() : null;
+      return { rows: rc.rows, cap: rc.cap, want: want, pace: pace, why: why || null };
     },
     panes: {
       left: function (c) { return h(Left, c); },

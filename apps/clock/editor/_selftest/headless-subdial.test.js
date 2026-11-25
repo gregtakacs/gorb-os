@@ -384,5 +384,61 @@ const WHEEL_ROW = B.wheelPlan3([{ id: 'w', type: 'wheel', shows: 'date', cadence
   try { B.bakeClock3({ name: 'p5e4', plate: PLATE(), depthOrder: dep, wheels: [disc], stills: [faceTile] }); } catch (e) { threw = e.message; }
   ok(!threw, 'the faced wheel bakes through bakeClock3 on the real depthOrder3 list with no cover and does not throw', threw);
 }
+// ---- 9. CE4 (v1.9.2-ED): the face's own Drop scales its raised shadow and nothing else ----
+{
+  const stub = require('./headless-stub.js');
+  const origGC = stub.FakeCanvas.prototype.getContext;
+  // Every shadow write on a stub context, in order: the four values as they stand after it.
+  const patched = function () {
+    const ctx = origGC.call(this);
+    if (ctx.shLog) return ctx;
+    ctx.shLog = [];
+    const snap = () => { ctx.shLog.push([ctx.shadowOffsetX, ctx.shadowOffsetY, ctx.shadowBlur, ctx.shadowColor]); };
+    for (const nm of ['shadowColor', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY']) {
+      let v = ctx[nm];
+      Object.defineProperty(ctx, nm, { configurable: true, get: () => v, set: (n) => { v = n; snap(); } });
+    }
+    return ctx;
+  };
+  stub.FakeCanvas.prototype.getContext = patched;
+  const C = (o) => Object.assign({ id: 's', type: 'subdial', host: 'dial', angle: 180, dist: 106, rot: 0, size: 58, style: 'enamel', open: 0, height: 1 }, o);
+  const faceOf = (o) => E.face({ design: E.canonDesign(global.legacy3({ print: 'roman', centre: { hour: 1, minute: 1 }, comps: [C(o)] })), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 });
+  const render = (o) => { const f = faceOf(o); return [f, f.subLayers[0].canvas.getContext('2d').shLog]; };
+  const dist = (t) => Math.hypot(t[0], t[1]);
+  try {
+    const [F0, L0] = render({});
+    const [, LZ] = render({ drop: 0 });
+    const [F1, L1] = render({ drop: 1 });
+    const [, LH] = render({ drop: -0.5 });
+    ok(F0.lay.subs[0].drop === 0, 'CE4: the layout carries the face drop, and an absent key is zero', String(F0.lay.subs[0].drop));
+    ok(L0.length >= 6 && LZ.length === L0.length, 'CE4: the raised face wrote its halo to the stub, and drop 0 wrote the same count of writes', String(L0.length));
+    ok(JSON.stringify(LZ) === JSON.stringify(L0), 'CE4: drop 0 draws the same shadow writes, values and order, as no drop key at all');
+    let blurColorHold = L1.length === L0.length, scaled1 = true, scaledH = true;
+    for (let i = 0; i < L0.length; i++) {
+      if (L1[i][2] !== L0[i][2] || L1[i][3] !== L0[i][3]) blurColorHold = false;
+      if (dist(L0[i]) > 0) {
+        // every offset this raised enamel face carries is its halo: the drop doubles them all,
+        // along SH.dir (the signs hold), and halves them at -0.5
+        if (Math.abs(dist(L1[i]) - 2 * dist(L0[i])) > 1e-9) scaled1 = false;
+        if (L1[i][0] * L0[i][0] < 0 || L1[i][1] * L0[i][1] < 0) scaled1 = false;   // same SH.dir, never a swing
+        if (Math.abs(dist(LH[i]) - 0.5 * dist(L0[i])) > 1e-9) scaledH = false;
+      }
+    }
+    ok(blurColorHold, 'CE4: drop scales offsets only — every write keeps the blur and colour it had');
+    ok(scaled1, 'CE4: drop 1 doubles the halo reach along the same direction (its sign is extra drop)');
+    ok(scaledH, 'CE4: drop -0.5 halves it — the reach reads both ways');
+    const [, R0] = render({ height: -1 });
+    const [, R2] = render({ height: -1, drop: 2 });
+    ok(R2.length >= 4 && JSON.stringify(R2) === JSON.stringify(R0), 'CE4: a sunk face writes the same shadow with drop 2 as without one: the inner shade is not a raised halo', String(R2.length));
+    const hd = { h: 1, cap: 5, len: 60 };
+    const [F3] = render({ drop: 3 });
+    const twin0 = JSON.stringify(F0.handShadow(hd)), twin1 = JSON.stringify(F1.handShadow(hd)), twin3 = JSON.stringify(F3.handShadow(hd));
+    ok(twin0 === twin1 && twin1 === twin3, 'CE4: F.handShadow answers identically at drop absent, 1 and 3 — no hand twin reads it', twin0);
+    ok(faceOf({ drop: '9' }).lay.subs[0].drop === 3 && faceOf({ drop: -7 }).lay.subs[0].drop === -1,
+       'CE4: the field clamps to its slider band (-1..3) and reads a string as the slider sends it');
+  } finally {
+    stub.FakeCanvas.prototype.getContext = origGC;
+  }
+}
 console.log((fails ? 'FAIL ' + fails + ' of ' : 'all green (') + checked + (fails ? '' : ' checks)'));
 process.exit(fails ? 1 : 0);

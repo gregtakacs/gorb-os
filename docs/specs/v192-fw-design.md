@@ -296,6 +296,53 @@ truncation row. Bench: after a seed-on-claim and after a /setup store, `/me/orbs
 shows the same counts the glass's INFO line prints, without opening a session (ruling 4's daily
 check-in may be the carrier — the wait is at most one dial).
 
+**As built (step 3).** Landed as designed — one reader, one bool of debt, one line. Six things
+below differ from the sketch, and the rest records what the design left to find out.
+
+- **The design's `holds_truncated:true` premise does not exist in the code.** No body writer ever
+  emitted such a flag; the shipped truncation rule *is* drop-whole-entries (`put_themes` stops at
+  the last id+serial that fits, so the array is always a prefix, never a half name). The check-in
+  body gains exactly that rule, and a suite row asserts the body stays one whole object with its
+  `freeKb` and `telemetry` tail after a 40-theme truncation. Adding a marker word would be a wire
+  change §1.1 does not list, so none was added.
+- **A card that cannot be listed sends no `themes` key at all, not `"themes":[]`.** The acceptance
+  row's `[]` is for "nothing held"; `gather_themes()` returning −1 (card busy) means *unknown*, and
+  `[]` would be the exact lie this step exists to kill. The core emits `themes` only when
+  `n_themes >= 0`, between `apps` and `freeKb` (`reserve=110` keeps the telemetry tail writable).
+- **The debt is one file-static `volatile bool`, not a struct field**, and the seam is three pure
+  functions on a `bool *` in the core (`orb_studio_core_holds_mark/_owed/_fold`) so the whole
+  round-trip is host-testable without a session. Fold clears on carried-and-answered only — an
+  unanswered 200-class, or an answered carry that carried nothing, keeps the debt.
+- **Marked at the five places the holds set actually mutates**: delivery store-complete, app
+  update ok, seed theme-stored, seed app-installed, handover content reset — and folded at the two
+  places an orb *pays*: `report()` on an ANSWER that carried the holds, and the check-in re-report.
+- **The re-report rides the check-in itself** (the acceptance text blesses the daily check-in as
+  the carrier): when the 200 answer arrives and the flag is set and the card was listable, the same
+  open client `POST`s the holds-only report body and pays it on 204/404, then folds. An unlinked or
+  unanswered orb keeps the debt; the next claim-session `report()` pays it. The live wire shape of
+  that second POST is host-unreachable (the studio harness drives bodies, not HTTP) — it is pinned
+  by lint rows here and bench row (1) below is the behavioral proof.
+- **`orb_info_core.c` needed no call-site change and no format change**: the gatherer publishes
+  `(n_themes, n_apps)` into a two-field snapshot the formatter prefers over its arguments, so the
+  `ORB-INFO` line is byte-for-byte the old line whenever counts come from the gatherer, and a
+  board with no gather yet prints what its caller passes. A busy card keeps printing the last true
+  count (`themes=-1` never overrides) rather than lying with `themes=0`. Headers are still frozen
+  at this cut, so the cross-module functions are declared locally where used, as this file already
+  did for `orb_info_line`; the v1.9.2 header cut moves them up.
+- **Host evidence**: `python3 tools/host_studio_test.py` → `all 719 checks pass` (was 697; the
+  +22 are the BF35 body rows, the mark→owed→clear→set round-trip rows on a new `U` op, the glue
+  lints, and nine new mutants); `python3 tools/host_info_test.py` → `all checks pass` (new `H` op
+  drives the snapshot, four override rows, two glue lints, three new mutants, ten of ten killed);
+  `make check-host` rc=0, `make check-sandbox` rc=0.
+- **Bench rows NOT TESTED** (no dial in this sandbox — filing, not claiming): (1) a linked orb with
+  a fresh store dials, the check-in answers, and the `POST /v1/apps/me/holds` re-report follows on
+  the same connection within the same tick, the site's `Holds` row changes with it, and the INFO
+  line on the console prints the same counts the site shows, without opening a session; (2) after a
+  seed-on-claim the same line moves from `themes=0` to the seeded count before any session is
+  opened (ruling 4's daily check-in may be the carrier — the wait is at most one dial); (3) the
+  INFO line during the re-report itself still matches the format `ORB-INFO v=1 wifi=%s link=%s
+  themes=%u apps=%u sd=%s hw=%s` byte for byte, which the bench log scrapers parse.
+
 ## 5. D-queued — a delivery report that does not land comes back (step 4)
 
 **Current behaviour.** A send made while Studio Mode was off lands on the orb (the check-in
@@ -314,7 +361,11 @@ its confirmation is lost, which is precisely the stuck `Queued`.
   96-byte cap), holds snapshot generation marker (counts only, not the lists — the lists ride
   the fresh gather at resend time, §4), `tries`. Written **before** the POST attempt, cleared
   after the site's `ok`; a power loss between the two is a re-send, which §1.1 says the site
-  takes idempotently.
+  takes idempotently. As-built (fw-4): the record is one plain length-prefixed blob in the
+  studio's **own** namespace (`orb.site` on partition `storage`, where every other studio key
+  already lives — a second namespace for one key would buy nothing), capped at 192 bytes
+  (`ORB_STUDIO_RPT_REC_MAX`), versioned by a leading byte like the owner record. The counts
+  are held for the log line only; a resend re-gathers the lists, per §4.
 - Resend points: the next successful session open, the next daily check-in (ruling 4 guarantees
   the dial even with updates off), and an immediate retry on the same session after a failed
   post, with the fetch-retry backoff idiom the delivery poller uses (2 polls, then the session
@@ -336,6 +387,17 @@ attempts drop it exactly once; a resend re-gathers holds instead of reserializin
 Bench: with Studio Mode off, send a design; kill Wi-Fi for the first dial, restore it; the
 editor's chip leaves `Queued` at the next dial and the site shows the send as saved
 (`worn:false`, reason `store-only`, §6).
+
+**As-built (fw-4, bench criterion).** No hardware bench was run for this step in this
+environment; the as-built path is the host-proved one: `report()` journals before the POST, so
+a dial that never connects leaves the record; `session_open` (point a), `checkin` over its own
+open client (point b) and a failed post's same-session retry (point c) resend through the
+ordinary throat with holds re-gathered; the third failed attempt erases the key and logs
+`W studio: owed report for %s dropped`, once. The clean path logs nothing about owed reports
+because nothing was ever owed: the send's post landed and no record was written. Both host
+suites pin this (`host_report_journal_test.py`, and the `§5` lint family in
+`host_studio_test.py`); the bench line above stands as the on-hardware confirmation for the
+v1.9.2 bench round.
 
 ## 6. D.4 + BF36 — a send stores; a link opens the full window (step 5)
 
@@ -379,6 +441,42 @@ page templates render it (the existing page-words suite family). Bench: claim Br
 cable → within one second a Studio Mode session is open (INFO/hub card agree), send a design at
 minute 14 → it lands; send while the glass shows the clock → clock still on the glass after,
 Holds shows the new theme, `worn:false (store-only)`, and the Themes strip can wear it by hand.
+
+**As built (step 5).** The word is in as planned: `"store-only"` is the eighth and **last**
+`WORN_WHYS` entry (`orb_studio_core.c:1399-1405`), `orb_studio_core_worn_why_ok()` accepts it
+while `storeonly`, `store_only` and `store-only ` are refused, and `orb_studio_core_worn()`
+answers only its seven — pinned by a row over every `show × route × late × held`. The tail
+(`take_delivery`, `orb_studio.c:1072-1080`) is `const char *answer = "store-only"` and the report
+goes the moment the store job is done, with no wear asked for; the delivery's own log line carries
+the store's word at INFO (`delivered_worn`, `orb_studio.c:936-939`), because under ruling 5 a
+stored send is the ordinary case and not an anomaly. **`wait_worn()` is sealed, not
+deleted:** the function stands inside `#if ORB_STUDIO_WORN_WAIT` (`orb_studio.c:965-994`, 0 in
+the tree) and the tail's only call sits in that same arm, so a build that defines the macro
+non-zero gets the old route back — the pause, the 10 s, the word — with no other file touched.
+`orb_app_install` is untouched, and the claim seed still wears itself: `run_seed()`/`seed_theme()`
+call neither the wait nor a show request, pinned by a row.
+
+The window is what a link now shows, on one figure. `orb_studio_link_changed()` — the hook the
+cable claim calls (`orb_net.c:1836`) and the handover calls (`orb_studio.c:605`), and nothing
+else — raises `s_link_arms` (`orb_studio.c:2006-2018`); `orb_studio_start()` paints the sentence
+as the window opens, logs the window's minutes off `ORB_STUDIO_IDLE_US`, and clears the mark, so
+one link paints once (`orb_studio.c:2035-2044`). A relink's handover takes the same road through
+`s_reopen` (`orb_studio.c:1746-1748`), which re-opens exactly one session with a fresh 15-minute
+clock — pinned by a row. A boot reads no state and opens no window at all (§1), so it paints
+nothing, and the menu's ON row opens a window the sentence does not claim. The hold is
+`orb_link_badge_note(…, 8000)`, the store-done family's own, and a row pins the number.
+
+**As built (words file).** The sentence lives in `main/net/words.en.json` as planned, under
+`orb.link.studio-on-15` (`:379`, between the `orb.boot.*` stage sentences and the `orb.err.*`
+table). The generator carries it because `tools/orb_page_words.py`'s `KEY` grammar gained the
+`link` group and its idle-entry rule skips `orb.link.*` the way it skips `orb.boot.*` — firmware-read
+words no page template uses (a752a5d1, the companion change to this step). Because the note goes up
+the instant the window opens, before the page server has any reason to answer, the glass cannot read
+the file at that moment, so the entry's text also stands as `ORB_STUDIO_LINK_NOTE`
+(`orb_studio.c:55`): the file is the source of copy, the `#define` is its compiled mirror, and
+`tools/host_studio_test.py` pins the two to the same bytes — the drift check
+`tools/host_boot_words_test.py` runs on the dial's sentences — with mutants for drift on either
+side. `orb.link.studio-on-15` therefore means: this text, this one place.
 
 ## 7. BF37 — the major menu item: Link to account / Studio Mode (step 6)
 

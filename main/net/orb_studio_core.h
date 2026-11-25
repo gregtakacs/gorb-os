@@ -41,7 +41,11 @@
 
 #define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
 #define ORB_STUDIO_JITTER_MS    1000u   /* + 0..1 s on every poll                          */
-#define ORB_STUDIO_IDLE_US      (15LL * 60 * 1000000)   /* the idle timer                  */
+/* §6: the one 15-minute figure, named for what it is - Studio Mode's window. A send's store step
+ * touches it (orb_studio_sm_delivery) and a link opens the window on the same figure
+ * (orb_studio_link_changed marks it, orb_studio_start opens it): the link path that turns studio
+ * on is a send in the site's sense, so it gets the window too. No second constant. */
+#define ORB_STUDIO_IDLE_US      (15LL * 60 * 1000000)   /* Studio Mode's window            */
 #define ORB_STUDIO_RA_CAP_S     300u    /* a Retry-After is waited at most this long       */
 #define ORB_STUDIO_RA_DEFAULT_S 15u     /* a 429/503 that named none                       */
 #define ORB_STUDIO_FAILS_END    3       /* transport failures in a row that end a session  */
@@ -307,7 +311,11 @@ typedef struct {
     /* holds: NULL = absent */
     const orb_studio_holds_t *holds;
     /* BF7/BF8 (bf-v191 firmware §7.3): the delivery's worn, false = absent. worn_why is one
-     * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body. */
+     * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body.
+     * v1.92 ruling 5 (design §6) adds the eighth word: "store-only" rides with worn:false for a
+     * studio send that went to the store and never to the glass, and the device never reports it
+     * about itself - orb_studio_core_worn() answers a claim it can make, and a store-only send
+     * makes none. */
     bool        has_worn;   bool worn;    const char *worn_why;
 } orb_studio_report_t;
 
@@ -421,6 +429,42 @@ bool orb_studio_core_order_boot(orb_studio_order_t *o);
 /** An unlinked order as a seed: the clock (required) and its theme, sizes 0 (taken from each
  *  answer's Content-Length, orb_studio_dl_adopt), the hashes the cable's. */
 void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s);
+
+/* ---- v1.9.2 §5: the owed report (docs/specs/v192-fw-design.md §5) ---------------------------------
+ * A delivery report the site never heard is kept in NVS and tried again, so the editor's `Queued`
+ * chip comes off at the next dial instead of forever. One report at a time, plain length-prefixed
+ * bytes in the owner record's shape (orb_owner_rec_write): written before the POST, cleared on the
+ * site's ok, so a power loss between the two is a re-send - which §1.1 says the site takes
+ * idempotently (its 404 means "this report is known" and clears the debt as a 204 does). */
+#define ORB_STUDIO_RPT_SENTENCE_MAX 96     /* the journal's sentence: the record's budget (§5)     */
+#define ORB_STUDIO_RPT_TRIES_MAX     3     /* posts in all; the third failure drops the report      */
+#define ORB_STUDIO_RPT_REC_MAX     192     /* the NVS blob's ceiling: one page's comfort            */
+
+typedef struct {
+    char     dl_id[ORB_STUDIO_ID_MAX + 1];                     /* the delivery the site named  */
+    uint8_t  outcome;                                          /* 0 = ok, 1 = fail             */
+    char     sentence[ORB_STUDIO_RPT_SENTENCE_MAX + 1];        /* "" = none                      */
+    uint16_t themes, apps;                                     /* holds counts at journal time   */
+    uint8_t  tries;                                            /* posts made, the one in flight in */
+} orb_studio_rpt_t;
+
+/** The owed report as it goes into NVS: its length, 0 when it is not one (no id, an id off §3's
+ *  grammar, an outcome neither ok nor fail, tries past the drop). A sentence over the cap is cut
+ *  there, not refused: the outcome matters, the wording is for the editor. */
+size_t orb_studio_core_rpt_rec_write(const orb_studio_rpt_t *r, uint8_t *out, size_t cap);
+/** A record read back: true only for one rec_write could have written. A torn tail, an over-long
+ *  id or sentence, a NUL inside either, an id off the grammar, an outcome outside 0/1, tries past
+ *  the drop: false, and the caller deletes the record. Nothing is posted off a record that did
+ *  not read: a wrong report to the site is worse than the stuck chip this whole section is about. */
+bool orb_studio_core_rpt_rec_read(const uint8_t *b, size_t n, orb_studio_rpt_t *r);
+
+enum { ORB_STUDIO_RPT_KEEP = 0, ORB_STUDIO_RPT_CLEAR, ORB_STUDIO_RPT_DROP };
+/** What one answered attempt leaves owed, the record counted as it stands (the try is counted
+ *  before the POST, so the record in flash always says how many attempts there have been): the
+ *  site's ok (204, or 404 for a report it already has) is CLEAR; an attempt that did not land is
+ *  DROP once the record has carried ORB_STUDIO_RPT_TRIES_MAX of them - erase it, and say so once -
+ *  and KEEP while any of them is left. */
+int orb_studio_core_rpt_after(const orb_studio_rpt_t *r, bool heard);
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 

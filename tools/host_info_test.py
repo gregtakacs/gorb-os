@@ -10,7 +10,9 @@ order, at most 120 bytes, hw lowercase with colons, a buffer too small refused w
 then pin A4.2 and the glue: the formatter names neither the token, nor the SSID, nor the origin,
 nor the orb's name; the verb in orb_net.c answers from the formatter with RAM facts only (no NVS
 read on the radio task's turn), reports the card as unknown in a setup boot, and the link fact
-comes from the claim module's yes/no, never its origin. --mutations proves the checks bite.
+comes from the claim module's yes/no, never its origin. BF35 (v1.9.2 §4) adds the rows that
+prove the two counts come from the studio gatherer's snapshot, so INFO and a report built from
+one gather agree. --mutations proves the checks bite.
 
 Run:  python3 tools/host_info_test.py              (rc 0 = pass)
       python3 tools/host_info_test.py --mutations  (also prove the checks bite)
@@ -31,11 +33,22 @@ HARNESS = r"""
 #include <string.h>
 #include "orb_info_core.h"
 
-/* I <cap> <wifi> <link> <themes> <apps> <sd> <mac hex | -> : one answer line. */
+/* BF35 (v1.9.2 §4): the gatherer's publish seam, declared here because the header stays
+ * v1.9.1's until the v1.9.2 cut syncs it — the same seam orb_studio.c forward-declares. */
+void orb_info_holds_counted(int themes, uint32_t apps);
+
+/* I <cap> <wifi> <link> <themes> <apps> <sd> <mac hex | -> : one answer line.
+ * H <themes|-1> <apps>: what the studio's gatherer last counted (H runs before I). */
 int main(void)
 {
     char ln[256];
     while (fgets(ln, sizeof ln, stdin)) {
+        if (ln[0] == 'H') {
+            int th; unsigned ap;
+            if (sscanf(ln + 2, "%d %u", &th, &ap) != 2) { puts("BAD"); fflush(stdout); continue; }
+            orb_info_holds_counted(th, ap);
+            puts("COUNTED"); fflush(stdout); continue;
+        }
         unsigned cap, w, l, sd; unsigned long th, ap; char mh[32];
         if (sscanf(ln, "I %u %u %u %lu %lu %u %31s", &cap, &w, &l, &th, &ap, &sd, mh) != 7 || cap > 200) {
             puts("BAD"); fflush(stdout); continue;
@@ -114,6 +127,21 @@ def core_checks(exe):
     ck("A4.1 one byte short of the line is refused", small[1] == "-1|")
     ck("A4.1 exactly the line and its NUL fits", small[2] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1")
     ck("A4.1 no MAC, no line", run(exe, ["I 121 1 1 3 7 1 -"])[0] == "-1|")
+
+    # BF35 (v1.9.2 §4): the two counts are the gatherer's — the report's reader, now INFO's too.
+    want = "ORB-INFO v=1 wifi=1 link=1 themes=9 apps=4 sd=1 hw=34:85:18:0a:bb:c1"
+    got = run(exe, ["H 9 4", "I 121 1 1 3 7 1 %s" % MAC])
+    ck("BF35 the gatherer's counts win the line over the caller's (same set, same counts as the report)",
+       got[1] == "%d|%s" % (len(want), want) and LINE_RE.match(got[1].split("|", 1)[1]) is not None)
+    got = run(exe, ["H -1 5", "I 121 1 1 3 7 1 %s" % MAC])
+    ck("BF35 a card that would not list moves only the apps: the themes count printed stays the caller's",
+       got[1] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=5 sd=1 hw=34:85:18:0a:bb:c1")
+    got = run(exe, ["H 9 4", "H -1 5", "I 121 1 1 3 7 1 %s" % MAC])
+    ck("BF35 and a later unlistable gather keeps the last counted themes rather than print zero",
+       got[2] == "68|ORB-INFO v=1 wifi=1 link=1 themes=9 apps=5 sd=1 hw=34:85:18:0a:bb:c1")
+    got = run(exe, ["I 121 1 1 3 7 1 %s" % MAC])
+    ck("BF35 before the first gather of a boot the line prints what the caller passed, as ever",
+       got[0] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1")
     return fails
 
 
@@ -151,10 +179,17 @@ def lint_checks(files):
     ck("glue: orb_claim_linked answers only whether a record is held",
        re.search(r"bool orb_claim_linked\(void\) \{ return s_linked_origin\[0\] != '\\0'; \}", claim) is not None)
     ck("build: the formatter is in the component", '"net/orb_info_core.c"' in files["main/CMakeLists.txt"])
+    studio = code_only(files["main/net/orb_studio.c"])
+    ck("BF35 the line and the report read one gatherer: holds_of publishes its counts here",
+       re.search(r"void orb_info_holds_counted\(int themes, uint32_t apps\);", studio) is not None and
+       re.search(r"orb_info_holds_counted\(h->n_themes, \(uint32_t\)h->n_apps\);", studio) is not None)
+    ck("BF35 the gatherer wins the line only from the snapshot, so the format itself stands",
+       re.search(r"if \(s_counted_themes >= 0\) themes = \(uint32_t\)s_counted_themes;", core) is not None and
+       '"ORB-INFO v=1 wifi=%d link=%d themes=%lu apps=%lu sd=%d "' in files["main/net/orb_info_core.c"])
     return fails
 
 
-SOURCES = ["main/net/orb_info_core.c", "main/net/orb_net.c", "main/net/orb_claim.c", "main/CMakeLists.txt"]
+SOURCES = ["main/net/orb_info_core.c", "main/net/orb_net.c", "main/net/orb_claim.c", "main/net/orb_studio.c", "main/CMakeLists.txt"]
 
 MUTANTS = [
     ("the key order swapped", CORE, "wifi=%d link=%d", "link=%d wifi=%d"),
@@ -165,6 +200,13 @@ MUTANTS = [
     ("the card read in a setup boot", "main/net/orb_net.c", "const bool sd = !s_setup_boot && orb_sd_mounted();", "const bool sd = orb_sd_mounted();"),
     ("the forget leaves wifi=1", "main/net/orb_net.c", "    const esp_err_t ec = nvs_commit(s_nvs);\n    s_creds_stored = false;\n",
      "    const esp_err_t ec = nvs_commit(s_nvs);\n"),
+    # BF35 (docs/specs/v192-fw-design.md §4): the two counts come from the report's gatherer
+    ("the gatherer's counts never reach the line", CORE,
+     "    if (s_counted_themes >= 0) themes = (uint32_t)s_counted_themes;\n    if (s_counted_apps_ok)     apps = s_counted_apps;\n", ""),
+    ("a busy card says zero themes on the line", CORE,
+     "    if (themes >= 0) s_counted_themes = themes;", "    s_counted_themes = themes;"),
+    ("the gatherer keeps its counts to itself", "main/net/orb_studio.c",
+     "    orb_info_holds_counted(h->n_themes, (uint32_t)h->n_apps);\n", ""),
 ]
 
 

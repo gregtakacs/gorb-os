@@ -986,6 +986,24 @@ def lint_checks(files, cfiles):
                 "ORB_LINK_W_PAGE", "ORB_LINK_W_IDLE", "ORB_LINK_W_R_EXPIRED", "ORB_LINK_W_R_NO_WIFI",
                 "ORB_LINK_W_MOVE_TO"):
         ck("words: %s is defined" % key, key in words)
+    # v192 §6 (ruling 5): a link that ends with studio on opens the full window and says so once,
+    # on the glass, from the studio's own hook - the link glue still spells no sentence, and the
+    # note holds the store family's 8 s (orb_link_badge_note's own), never the window's 15 minutes.
+    studio = code_only(cfiles["main/net/orb_studio.c"])
+    ck("v192 §6 the link's done-hook marks the window it opened (claim and handover call it)",
+       studio.count("orb_studio_link_changed();") == 1 and
+       "s_link_arms = true;" in fn_body(studio, "orb_studio_link_changed"))
+    note = re.search(r'orb_link_badge_note\(ORB_STUDIO_LINK_NOTE, (\d+)\);', studio)
+    ck("v192 §6 ruling 5: the sentence on the glass is the ruling's, to the letter",
+       '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"' in studio)
+    ck("v192 §6 the note is held at most 10 s and the sentence never claims a countdown",
+       note is not None and int(note.group(1)) <= 10000 and
+       re.search(r"#define ORB_STUDIO_LINK_NOTE \"[^\"]*\"", studio).group(0).count("%") == 0)
+    ck("v192 §6 a relink's handover re-opens the session once, on the fresh clock, and paints it",
+       studio.count("s_reopen = false") == 1 and
+       re.search(r"if \(s_reopen\)[\s\S]{0,120}orb_studio_start\(false\);", studio) is not None)
+    ck("v192 §6 the link's own files say nothing about the window: the studio does alone",
+       "orb_studio_link_changed" not in menu and "s_link_arms" not in glue and "ORB_STUDIO_LINK_NOTE" not in net)
     return fails
 
 

@@ -276,7 +276,32 @@ def pomodoro(out):
     save(img, out + "/pomodoro.png")
 
 
+def link(out):
+    """Link to account: two chain links on a diagonal in ink, the clasp where they meet in brass."""
+    img = card()
+
+    def ring(cx, cy):
+        u, v = rot(X - cx, Y - cy, -45)
+        return rbox(u, v, 0.27, 0.135, 0.135)
+
+    img = paint(img, stroke(ring(-0.15, 0.15)), INK)
+    img = paint(img, stroke(ring(0.15, -0.15)), INK)
+    img = paint(img, stroke(seg(X, Y, -0.09, 0.09, 0.09, -0.09)), ACCENT)
+    save(img, out + "/link.png")
+
+
+def studio(out):
+    """Studio Mode: a four-point spark (an astroid, sides curved in) in ink with a brass core."""
+    img = card()
+    a = ENVELOPE - STROKE / 2
+    k = 2.0 / 3.0
+    astroid = (np.abs(X) ** k + np.abs(Y) ** k) ** 1.5 - a
+    img = paint(img, stroke(astroid * 0.36), INK)
+    img = paint(img, cov(0.085 - R), ACCENT)
+    save(img, out + "/studio.png")
+
+
 if __name__ == "__main__":
     out = sys.argv[1]
-    for f in (settings, back, phone, hsb, clock, flights, weather, radar, pomodoro):
+    for f in (settings, back, phone, link, studio, hsb, clock, flights, weather, radar, pomodoro):
         f(out)

@@ -1314,10 +1314,95 @@ void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *
     snprintf(s->theme_sha256, sizeof s->theme_sha256, "%s", o->sha_theme);
 }
 
+/* ---- v1.9.2 §5: the owed report ------------------------------------------------------------------- */
+
+/* The record, length-prefixed like the claim's link and orb_owner_rec_write: a byte missing at the
+ * end is a torn record, not a shorter one, so the walk must land exactly on the length read. */
+#define RPT_REC_VER 1
+
+static bool rpt_put(uint8_t *out, size_t cap, size_t *at, const char *s, size_t max)
+{
+    const size_t n = strlen(s);
+    if (n > max || *at + 1 + n > cap) return false;
+    out[(*at)++] = (uint8_t)n;
+    memcpy(out + *at, s, n);
+    *at += n;
+    return true;
+}
+
+static bool rpt_take(const uint8_t *b, size_t n, size_t *at, char *out, size_t cap)
+{
+    if (*at >= n) return false;
+    const size_t k = b[(*at)++];
+    if (k + 1 > cap || *at + k > n) return false;
+    memcpy(out, b + *at, k);
+    out[k] = 0;
+    if (strlen(out) != k) return false;        /* a NUL inside a field */
+    *at += k;
+    return true;
+}
+
+static bool rpt_take_u16(const uint8_t *b, size_t n, size_t *at, uint16_t *out)
+{
+    if (*at + 2 > n) return false;
+    *out = (uint16_t)(((uint16_t)b[*at] << 8) | b[*at + 1]);
+    *at += 2;
+    return true;
+}
+
+size_t orb_studio_core_rpt_rec_write(const orb_studio_rpt_t *r, uint8_t *out, size_t cap)
+{
+    if (!r || !out || cap < 1 || !r->dl_id[0] || !orb_studio_id_ok(r->dl_id) || r->outcome > 1 ||
+        r->tries > ORB_STUDIO_RPT_TRIES_MAX) return 0;
+    char cut[ORB_STUDIO_RPT_SENTENCE_MAX + 1];
+    snprintf(cut, sizeof cut, "%.*s", ORB_STUDIO_RPT_SENTENCE_MAX, r->sentence);
+    size_t at = 0;
+    out[at++] = RPT_REC_VER;
+    if (!rpt_put(out, cap, &at, r->dl_id, ORB_STUDIO_ID_MAX) || at + 1 > cap) return 0;
+    out[at++] = r->outcome;
+    if (!rpt_put(out, cap, &at, cut, ORB_STUDIO_RPT_SENTENCE_MAX)) return 0;
+    if (at + 5 > cap) return 0;                     /* two counts and the tries */
+    out[at++] = (uint8_t)(r->themes >> 8);
+    out[at++] = (uint8_t)r->themes;
+    out[at++] = (uint8_t)(r->apps >> 8);
+    out[at++] = (uint8_t)r->apps;
+    out[at++] = r->tries;
+    return at;
+}
+
+bool orb_studio_core_rpt_rec_read(const uint8_t *b, size_t n, orb_studio_rpt_t *r)
+{
+    memset(r, 0, sizeof *r);
+    size_t at = 1;
+    if (!b || n < 3 || n > ORB_STUDIO_RPT_REC_MAX || b[0] != RPT_REC_VER) return false;
+    if (!rpt_take(b, n, &at, r->dl_id, sizeof r->dl_id) || at + 1 > n) return false;
+    r->outcome = b[at++];
+    if (r->outcome > 1 || !rpt_take(b, n, &at, r->sentence, sizeof r->sentence)) return false;
+    if (!rpt_take_u16(b, n, &at, &r->themes) || !rpt_take_u16(b, n, &at, &r->apps) || at + 1 > n) return false;
+    r->tries = b[at++];
+    if (at != n || r->tries > ORB_STUDIO_RPT_TRIES_MAX || !orb_studio_id_ok(r->dl_id)) {
+        memset(r, 0, sizeof *r);
+        return false;
+    }
+    return true;
+}
+
+int orb_studio_core_rpt_after(const orb_studio_rpt_t *r, bool heard)
+{
+    if (!r || !r->dl_id[0]) return ORB_STUDIO_RPT_CLEAR;  /* nothing owed: nothing to keep */
+    if (heard) return ORB_STUDIO_RPT_CLEAR;
+    return r->tries >= ORB_STUDIO_RPT_TRIES_MAX ? ORB_STUDIO_RPT_DROP : ORB_STUDIO_RPT_KEEP;
+}
+
 /* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */
 
+/* v1.92 ruling 5 (design §6) appends the eighth word LAST: "store-only" is the answer a design
+ * that went to the store and never to the glass reports, and the one word in the list this
+ * function never returns about a device - orb_studio_core_worn() answers a claim it can make, and
+ * a store-only send makes none. It is here so the report that carries it validates, journals
+ * (step 4) and decodes, and so the site and the report agree on one spelling. */
 static const char *const WORN_WHYS[] = { "no-app", "app-refused", "card-held", "overtaken", "glass-held",
-                                         "timeout", "app-held" };
+                                         "timeout", "app-held", "store-only" };
 
 bool orb_studio_core_worn_why_ok(const char *w)
 {
@@ -1372,6 +1457,15 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
     put_str(&w, h->firmware);
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
+    /* BF35 (v1.9.2 §4): the daily check-in carries the themes too - the one reader's whole
+     * answer, the same shape the session body and a report's holds already use. Nothing
+     * held says `"themes":[]` (present); a card that cannot be listed now (`n_themes` -1)
+     * says nothing about its themes rather than an empty list the site would believe.
+     * ,"freeKb":8digits + ,"telemetry":{...90 max...} + NUL — the most the tail can cost. */
+    if (h->n_themes >= 0) {
+        put(&w, ",\"themes\":");
+        put_themes(&w, h, 110);
+    }
     put(&w, ",\"freeKb\":");
     putf_u(&w, clamp_kb(h->free_kb));
     if (!t || !t->on) {
@@ -1391,6 +1485,30 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
         put(&w, "}}");
     }
     return w.bad ? -1 : (int)w.n;
+}
+
+/* ---- BF35 (v1.9.2 §4): a holdings report the orb is owed ------------------------------------------- */
+
+/* A holds change this boot has not told the site about. The debt is exactly one RAM bool:
+ * surviving nothing is the design, because the boot that loses it reports its whole holds
+ * anyway (the seed's report, BF20's session open). These three decide when the debt is
+ * raised, whether a dial must pay it, and when it clears; the bool itself belongs to the
+ * task in orb_studio.c. The header stays v1.9.1's until the v1.9.2 cut syncs it. */
+void orb_studio_core_holds_mark(bool *dirty)
+{
+    if (dirty) *dirty = true;
+}
+
+bool orb_studio_core_holds_owed(const bool *dirty)
+{
+    return dirty != NULL && *dirty;
+}
+
+/* After a POST /report: it settles the debt only when the body it sent carried a fresh
+ * gather AND the site answered; a refused, broken or holds-less report leaves it owed. */
+void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered)
+{
+    if (dirty && carried_fresh && answered) *dirty = false;
 }
 
 /* ---- the schedule and the words ----------------------------------------------------------------- */

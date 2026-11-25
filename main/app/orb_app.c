@@ -1295,6 +1295,13 @@ bool orb_app_open_phone(void)
     return true;
 }
 
+/* BF37 (v192 §7): the carousel's Link card, unlinked: the menu's LINK TO ACCOUNT page. */
+bool orb_app_open_link(void)
+{
+    menu_view_open_link();
+    return true;
+}
+
 bool orb_app_open_switcher(const orb_app_t *from, int step)
 {
     const orb_app_t *home = orb_app_home();

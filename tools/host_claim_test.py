@@ -1099,6 +1099,19 @@ def lint_checks(files):
        re.search(r'#define ORB_LINK_W_MOVE_TO +"Moving to %s"', words) is not None and
        not any("Moving to" in code_only(read(s)) for s in sm_c) and
        "orb_link_core_move_header(&s_lk, ORB_LINK_W_MOVE_TO" in glue)
+    # v192 §6 (ruling 5): a claim that ends with studio on opens the window through the studio's own
+    # hook, and the studio is the one that says so on the glass - the claim's glue names no sentence.
+    studio = code_only(read("main", "net", "orb_studio.c"))
+    ck("v192 §6 the claim's done-hook opens the session it was given, in the same breath",
+       re.search(r"orb_studio_link_changed\(\);[\s\S]{0,220}orb_studio_start\(false\);", net) is not None)
+    ck("v192 §6 the hook is the window's mark, and it is the studio's own",
+       studio.count("s_link_arms = true;") == 1 and
+       re.search(r"void orb_studio_link_changed\(void\)\s*\{[\s\S]{0,400}?s_link_arms = true;\s*\}", studio) is not None)
+    ck("v192 §6 ruling 5: the glass sentence is the ruling's, held the note's 8 s",
+       '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"' in studio and
+       re.search(r"orb_link_badge_note\(ORB_STUDIO_LINK_NOTE, (\d+)\);", studio).group(1) == "8000")
+    ck("v192 §6 the claim's own files name no studio sentence",
+       "ORB_STUDIO_LINK_NOTE" not in net and "Studio Mode is on" not in net + glue + menu)
     return fails
 
 

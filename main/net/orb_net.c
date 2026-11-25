@@ -101,6 +101,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_sd_dma.h"
 #include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
 #include "orb_theme.h"
+#include "orb_boot_words.h"
 #if CONFIG_ORB_USB_MTP || CONFIG_ORB_USB_MSC
 #include "orb_usb_mtp.h"   /* §13.3: the share window has no console, so status is its only witness */
 #include "orb_usb_msc.h"   /* D38 §14: same reason, other class — the field is the mode's witness */
@@ -3528,6 +3529,8 @@ static esp_err_t gate_refuse(httpd_req_t *req, const char *code)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (strcmp(code, "slow_down") == 0)
         httpd_resp_set_hdr(req, "Retry-After", "1");   /* §7: one second refills four tokens */
+    if (orb_auth_refusal_close(code))                  /* v192 §9: a 401 gives its session back */
+        httpd_resp_set_hdr(req, "Connection", "close");
     snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
     httpd_resp_set_status(req, line);
     return httpd_resp_sendstr(req, out);
@@ -3542,6 +3545,8 @@ static esp_err_t gate_answer_refusal(httpd_req_t *req, int status, const char *j
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (json && strstr(json, "\"code\":\"slow_down\""))
         httpd_resp_set_hdr(req, "Retry-After", "1");
+    if (status == 401)                                 /* v192 §9: as gate_refuse — the core's 401 */
+        httpd_resp_set_hdr(req, "Connection", "close"); /* table is orb_auth_refusal_close's rule */
     snprintf(line, sizeof line, "%d %s", status, gate_reason(status));
     httpd_resp_set_status(req, line);
     return httpd_resp_sendstr(req, json && json[0] ? json : "{\"error\":\"refused\",\"code\":\"refused\"}");
@@ -6400,7 +6405,7 @@ static esp_err_t h_ota_body(httpd_req_t *req)
      * task on its own, so the glass must already name the wait when it lands.
      * A park that loses to a raced resume says so once and the staging
      * proceeds anyway: the frames are courtesy, the image is the job. */
-    bool parked = orb_theme_upload_park((uint32_t)clen, "updating");
+    bool parked = orb_theme_upload_park((uint32_t)clen, orb_boot_word(ORB_BOOT_UPLOAD_UPDATING));
 
     esp_ota_handle_t h = 0;
     orb_restart_ota_stage("erasing", 0, (uint32_t)clen);
@@ -6584,7 +6589,7 @@ static esp_err_t h_reboot(httpd_req_t *req)
      * timer fires, and a park that loses to a raced resume just means the
      * dial shows its face until the panel goes dark — the honest fallback. */
     const esp_err_t rv = httpd_resp_sendstr(req, "{\"state\":\"rebooting\"}");
-    orb_theme_upload_park(0, "rebooting");
+    orb_theme_upload_park(0, orb_boot_word(ORB_BOOT_UPLOAD_REBOOTING));
     return rv;
 }
 /* POST /api/v1/reprov — reboot into the provisioning branch, credentials intact.
@@ -8028,6 +8033,24 @@ static size_t log_door_head(httpd_handle_t hd, char *out, size_t cap)
                            (unsigned)lock_max, who);
     if (w > 0 && (size_t)w < cap - o) o += (size_t)w;
     else out[o] = '\0';
+    /* v192 §8: the card DMA arena's fall readout — the line the coalesced log
+     * exists so a soak can read instead of counting W lines. The whole block is
+     * the SD module's own rendering, asked for through a weak seam: a build (or
+     * a host harness) without the SD module linked simply has no `# sd:` line,
+     * and a fall-counting card always shows the ledger, never half of it. */
+    {
+        __attribute__((weak)) extern int orb_sd_dma_fall_line(char *, int);
+        if (&orb_sd_dma_fall_line != NULL) {
+            char sdl[640];
+            int w = orb_sd_dma_fall_line(sdl, (int)sizeof sdl);
+            if (w > 0 && (size_t)w < cap - o) {
+                memcpy(out + o, sdl, (size_t)w + 1);
+                o += (size_t)w;
+            } else if (w > 0) {
+                out[o] = '\0';           /* the door text truncates honestly */
+            }
+        }
+    }
     return o;
 }
 

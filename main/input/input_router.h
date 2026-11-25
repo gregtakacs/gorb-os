@@ -111,6 +111,8 @@ void input_router_control(int32_t delta, bool press, bool hold);
 void input_router_open_settings(void);
 /** §67.9: the carousel's Phone card: the shell, on the page that shows the orb page's QR. */
 void input_router_open_phone(void);
+/** BF37 (v192 §7): the carousel's Link card while unlinked: the shell, on LINK TO ACCOUNT. */
+void input_router_open_link(void);
 
 /** Which registry entry currently owns the knob; NULL before the first switch. */
 const orb_app_t *input_router_current(void);

@@ -462,6 +462,11 @@
     // layers, readouts or Send, nothing baked or measured). New, a template's Continue, a
     // library entry, an import, or an address naming a design or a step chooses one.
     var chS = u(function () { var st = q('step'); return !!(q('preset') || (st && st !== 'start')); }), chosen = chS[0], setChosen = chS[1];
+    // where the editor was opened from (§ED1): one opaque token, whatever the launcher's own
+    // router understands — for Orb Manager its view ids. Read once here, with the rest of the
+    // address state, and never asked of the URL again: the arrow's message and its tooltip both
+    // speak from this line. A token of no shape is no token; no token is today's behaviour.
+    var fromS = u(function () { var f = q('from'); return typeof f === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(f) ? f : ''; }), from = fromS[0];
     var stS = u(''), status = stS[0], setStatus = stS[1];
     var viewS = u(function () { return H.viewInit(A, d); }), view = viewS[0], setView = viewS[1];
     var hidS = u({}), hidden = hidS[0], setHidden = hidS[1];
@@ -937,12 +942,27 @@
       if (!PN.right) right = h('div', { className: 'hs-list' }, h(S.Fields, { fields: fields }));
     }
 
+    // What the bar's button and the Start screen it opens speak with: the button is the app's own
+    // “Start over…”, and the screen carries the quiet way back to the design on the screen (spec §3.3).
+    // The bar's overflow item and the parts list's head row are the same door (§ED1): both are
+    // wired to these two lines, so neither one holds its own copy of the reset.
+    var keepClose = function () { setStep(overAt || first); setOverAt(null); setChosen(true); };
+    var startOver = {
+      on: openStartOver, title: W('host.start-over'), note: W('host.open-the-start-screen-again'),
+      keep: { on: keepClose, label: W('host.sheet-keep') }
+    };
+
     /* ---- the left pane: the app's parts ---- */
     var items = list(A.parts).map(function (x) { return { id: x.id, band: 'parts', label: x.label, movable: false }; });
     var partOf = function (id) { return list(A.parts).filter(function (x) { return x.id === id; })[0] || {}; };
     var lit = (list(A.parts).filter(function (x) { return x.id === step || list(x.also).indexOf(step) >= 0; })[0] || {}).id || step;
     var eyes = A.eyes !== false;
-    var left = items.length ? h(S.Layers, { title: W('host.parts'), rows: S.layerRows(items, {
+    var left = items.length ? h(S.Layers, { title: W('host.parts'),
+      // §ED1: Start again on the spine, at the head of the parts list — one door with the bar's
+      // overflow item (§3.3), so the same words and the same handler, no second copy of the
+      // reset, and the same rule about when it is there: only over a design being edited.
+      start: chosen && step !== 'start' ? { label: startOver.title, title: startOver.note, on: startOver.on } : null,
+      rows: S.layerRows(items, {
       sel: lit, heads: { parts: W('host.bottom-to-top') },
       icon: function (it) { return partOf(it.id).icon || ''; },
       note: function (it) { var n = partOf(it.id).note; try { return n ? n(d) : ''; } catch (e) { return ''; } },
@@ -986,14 +1006,7 @@
       return leftName ? W('host.started-a-new-app-from-what-name', { app: A.title.toLowerCase(), what: what, name: leftName })
         : W('host.started-a-new-app-from-what', { app: A.title.toLowerCase(), what: what });
     }
-    var keepClose = function () { setStep(overAt || first); setOverAt(null); setChosen(true); };
     var pick = function (k, what) { fresh(function (over, leftName) { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(started(over, leftName, what)); if (over) { setOverAt(null); setChosen(true); setStep(first); } }); };
-    // What the bar's button and the Start screen it opens speak with: the button is the app's own
-    // “Start over…”, and the screen carries the quiet way back to the design on the screen (spec §3.3).
-    var startOver = {
-      on: openStartOver, title: W('host.start-over'), note: W('host.open-the-start-screen-again'),
-      keep: { on: keepClose, label: W('host.sheet-keep') }
-    };
     // the start (§8.10): four ways, one at a time; New goes straight to editing. An app that
     // registers a `recommend` gets the prototype's sheet instead (§3.2): three cards, a gallery
     // of six presets drawn at random, and the experts line.
@@ -1074,8 +1087,12 @@
 
     return h(S.Frame, null,
       h(S.TopBar, {
-        back: function () { try { root.parent.postMessage({ type: 'theme.close' }, '*'); } catch (e) { /* not framed */ } },
-        backTip: W('host.back-to-the-themes-page'), crumb: A.title,
+        // §ED1: the arrow goes where the owner came in from and says so. A token this kit has
+        // words for names that place; anything else — no token at all, or one the launcher
+        // invented for its own routes — keeps the line the arrow has always carried, so it is
+        // never left with no tooltip. What the click does with no token is unchanged.
+        back: function () { try { root.parent.postMessage({ type: 'theme.close', from: from || null }, '*'); } catch (e) { /* not framed */ } },
+        backTip: from && W.has('host.back.' + from) ? W('host.back.' + from) : W('host.back-to-the-themes-page'), crumb: A.title,
         name: chosen ? { value: d.name, placeholder: W('host.theme-name'), title: W('host.the-theme-s-name-on-the-orb'), onChange: function (e) { upd('name', e.target.value); } } : null,
         // nav 'list' (clock-bench-phase1 §5.2): the app's list does the navigating, so the steps
         // are a compact Go to menu; without it, the step tabs

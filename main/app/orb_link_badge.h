@@ -25,6 +25,17 @@ esp_err_t orb_link_badge_init(void);
 #define ORB_LINK_NOTE_MAX 160
 void orb_link_badge_note(const char *text, uint32_t ms);
 
+/* BF37 (docs/specs/v192-fw-design.md §7, ruling 6): the studio-open pill — the same green note
+ * card, standing for the window rather than for its milliseconds. The open call raises the
+ * session's sentence and holds it up for as long as the session is open; the close call drops
+ * it. Any task, both idempotent and cheap: the studio task calls the close on every idle poll,
+ * and an open over an open shows exactly one card (a relink's handover drops and re-arms rather
+ * than stacking). A plain note asked while the pill stands takes the card for its time, and the
+ * pill returns when that note's time is up, session still open. The text is the caller's
+ * compiled mirror of the words file's entry — orb_studio.c already keeps one. */
+void orb_link_badge_studio_open(const char *text);
+void orb_link_badge_studio_close(void);
+
 /* BF8 (§8.4): the held-app card, naming the first card app the load rule holds for want of a
  * signature (and "+N more"); nothing when none is. The badge raises it once a boot after the
  * dial is up; the router raises it again on a refused switch to a held app. LVGL task. */

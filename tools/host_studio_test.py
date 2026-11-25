@@ -48,6 +48,13 @@ HARNESS = r"""
 
 static orb_studio_sm_t sm;
 
+/* BF35 (v1.9.2 §4): the holds-dirty seam, declared here because the header stays v1.9.1's
+ * until the v1.9.2 cut syncs it — the same forward-declaration seam the glue file uses. */
+void orb_studio_core_holds_mark(bool *dirty);
+bool orb_studio_core_holds_owed(const bool *dirty);
+void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered);
+static bool s_dirty;
+
 static int unhexb(const char *h, char *out, size_t cap)
 {
     size_t n = strlen(h);
@@ -110,6 +117,7 @@ static int parse_holds(orb_studio_holds_t *h)
     h->apps = apps; h->n_apps = parse_apps(kv("holds_apps"), apps, 64);
     h->themes = themes;
     const char *s = kv("holds_themes"); int n = 0;
+    if (s && !strcmp(s, "-")) s = NULL, n = -1;   /* BF35: "-" = the card would not list */
     while (s && *s && n < 80) {
         const char *e = strchr(s, ';'); size_t len = e ? (size_t)(e - s) : strlen(s);
         char item[128]; if (len >= sizeof item) len = sizeof item - 1;
@@ -244,6 +252,16 @@ int main(void)
                 r = orb_studio_core_report_body(out, cap, &rp);
             }
             if (r < 0) puts("BODY -1"); else printf("BODY %d %s\n", r, out);
+        }
+        else if (op == 'U') {                 /* BF35: U i | U m | U o | U f <carried> <answered> */
+            char sub = a[0];
+            if (sub == 'i') s_dirty = false;
+            else if (sub == 'm') orb_studio_core_holds_mark(&s_dirty);
+            else if (sub == 'f') { int cd, an; sscanf(a + 1, "%d %d", &cd, &an);
+                orb_studio_core_holds_fold(&s_dirty, cd != 0, an != 0); }
+            else if (sub != 'o') { puts("BAD"); continue; }
+            printf("%s %d\n", sub == 'o' ? "OWED" : "DIRTY",
+                   sub == 'o' ? (int)orb_studio_core_holds_owed(&s_dirty) : (int)s_dirty);
         }
         else if (op == 'F') { int which; sscanf(a, "%d %lld %u", &which, &now, &rnd);
             printf("SCHED %lld\n", (long long)(which == 1 ? orb_studio_core_checkin_first(now, rnd)
@@ -388,6 +406,35 @@ int main(void)
                 orb_studio_seed_t sd; memset(&sd, 0x5a, sizeof sd); orb_studio_core_order_seed(&o, &sd);
                 printf("OSEED %d %u %s %d %u %s %s\n", sd.on, sd.app_size, sd.on ? sd.app_sha256 : "-", sd.theme,
                        sd.theme_size, sd.theme ? sd.theme_sha256 : "-", sd.theme && !sd.theme_name[0] ? "noname" : "?"); }
+            else if (!strcmp(wd, "rptw")) {         /* v192 §5: rptw <id> <outcome> <sent-hex|-> <themes> <apps> <tries> */
+                char id[80], sh[600]; int oc = 0, th = 0, ap = 0, tr = 0;
+                if (sscanf(rest, "%79s %d %599s %d %d %d", id, &oc, sh, &th, &ap, &tr) != 6) { puts("BAD"); fflush(stdout); continue; }
+                orb_studio_rpt_t r; memset(&r, 0, sizeof r);
+                snprintf(r.dl_id, sizeof r.dl_id, "%.64s", id); r.outcome = (uint8_t)oc;
+                if (strcmp(sh, "-")) { char s[300]; if (unhexb(sh, s, sizeof s) < 0) { puts("BAD"); fflush(stdout); continue; }
+                    snprintf(r.sentence, sizeof r.sentence, "%.96s", s); }
+                r.themes = (uint16_t)th; r.apps = (uint16_t)ap; r.tries = (uint8_t)tr;
+                static uint8_t out[400]; const size_t n = orb_studio_core_rpt_rec_write(&r, out, sizeof out);
+                printf("RPTW %u ", (unsigned)n); for (size_t i = 0; i < n; i++) printf("%02x", out[i]); printf("-\n"); }
+            else if (!strcmp(wd, "rptr")) {         /* rptr <hex>: a record read back, hostile bytes included */
+                char hx6[1200] = ""; static char rb[600];
+                if (sscanf(rest, "%1199s", hx6) != 1 || unhexb(hx6, rb, sizeof rb) < 0) { puts("BAD"); fflush(stdout); continue; }
+                orb_studio_rpt_t r; memset(&r, 0x5a, sizeof r);
+                const bool ok = orb_studio_core_rpt_rec_read((const uint8_t *)rb, strlen(hx6) / 2, &r);
+                printf("RPTR %d %s %u %s %u %u %u\n", ok, ok && r.dl_id[0] ? r.dl_id : "-", ok ? r.outcome : 0u,
+                       ok && r.sentence[0] ? r.sentence : "-", ok ? r.themes : 0u, ok ? r.apps : 0u, ok ? r.tries : 0u); }
+            else if (!strcmp(wd, "rpta")) {         /* rpta <tries> <heard> : what one attempt leaves owed */
+                int tr = 0, heard = 0; if (sscanf(rest, "%d %d", &tr, &heard) != 2) { puts("BAD"); fflush(stdout); continue; }
+                orb_studio_rpt_t r; memset(&r, 0, sizeof r); snprintf(r.dl_id, sizeof r.dl_id, "d1");
+                r.tries = (uint8_t)tr;
+                printf("RPTA %d\n", orb_studio_core_rpt_after(&r, heard)); }
+            else if (!strcmp(wd, "rptm")) {         /* rptm: rejects that leave no record to post */
+                orb_studio_rpt_t r; memset(&r, 0, sizeof r);
+                const bool rd = orb_studio_core_rpt_rec_read((const uint8_t *)"\x01\x02zz", 3, &r);
+                static uint8_t raw[ORB_STUDIO_RPT_REC_MAX];
+                snprintf(r.dl_id, sizeof r.dl_id, "d1"); r.tries = 255;
+                printf("RPTM %d %u %d\n", rd, (unsigned)orb_studio_core_rpt_rec_write(&r, raw, sizeof raw),
+                       (int)sizeof(orb_studio_rpt_t) <= ORB_STUDIO_RPT_REC_MAX); }
             else if (!strcmp(wd, "adopt")) { unsigned want = 0, mx = 0; long long cl = 0;
                 sscanf(rest, "%u %lld %u", &want, &cl, &mx);
                 orb_studio_dl_t dl; orb_studio_dl_begin(&dl, want);
@@ -841,8 +888,8 @@ def core_checks(exe):
         ck("report: the token has no field to ride in", "token" not in open(CORE).read())
 
         b = body("C", tel=0, holds_fw=HF, holds_apps="clock=v1.9.0", holds_free=20480)
-        ck("check-in: telemetry off is false", b and json.loads(b[1]) == {
-            "firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}], "freeKb": 20480, "telemetry": False})
+        ck("check-in: telemetry off is false (v1.9.2: the themes ride, empty says so)", b and json.loads(b[1]) == {
+            "firmware": HF, "apps": [{"slug": "clock", "version": "v1.9.0"}], "themes": [], "freeKb": 20480, "telemetry": False})
         b = body("C", tel=1, up=86400, resets=0, last="poweron", heap=41, holds_fw=HF, holds_free=1)
         j = json.loads(b[1]) if b else {}
         ck("check-in: telemetry on is exactly the four fields",
@@ -851,6 +898,45 @@ def core_checks(exe):
         j = json.loads(b[1]) if b else {}
         ck("check-in: resets and heap capped, an unknown reset word is other",
            j.get("telemetry") == {"uptimeS": 1, "resets": 255, "lastReset": "other", "heapMinKb": 65535})
+
+        # ---- BF35 (v1.9.2 §4): the check-in is a holdings carrier too --------------------------------
+        b = body("C", tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes="clock-skeleton-1a2b3c4d5e6f=7;Bad Id=1", holds_free=20480)
+        j = json.loads(b[1]) if b else {}
+        ck("BF35 a check-in with a theme held carries it, in the report's shape, broken ids left out",
+           b and list(j) == ["firmware", "apps", "themes", "freeKb", "telemetry"] and
+           j["themes"] == [{"id": "clock-skeleton-1a2b3c4d5e6f", "serial": 7}] and b[0] == len(b[1]))
+        ck("BF35 the themes ride after the apps and before the free space, as everywhere else",
+           b and b[1].find('"apps"') < b[1].find('"themes"') < b[1].find('"freeKb"') < b[1].find('"telemetry"'))
+        b = body("C", tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes="-", holds_free=20480)
+        ck("BF35 a card that will not list says nothing about themes rather than an empty list",
+           b and '"themes"' not in b[1] and json.loads(b[1])["telemetry"] == {"uptimeS": 60, "resets": 1,
+                                                                              "lastReset": "sw", "heapMinKb": 400})
+        b = body("C", tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF, holds_apps="clock=v1.9.0",
+                 holds_themes='we"ird=1;back\\slash=2;ctrl\x01x=3;clock-skeleton-1a2b3c4d5e6f=7', holds_free=20480)
+        ck("BF35 a hostile theme id never reaches the body: the grammar filter drops the entry whole",
+           b and json.loads(b[1]).get("themes") == [{"id": "clock-skeleton-1a2b3c4d5e6f", "serial": 7}])
+        th40 = ";".join("clock-skeleton-%012x=%d" % (i, 4294967295) for i in range(40))
+        b = body("C", cap=900, tel=1, up=60, resets=1, last="sw", heap=400, holds_fw=HF,
+                 holds_apps="clock=v1.9.0", holds_themes=th40, holds_free=20480)
+        j = json.loads(b[1]) if b else {}
+        ck("BF35 a 40-theme over-cap check-in set truncates whole entries, never a half name",
+           b and b[0] <= 899 and isinstance(j.get("themes"), list) and 0 < len(j["themes"]) < 40 and
+           all(len(t["id"]) == 27 and t["serial"] == 4294967295 for t in j["themes"]))
+        ck("BF35 and the truncation leaves the body a whole object with its tail",
+           b and list(j) == ["firmware", "apps", "themes", "freeKb", "telemetry"] and
+           j["freeKb"] == 20480 and j["telemetry"] == {"uptimeS": 60, "resets": 1, "lastReset": "sw", "heapMinKb": 400})
+
+        # ---- BF35: the holds-dirty flag, one RAM bool, marked and folded ------------------------------
+        ck("dirty: a boot starts owing nothing", c.op("U i") == "DIRTY 0" and c.op("U o") == "OWED 0")
+        ck("dirty: a store marks the debt", c.op("U m") == "DIRTY 1" and c.op("U o") == "OWED 1")
+        ck("dirty: marking twice is still one debt", c.op("U m") == "DIRTY 1")
+        ck("dirty: an unanswered carry does not pay it", c.op("U f 1 0") == "DIRTY 1")
+        ck("dirty: an answered carry of nothing does not pay it", c.op("U f 0 1") == "DIRTY 1")
+        ck("dirty: an answered fresh carry pays it (the set-report-clear leg)", c.op("U f 1 1") == "DIRTY 0" and c.op("U o") == "OWED 0")
+        ck("dirty: and marking again starts the round trip anew (the clear-set leg)", c.op("U m") == "DIRTY 1" and c.op("U o") == "OWED 1")
+        ck("dirty: a fold with nothing owed changes nothing", c.op("U i") == "DIRTY 0" and c.op("U f 1 1") == "DIRTY 0")
 
         # ---- the schedule (§9.1) ----------------------------------------------------------------------
         H = 3600 * SEC
@@ -1040,6 +1126,48 @@ def core_checks(exe):
         ck("G17 a damaged body leaves the ring short of whole, never at 100%", broke == [500])
         cut, tail = ring(10000, 1000, "R", 4000)        # the fetch broke at 10% and came back
         ck("G17 a resume carries the ring on from where it stood", cut == [100, 500] and "mono 1" in tail)
+
+        # ---- v192 §5: the owed report's record ----------------------------------------------------------
+        def rw(*args):
+            m = re.match(r"RPTW (\d+) ([0-9a-f]*)-$", c.op("@ rptw " + " ".join(str(x) for x in args)))
+            return bytes.fromhex(m.group(2)) if m and int(m.group(1)) else b""
+
+        def rr(b):
+            return c.op("@ rptr " + bytes(b).hex())
+
+        rec = rw("d1", 1, hx("the card was busy"), 3, 12, 1)
+        ck("rpt: a failed delivery's record writes and reads back whole, fields in order",
+           rec and rr(rec) == "RPTR 1 d1 1 the card was busy 3 12 1")
+        ck("rpt: the record is the owner-rec shape: version byte, then a length-prefixed id",
+           len(rec) > 3 and rec[0] == 1 and rec[1] == 2 and rec[2:4] == b"d1")
+        ck("rpt: the record fits the key's cap of 192 bytes", 0 < len(rec) <= 192)
+        rec2 = rw("d1", 0, "-", 0, 0, 1)
+        ck("rpt: an ok report with no sentence is a record too, and reads back the same",
+           rec2 and rr(rec2) == "RPTR 1 d1 0 - 0 0 1")
+        rec3 = rw("d1", 1, hx("x" * 96), 65535, 65535, 3)
+        ck("rpt: a sentence at the record's 96-byte cap rides whole, counts capped included",
+           len(rec3) == 107 and rr(rec3) == "RPTR 1 d1 1 " + "x" * 96 + " 65535 65535 3")
+        ck("rpt: a broken id, an outcome past fail and tries past the cap are no records",
+           c.op("@ rptw d1! 1 - 0 0 1").split()[1] == "0" and
+           c.op("@ rptw d1 2 - 0 0 1").split()[1] == "0" and
+           c.op("@ rptw d1 1 - 0 0 4").split()[1] == "0")
+        ck("rpt: a torn tail is rejected (a record is never silently shorter)", rr(rec[:-2]) == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: extra bytes past the tail are rejected (the walk must land on the length)",
+           rr(rec + b"\x00") == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: a bad version byte is rejected", rr(b"\x02" + rec[1:]) == "RPTR 0 - 0 - 0 0 0")
+        nul = bytes(rec[:10]) + b"\x00" + bytes(rec[11:])   # a NUL punched into the sentence
+        ck("rpt: a NUL inside a sentence is rejected", rr(nul) == "RPTR 0 - 0 - 0 0 0")
+        zid = bytes([1, 0]) + rec[2:]                      # a zero-length id
+        ck("rpt: a zero-length id is rejected", rr(zid) == "RPTR 0 - 0 - 0 0 0")
+        big = bytearray(rec); big[1] = 99                  # an id longer than the field or the record
+        ck("rpt: an over-long id is rejected", rr(bytes(big)) == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: an empty record is rejected", c.op("@ rptr -") == "RPTR 0 - 0 - 0 0 0")
+        ck("rpt: a hostile record leaves the caller nothing, and the writer refuses tries 255 too",
+           c.op("@ rptm") == "RPTM 0 0 1")
+        ck("rpt: the site's ok (204 or 404) clears the debt; a failure keeps it while a try is left",
+           c.op("@ rpta 1 1") == "RPTA 1" and c.op("@ rpta 1 0") == "RPTA 0" and c.op("@ rpta 2 0") == "RPTA 0")
+        ck("rpt: the third failed attempt drops the debt, once",
+           c.op("@ rpta 3 0") == "RPTA 2" and c.op("@ rpta 3 1") == "RPTA 1")
     finally:
         c.close()
     return fails
@@ -1050,7 +1178,8 @@ def core_checks(exe):
 # ---- BF v1.9.1 (docs/specs/bf-v191-bench-fixes-firmware.md §5-§8, §13) ------------------------------
 
 BF_SOURCES = ["main/art/orb_theme.c", "main/input/input_router.c", "main/app/orb_link_badge.c",
-              "main/net/orb_claim_words.h", "main/main.c", "main/net/orb_studio.h"]
+              "main/net/orb_claim_words.h", "main/main.c", "main/net/orb_studio.h",
+              "main/net/words.en.json"]
 
 # §7.3 fates, as orb_studio_core.h numbers them
 SHOW_NONE, SHOW_PENDING, SHOW_ON_GLASS, SHOW_NO_APP, SHOW_REQUESTED = range(5)
@@ -1099,10 +1228,20 @@ def bf_core_checks(exe):
         ck("worn:true rides an ok delivery", j and j["delivery"] == {"id": "d1", "ok": True, "worn": True})
         j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why="no-app")
         ck("worn:false carries its word", j and j["delivery"] == {"id": "d1", "ok": True, "worn": False, "wornWhy": "no-app"})
-        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout", "app-held"):
+        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout", "app-held",
+                     "store-only"):
             j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=word)
             ck("the word %s is sent" % word, j and j["delivery"].get("wornWhy") == word)
-        for bad in ("<script>", "", "No-App", "no-app ", "app-held2"):
+        # v192 §6 (ruling 5): the store's answer is the one word a send reports and a device never
+        # answers with about itself, so it is spelled with its dash like its seven kin and the
+        # near-miss spellings are refused exactly as the others are.
+        j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why="store-only")
+        ck("§6 ruling 5: a store-only send reports worn:false with its word",
+           j and j["delivery"] == {"id": "d1", "ok": True, "worn": False, "wornWhy": "store-only"})
+        ck("§6 ruling 5: no show and route answer is the store's word",
+           all("store-only" not in worn(s, r, l, h)
+               for s in range(5) for r in range(7) for (l, h) in ((0, 0), (1, 1))))
+        for bad in ("<script>", "", "No-App", "no-app ", "app-held2", "storeonly", "store-only ", "store_only"):
             j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=bad)
             ck("an unknown word %r leaves worn out" % bad, j and j["delivery"] == {"id": "d1", "ok": True})
         j = rbody(dl_id="d1", dl_ok=1)
@@ -1328,18 +1467,73 @@ def bf_lint_checks(files):
                        ("ORB_STUDIO_ROUTE_OVERTAKEN", "watch_end(was,")):
         i = router.find(near)
         ck("§7.3 the router records %s" % fate, i >= 0 and fate in router[i:i + 400])
-    # the glue: the wait runs after the store, paused, and only for a delivery that stored
+    # the glue: the store, and then the answer at once — v192 §6 (ruling 5): a send that stored
+    # answers store-only and the report goes; nothing waits for a wear any more, and the wait
+    # stands sealed behind ORB_STUDIO_WORN_WAIT as the seam the same tail would call.
     td = fn_body(glue, "static bool take_delivery(const orb_studio_delivery_t *dv)")
     ck("§7.3 the count is read before the store is posted",
        -1 < td.find("(void)orb_theme_show_fate(NULL, 0, &gen0);") < td.find("orb_theme_post_bundle(committed);"))
-    ck("§7.3 the report waits for the switch after the store",
-       -1 < td.find("job_wait();") < td.find("refused ? NULL : wait_worn(gen0)"))
+    ck("§6 ruling 5: the send's answer is the store's word, not a wear it waits for",
+       -1 < td.find("job_wait();") < td.find('const char *answer = "store-only";') <
+       td.find("delivered_worn(dv, refused ? orb_theme_try_why() : NULL, refused ? NULL : answer);") and
+       td.count("orb_theme_show") == 1)     # the count probe only: a send asks the glass for nothing
+    ck("§6 ruling 5: the wear wait is sealed - the tail calls it from no arm that builds",
+       re.search(r"#if ORB_STUDIO_WORN_WAIT\s*\n\s*answer = wait_worn\(gen0\);[^\n]*\n#endif\s*\n\s*delivered_worn\(", td) is not None and
+       td.count("wait_worn(") == 1)
     ww = fn_body(glue, "static const char *wait_worn(uint32_t gen0)")
+    ck("§6 ruling 5: the sealed wait stays the seam it was, off by default",
+       re.search(r"#ifndef ORB_STUDIO_WORN_WAIT\s*\n#define ORB_STUDIO_WORN_WAIT 0\s*\n#endif", glue) is not None and
+       re.search(r"#if ORB_STUDIO_WORN_WAIT\s*\nstatic const char \*wait_worn\(uint32_t gen0\)", glue) is not None)
     ck("§7.3 the wait pauses the idle timer and gives it back",
        -1 < ww.find("orb_studio_sm_pause(&s_sm, now_us());") < ww.find("orb_studio_sm_resume(&s_sm, now_us());"))
     ck("§7.3 the wait ends by the core's verdict, at most 10 s",
        "ORB_STUDIO_WORN_WAIT_MS" in ww and "orb_studio_core_worn(show, route, held, late, &why)" in ww and
        "if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;" in ww)
+    ck("§6 ruling 5: a store-only send logs as the ordinary case, not as an anomaly",
+       re.search(r'else if \(worn && !strcmp\(worn, "store-only"\)\)[\s\S]{0,240}?'
+                 r'ESP_LOGI\(TAG, "delivery %s installed: store-only", dv->id\);\s*\n\s*else if \(worn && worn\[0\]\) ESP_LOGW',
+                 fn_body(glue, "static void delivered_worn(const orb_studio_delivery_t *dv, const char *why, const char *worn)")) is not None)
+    # ---- v192 §6 (ruling 5): a link turns Studio Mode on for the window and says so, once ----
+    sts = fn_body(glue, "bool orb_studio_start(bool ask)")
+    lch = fn_body(glue, "void orb_studio_link_changed(void)")
+    init_b = fn_body(glue, "void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)")
+    task_b = fn_body(glue, "static void studio_task(void *arg)")
+    ck("§6 ruling 5: the sentence is the ruling's, to the letter, with no trailing period",
+       '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"' in glue)
+    # The words file owns the sentence: the repo's word rule (design §2, v192-fw-design.md:104-106)
+    # puts every user-facing word in main/net/words.en.json. The #define above is the compiled
+    # mirror the glass reads at the moment the window opens, and this is the row that keeps the two
+    # the same text — the drift check host_boot_words_test runs on the orb.boot.* sentences.
+    wtxt = json.loads(files["main/net/words.en.json"]).get("orb.link.studio-on-15")
+    ck("§6 the words file carries orb.link.studio-on-15",
+       isinstance(wtxt, dict) and isinstance(wtxt.get("text"), str))
+    ck("§6 the compiled mirror matches the words file byte for byte",
+       isinstance(wtxt, dict) and wtxt.get("text") ==
+       (re.search(r'#define ORB_STUDIO_LINK_NOTE "([^"]*)"', glue) or [None, None])[1])
+    ck("§6 the link's own hook marks the window it opens (claim and handover call it)",
+       -1 < lch.find("if (s_hooks.post_nvs)") < lch.find("s_link_arms = true;"))
+    ck("§6 the sentence is painted as the link's window opens, once",
+       re.search(r"if \(s_link_arms\) \{[\s\S]{0,700}?s_link_arms = false;[\s\S]{0,300}?"
+                 r"orb_link_badge_note\(ORB_STUDIO_LINK_NOTE, \d+\);", sts) is not None and sts.count("s_link_arms") == 2)
+    hold = re.search(r"orb_link_badge_note\(ORB_STUDIO_LINK_NOTE, (\d+)\)", sts)
+    ck("§6 the glass holds the sentence no longer than the store notes' 8 s, never the window",
+       hold is not None and int(hold.group(1)) == 8000)
+    ck("§6 the window is the core's one figure: the glue defines no second 15 minutes",
+       re.search(r"#define\s+\w*(IDLE|WINDOW|MINUTE)\w*\s", glue) is None and
+       re.search(r"#define\s+ORB_STUDIO_WORN_WAIT\s", glue) is not None)
+    ck("§6 ruling 5: the boot read paints nothing - a boot opens no window (§1)",
+       "s_link_arms" not in init_b and "orb_studio_sm_start" not in init_b and "ORB_STUDIO_LINK_NOTE" not in init_b)
+    ck("§6 a relink's handover re-opens the window once, on the fresh clock, and the sentence rides it",
+       re.search(r"if \(s_reopen\) \{\s*s_reopen = false;\s*\(void\)orb_studio_start\(false\);", task_b) is not None and
+       task_b.count("s_reopen = false") == 1)
+    ck("§6 the menu's ON row opens a window no sentence claims: only the link's hook marks it",
+       "orb_studio_link_changed" not in code_only(files["main/menu/menu_view.c"]) and
+       glue.count("s_link_arms = true") == 1)
+    sd_b = fn_body(glue, "static const char *seed_theme(const orb_studio_seed_t *sd, bool *end, const char **note)")
+    ck("§6 ruling 5: the claim seed's road keeps its own answer - no worn word, no store-only, no wait",
+       "has_worn" not in fn_body(glue, "static int run_seed(const orb_studio_seed_t *sd)") and
+       "store-only" not in sd_b and "wait_worn(" not in sd_b and
+       -1 < sd_b.find("job_wait();") < sd_b.find("orb_theme_try_why()"))
     # §7.2: the card before any download, the name only through the sanitizer
     sp = fn_body(glue, "static void session_poll(void)")
     ck("A7.1 the card is raised before the first download",
@@ -1776,6 +1970,76 @@ def lint_checks(files):
                  fns.get("run_seed", "x")) is not None)
     ck("G20 and the theme inventory is only gathered when someone asked for it",
        re.search(r"if \(themes\) \{[\s\S]{0,80}gather_themes\(\);", glue) is not None)
+    # BF35 (v1.9.2 §4): one reader, and any marked change re-reports within its next dial.
+    ck("BF35 the gatherer publishes its counts to the INFO line, unlistable included",
+       re.search(r"orb_info_holds_counted\(h->n_themes, \(uint32_t\)h->n_apps\);", glue) is not None)
+    ck("BF35 an ungathered theme list is published as unlistable, never as zero",
+       re.search(r"\} else \{\s*h->n_themes = -1;", glue) is not None)
+    ck("BF35 the debt is one RAM bool: no key for it, no setter, nothing on the radio task",
+       re.search(r"static volatile bool\s+s_holds_dirty;", glue) is not None and
+       "s_holds_dirty" not in fns.get("orb_studio_nvs_on_radio", "x") and
+       "ST_KEY_DIRTY" not in glue and "holds_dirty" not in files["main/net/orb_studio.h"])
+    ck("BF35 every in-session report is a fold, paid only by a carried answer",
+       re.search(r"const int v = session_call\(ORB_HTTPS_POST, P_REPORT, s_body, n, NULL, NULL, &c\);\s*"
+                 r"orb_studio_core_holds_fold\(&s_holds_dirty, r->holds != NULL, v == ORB_STUDIO_V_ANSWER\);",
+                 fns.get("report", "x")) is not None)
+    ck("BF35 the check-in gathers the themes it now carries",
+       re.search(r"orb_studio_holds_t hd;\s*holds_of\(&hd, true\);", ci) is not None)
+    ck("BF35 the marked debt rides the answered check-in: one holds-only report, same dial, same door",
+       re.search(r"if \(orb_studio_core_holds_owed\(&s_holds_dirty\) && hd\.n_themes >= 0\) \{[\s\S]*?"
+                 r"const orb_studio_report_t rr = \{ \.holds = &hd \};[\s\S]*?"
+                 r"call\(h, ORB_HTTPS_POST, P_REPORT, s_body, rn[\s\S]*?"
+                 r"orb_studio_core_holds_fold\(&s_holds_dirty, true, paid\);", ci) is not None)
+    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset (v192 §5: and the journal's overflow degrade)",
+       all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
+           for f in ("take_delivery", "update_app", "run_seed", "handover")) and
+       fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 6)
+    ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
+       "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
+       ci.count("orb_studio_core_holds_fold(") == 1)
+
+    # v192 §5 (docs/specs/v192-fw-4-report-journal.md): the owed report journal.
+    rp = fns.get("report", "x")
+    nrx = fns.get("orb_studio_nvs_on_radio", "x")
+    jp = fns.get("journal_put", "x")
+    jb = fns.get("journal_before", "x")
+    ja = fns.get("journal_after", "x")
+    ck("§5 the journal is one key on the studio's own partition, a blob of the record's cap",
+       '#define ST_KEY_REPORT    "rpt_pend"' in files["main/net/orb_studio.c"] and
+       re.search(r"nvs_open_from_partition\(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h\);\s*"
+                 r"if \(e != ESP_OK\) return e;\s*e = r \? nvs_set_blob\(h, ST_KEY_REPORT, rec, n\) : nvs_erase_key\(h, ST_KEY_REPORT\);", jp) is not None and
+       "uint8_t rec[ORB_STUDIO_RPT_REC_MAX];" in jp and
+       "#define ORB_STUDIO_RPT_REC_MAX     192" in files["main/net/orb_studio_core.h"])
+    ck("§5 the attempt is journaled before the POST and settled by the answer: 204 or 404 clears it",
+       -1 < rp.find("journal_before(r, &rec)") < rp.find("session_call(ORB_HTTPS_POST, P_REPORT") < rp.find("journal_after(&rec,") and
+       rp.count("journal_after(&rec, v == ORB_STUDIO_V_ANSWER && (c.status == 204 || c.status == 404));") == 1)
+    ck("§5 a report that would not fit loses the outcome but not the debt: the degrade marks holds owed",
+       re.search(r"does not fit; not sent\"\);\s*if \(owed\) journal_degrade\(\);", rp) is not None and
+       fns.get("journal_degrade", "x").find("journal_wipe();") < fns.get("journal_degrade", "x").find("orb_studio_core_holds_mark"))
+    ck("§5 only a delivery report on a linked orb is owed, and the flash write is awaited before the POST goes",
+       re.search(r"return r->dl_id != NULL && r->dl_id\[0\] != '\\0' && orb_studio_linked\(\);", fns.get("journal_wants", "x")) is not None and
+       -1 < jb.find("s_pend_report = true;") < jb.find("radio_turn_wait()"))
+    ck("§5 the record goes and comes on the radio task, and its writer wakes the waiting poster",
+       re.search(r"if \(s_pend_report\) \{[\s\S]*?s_pend_report = false;[\s\S]*?journal_put\(rp\.dl_id\[0\] \? &rp : NULL\);\s*if \(s_nvs_sem\) xSemaphoreGive\(s_nvs_sem\);", nrx) is not None)
+    ck("§5 the third failed post drops the debt, once, in the exact words",
+       'ESP_LOGW(TAG, "owed report for %s dropped", rec->dl_id);' in ja and
+       "orb_studio_core_rpt_after" in ja and "journal_wipe();" in ja and ja.count("journal_wipe();") == 1)
+    ck("§5(a) a session that opened resends the debt after its own work, before the next beat",
+       -1 < so.find("prompt();") < so.find("report_owed();"))
+    ck("§5(c) a failed post is retried in the same session, once, at the poll's delivery block's end",
+       -1 < fn_body(glue, "static void session_poll(void)").find("if (!on) return;\n        }\n        report_owed();"))
+    ck("§5(b) the daily check-in resends over the client its dial already opened",
+       "report_owed_over(h)" in ci and "report_owed_over" not in fns.get("session_poll", "x"))
+    ck("§5 a leftover record is read at boot: kept when it reads whole on a linked orb, erased otherwise",
+       re.search(r"if \(orb_studio_core_rpt_rec_read\(jr, jn, &rec\) && orb_studio_linked\(\)\) \{\s*s_rpt = rec;\s*\} else \{\s*if \(nvs_erase_key\(h, ST_KEY_REPORT\) == ESP_OK\)", ini) is not None)
+    ck("§5 an unlinked orb owes nothing: every resend point checks the link and degrades a stale debt",
+       re.search(r"if \(!orb_studio_linked\(\)\) \{ journal_degrade\(\); return; \}", fns.get("report_owed", "x")) is not None and
+       "orb_studio_linked()" in fns.get("report_owed_over", "x"))
+    ck("§5 the mirror is one record, and the writer counts the attempt it is about to make",
+       re.search(r"static volatile bool\s+s_pend_report;", glue) is not None and
+       "EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;" in glue and
+       "s_rpt.tries + 1" in jb and jb.find("rec->tries = 1;") > jb.find("strcmp(s_rpt.dl_id"))
     nr2 = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
     ck("S2 the seed mark is written on the radio task", re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*nvs_put_u8\(ST_KEY_SEED, s_seed_mark\);", nr2) is not None and
        "nvs_" not in fns.get("seed_mark", "x"))
@@ -1819,6 +2083,7 @@ SOURCES = ["main/net/orb_studio_core.h", "main/net/orb_studio.c", "main/net/orb_
 G = "main/net/orb_studio.c"
 TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
+WJ = "main/net/words.en.json"
 MUTANTS = [
     # BF v1.9.1
     ("A7.4 a refused switch reads worn", CORE, '        case ORB_STUDIO_ROUTE_REFUSED:    *why = "app-refused"; return 0;', '        case ORB_STUDIO_ROUTE_REFUSED:    return 1;'),
@@ -1901,7 +2166,7 @@ MUTANTS = [
     ("a resume takes a 200", G, "            d->is200 = st == 206 &&", "            d->is200 = (st == 206 || st == 200) &&"),
     ("the handover twice", G, "    if (s_fresh_handover || !s_link.id[0] || !s_link.origin[0]) return false;", "    if (!s_link.id[0] || !s_link.origin[0]) return false;"),
     ("the handover goes on unsaved", G, "    const bool stored = radio_turn_wait() && s_relink_rc == ESP_OK;", "    const bool stored = (radio_turn_wait(), true);"),
-    ("the handover's reset dropped", G, "    if (reset) orb_claim_reset_content();            /* themes, places and home (B15) */\n", ""),
+    ("the handover's reset dropped", G, "    if (reset) {\n        orb_claim_reset_content();                     /* themes, places and home (B15) */\n        orb_studio_core_holds_mark(&s_holds_dirty);    /* BF35: the shelves are empty now */\n    }\n", ""),
     ("a refused handover keeps the link", G, "    unlink_now();\n    return false;", "    return false;"),
     ("forgetWifi before the site heard the new token", G, "    s_fresh_handover = false;                        /* the new token answered: the handover is over */\n    lock();",
      "    if (s_forget_after) { forget_now(); return; }\n    s_fresh_handover = false;\n    lock();"),
@@ -1999,6 +2264,63 @@ MUTANTS = [
      '        } else if (0) {\n            /* SM: site A\'s order to move;'),
     ("SM the order is polled and dropped", G, "take_move(s_upd.has_move, s_upd.move);", ""),
     ("SM the ordered session lingers", G, "    if (orb_claim_link_state() != ORB_LINK_IDLE) stop_for(ORB_STUDIO_END_SITE);\n", ""),
+    # BF35 (docs/specs/v192-fw-design.md §4): the holdings truth
+    ("BF35 the check-in carries no themes", CORE,
+     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);\n    }\n", ""),
+    ("BF35 a busy card answers with an empty theme list", CORE,
+     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);",
+     "    {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);"),
+    ("BF35 the check-in's tail is not reserved against truncation", CORE,
+     "put_themes(&w, h, 110);", "put_themes(&w, h, 20);"),
+    ("BF35 an unanswered carry pays the debt", CORE,
+     "    if (dirty && carried_fresh && answered) *dirty = false;\n", "    if (dirty) *dirty = false;\n"),
+    ("BF35 the debt is never paid", CORE,
+     "    if (dirty && carried_fresh && answered) *dirty = false;\n", ""),
+    ("BF35 a store does not mark", G,
+     "    orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: stored or store-refused, the next\n", ""),
+    ("BF35 the report keeps the debt to itself", G,
+     "    orb_studio_core_holds_fold(&s_holds_dirty, r->holds != NULL, v == ORB_STUDIO_V_ANSWER);\n", ""),
+    ("BF35 the INFO line keeps a second reader", G,
+     "    orb_info_holds_counted(h->n_themes, (uint32_t)h->n_apps);\n", ""),
+    ("BF35 the check-in gathers apps only", G,
+     "    holds_of(&hd, true);   /* BF35", "    holds_of(&hd, false);   /* BF35"),
+    # v192 §5: the owed report journal.
+    ("§5 the drop comes at the second failure", CORE,
+     "return r->tries >= ORB_STUDIO_RPT_TRIES_MAX ? ORB_STUDIO_RPT_DROP",
+     "return r->tries >= 2 ? ORB_STUDIO_RPT_DROP"),
+    ("§5 a heard site leaves a capped record owed", CORE,
+     "    if (heard) return ORB_STUDIO_RPT_CLEAR;\n",
+     "    if (heard && r->tries < 3) return ORB_STUDIO_RPT_CLEAR;\n"),
+    ("§5 the reader believes bytes past the tail", CORE,
+     "    if (at != n || r->tries", "    if (at > n || r->tries"),
+    ("§5 the writer believes tries past the drop", CORE,
+     "r->outcome > 1 ||\n        r->tries > ORB_STUDIO_RPT_TRIES_MAX",
+     "r->outcome > 1 ||\n        false"),
+    ("§5 the report is posted before it is journaled", G,
+     "    const bool owed = journal_wants(r) && journal_before(r, &rec);\n    const int n = orb_studio_core_report_body",
+     "    const int n = orb_studio_core_report_body"),
+    ("§5 a body that does not fit keeps no debt", G,
+     "        if (owed) journal_degrade();     /* the outcome is lost",
+     "        /* the outcome is lost"),
+    ("§5 the boot load keeps a record it could not read", G,
+     "if (orb_studio_core_rpt_rec_read(jr, jn, &rec) && orb_studio_linked()) {",
+     "if (orb_studio_core_rpt_rec_read(jr, jn, &rec) || orb_studio_linked()) {"),
+    ("§5 an unlinked orb still posts the owed report", G,
+     "    if (!orb_studio_linked()) { journal_degrade(); return; }    /* unlinked", "    if (0) { journal_degrade(); return; }    /* unlinked"),
+    ("§5 the check-in never resends", G,
+     "        if (report_owed_over(h))\n            ESP_LOGI(TAG, \"check-in: owed report re-posted over the dial's own connection\");",
+     "        /* the owed report stays home */"),
+    # v192 §6 (ruling 5): the words file owns the sentence, the #define mirrors it, and the twin row
+    # must see drift on either side.
+    ("§6 the words file's sentence drifts from the mirror", WJ,
+     '"orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now"}',
+     '"orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now."}'),
+    ("§6 the words file drops the sentence", WJ,
+     '  "orb.link.studio-on-15": {"text": "Studio Mode is on for 15 minutes; send a design now"},\n',
+     ""),
+    ("§6 the mirror drifts from the words file", G,
+     '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"',
+     '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes. Send a design now"'),
 ]
 
 

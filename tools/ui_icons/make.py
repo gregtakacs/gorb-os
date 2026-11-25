@@ -25,7 +25,7 @@ import theme_schema  # noqa: E402
 
 C_OUT = os.path.join(ROOT, "main", "assets", "orb_ui_icons.c")
 APP_ICONS = tuple((slug, os.path.join(ROOT, "apps", slug, "icon.png")) for slug in ("clock", "flights"))
-CARDS = (("settings", 466), ("back", 300), ("phone", 300))
+CARDS = (("settings", 466), ("back", 300), ("phone", 300), ("link", 300), ("studio", 300))
 
 
 def rgb565_disc(im, side):

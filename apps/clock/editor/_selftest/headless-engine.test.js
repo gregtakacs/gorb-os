@@ -639,7 +639,29 @@ setTimeout(() => {
           const td = E.dt.plan({ icon: 'datetext', fmt: '%H:%M', timeDigits: true }), tdI = E.dt.plan({ icon: 'datetext', fmt: '%I', timeDigits: true });
           const tdn = td.mode === 'fixed' ? td.parts.filter((p) => p.cell).map((p) => p.cell.texts.length).join(',') : td.mode;
           const at0 = new Date(2026, 0, 1, 0, 7, 0), i0 = tdI.parts.map((p) => E.dt.cellValue(p.cell, at0)).join('');
-          ok(tdn === '3,10,6,10' && pl('%H:%M').mode === 'glyph' && i0 === '12', 'with timeDigits the time is digit images (%H:%M: 3+10+6+10), without it a glyph label; 12-hour midnight reads 12', tdn + ' ' + i0);
+          ok(tdn === '3,10,6,10' && pl('%H:%M').mode === 'glyph' && i0 === '12' && td.parts.filter((p) => p.cell).length === 4 && pl('%H:%M').secs === false,
+            'with timeDigits the time is four digit-image cells (%H:%M: 3+10+6+10), without it a glyph label; 12-hour midnight reads 12', tdn + ' ' + i0);
+          // Z1-F1's round trip: the flag the panel's row writes survives the serializer and the parse
+          // byte for byte, the bench design made through that row holds it, and a line round the
+          // dial still draws glyphs whatever the flag says (the panel's row is not offered there).
+          {
+            const fs = require('fs'), pth = require('path');
+            const doc = JSON.parse(fs.readFileSync(pth.join(__dirname, 'bench', 'proto-digits-control.orbdesign'), 'utf8'));
+            const comp = (extra) => Object.assign({ id: 'z1', type: 'flare', host: 'dial', angle: 180, dist: 80, size: 16, icon: 'datetext', fmt: '%H:%M', color: '#ffffff' }, extra || {});
+            const ser = (c) => E.canonDesign({ comps: [c] }), one = ser(comp({ timeDigits: true }));
+            const round = ser(JSON.parse(JSON.stringify(one.comps[0])));
+            const tds = (d) => { const P = E.dt.plan(Object.assign({}, d.comps[0])); return P.mode === 'fixed' ? P.parts.filter((p) => p.cell).map((p) => p.cell.texts.length).join(',') : P.mode; };
+            ok(JSON.stringify(round) === JSON.stringify(one) && round.comps[0].timeDigits === true,
+              'a design that asked for the time as digits serializes, parses and serializes again as the same bytes, with its flag', JSON.stringify(round.comps[0]));
+            ok(tds(one) === '3,10,6,10' && tds(ser(comp({}))) === 'glyph',
+              'and the plan the round-tripped design answers with is the cell set the engine holds', tds(one));
+            ok(!('timeDigits' in ser(Object.assign(comp({ timeDigits: true }), { icon: 'text' })).comps[0])
+              && E.dt.plan({ icon: 'datetext', fmt: '%A %-d %B', arc: true, timeDigits: true }).mode === 'glyph',
+              'the field stays a date-word one: a text flare loses it in the normalizer, and an arc line of names is a glyph label whatever the flag says');
+            const z = (doc.design.comps || []).find((c) => c.icon === 'datetext');
+            ok(!!z && z.fmt === '%H:%M' && z.timeDigits === true && tds(ser(JSON.parse(JSON.stringify(z)))) === '3,10,6,10',
+              'bench/proto-digits-control.orbdesign — written through the panel\u2019s row — carries the format and the flag the suite pins', z && [z.fmt, z.timeDigits].join(' '));
+          }
           // bench prototypes 2 and 3: CRT lines and photo glare in the glass, kept to their ranges
           const cg = E.canonDesign({ comps: [], crt: { strength: 2, spacing: 1, weight: 9 }, glare: { art: 'p1', mode: 'odd', opacity: 0.333 } }), cn = E.canonDesign({ comps: [], crt: 'x', glare: { mode: 'light' } });
           ok(JSON.stringify(cg.crt) === JSON.stringify({ strength: 1, spacing: 2, weight: 3 }) && JSON.stringify(cg.glare) === JSON.stringify({ art: 'p1', mode: 'light', opacity: 0.33 }) && !('crt' in cn) && !('glare' in cn),

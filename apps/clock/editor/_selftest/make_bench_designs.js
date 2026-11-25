@@ -9,6 +9,7 @@
 //   proto-digits-images bench prototype 1: the time (%H:%M) as four digit images the clock picks
 //   proto-digits-label  the same time as a glyph label the clock writes once a minute
 //   proto-digits-seconds %H:%M:%S as six digit images (the units cell flips every second)
+//   proto-digits-control  proto-digits-images made through the panel's Time as digits row (Z1-F1)
 //   proto-0-glass       Sectional with a domed glass (the glass row the orb already draws)
 //   proto-crt           + CRT screen lines in that glass
 //   proto-glare-light   + a photo's light as glare in that glass
@@ -36,13 +37,17 @@ const ROOT = path.join(__dirname, '..', '..', '..', '..');
 const OUT = path.join(__dirname, 'bench');
 const ej = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'editor.json'), 'utf8'));
 
-async function docOf(key, edit, name, st) {
+async function docOf(key, edit, name, st, press) {
   const P = E.PRESETS[key], it = new Comp({});
   it.ready = true; it.rendering = false;
   Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}) }, train: P.train || 'classic',
     caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name }, st || {});
   const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
   it.state.designs = { [key]: E.canonDesign(d) };
+  // `press` is the editor's own write rather than a field this file typed: it runs the part's patch
+  // through setComp, exactly as the panel's row does, so a design that claims a control's value is
+  // one the control can really make (canonDesign included, which deletes what it will not hold).
+  if (press) press(it);
   const doc = Object.assign({ format: 'wc-design', schema: ej.schema, app: 'clock' }, await it.designContent(false));
   delete doc.made;
   return doc;
@@ -79,6 +84,10 @@ const ARCDATE = { id: 'b2', type: 'flare', host: 'dial', angle: 180, dist: 150, 
   out['proto-digits-images'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS, { timeDigits: true })), 'Bench digits images');
   out['proto-digits-label'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS)), 'Bench digits label');
   out['proto-digits-seconds'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS, { fmt: '%H:%M:%S', size: 12, timeDigits: true })), 'Bench digits seconds');
+  // the same four digit images, reached the way an author reaches them: the panel's Time as digits
+  // row (Z1-F1) writes this comp's timeDigits through setComp, so the bench loads a design the
+  // control makes rather than one this file typed
+  out['proto-digits-control'] = await docOf('sectional', (d) => d.comps.push(Object.assign({}, DIGITS)), 'Bench digits control', null, (it) => it.setComp('p1', { timeDigits: true }));
   // bench prototypes 2 and 3: against the same dial with its glass (a glass row the orb already draws)
   const GLASS = { glassStyle: 'domed' };
   out['proto-0-glass'] = await docOf('sectional', null, 'Bench glass', GLASS);

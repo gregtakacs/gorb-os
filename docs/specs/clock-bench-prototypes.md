@@ -30,6 +30,13 @@ Why images rather than the glyph label:
 The cost is a little more storage. Neither path adds per-frame work: a picked frame changes once
 a minute (a units cell) and a label recomposes once a minute.
 
+The floor: the flag has been writable only in design JSON. As of v1.9.2-ED the panel offers the
+door — a date-words line whose format names a time gets one row, **Time as digits** /
+**As words**, that writes the same `timeDigits` field `make_bench_designs.js` has been writing by
+hand, and the row that counts a baked line's images counts the time's cells with it.
+`proto-digits-control` is `proto-digits-images` made through that row, for the bench to hold the
+two paths to the same bytes.
+
 | design | rows | art bank | delta vs text-0-plain (1,153,522 B) |
 |---|---|---|---|
 | proto-digits-images (`%H:%M`, size 16, on a band) | 4 cells: 3x18x23, 10x19x23, 6x19x23, 10x19x23 = 37,812 B | 1,191,682 B | +38,160 B |

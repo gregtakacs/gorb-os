@@ -4329,7 +4329,16 @@ class Component extends DCLogic {
       if (sel.type === 'flare') {
         selFields.push(Sl(CW.label('clock.kind'), String(sel.icon ?? ''), opt(E.FLARE_ICONS), (v) => this.setComp(sel.id, v === 'datetext' && sel.icon !== 'datetext' ? { icon: v, size: Math.min(+sel.size || 16, 8) } : { icon: v })));
         if (sel.icon === 'datetext') {
-          selFields.push(Tx(CW.label('clock.format'), sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
+          const fmt = sel.fmt == null ? 'ddd DD MMM' : String(sel.fmt);
+          selFields.push(Tx(CW.label('clock.format'), fmt, set('fmt')));
+          // Z1-F1: a time the format names can be a fixed set of digit images rather than one glyph
+          // label the orb writes (bench prototype 1). Offered only to a straight line whose format
+          // holds a time token: round the dial the words are drawn one glyph at a time, and the
+          // `undefined` form writes the flag off, so a design that never asked for it keeps its bytes.
+          if (/%-?[HIMS]/.test(fmt) && !sel.arc)
+            selFields.push(Ch(CW.label('clock.time-as-digits'), sel.timeDigits === true ? 'digits' : 'words',
+              [{ v: 'words', label: CW('clock.as-words') }, { v: 'digits', label: CW('clock.as-digits') }],
+              (v) => this.setComp(sel.id, { timeDigits: v === 'digits' ? true : undefined })));
           Cx(CW.label('clock.case'), 'fcase', [{ v: 'upper', label: CW('clock.upper') }, { v: 'asis', label: CW('clock.as-written') }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
           selFields.push(Ch(CW.label('clock.line'), sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: CW('clock.straight') }, { v: 'arc', label: CW('clock.round-the-dial') }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
@@ -4344,7 +4353,10 @@ class Component extends DCLogic {
           {
             const P = E.dt.plan(Object.assign({}, sel));
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
-            selFields.push(Nt('', (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
+            // the same count for a baked time as for the day's numbers, and the same sentence with
+            // its own cadence: a baked time changes with its seconds or its minutes, not its day
+            const cadence = P.secs ? 'clock.baked-as-n-small-images-one-per-3' : P.time ? 'clock.baked-as-n-small-images-one-per-2' : 'clock.baked-as-n-small-images-one-per';
+            selFields.push(Nt('', (P.mode === 'fixed' ? CW(cadence, { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
           }
           selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
         }

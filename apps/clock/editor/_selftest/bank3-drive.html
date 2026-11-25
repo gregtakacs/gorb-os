@@ -12,17 +12,13 @@
          --dump-dom 'file://<abs-path>/_selftest/bank3-drive.html' > /tmp/bank3_dom.html
 
      `B64:` carries the whole download blob; the status names the carrier and art meter. -->
-<!-- the editor's own font sheets: a bake in the fallback face is not the theme the editor makes -->
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Bodoni+Moda:ital,wght@0,500;0,700;1,600&family=Jost:ital,wght@0,500;0,600;0,700;1,600&family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;1,600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,600&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Abril+Fatface&family=DM+Serif+Display&family=Bebas+Neue&family=Michroma&family=Audiowide&family=Bungee&family=Bungee+Shade&family=Monoton&family=Righteous&family=Rubik+Mono+One&family=Major+Mono+Display&family=Silkscreen&family=Press+Start+2P&family=Shrikhand&family=Lobster&family=Pacifico&family=Black+Ops+One&family=Rampart+One&family=Rubik+Glitch&family=UnifrakturMaguntia&family=Creepster&family=VT323&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400..900;1,400..900&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400..900&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400..700&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400..700&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400..900&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400..800&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400..900&display=swap" rel="stylesheet">
+<!-- the editor's own font sheet, from the repo, not from a CDN (v1.9.2-ed step 5): a bake in a
+     fallback face is not the theme the editor makes, and an offline bake must draw the dial an
+     online one draws. `?fonts=` names the sheet, as an address the page reads it by: the staged
+     bake folder keeps the copy one level above `_selftest/`, so the bake asks for `../fonts.css`
+     (with `fonts/` under it); with no query at all the page reads the repo's own sheet. -->
+<script>(function () { var d = '../../../tools/orb-manager/web/runtime/vendor/fonts.css', h = new URLSearchParams(location.search).get('fonts');
+  document.write('<link rel="stylesheet" href="' + (/^[\w.\/-]+$/.test(h || '') ? h : d) + '">'); })();</script>
 <!-- the words (clock-bench-phase1-design §4.2): every sentence the engine, the logic and the kit
      say is a key; without these the page reads ‹keys› and a check on a sentence fails -->
 <script src="../words.js"></script>
@@ -105,6 +101,15 @@
     window.addEventListener('error', (ev) => say('PAGEERR ' + ev.message + ' @ ' + (ev.filename || '').split('/').pop() + ':' + ev.lineno));
     window.addEventListener('unhandledrejection', (ev) => say('PAGEERR (promise) ' + ((ev.reason && ev.reason.stack) || ev.reason)));
     await IT.componentDidMount();
+    // The offline tripwire (v1.9.2-ed step 5): this bake runs under --network none, so a font sheet
+    // that did not reach this folder draws fallback faces, ships a different dial, and the drift
+    // gets blamed on the next UI change. Report the two faces that prove the sheet is here — one
+    // hard-waited serif, one pixel face — and report them as check *and* registration: a family the
+    // sheet never names checks true, because a browser calls any system face loaded.
+    const faceOn = (fam) => { let seen = 0; document.fonts.forEach((f) => { if (f.family === fam) seen++; });
+      return seen > 0 && document.fonts.check('700 31px "' + fam + '"'); };
+    window.__bakeFonts = { 'Cormorant Garamond': faceOn('Cormorant Garamond'), Silkscreen: faceOn('Silkscreen') };
+    say('BAKEFONTS ' + JSON.stringify(window.__bakeFonts));
     await mount(DIAL);
     // ?favour=sweep|balanced|gears, ?plan=G/H (§49.15): the Hands tab's two plan controls, set
     // the way the composer writes them. ?tempo=N pins the gear tempo outright (the emulator's

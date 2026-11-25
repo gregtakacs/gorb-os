@@ -19,7 +19,8 @@
         "tools/orb-manager/web/runtime/studio@1/words.en.js",
         "tools/orb-manager/web/app.js",
         "tools/orb-manager/runtime.go",
-        "tools/orb-manager/web/runtime/_selftest/headless-host.test.js"
+        "tools/orb-manager/web/runtime/_selftest/headless-host.test.js",
+        "apps/clock/editor/watch-engine.js"
       ],
       "verify": "make check-sandbox && make check-editor && cd tools/orb-manager/web/runtime/_selftest && node headless-host.test.js && cd $(git rev-parse --show-toplevel) && git diff --name-only HEAD -- . | grep -v -E '^(docs/specs/|tools/orb\\-manager/web/runtime/host@1/host\\.js|tools/orb\\-manager/web/runtime/studio@1/studio\\.js|tools/orb\\-manager/web/runtime/studio@1/studio\\.css|tools/orb\\-manager/web/runtime/studio@1/words\\.en\\.js|tools/orb\\-manager/web/app\\.js|tools/orb\\-manager/runtime\\.go|tools/orb\\-manager/web/runtime/_selftest/headless\\-host\\.test\\.js)$' && echo 'scope clean'",
       "name": "v192-ed-1-kit-back-start"

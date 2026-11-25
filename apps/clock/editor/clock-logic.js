@@ -267,7 +267,10 @@ class Component extends DCLogic {
      * priced as the face grown by the drop's reach when relief is on (ESTIMATED: the drop's offset
      * and blur at its scale, not a panel measurement) */
     const relOn = !(+c.shRelief === 0) && +c.shOp > 0.01, halo = relOn ? 14 * (+c.shDist || 1) + 10 * (+c.shBlur || 1) : 0;
-    const covLift = out.covLift = covOf(crossed.filter((x) => liftedIds[x.id]).map((x) => (halo && x.size != null ? { ...x, size: +x.size + 2 * halo } : x)));
+    // CE4 (v1.9.2-ED): a face's own drop grows its halo past the shared light's reach, so
+    // the lifted re-blit is priced on the face grown by its own drop, not the plain halo.
+    const dropK = (x) => 1 + Math.max(-1, Math.min(3, +x.drop || 0));
+    const covLift = out.covLift = covOf(crossed.filter((x) => liftedIds[x.id]).map((x) => (halo && x.size != null ? { ...x, size: +x.size + 2 * halo * (relOn ? dropK(x) : 1) } : x)));
     out.liftCov = {}; crossed.forEach((x) => { if (liftedIds[x.id]) out.liftCov[x.id] = covOf([x]); });
     /* Only the MOVING gate doubles the re-blit bill: each twin is a second plate under
      * the wedge. Plate relief is art already in the statics, so shOp changes the look and
@@ -1918,7 +1921,7 @@ class Component extends DCLogic {
     this._clickAt = t ? { x, y, kind: t.kind, id: t.id } : null;
     this._scrollTo = this.scrollTargetFor(t);
     const grab = () => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} };
-    this.drag = null;
+    this.drag = null; this._detent = null;
     if (!t) return this.setState({ sel: null, selKind: null });
     const jump = { sel: t.id, selKind: t.kind, step: this.selStep[t.kind], tab: this.selTab[t.kind] };
     if (t.kind === 'hand') {
@@ -1961,9 +1964,10 @@ class Component extends DCLogic {
     } else {
       const g = fc.lay.G[dr.id]; if (!g) return;
       const nx = x - dr.ox, ny = y - dr.oy, dx = nx - g.hx, dy = ny - g.hy;
-      const dist = Math.round(Math.hypot(dx, dy) * 2) / 2, ang = Math.round(((((Math.atan2(dx, -dy) - g.hrot) * 180) / Math.PI) % 360 + 360) % 360);
+      const dist = Math.round(Math.hypot(dx, dy) * 2) / 2, raw = Math.round(((((Math.atan2(dx, -dy) - g.hrot) * 180) / Math.PI) % 360 + 360) % 360);
       const c = this.design().comps.find((q) => q.id === dr.id);
       if (c && c.type === 'index') return;   // an index stands where its wheel reads: it moves with the wheel's Reads at
+      const ang = this.dragDetent(c, raw, e.altKey);   // CE6: a hand stands on its markers; everything else stands where it is put
       this._pend = c && c.type === 'opening' && c.show === 'balance' ? { angle: ang } : { angle: ang, dist };
     }
     if (!this._raf) this._raf = requestAnimationFrame(() => { this._raf = null; this.flushDrag(); });
@@ -1971,10 +1975,39 @@ class Component extends DCLogic {
   flushDrag() {
     const dr = this.drag; if (!dr) return;
     if (this._pend) { this.setComp(dr.id, this._pend); this._pend = null; }
+    if (this._detent) { const t = this._detent; this._detent = null; this.setState({ status: CW('clock.snapped-to-the-nearest-detent', { mark: t.mark, deg: t.deg }) }); }
     if (this._pendArt) { const a = this._pendArt; this._pendArt = null; this.upd((d) => { d[a.p + 'X'] = a.x; d[a.p + 'Y'] = a.y; }); }
     if (this._pendHand) { const p = this._pendHand; this._pendHand = null; this.setHand(p.id, { pivotX: p.pivotX, pivotY: p.pivotY }); }
   }
   onUp() { if (this.drag) { this.flushDrag(); this.drag = null; this._tk = null; this._ck = null; this.forceUpdate(); } }
+  /* CE6: the hour detent a hand drag takes. A drag that lands beside an hour is the author
+   * meaning that hour, and today the only way to one is to let go and type its angle, so the
+   * drag takes it when it is already within 4 degrees of it — under a pixel of tip travel on a
+   * 466 px dial, which is why a hand aimed *between* the markers is never pulled off it. The
+   * step comes from the marker set the hand is read against, so a 24-hour track pulls to its
+   * own hours; a track finer than the hours may not grab half the dial, so its tolerance is
+   * half its step. Alt already means "fine" on this stage, so it skips the magnet, and the
+   * distance keeps its own rounding either way. Hands only: a flare, an opening and the
+   * balance wheel stand exactly where they are put, as they did before. */
+  dragDetent(c, ang, fine) {
+    this._detent = null;
+    if (fine || !c || c.type !== 'hand') return ang;
+    const w = this.detentOf(c), near = Math.round(ang / w.step) * w.step;
+    if (Math.abs(ang - near) >= Math.min(4, w.step / 2)) return ang;
+    const deg = ((near % 360) + 360) % 360;
+    this._detent = { mark: w.mark(deg), deg: deg };
+    return deg;
+  }
+  /* The ring of markers this hand is read against, from the engine's own wheel spec: how far
+   * apart they stand, and what the dial prints at one of them. A hand that shows nothing with
+   * a marker set of its own stands on the twelve hours. */
+  detentOf(c) {
+    const E = WatchEngine, shows = (c && c.shows) === 'gmt' ? 'hours24' : ((c && c.shows) || 'hour');
+    const w = E.wheelSpec(shows, 'whole'), n = (w && w.n) || 12;
+    const step = (n >= 3 && 360 % n === 0) ? 360 / n : 30;
+    const hour = (deg) => String((Math.round(deg / 30) % 12) || 12);
+    return { step: step, mark: (deg) => (w && w.lab && step === 360 / n ? (String(w.lab(((Math.round(deg / step) % n) + n) % n)) || hour(deg)) : hour(deg)) };
+  }
   /* A click on the black around the watch, not on the watch, is the author putting the
    * pen down: whatever was picked on the tabs or the stage is dropped. The canvas' own
    * pointerdown bubbles through this handler too, so only a click whose target is the
@@ -2059,7 +2092,19 @@ class Component extends DCLogic {
     const run = (i) => { if (i >= jobs.length || tok !== this._ck) return; setTimeout(() => { if (tok !== this._ck) return; this.drawCaseThumb(...jobs[i]); run(i + 1); }, 30); };
     run(0);
   }
-  drawCaseThumb(kind, id) {
+  /* CE5 (docs/specs/v192-ed-design.md §CE5): the slice of the 466 px render a case tile
+   * shows. The tile is one crop of the stage the composer has already drawn, so what a style
+   * looks like is decided here rather than by new art. The crop in use is the top arc's right
+   * shoulder, and at that slice stepped, coin edge, riveted and enamel insert are all a band
+   * of metal: nothing in the picture says where to look. The close-up candidate shows the
+   * upper rim and its profile at about twice the size, which is the thing a case tile is for.
+   * _selftest/case_distinguishability.py measures the two; the owner has not chosen, so the
+   * crop the tiles are drawn with stays the one stored themes were measured with, and the
+   * candidate rides here as a named alternative rather than a hunt through magic numbers. */
+  CASE_THUMB_CROP = { sx: 168, sy: -2, sw: 130, sh: 130 };
+  CASE_THUMB_CLOSEUP = { sx: 108, sy: -52, sw: 250, sh: 250 };
+  /* A tile at a named crop (the measurement's second preset); no crop is today's. */
+  drawCaseThumb(kind, id, crop) {
     const el = (kind === 'case' ? this.caseEls : this.glassEls)[id], fc = this.face(); if (!el || !fc || !this.gt[0]) return;
     const E = WatchEngine, sc = this.scr(), x = sc.getContext('2d'), d = new Date(), o = { ...this.opts() }; d.setHours(10, 9, 36, 0);
     E.compose(x, this.base, this.gt[0], fc, d, { glass: 1, outer: 1 });
@@ -2075,7 +2120,8 @@ class Component extends DCLogic {
         out.beginPath(); out.arc(56, 56, (r / 233) * 56, 0, Math.PI * 2); out.stroke(); out.setLineDash([]);
         return;
       }
-      x.drawImage(E.caseLayer({ ...o, caseStyle: id }), 0, 0); out.drawImage(sc, 168, -2, 130, 130, 0, 0, 112, 112);
+      const cr = crop || this.CASE_THUMB_CROP;
+      x.drawImage(E.caseLayer({ ...o, caseStyle: id }), 0, 0); out.drawImage(sc, cr.sx, cr.sy, cr.sw, cr.sh, 0, 0, 112, 112);
     }
     else { x.drawImage(E.glassLayer({ ...o, glassStyle: id }), 0, 0); x.drawImage(fc.outer, 0, 0); out.drawImage(sc, 0, 0, 466, 466, 0, 0, 112, 112); }
     this.primeStage();   // caseLayer/glassLayer set the engine's lights for that option
@@ -3247,7 +3293,15 @@ class Component extends DCLogic {
     const m3p = { frames: B, fps, unionPx: un, bboxW: bw, bboxH: bh, otherB: oth + glassB, compB: compB || 0, auxB: auxB || 0,
                   hasCage: !!M.cageAt, orbital, carriageW: carW, carriageH: carH };
     let pol = G.splitPolicy3(m3p);
-    if (pol.carrier === 'refuse') { this.setState({ status: CW('clock.not-baked-sentence', { sentence: pol.sentence }) }); return; }
+    if (pol.carrier === 'refuse') {
+      // CE7b (v1.9.2-ED): the toast dismisses and the next status buries it; the same
+      // sentence goes to the fit panel beside the red dot, where the owner is looking.
+      const why = CW('clock.not-baked-sentence', { sentence: pol.sentence });
+      if (window.OrbStudio && window.OrbStudio.fitReason) window.OrbStudio.fitReason(why);
+      this.setState({ status: why }); return;
+    }
+    // a bake that went through retires the row: the dot's colour and this line agree
+    if (window.OrbStudio && window.OrbStudio.fitReason) window.OrbStudio.fitReason(null);
     /* A bank the byte budget thinned re-prices the readout to the tempo that
      * actually ships, so the chip never outlives the receipt it just printed. */
     if (pol.decim > 1) this._hbFps = pol.fps;
@@ -4485,6 +4539,8 @@ class Component extends DCLogic {
         // The chip shows the baker's own predicate, so the default is never display-only.
         if (form === 'round') R(CW.label('clock.open-centre'), 'open', 0, 0.8, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'closed'));
         R(CW.label('clock.height'), 'height', -1.5, 2, 0.05, (v) => ((v < 0 ? CW('clock.sunk-value', { value: (-v).toFixed(2) }) : (v === 0 ? CW('clock.flush') : CW('clock.raised-value', { value: v.toFixed(2) })))), 1);
+        // CE4 (v1.9.2-ED): the raised face's shadow reach, on top of the shared light's own
+        R(CW.label('clock.drop'), 'drop', -1, 3, 0.05, (v) => (v ? (1 + v).toFixed(2) + '×' : CW('clock.drop-follows')), 0);
         if (sel.style === 'carbon') R(CW.label('clock.weave-angle'), 'weaveAngle', 0, 90, 1, (v) => v + '°', +D.weaveAngle || 0);
         if (sel.style === 'carbon' || sel.style === 'forged') R((sel.style === 'carbon' ? CW.label('clock.weave-size') : CW.label('clock.flake-size')), 'weaveScale', 0.4, 3, 0.05, (v) => v.toFixed(2) + '×', D.weaveScale == null ? 1 : +D.weaveScale);
         if (sel.style && sel.style !== 'enamel') R(CW.label('clock.texture'), 'tex', 0, 2.5, 0.05, (v) => v.toFixed(2) + '×', D.texture == null ? 1 : +D.texture);
@@ -4917,6 +4973,13 @@ class Component extends DCLogic {
     }
     if (ready && s.tab === 'case') {
       fields.push(H(CW.label('clock.case-metal')), Ch(CW.label('clock.metal'), s.caseMetal, ['auto', 'brass', 'copper', 'gunmetal', 'steel', 'rose', 'green'].map((id) => ({ v: id, label: id === 'auto' ? CW('clock.match-movement') : cap(id) })), (v) => this.setState({ caseMetal: v })));
+      /* CE2 (docs/specs/v192-ed-design.md §CE2): one decision — what lies over the dial — was
+       * being asked three times across two tabs with nothing to say which asking was which.
+       * The lines name the three surfaces where the first of them is chosen, and the chip
+       * reaches the image control at the bottom of the pane, which on a host that takes no
+       * files is otherwise a row that renders as nothing at all. */
+      fields.push(Nt('', CW('clock.three-surfaces-stand-over-this')),
+        mk({ label: CW.label('clock.glass-surfaces'), isChips: true, opts: [{ label: CW('clock.go-to-in-the-glass'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => { this._scrollTo = 'case-glare'; this.forceUpdate(); } }] }));
       // every bezel and the enamel insert take an insert colour; black unless the design says
       if (E.BEZEL[s.caseStyle] || s.caseStyle === 'insert') { const D2 = this.design() || {}; fields.push(H(CW.label('clock.bezel-insert')), Co(CW.label('clock.insert-colour'), D2.bezelInk, (v) => this.upd((d) => { d.bezelInk = v; }), CW('clock.black'), null, { addr: 'dial/bezelInk' })); }
       /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): in the glass the orb
@@ -4925,10 +4988,11 @@ class Component extends DCLogic {
       {
         const D3 = this.design() || {}, crt = D3.crt || null, gl = D3.glare || null, putC = (p) => this.upd((d) => { d.crt = p === null ? undefined : Object.assign({ strength: 0.35, spacing: 3, weight: 1 }, d.crt || {}, p); });
         const putG = (p) => this.upd((d) => { d.glare = p === null ? undefined : Object.assign({ mode: 'light' }, d.glare || {}, p); });
-        fields.push(H(CW.label('clock.in-the-glass')), Ch(CW.label('clock.screen-lines'), crt ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.crt-lines') }], (v) => putC(v === 'on' ? {} : null)));
+        fields.push(H(CW.label('clock.in-the-glass'), 'case-glare'), Ch(CW.label('clock.screen-lines'), crt ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.crt-lines') }], (v) => putC(v === 'on' ? {} : null)));
         if (crt) fields.push(Rg(CW.label('clock.line-strength'), +crt.strength, 0, 1, 0.05, (v) => putC({ strength: +v }), Math.round(+crt.strength * 100) + '%'),
           Rg(CW.label('clock.line-spacing'), +crt.spacing, 2, 8, 1, (v) => putC({ spacing: +v }), CW('clock.spacing-px', { spacing: crt.spacing })), Rg(CW.label('clock.line-weight'), +crt.weight, 0.5, 3, 0.5, (v) => putC({ weight: +v }), CW('clock.weight-px', { weight: crt.weight })));
-        fields.push(Fi(CW.label('clock.glare-photo'), (e) => { const file = e.target.files && e.target.files[0]; if (!file) return; this.pickArt(file, 'glare', (id) => putG({ art: id })); }, gl && gl.art ? (E.assetReady(gl.art) ? 'loaded' : 'missing') : '', 'image/png,image/jpeg'));
+        fields.push(Fi(CW.label('clock.glare-photo'), (e) => { const file = e.target.files && e.target.files[0]; if (!file) return; this.pickArt(file, 'glare', (id) => putG({ art: id })); }, gl && gl.art ? (E.assetReady(gl.art) ? 'loaded' : 'missing') : '', 'image/png,image/jpeg',
+          (pk) => this.pickLibraryArt(pk, 'glare', (id) => putG({ art: id }))));
         if (gl && gl.art) fields.push(Ch(CW.label('clock.glare'), gl.mode === 'asis' ? 'asis' : 'light', [{ v: 'light', label: CW('clock.light-only') }, { v: 'asis', label: CW('clock.as-it-is') }], (v) => putG({ mode: v })),
           Rg(CW.label('clock.glare-strength'), gl.opacity == null ? 0.5 : +gl.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gl.opacity == null ? 0.5 : +gl.opacity) * 100) + '%'),
           mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.remove-the-glare'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => putG(null) }] }));

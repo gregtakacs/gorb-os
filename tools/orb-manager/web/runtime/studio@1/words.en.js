@@ -704,6 +704,7 @@
   "fit.short-slow": { "text": "Fits, slower" },
   "host.fit-tip": { "text": "{note} · {size}" },
   "host.fit-and-size": { "text": "{fit} · {size}" },
+  "studio.why-the-dot-is-red": { "text": "Why it is red", "hint": "The fit panel's first row, shown while the app's last bake refused: the baker's own sentence, the one the toast carried." },
   "host.live-rows": { "text": "Moving layers" },
   "baker.not-a-png": { "text": "not a PNG" },
   "baker.not-an-orbtheme-file": { "text": "not an .orbtheme file" },

@@ -223,5 +223,19 @@ const DB = depthWalk();
 ok(DB.sig.join('\n') === DA.sig.join('\n'), 'reworded: every pane sorts into the same depths, by key (' + DB.sig.length + ' views)', DB.sig.filter((x, i) => x !== DA.sig[i]).slice(0, 2).join(' || ') + ' WAS ' + DA.sig.filter((x, i) => x !== DB.sig[i]).slice(0, 2).join(' || '));
 for (const id of Object.keys(orig)) D[id] = orig[id];
 
+// ---- CE3/CE4 (v1.9.2-ED): the keys this round added or moved are complete words ----
+{
+  const WD = D['words:clock@en'], KD = D['words:kit@en'];
+  ok(WD['clock.drop'] && WD['clock.drop'].text && WD['clock.drop'].hint, 'CE4: clock.drop carries a label and a hint', JSON.stringify(WD['clock.drop']));
+  ok(/Distance/.test(WD['clock.drop'].hint), 'CE4: the drop hint names the shared Distance slider it rides on', WD['clock.drop'].hint);
+  ok(WD['clock.drop-follows'] && WD['clock.drop-follows'].text && WD['clock.drop-follows'].hint, 'CE4: clock.drop-follows carries its value word and a hint', JSON.stringify(WD['clock.drop-follows']));
+  ok(KD['studio.why-the-dot-is-red'] && KD['studio.why-the-dot-is-red'].text && KD['studio.why-the-dot-is-red'].hint, 'CE7: the fit panel\u2019s row label is a kit word with a hint', JSON.stringify(KD['studio.why-the-dot-is-red']));
+  ok(WD['clock.mechanical'].text && WD['clock.mechanical'].hint, 'CE3: clock.mechanical keeps its key name, and carries text plus a hint', JSON.stringify(WD['clock.mechanical']));
+  ok(WD['clock.mechanical-warn-when-the-stack-could'].text, 'CE3: the tip key that received the moved sentence still has its text');
+  ok(/each raised face may add drop of its own/.test(WD['clock.cast-shadows-note'].hint), 'CE4: the cast-shadows note now says the direction, strength and blur are the dial\u2019s and each face may add drop', WD['clock.cast-shadows-note'].hint.slice(0, 60));
+  ok(/own Drop grows that price/.test(WD['clock.cast-shadows-note-lifted'].hint), 'CE4: the lifted note says the estimate prices a face\u2019s own drop', WD['clock.cast-shadows-note-lifted'].hint.slice(0, 60));
+  ok(Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.drop')), 'CE4: the depth walk drew the Drop row and sorted it into exactly one group of the sub-dial pane');
+}
+
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

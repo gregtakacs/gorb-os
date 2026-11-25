@@ -382,6 +382,27 @@ const stepOf = (it) => it.stepNow()[0];
     ok(!('weight' in g2) && !('hollow' in g2) && !('straight' in g2) && g2.tail === 40, 'and taking one back leaves no field behind', JSON.stringify(g2));
     ok(E.canonDesign(JSON.parse(JSON.stringify(it.design()))).comps.find((c) => c.id === h.id).gen.tail === 40, 'what the pane wrote survives canon');
   }
-  console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
+  // ---- CE3 (v1.9.2-ED): the mechanical row truncates beside the dot instead of pushing it out ----
+{
+  const host = fs.readFileSync(path.join(__dirname, '..', 'clock-host.js'), 'utf8');
+  const sw = (host.match(/'\.wc-switch\{([^']*)'/) || [])[1] || '';
+  ok(/min-width:0/.test(sw), 'CE3: .wc-switch carries min-width:0, so the row can shrink the label and never the dot', sw.slice(0, 90));
+  const sp = (host.match(/'\.wc-switch>span\{([^']*)'/) || [])[1] || '';
+  ok(/white-space:nowrap/.test(sp) && /overflow:hidden/.test(sp) && /text-overflow:ellipsis/.test(sp),
+     'CE3: the label span carries the ellipsis rule (nowrap, hidden, ellipsis) — the .wc-ititle shape', sp);
+  ok(/h\('span', null, CW\('clock\.mechanical'\)\)/.test(host),
+     'CE3: the mech row wraps its words in a span, so the truncation lands on the label and the tooltip keeps the sentence');
+  ok(/title: CW\('clock\.mechanical-warn-when-the-stack-could'\)/.test(host),
+     'CE3: the row\u2019s tooltip is still the tip key that holds the moved sentence');
+  // word-length budget: the row shows this label whole beside the dot at the panel's narrowest,
+  // so no label the mech row draws may be a sentence any more
+  const WD = global.OrbData['words:clock@en'];
+  const mech = WD['clock.mechanical'];
+  ok(mech && mech.text.length <= 24, 'CE3: clock.mechanical is a row label now, not a sentence (budget 24)', mech && mech.text + ' [' + mech.text.length + ']');
+  ok(mech.text === 'Mechanical check', 'CE3: the label is exactly the noun the spec names', mech.text);
+  const tipk = WD['clock.mechanical-warn-when-the-stack-could'];
+  ok(tipk.text === "Warn me about watches that couldn’t really be built", 'CE3: the old sentence is the tooltip verbatim', tipk.text);
+}
+console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })();

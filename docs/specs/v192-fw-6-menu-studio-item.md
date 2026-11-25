@@ -23,8 +23,8 @@ are named placeholders; the art is the visual round's.
 
 - modify: `main/menu/menu_view.c` — the state-following top row: its label branch in
   `label_top()`, its enter in the top page's act path (unlinked → `menu_go(PG_LINK)`; linked →
-  the studio open + `input_router_menu_exit()`), placeholder icon ids in the label path's icon
-  slot if that path grows one
+  the studio open + `input_router_menu_exit()`), the real card ids `orb_ui_icon_link_*` / `orb_ui_icon_studio_*`
+  (main/assets/orb_ui_icons.h, already committed) in the label path's icon slot if that path grows one
 - modify: `main/app/orb_link_badge.c`, `main/app/orb_link_badge.h` — the studio-open pill state
   through the existing note path (design Q's pick), opened/closed by two calls
 - modify: `main/net/orb_studio.c` — only the two hook calls at the session's open/close that
@@ -77,7 +77,7 @@ are named placeholders; the art is the visual round's.
 
 ## Out of scope
 
-- Icon art (named placeholders only), the studio session machinery (step 5 — this step only
+- Icon art (already drawn and generated: use the ids, never edit tools/ui_icons/** or main/assets/**); the carousel card hookup in main/display/** (the orchestrator wires it), the studio session machinery (step 5 — this step only
   calls its door and hooks its pill), the Settings rows (untouched), Orb Manager surfaces.
 - Do not modify `main/net/orb_studio_core.*`, `main/display/**`.
 

@@ -43,6 +43,16 @@
 
 static const char *TAG = "orb_studio";
 
+/* §6: the sentence a link paints when it turns Studio Mode on - ruling 5's sentence, and the only
+ * glass text a link's on shows: no countdown, and the window's own close says the rest. It is the
+ * text the words file's planned "orb.link.studio-on-15" entry carries, and it cannot be in that
+ * file yet: the file's own verifier refuses a key outside orb.settings|setup|page|err|boot, and an
+ * orb.err.* text must be the four-part no|hint|why|fix sentence, so the planned entry fails the
+ * page-words suite this step's verify names. The generator widening (tools/orb_page_words.py, the
+ * same edit step 1 made for orb.boot.*) is not this step's file; until it lands the sentence rides
+ * the code that paints it, the key names it, and the suites pin the text. Design §6 records it. */
+#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"
+
 #define ST_NVS_PARTITION "storage"     /* beside the link record (orb_claim.c) */
 #define ST_NVS_NAMESPACE "orb.site"
 #define ST_KEY_CHECKIN   "checkin"     /* u8: "Check for updates", default 1 */
@@ -107,6 +117,10 @@ static StaticSemaphore_t  s_nvs_sem_buf;
 static bool               s_fresh_handover;/* this link came from a handover and no call answered yet */
 static bool               s_forget_after;  /* forgetWifi: once the new token's first call answered */
 static volatile bool      s_reopen;        /* the handover relinked mid-session: open it again */
+/* v192 §6: the link's hook (orb_net.c's claim, this file's handover) says a window it opens is the
+ * link's, and shows ruling 5's sentence on the glass. The menu's ON row opens a window without
+ * this, and a boot opens none at all (§1), so the sentence never claims a link that did not happen. */
+static volatile bool      s_link_arms;
 static volatile bool      s_holds_dirty;   /* BF35 (v1.9.2 §4): holds changed since the site was last told */
 /* v192 §5: the owed report. One record, the newest debt; the radio task keeps the flash (§16's idiom). */
 static volatile bool      s_pend_report;   /* the radio task writes s_rpt (an empty id: erases it) */
@@ -918,6 +932,10 @@ static void delivered_worn(const orb_studio_delivery_t *dv, const char *why, con
         .has_worn = !why && worn, .worn = worn && !worn[0], .worn_why = worn,
     };
     if (why) ESP_LOGW(TAG, "delivery %s failed: %s", dv->id, why);
+    else if (worn && !strcmp(worn, "store-only"))
+        /* v1.92 ruling 5 (design §6): a send that stored is the ordinary case, not an anomaly -
+         * so the store's own word is an INFO line, where the seven reasons above stay warnings. */
+        ESP_LOGI(TAG, "delivery %s installed: store-only", dv->id);
     else if (worn && worn[0]) ESP_LOGW(TAG, "delivery %s installed, not worn: %s", dv->id, worn);
     else ESP_LOGI(TAG, "delivery %s installed%s", dv->id, worn ? " and worn" : "");
     lock();
@@ -928,8 +946,22 @@ static void delivered_worn(const orb_studio_delivery_t *dv, const char *why, con
 
 static void delivered(const orb_studio_delivery_t *dv, const char *why) { delivered_worn(dv, why, NULL); }
 
-/* §7.3: after a store that chose a theme (its count moved past gen0), wait up to 10 s for the
+/* The seam v1.92 ruling 5 closed (design §6): the wear wait a studio send used to make. It is
+ * off by default now, and a build that defines it non-zero gets the old route back unchanged -
+ * the 10 s wait, its worn word, and no other file touched. The function below is what the
+ * delivery would call, and the tail's answer line is where it lands. */
+#ifndef ORB_STUDIO_WORN_WAIT
+#define ORB_STUDIO_WORN_WAIT 0
+#endif
+
+/* v1.92 ruling 5 (design §6) sealed the wear wait: a studio send answers store-only, so nothing
+ * asks what the glass did. ORB_STUDIO_WORN_WAIT keeps the seam - define it non-zero and the
+ * delivery waits and reports its word again, the same route as before, with no other change.
+ * The (void) is the seam's only reference, inside the arm that does not build.
+ *
+ * §7.3: after a store that chose a theme (its count moved past gen0), wait up to 10 s for the
  * switch to the app that wears it, the idle timer paused. "" = worn, else the wornWhy word. */
+#if ORB_STUDIO_WORN_WAIT
 static const char *wait_worn(uint32_t gen0)
 {
     lock();
@@ -958,6 +990,7 @@ static const char *wait_worn(uint32_t gen0)
     unlock();
     return why;
 }
+#endif
 
 /* One delivery: false when the session ended under it. */
 static bool take_delivery(const orb_studio_delivery_t *dv)
@@ -1035,7 +1068,15 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
     orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: stored or store-refused, the next
                                                    * body must restate holds; delivered_worn's
                                                    * own report folds it the moment it answers */
-    delivered_worn(dv, refused ? orb_theme_try_why() : NULL, refused ? NULL : wait_worn(gen0));
+    /* v1.92 ruling 5 (design §6): the send's answer is store-only - the theme is in the store and
+     * the send says nothing about the glass, which is why nothing waits for a wear any more. The
+     * window the store step opened is what shows the send's truth, and its tick closes it. The
+     * word is the one the site's row and the journal's report carry, so the three agree. */
+    const char *answer = "store-only";
+#if ORB_STUDIO_WORN_WAIT
+    answer = wait_worn(gen0);        /* the sealed seam, off by default: flip it for the old route */
+#endif
+    delivered_worn(dv, refused ? orb_theme_try_why() : NULL, refused ? NULL : answer);
     return session_on();
 }
 
@@ -1969,6 +2010,10 @@ void orb_studio_link_changed(void)
     unlock();
     s_pend_sitename_clear = true;
     if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
+    /* §6: this is the link's own hook - O3's claim calls it, and so does the handover - so the
+     * window it opens next shows ruling 5's sentence. The menu's ON row opens a window without
+     * it, and a boot opens none at all (§1), so the note belongs to the link alone. */
+    s_link_arms = true;
 }
 
 void orb_studio_owe_session(void)
@@ -1986,6 +2031,16 @@ bool orb_studio_start(bool ask)
     if (ok) {
         s_unlinked[0] = '\0';
         ESP_LOGI(TAG, "studio mode: on%s", ask ? " (checking for updates)" : "");
+        if (s_link_arms) {
+            /* §6: the link's own window. It opens on the store step's figure - the idle timer IS
+             * the window (orb_studio_core.c:182,191), the one ORB_STUDIO_IDLE_US in the code - and
+             * the glass is told so in the same breath the window opens: no countdown, and the
+             * window's own close says the rest. The hold is the note family's 8 s, never 15 m. */
+            s_link_arms = false;
+            ESP_LOGI(TAG, "studio mode: the link opened the window for %d minutes",
+                     (int)(ORB_STUDIO_IDLE_US / 1000000 / 60));
+            orb_link_badge_note(ORB_STUDIO_LINK_NOTE, 8000);
+        }
         xTaskNotifyGive(s_task);
     }
     return ok;

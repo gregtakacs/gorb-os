@@ -1227,10 +1227,20 @@ def bf_core_checks(exe):
         ck("worn:true rides an ok delivery", j and j["delivery"] == {"id": "d1", "ok": True, "worn": True})
         j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why="no-app")
         ck("worn:false carries its word", j and j["delivery"] == {"id": "d1", "ok": True, "worn": False, "wornWhy": "no-app"})
-        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout", "app-held"):
+        for word in ("no-app", "app-refused", "card-held", "overtaken", "glass-held", "timeout", "app-held",
+                     "store-only"):
             j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=word)
             ck("the word %s is sent" % word, j and j["delivery"].get("wornWhy") == word)
-        for bad in ("<script>", "", "No-App", "no-app ", "app-held2"):
+        # v192 §6 (ruling 5): the store's answer is the one word a send reports and a device never
+        # answers with about itself, so it is spelled with its dash like its seven kin and the
+        # near-miss spellings are refused exactly as the others are.
+        j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why="store-only")
+        ck("§6 ruling 5: a store-only send reports worn:false with its word",
+           j and j["delivery"] == {"id": "d1", "ok": True, "worn": False, "wornWhy": "store-only"})
+        ck("§6 ruling 5: no show and route answer is the store's word",
+           all("store-only" not in worn(s, r, l, h)
+               for s in range(5) for r in range(7) for (l, h) in ((0, 0), (1, 1))))
+        for bad in ("<script>", "", "No-App", "no-app ", "app-held2", "storeonly", "store-only ", "store_only"):
             j = rbody(dl_id="d1", dl_ok=1, has_worn=1, worn=0, worn_why=bad)
             ck("an unknown word %r leaves worn out" % bad, j and j["delivery"] == {"id": "d1", "ok": True})
         j = rbody(dl_id="d1", dl_ok=1)
@@ -1456,18 +1466,63 @@ def bf_lint_checks(files):
                        ("ORB_STUDIO_ROUTE_OVERTAKEN", "watch_end(was,")):
         i = router.find(near)
         ck("§7.3 the router records %s" % fate, i >= 0 and fate in router[i:i + 400])
-    # the glue: the wait runs after the store, paused, and only for a delivery that stored
+    # the glue: the store, and then the answer at once — v192 §6 (ruling 5): a send that stored
+    # answers store-only and the report goes; nothing waits for a wear any more, and the wait
+    # stands sealed behind ORB_STUDIO_WORN_WAIT as the seam the same tail would call.
     td = fn_body(glue, "static bool take_delivery(const orb_studio_delivery_t *dv)")
     ck("§7.3 the count is read before the store is posted",
        -1 < td.find("(void)orb_theme_show_fate(NULL, 0, &gen0);") < td.find("orb_theme_post_bundle(committed);"))
-    ck("§7.3 the report waits for the switch after the store",
-       -1 < td.find("job_wait();") < td.find("refused ? NULL : wait_worn(gen0)"))
+    ck("§6 ruling 5: the send's answer is the store's word, not a wear it waits for",
+       -1 < td.find("job_wait();") < td.find('const char *answer = "store-only";') <
+       td.find("delivered_worn(dv, refused ? orb_theme_try_why() : NULL, refused ? NULL : answer);") and
+       td.count("orb_theme_show") == 1)     # the count probe only: a send asks the glass for nothing
+    ck("§6 ruling 5: the wear wait is sealed - the tail calls it from no arm that builds",
+       re.search(r"#if ORB_STUDIO_WORN_WAIT\s*\n\s*answer = wait_worn\(gen0\);[^\n]*\n#endif\s*\n\s*delivered_worn\(", td) is not None and
+       td.count("wait_worn(") == 1)
     ww = fn_body(glue, "static const char *wait_worn(uint32_t gen0)")
+    ck("§6 ruling 5: the sealed wait stays the seam it was, off by default",
+       re.search(r"#ifndef ORB_STUDIO_WORN_WAIT\s*\n#define ORB_STUDIO_WORN_WAIT 0\s*\n#endif", glue) is not None and
+       re.search(r"#if ORB_STUDIO_WORN_WAIT\s*\nstatic const char \*wait_worn\(uint32_t gen0\)", glue) is not None)
     ck("§7.3 the wait pauses the idle timer and gives it back",
        -1 < ww.find("orb_studio_sm_pause(&s_sm, now_us());") < ww.find("orb_studio_sm_resume(&s_sm, now_us());"))
     ck("§7.3 the wait ends by the core's verdict, at most 10 s",
        "ORB_STUDIO_WORN_WAIT_MS" in ww and "orb_studio_core_worn(show, route, held, late, &why)" in ww and
        "if (gen == gen0) show = ORB_STUDIO_SHOW_NONE;" in ww)
+    ck("§6 ruling 5: a store-only send logs as the ordinary case, not as an anomaly",
+       re.search(r'else if \(worn && !strcmp\(worn, "store-only"\)\)[\s\S]{0,240}?'
+                 r'ESP_LOGI\(TAG, "delivery %s installed: store-only", dv->id\);\s*\n\s*else if \(worn && worn\[0\]\) ESP_LOGW',
+                 fn_body(glue, "static void delivered_worn(const orb_studio_delivery_t *dv, const char *why, const char *worn)")) is not None)
+    # ---- v192 §6 (ruling 5): a link turns Studio Mode on for the window and says so, once ----
+    sts = fn_body(glue, "bool orb_studio_start(bool ask)")
+    lch = fn_body(glue, "void orb_studio_link_changed(void)")
+    init_b = fn_body(glue, "void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)")
+    task_b = fn_body(glue, "static void studio_task(void *arg)")
+    ck("§6 ruling 5: the sentence is the ruling's, to the letter, with no trailing period",
+       '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"' in glue)
+    ck("§6 the link's own hook marks the window it opens (claim and handover call it)",
+       -1 < lch.find("if (s_hooks.post_nvs)") < lch.find("s_link_arms = true;"))
+    ck("§6 the sentence is painted as the link's window opens, once",
+       re.search(r"if \(s_link_arms\) \{[\s\S]{0,700}?s_link_arms = false;[\s\S]{0,300}?"
+                 r"orb_link_badge_note\(ORB_STUDIO_LINK_NOTE, \d+\);", sts) is not None and sts.count("s_link_arms") == 2)
+    hold = re.search(r"orb_link_badge_note\(ORB_STUDIO_LINK_NOTE, (\d+)\)", sts)
+    ck("§6 the glass holds the sentence no longer than the store notes' 8 s, never the window",
+       hold is not None and int(hold.group(1)) == 8000)
+    ck("§6 the window is the core's one figure: the glue defines no second 15 minutes",
+       re.search(r"#define\s+\w*(IDLE|WINDOW|MINUTE)\w*\s", glue) is None and
+       re.search(r"#define\s+ORB_STUDIO_WORN_WAIT\s", glue) is not None)
+    ck("§6 ruling 5: the boot read paints nothing - a boot opens no window (§1)",
+       "s_link_arms" not in init_b and "orb_studio_sm_start" not in init_b and "ORB_STUDIO_LINK_NOTE" not in init_b)
+    ck("§6 a relink's handover re-opens the window once, on the fresh clock, and the sentence rides it",
+       re.search(r"if \(s_reopen\) \{\s*s_reopen = false;\s*\(void\)orb_studio_start\(false\);", task_b) is not None and
+       task_b.count("s_reopen = false") == 1)
+    ck("§6 the menu's ON row opens a window no sentence claims: only the link's hook marks it",
+       "orb_studio_link_changed" not in code_only(files["main/menu/menu_view.c"]) and
+       glue.count("s_link_arms = true") == 1)
+    sd_b = fn_body(glue, "static const char *seed_theme(const orb_studio_seed_t *sd, bool *end, const char **note)")
+    ck("§6 ruling 5: the claim seed's road keeps its own answer - no worn word, no store-only, no wait",
+       "has_worn" not in fn_body(glue, "static int run_seed(const orb_studio_seed_t *sd)") and
+       "store-only" not in sd_b and "wait_worn(" not in sd_b and
+       -1 < sd_b.find("job_wait();") < sd_b.find("orb_theme_try_why()"))
     # §7.2: the card before any download, the name only through the sanitizer
     sp = fn_body(glue, "static void session_poll(void)")
     ck("A7.1 the card is raised before the first download",

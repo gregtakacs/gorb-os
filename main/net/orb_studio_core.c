@@ -1396,8 +1396,13 @@ int orb_studio_core_rpt_after(const orb_studio_rpt_t *r, bool heard)
 
 /* ---- BF7/BF8: worn ----------------------------------------------------------------------------------- */
 
+/* v1.92 ruling 5 (design §6) appends the eighth word LAST: "store-only" is the answer a design
+ * that went to the store and never to the glass reports, and the one word in the list this
+ * function never returns about a device - orb_studio_core_worn() answers a claim it can make, and
+ * a store-only send makes none. It is here so the report that carries it validates, journals
+ * (step 4) and decodes, and so the site and the report agree on one spelling. */
 static const char *const WORN_WHYS[] = { "no-app", "app-refused", "card-held", "overtaken", "glass-held",
-                                         "timeout", "app-held" };
+                                         "timeout", "app-held", "store-only" };
 
 bool orb_studio_core_worn_why_ok(const char *w)
 {

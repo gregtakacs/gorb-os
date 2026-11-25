@@ -442,6 +442,42 @@ cable → within one second a Studio Mode session is open (INFO/hub card agree),
 minute 14 → it lands; send while the glass shows the clock → clock still on the glass after,
 Holds shows the new theme, `worn:false (store-only)`, and the Themes strip can wear it by hand.
 
+**As built (step 5).** The word is in as planned: `"store-only"` is the eighth and **last**
+`WORN_WHYS` entry (`orb_studio_core.c:1399-1405`), `orb_studio_core_worn_why_ok()` accepts it
+while `storeonly`, `store_only` and `store-only ` are refused, and `orb_studio_core_worn()`
+answers only its seven — pinned by a row over every `show × route × late × held`. The tail
+(`take_delivery`, `orb_studio.c:1071-1079`) is `const char *answer = "store-only"` and the report
+goes the moment the store job is done, with no wear asked for; the delivery's own log line carries
+the store's word at INFO (`delivered_worn`, `orb_studio.c:936-938`), because under ruling 5 a
+stored send is the ordinary case and not an anomaly. **`wait_worn()` is sealed, not
+deleted:** the function stands inside `#if ORB_STUDIO_WORN_WAIT` (`orb_studio.c:953-990`, 0 in
+the tree) and the tail's only call sits in that same arm, so a build that defines the macro
+non-zero gets the old route back — the pause, the 10 s, the word — with no other file touched.
+`orb_app_install` is untouched, and the claim seed still wears itself: `run_seed()`/`seed_theme()`
+call neither the wait nor a show request, pinned by a row.
+
+The window is what a link now shows, on one figure. `orb_studio_link_changed()` — the hook the
+cable claim calls (`orb_net.c:1836`) and the handover calls (`orb_studio.c:604`), and nothing
+else — raises `s_link_arms` (`orb_studio.c:2005-2016`); `orb_studio_start()` paints the sentence
+as the window opens, logs the window's minutes off `ORB_STUDIO_IDLE_US`, and clears the mark, so
+one link paints once (`orb_studio.c:2034-2043`). A relink's handover takes the same road through
+`s_reopen` (`orb_studio.c:1745-1747`), which re-opens exactly one session with a fresh 15-minute
+clock — pinned by a row. A boot reads no state and opens no window at all (§1), so it paints
+nothing, and the menu's ON row opens a window the sentence does not claim. The hold is
+`orb_link_badge_note(…, 8000)`, the store-done family's own, and a row pins the number.
+
+**Deviation (words file).** The sentence could not be *carried* by `words.en.json` under
+`orb.link.studio-on-15`: `tools/orb_page_words.py` refuses every key outside
+`orb.settings|setup|page|err|boot` (its `KEY` grammar, :42) and an `orb.err.*` text must be the
+four-part `no|hint|why|fix` sentence, so the planned entry fails
+`python3 tools/host_orb_page_words_test.py` — a check this step's verify chain names. Widening
+`KEY` and the idle-entry exemption is the generator's edit, the one step 1 made for `orb.boot.*`
+(575b7494), and it is not a file this step may touch; it is also the one line the next step needs
+for the LINK TO ACCOUNT page's own line (§7). Until it lands, the sentence rides the code that
+paints it as `ORB_STUDIO_LINK_NOTE` (`orb_studio.c:54`) with the key named beside it, and the test
+row pins the exact text, so the move to the file is a paste. `orb.link.studio-on-15` therefore
+means: this text, this one place, pending the grammar.
+
 ## 7. BF37 — the major menu item: Link to account / Studio Mode (step 6)
 
 **Current behaviour.** Both states exist but are buried: the LINK TO ACCOUNT page hangs off

@@ -41,7 +41,11 @@
 
 #define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
 #define ORB_STUDIO_JITTER_MS    1000u   /* + 0..1 s on every poll                          */
-#define ORB_STUDIO_IDLE_US      (15LL * 60 * 1000000)   /* the idle timer                  */
+/* §6: the one 15-minute figure, named for what it is - Studio Mode's window. A send's store step
+ * touches it (orb_studio_sm_delivery) and a link opens the window on the same figure
+ * (orb_studio_link_changed marks it, orb_studio_start opens it): the link path that turns studio
+ * on is a send in the site's sense, so it gets the window too. No second constant. */
+#define ORB_STUDIO_IDLE_US      (15LL * 60 * 1000000)   /* Studio Mode's window            */
 #define ORB_STUDIO_RA_CAP_S     300u    /* a Retry-After is waited at most this long       */
 #define ORB_STUDIO_RA_DEFAULT_S 15u     /* a 429/503 that named none                       */
 #define ORB_STUDIO_FAILS_END    3       /* transport failures in a row that end a session  */
@@ -307,7 +311,11 @@ typedef struct {
     /* holds: NULL = absent */
     const orb_studio_holds_t *holds;
     /* BF7/BF8 (bf-v191 firmware §7.3): the delivery's worn, false = absent. worn_why is one
-     * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body. */
+     * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body.
+     * v1.92 ruling 5 (design §6) adds the eighth word: "store-only" rides with worn:false for a
+     * studio send that went to the store and never to the glass, and the device never reports it
+     * about itself - orb_studio_core_worn() answers a claim it can make, and a store-only send
+     * makes none. */
     bool        has_worn;   bool worn;    const char *worn_why;
 } orb_studio_report_t;
 

@@ -566,6 +566,42 @@ const last = () => draws[draws.length - 1];
     global.parent = undefined;
   }
 
+  // ---- the preview pose's date is pinned (v192-ed, owner ruling R3). The pose always wore
+  // 10:09:36 and a fixed moon; its calendar day used to ride the wall clock, so the preview,
+  // its baked words and the clock's text snapshot changed at every midnight. Two child runs,
+  // each with the engine loaded under a different fake Date.now (the wall clock rolled), must
+  // answer the same pose; a caller that names its own date — "Pick a time", a bake's instant —
+  // must still get that date, at the pose's time of day.
+  {
+    const { spawnSync } = require('child_process');
+    const fs = require('fs');
+    const os = require('os');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pose-'));
+    const probe = path.join(dir, 'probe.js');
+    fs.writeFileSync(probe,
+      "Date.now = () => Number(process.env.FAKE_NOW);\n" +
+      "require(process.env.CLOCK_SELFTEST + '/headless-stub.js');\n" +
+      'const E = global.window.WatchEngine, p = E.previewDate(), q = E.previewDate(new Date(2030, 5, 15, 8, 0, 0));\n' +
+      'console.log(JSON.stringify({ p: [p.getFullYear(), p.getMonth(), p.getDate(), p.getDay(), p.getHours(), p.getMinutes(), p.getSeconds()],\n' +
+      '  q: [q.getFullYear(), q.getMonth(), q.getDate(), q.getHours(), q.getMinutes(), q.getSeconds()] }));\n');
+    const run = (iso) => {
+      const r = spawnSync(process.execPath, [probe], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+        env: Object.assign({}, process.env, { FAKE_NOW: Date.parse(iso),
+          CLOCK_SELFTEST: path.resolve(__dirname, '../../../../../apps/clock/editor/_selftest') }) });
+      let out = null; try { out = JSON.parse(r.stdout.trim().split('\n').pop()); } catch (e) { /* reported below */ }
+      return { code: r.status, out };
+    };
+    const A = run('2026-11-24T12:00:00Z'), B = run('2027-06-05T23:30:00Z');   // a Tuesday, then a Saturday in June
+    fs.rmSync(dir, { recursive: true, force: true });
+    ok(A.code === 0 && B.code === 0 && A.out && B.out, 'the engine loads and answers under a clock wound to either date', [A.code, B.code].join('/'));
+    ok(A.out && B.out && JSON.stringify(A.out.p) === JSON.stringify(B.out.p),
+      'the pose is the same on two different real dates', A.out && B.out && JSON.stringify([A.out.p, B.out.p]));
+    ok(A.out && JSON.stringify(A.out.p) === JSON.stringify([2026, 10, 24, 2, 10, 9, 36]),
+      'and it is the pinned day, at the classic time: Tuesday 24 November 2026, 10:09:36', A.out && JSON.stringify(A.out.p));
+    ok(B.out && JSON.stringify(B.out.q) === JSON.stringify([2030, 5, 15, 10, 9, 36]),
+      'a caller that names its date keeps it, wound to the pose’s time of day', B.out && JSON.stringify(B.out.q));
+  }
+
 
   // ---- Start over… (§3.3): a template picked there starts a NEW design in the unsaved slot. The
   // design being left is left exactly as it was — its entry's bytes unchanged, its journal written

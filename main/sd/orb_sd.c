@@ -25,6 +25,13 @@
  * sd_protocol_types.h for the struct types. Without this line the SDHC/SDSC
  * split in log_card() does not compile. */
 #include "sd_protocol_defs.h"
+/* The setup erase counts its own sectors (v192 §3): ff_diskio_register() is the FatFs
+ * component's registration door (diskio_impl.h) and ff_diskio_get_pdrv_card() /
+ * ff_diskio_register_sdmmc() are the sdmmc glue's (diskio_sdmmc.h). Both headers sit in
+ * that component's exported `diskio` include dir, and main already REQUIRES fatfs, so
+ * this is the component's own door and no private file is being reached into. */
+#include "diskio_impl.h"
+#include "diskio_sdmmc.h"
 
 #include "orb_sd.h"
 #include "orb_io_window.h"
@@ -696,12 +703,148 @@ esp_err_t orb_sd_raw_cid(uint8_t out[ORB_SD_CID_LEN])
     return e;
 }
 
-esp_err_t orb_sd_format_mounted(void)
+/*
+ * ---- format progress, v192 step 2 -------------------------------------------------
+ *
+ * The setup erase is FatFs `f_mkfs` on the volume we have mounted, so every sector it
+ * touches goes through the diskio layer. That is the only honest place to instrument:
+ * the count is real writes to the card, not a timer pretending to be one. We take the
+ * sdmmc glue FatFs is already using, re-register it with the write entry wrapped, and
+ * report (done, total) upward for as long as the erase runs.
+ *
+ * `total` is an ESTIMATE of the sectors a FAT32 format writes on this geometry — the
+ * MBR, the two copies of the boot region, both FATs and the first cluster of the root
+ * directory. Progress is therefore real movement toward a target with a fuzzy end, and
+ * 0 means "we cannot price this geometry", which the caller must paint as stage only:
+ * the bar never lies, it is absent instead.
+ */
+extern DRESULT ff_sdmmc_initialize(BYTE pdrv);
+extern DRESULT ff_sdmmc_status(BYTE pdrv);
+extern DRESULT ff_sdmmc_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count);
+extern DRESULT ff_sdmmc_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count);
+extern DRESULT ff_sdmmc_ioctl(BYTE pdrv, BYTE cmd, void *buff);
+
+/* ff.c keeps this one private: the sectors the MBR's hidden geometry reserves in front of
+ * the volume, i.e. the first LBA a format writes. 512-byte sectors, 16 per track. */
+#define FMT_N_SEC_TRACK  16
+
+static struct {
+    orb_sd_fmt_pct_t pct;
+    void *ctx;
+    uint32_t total;             /* sectors the format is expected to write, 0 = unknown */
+    uint32_t done;              /* sectors actually counted so far */
+} s_fmt;
+
+/*
+ * Sectors a FAT32 format writes on this card, from the geometry the format itself uses.
+ * The arithmetic mirrors ff.c f_mkfs for the config this build has (FF_FS_EXFAT 0,
+ * FF_LBA64 0): the volume starts at sector N_SEC_TRACK, n_clst is what is left of it in
+ * whole allocation units minus the two reserved clusters, and one FAT is the cluster
+ * table rounded up plus its two reserved entries. MBR + VBR + backup VBR/FSINFO + both
+ * FATs + one cluster of root directory is what comes off the card.
+ *
+ * Returns 0, meaning unknown, for anything this price does not cover: no card, a volume
+ * too small to hold the metadata, a card the driver cannot write at the far end, or a
+ * geometry f_mkfs would answer FAT16 for. A wrong estimate painted as a right one is the
+ * failure mode the spec calls out, and 0 is how the caller learns not to draw a bar.
+ */
+static uint32_t fmt_estimate_sectors(const sdmmc_card_t *card)
+{
+    if (card == NULL)
+        return 0;
+    const uint64_t ss = card->csd.sector_size;
+    const uint64_t cap = card->csd.capacity;
+    if (ss == 0 || ss > UINT32_MAX || cap <= (uint64_t)FMT_N_SEC_TRACK + 4)
+        return 0;                          /* no geometry, or it would underflow below */
+
+    const uint64_t b_vol = FMT_N_SEC_TRACK; /* first sector past the MBR's hidden track */
+    const uint64_t sz_vol = cap - b_vol;
+    /* The mount asks for 16 KB clusters; ff.c caps an allocation unit at FF_MAX_SEC (512)
+     * sectors, so for a 512-byte sector — every SD card — that is 32 sectors. */
+    uint64_t pau = s_mount_cfg.allocation_unit_size / ss;
+    if (pau > 512)
+        pau = 512;
+    if (pau == 0)
+        pau = 1;
+
+    uint64_t n_clst = (sz_vol - 4) / pau - 2;
+    if (n_clst < 65525)
+        return 0;                          /* f_mkfs would answer FAT16: different price */
+    const uint64_t sz_fat = (n_clst * 4 + 8 + ss - 1) / ss;
+    const uint64_t total = 1 + 1 + 3 + 2 * sz_fat + pau;
+    if (total == 0 || total > cap || total > UINT32_MAX)
+        return 0;
+    return (uint32_t)total;
+}
+
+/* One report upward: never more than the target, and never for a caller that did not ask. */
+static void fmt_report(uint32_t done)
+{
+    if (s_fmt.pct == NULL)
+        return;
+    if (s_fmt.total && done > s_fmt.total)
+        done = s_fmt.total;
+    s_fmt.pct(s_fmt.ctx, done, s_fmt.total);
+}
+
+/* The diskio write, counted. Only a counted write moves the number: a failed one is not
+ * progress, and reading the line again is the caller's job, not ours. */
+static DRESULT fmt_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)
+{
+    const DRESULT r = ff_sdmmc_write(pdrv, buff, sector, count);
+    if (r == RES_OK)
+        fmt_report(s_fmt.done += count);
+    return r;
+}
+
+/* The five glue entries, our write in place of theirs. IDF builds this struct privately
+ * inside ff_diskio_register_sdmmc(), so the counting copy is spelled out here — every
+ * other entry is the very same function, which is the point: nothing about how the format
+ * reaches the card changes except that we hear about the writes. */
+static const ff_diskio_impl_t s_fmt_impl_counting = {
+    .init = &ff_sdmmc_initialize,
+    .status = &ff_sdmmc_status,
+    .read = &ff_sdmmc_read,
+    .write = &fmt_write,
+    .ioctl = &ff_sdmmc_ioctl,
+};
+
+/*
+ * Put the counting glue on the drive the card is bound to, or take the pristine one back.
+ * ff_diskio_get_pdrv_card is the same lookup the mount did; 0xff means this card was never
+ * registered through the sdmmc glue (it is not the mounted one any more) and there is
+ * nothing to hook. Teardown is ff_diskio_register_sdmmc, IDF's own registration, so what
+ * the volume ends with is exactly what it started with — including the card table.
+ */
+static esp_err_t fmt_hook(const sdmmc_card_t *card, int on)
+{
+    const BYTE pdrv = ff_diskio_get_pdrv_card(card);
+    if (pdrv == 0xff)
+        return ESP_FAIL;
+    if (on)
+        ff_diskio_register(pdrv, &s_fmt_impl_counting);
+    else
+        ff_diskio_register_sdmmc(pdrv, (sdmmc_card_t *)card);
+    return ESP_OK;
+}
+
+esp_err_t orb_sd_format_mounted(orb_sd_fmt_pct_t pct, void *ctx)
 {
     orb_sd_lock();
     if (!s_mounted || !s_card || s_share_held || s_usb_owns) {
         orb_sd_unlock();
         return ESP_ERR_INVALID_STATE;
+    }
+    memset(&s_fmt, 0, sizeof(s_fmt));
+    if (pct != NULL) {
+        s_fmt.pct = pct;
+        s_fmt.ctx = ctx;
+        s_fmt.card = s_card;
+        s_fmt.total = fmt_estimate_sectors(s_card);
+        if (fmt_hook(s_card, 1) != ESP_OK)
+            s_fmt.total = 0;               /* no hook, no counts: paint the stage only */
+        else
+            fmt_report(0);                 /* first moment: 0 of total, so the bar starts empty */
     }
     /* In place: f_mkfs on the volume the mount found, the MBR untouched. The 4 KB work
      * buffer is ff_memalloc's, PSRAM by CONFIG_FATFS_ALLOC_PREFER_EXTRAM (pinned in

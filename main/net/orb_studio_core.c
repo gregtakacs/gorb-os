@@ -1587,12 +1587,66 @@ const char *orb_studio_core_show_row(bool found, bool installed, bool is_app)
     return NULL;
 }
 
+/* SH (orb-os-net docs/specs/sh-design.md §10): the check-in's `holds` arm,
+ * {"themes":[{"id","serial","faceS"?},...]}. The pairs are the ones the card listed, verbatim
+ * (an id outside the grammar left out, an id twice sent once - the site refuses a theme named
+ * twice), newest bake first (an unstated bake last, ties in the card's order), at most 64, cut
+ * whole from the back to leave `reserve` bytes for the tail. `faceS` rides only when measured:
+ * absent is "not measured", and 0 would be a claim that the theme never showed. */
+#define CHECKIN_SORT_MAX (2 * ORB_STUDIO_THEMES_MAX)
+static void put_checkin_holds(wr_t *w, const orb_studio_holds_t *h, size_t reserve)
+{
+    uint16_t ord[CHECKIN_SORT_MAX];
+    int n = 0;
+    for (int i = 0; i < h->n_themes && n < CHECKIN_SORT_MAX; i++) {
+        const orb_studio_theme_t *t = &h->themes[i];
+        if (!orb_studio_theme_id_ok(t->id)) continue;
+        bool dup = false;
+        for (int k = 0; k < n && !dup; k++)
+            if (!strcmp(h->themes[ord[k]].id, t->id)) dup = true;
+        if (dup) continue;
+        const uint32_t b = t->baked_s;      /* a stable insertion: the newest bake first */
+        int k = n;
+        for (; k > 0; k--) {
+            if (h->themes[ord[k - 1]].baked_s >= b) break;
+            ord[k] = ord[k - 1];
+        }
+        ord[k] = (uint16_t)i;
+        n++;
+    }
+    put(w, ",\"holds\":{\"themes\":[");
+    int sent = 0;
+    for (int k = 0; k < n && sent < ORB_STUDIO_THEMES_MAX && !w->bad; k++) {
+        const orb_studio_theme_t *t = &h->themes[ord[k]];
+        /* {"id":"<64>","serial":4294967295,"faceS":86400} and the comma: at most 108 bytes. */
+        if (w->n + 110 + reserve > w->cap) break;
+        if (sent++) put(w, ",");
+        put(w, "{\"id\":");
+        put_str(w, t->id);
+        put(w, ",\"serial\":");
+        putf_u(w, t->serial);
+        const int32_t fs = h->face_s[ord[k]];
+        if (fs >= 0) {
+            put(w, ",\"faceS\":");
+            putf_u(w, (unsigned long)(fs > 86400 ? 86400 : fs));
+        }
+        put(w, "}");
+    }
+    put(w, "]}");
+}
+
 static const char *const RESET_WORDS[] = { "poweron", "panic", "brownout", "wdt", "sw", "other" };
 
-int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *h,
+int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *held,
                                  const orb_studio_telemetry_t *t)
 {
     wr_t w = { out, cap, 0, cap == 0 };
+    /* SH (sh-design §10): with the face arm the themes ride in `holds` instead (the site's
+     * check-in grammar names `holds` and no top-level `themes`), so the BF35 writer below is
+     * shown an unlisted card and stays silent. */
+    orb_studio_holds_t arm;
+    const orb_studio_holds_t *h = held;
+    if (held && held->face_s) { arm = *held; arm.n_themes = -1; h = &arm; }
     if (!h || !h->firmware) return -1;
     put(&w, "{\"firmware\":");
     put_str(&w, h->firmware);
@@ -1608,6 +1662,9 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
         put(&w, ",\"themes\":");
         put_themes(&w, h, 110);
     }
+    /* SH: the face arm, where the themes rode - the same tail budget plus its closing "}".
+     * A card that cannot be listed says nothing: no `holds` at all. */
+    if (held->face_s && held->n_themes >= 0) put_checkin_holds(&w, held, 112);
     put(&w, ",\"freeKb\":");
     putf_u(&w, clamp_kb(h->free_kb));
     if (!t || !t->on) {

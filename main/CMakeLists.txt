@@ -158,6 +158,10 @@ idf_component_register(
         # report, the check-in; the core is pure C, compiled verbatim by tools/host_studio_test.py.
         "net/orb_studio_core.c"
         "net/orb_studio.c"
+        # SH (orb-os-net sh-design §10, T5): the face-time meter the check-in's holds.themes
+        # carries - the pure rule and table (tools/host_face_time_test.py) and its glue.
+        "net/orb_face_time_core.c"
+        "net/orb_face_time.c"
         "setup/setup_view.c"
         "net/orb_home.c"
         # radar-plan §2.1: the three places beside home, one OS setting.

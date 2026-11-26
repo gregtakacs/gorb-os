@@ -37,6 +37,7 @@
 #include "orb_studio_core.h" /* BF7/BF8: the watched switch's fate words (ORB_STUDIO_ROUTE_*) */
 #include "orb_net.h"        /* K2 §3: is a pairing card on the glass? the poll erases synthetic events while one is */
 #include "orb_confirm.h"    /* K1-2: and a confirm card: the same erasure while one is up */
+#include "orb_face_time.h"    /* SH §10: the poll samples the glass for the face-time meter */
 #include "orb_io_window.h"  /* F8: an OTA's flash erase is a large transfer, not a stall */
 #include "orb_restart.h"    /* F8: the heal names itself before its restart */
 #include "lvgl.h"
@@ -590,6 +591,7 @@ static void poll_timer_cb(lv_timer_t *timer)
     /* First, and before the knob work can skew the timestamp: has the view this
      * task last switched to actually reached the glass yet? */
     if (s_sw_open_us) switch_window_close(now);
+    orb_face_time_poll();            /* SH §10 (T5): the glass's face time, once a second */
     knob_poll();
 
     s_poll_phys = false;             /* a press is exactly one dispatch (K1-4) */

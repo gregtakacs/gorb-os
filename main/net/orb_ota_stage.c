@@ -631,15 +631,23 @@ esp_err_t orb_ota_stage_feed(orb_ota_stage_t *s, const void *buf, size_t n)
         return ESP_OK;
 
     if (s->state == ST_OPEN) {
-        /* Filling the head the gate reads. No byte has touched flash. */
+        /* Filling the head the gate reads. No byte has touched flash. A chunk
+         * larger than the room left takes only what fills the head; the rest of
+         * it is written below, in this same call, once the gate has passed —
+         * a caller pushing its own buffer (the site fetch) never loses bytes
+         * to where the head happened to end. memmove: the LAN caller recv()s
+         * into the window, so buf may already BE s->buf + s->bufn. */
         const size_t room = ((size_t)s->clen < (size_t)OTA_CHUNK) ? (size_t)s->clen : (size_t)OTA_CHUNK;
-        if (s->bufn + n > room)
-            n = room - s->bufn;
-        memcpy(s->buf + s->bufn, buf, n);
-        s->bufn += n;
-        if (s->bufn >= room)
-            ota_stage_gate(s);   /* may answer; the caller reads the getters either way */
-        return ESP_OK;
+        const size_t take = (s->bufn + n > room) ? room - s->bufn : n;
+        memmove(s->buf + s->bufn, buf, take);
+        s->bufn += take;
+        if (s->bufn < room)
+            return ESP_OK;
+        ota_stage_gate(s);       /* may answer; the caller reads the getters either way */
+        if (s->state != ST_WRITING || take == n)
+            return ESP_OK;
+        buf = (const char *)buf + take;
+        n -= take;
     }
 
     const esp_err_t e = st_write(s, buf, n);

@@ -20,10 +20,10 @@ Three things are pinned here that no ESP-IDF build can see:
    offer's pair is checked before any stage exists, and the two files are
    registered in main/CMakeLists.txt.
 
-4. THE DRIVEN LADDER (review fix F1) — orb_ota_stage.c compiled verbatim
+4. THE DRIVEN LADDER (review fixes F1, F3) — orb_ota_stage.c compiled verbatim
    against a RAM flash, a real SHA-256 and a scripted signature core, driven
-   begin -> feed -> finish -> abort the way h_ota_body drives it (its write
-   window) over every
+   begin -> feed -> finish -> abort the way both callers drive it (h_ota_body's
+   write window, and fetch_firmware's sink pushing its own buffer) over every
    image size and chunking listed in CHUNKINGS/SIZES, under LAN and SITE: a good
    image must reach "200 OK" with the slot holding exactly its bytes and
    committed; every refusal must still refuse and release the door, the handle
@@ -265,7 +265,7 @@ def cmake_checks():
         say(bool(row), "%s is a live source row in main/CMakeLists.txt" % rel)
 
 
-# ---- 4. the driven ladder (review fix F1) -------------------------------------
+# ---- 4. the driven ladder (review fixes F1, F3) -------------------------------------
 #
 # orb_ota_stage.c compiled VERBATIM (a byte-identical copy beside the shims, so its
 # quoted includes find the shims and not main/net's real headers) against a flash
@@ -767,7 +767,6 @@ def run_stage_cases(exe, lines):
     return rows
 
 
-MODES = ("window",)
 CHUNKINGS = ("1", "7", "1000", "1024", "4096", "4097", "1024,1024,1000,1024", "1,7,4096,4097", "100000")
 SIZES = (96, 3000, 4096, 4097, 20001, 40000)
 
@@ -785,7 +784,7 @@ def drive_checks(stager_src=None, quiet=False):
             open(path, "wb").write(img)
             sha = hashlib.sha256(img).hexdigest()
             for pol in ("lan", "site"):
-                for mode in MODES:
+                for mode in ("window", "push"):
                     for chunks in CHUNKINGS:
                         wv, ws = ("v1.1.0", sha) if pol == "site" else ("-", "-")
                         cases.append("%s %s %s %s %s %s v1.0.0 -" % (pol, mode, path, chunks, wv, ws))
@@ -801,7 +800,7 @@ def drive_checks(stager_src=None, quiet=False):
                 bad.setdefault((pol, mode), []).append((size, chunks, row and (row["status"], row["finish"],
                                                                                 row["slot"] == sha, row["body"][:60])))
         for pol in ("lan", "site"):
-            for mode in MODES:
+            for mode in ("window", "push"):
                 b = bad.get((pol, mode), [])
                 say(not b, "%s/%s: a good image reaches 200 staged, the slot holds exactly its bytes and is "
                            "committed, the door is released, for every size %s x chunking %s%s"
@@ -821,15 +820,15 @@ def drive_checks(stager_src=None, quiet=False):
         junk = os.path.join(d, "junk.bin"); open(junk, "wb").write(b"\x00" * 20001)
         neg = [
             ("site: a hash that is not the image's -> 400 damaged, nothing committed",
-             "site window %s 1000 v1.1.0 %s v1.0.0 -" % (gp, "0" * 64),
+             "site push %s 1000 v1.1.0 %s v1.0.0 -" % (gp, "0" * 64),
              lambda r: r["status"] == "400 Bad Request" and r["why"] == "the download is damaged"
              and not r["boot"] and r["head"] == "ff"),
             ("site: the version offered is not the image's -> 409 not offered",
-             "site window %s 4097 v1.2.0 %s v1.0.0 -" % (gp, gsha),
+             "site push %s 4097 v1.2.0 %s v1.0.0 -" % (gp, gsha),
              lambda r: r["status"] == "409 Conflict" and r["why"] == "the image is not the version offered"
              and not r["boot"]),
             ("site: an older image is refused at the gate, before any erase",
-             "site window %s 1000 v0.9.0 %s v1.0.0 -" % (op, osha),
+             "site push %s 1000 v0.9.0 %s v1.0.0 -" % (op, osha),
              lambda r: r["status"] == "409 Conflict" and r["why"] == "not newer than the running firmware"
              and r["head"] == "a5" and r["asks"] == 0),
             ("site: an unsigned image -> 403 unsigned, the first sector erased",
@@ -837,32 +836,32 @@ def drive_checks(stager_src=None, quiet=False):
              lambda r: r["status"] == "403 Forbidden" and r["why"] == "not signed by a release key this orb trusts"
              and not r["boot"] and r["head"] == "ff"),
             ("lan: an unsigned image -> 403 signature, nothing committed",
-             "lan window %s 7 - - v1.0.0 -" % up,
+             "lan push %s 7 - - v1.0.0 -" % up,
              lambda r: r["status"] == "403 Forbidden" and '"error":"signature"' in r["body"] and not r["boot"]),
             ("lan: an older image asks the knob; NO refuses before any erase",
-             "lan window %s 1000 - - v1.0.0 knob=no" % op,
+             "lan push %s 1000 - - v1.0.0 knob=no" % op,
              lambda r: r["status"] == "409 Conflict" and "downgrade_not_confirmed" in r["body"]
              and r["asks"] == 1 and r["head"] == "a5"),
             ("lan: an older image the knob allows stages",
-             "lan window %s 1000 - - v1.0.0 knob=yes" % op,
+             "lan push %s 1000 - - v1.0.0 knob=yes" % op,
              lambda r: r["status"] == "200 OK" and r["asks"] == 1 and r["boot"] and r["slot"] == osha),
             ("lan: the identical stamp is refused 409 same_version",
              "lan window %s 4096 - - v1.1.0 -" % gp,
              lambda r: r["status"] == "409 Conflict" and "same_version" in r["body"] and r["head"] == "a5"),
             ("lan: not an image -> 400 not_an_image, nothing erased",
-             "lan window %s 4097 - - v1.0.0 -" % junk,
+             "lan push %s 4097 - - v1.0.0 -" % junk,
              lambda r: r["status"] == "400 Bad Request" and "not_an_image" in r["body"] and r["head"] == "a5"),
             ("a body cut short of its length -> 400 aborted, nothing committed",
-             "lan window %s 1000 - - v1.0.0 cut=9000" % gp,
+             "lan push %s 1000 - - v1.0.0 cut=9000" % gp,
              lambda r: r["status"] == "-" and not r["boot"] and r["head"] == "ff"),
             ("site: a body cut short -> no commit, first sector erased",
              "site window %s 4096 v1.1.0 %s v1.0.0 cut=12288" % (gp, gsha),
              lambda r: not r["boot"] and r["head"] == "ff"),
             ("a short body before the head fills -> finish answers 400 aborted",
-             "lan window %s 1000 - - v1.0.0 cut=3000" % gp,
+             "lan push %s 1000 - - v1.0.0 cut=3000" % gp,
              lambda r: not r["boot"] and r["head"] == "a5"),
             ("and after every one of these, a good image still stages (the door was released)",
-             "site window %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha),
+             "site push %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha),
              lambda r: r["status"] == "200 OK" and r["boot"] and r["slot"] == gsha),
         ]
         rows = run_stage_cases(exe, [c for _, c, _ in neg])
@@ -927,6 +926,9 @@ def mutate_all():
         ("stager (F1): finish refuses the unanswered stage every good upload is",
          lambda: sub1(STAGER, stager, "    if (!s)\n        return ESP_ERR_INVALID_ARG;\n    if (s->status ||",
                       "    if (!s || !s->status)\n        return ESP_ERR_INVALID_ARG;\n    if (s->status ||")),
+        ("stager (F3): the rest of the chunk that filled the head is dropped",
+         lambda: sub1(STAGER, stager, "        if (s->state != ST_WRITING || take == n)\n            return ESP_OK;",
+                      "        return ESP_OK;")),
         ("stager: abort keeps a half-written, uncommitted slot",
          lambda: sub1(STAGER, stager, "if (s->wrote && !s->committed && s->target)", "if (0)")),
         ("stager: the glass is unparked twice (finish, then the release)",

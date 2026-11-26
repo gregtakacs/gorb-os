@@ -81,6 +81,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "input_router.h"
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
 #include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
+#include "orb_ota_stage.h"   /* OM-F2: the firmware stager — h_ota_body is its caller now */
 #include "orb_tls_mem.h"    /* F2: the scoped PSRAM switch around the signature checks, and tls_live in /status */
 #include "orb_version.h"    /* K1-2: the one version order (docs/signing.md §5) */
 #include "orb_sigstore.h"   /* K1-2: the downgrade the owner allowed gets logged */
@@ -6106,435 +6107,120 @@ static esp_err_t h_wifi_ap(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"error\":\"the setup hotspot opens only when the orb has no working network\",\"code\":\"hotspot_not_needed\"}");
 }
 
-/* -------------------------------------------------------------------------
- * OTA: upload an app image over the LAN and stage it in the inactive A/B slot.
+/* OM-F2: the thin HTTP caller of the firmware stager. Everything the order
+ * does — the busy flag, the buffers, the K1-2 ladder, the SITE refusals —
+ * lives in main/net/orb_ota_stage.c and the choice between the two doors in
+ * main/net/orb_ota_policy.c. This function only reads the offer out of the
+ * headers, moves the bytes the stager asks for, and sends the stager's one
+ * answer once the body is over. It never calls orb_confirm_ask directly: the
+ * ask is the stager's, and it happens only under the LAN policy (F-D2.2).
  *
- * Deliberately NOT esp_https_ota: that pulls in its own HTTP client plus TLS
- * handling, and TLS is terminated upstream by the reverse proxy (see orb_net.h),
- * so the device-side equivalent is a plain POST over esp_ota_ops. It would also
- * require the download to be reachable FROM the device, which a LAN-side page
- * driving a sealed device on someone's laptop is not.
- *
- * Staged, never auto-applied: /api/v1/ota writes, validates, and sets the boot
- * partition; the caller then decides when to reboot via /api/v1/reboot. A device
- * showing the time to a whole household should not reboot because a curl
- * finished, and staging first means a bad upload costs nothing — the running
- * image is untouched until that second request.
- * ------------------------------------------------------------------------- */
-
-#define OTA_CHUNK 4096   /* static buffer, not stack — see cfg.stack_size in httpd_start() */
-
-/* Smallest credible app image: 24 B image header + one segment header + the
- * appended SHA-256. Below this it is not an image, and rejecting it here saves
- * erasing a 2 MB slot for garbage. */
-#define OTA_MIN_BYTES 96
-
-static bool s_ota_busy;   /* one upload at a time; httpd has 3 slots */
-
-/* The 413 an image larger than the spare slot hears, before a byte is staged. `error` and
- * `max` are what every firmware since v1.2 answers (Orb Manager reads them from an older
- * orb); `size` and the sentence are Layout E's (docs/specs/layout-e-design.md §4b): a
- * partition table never arrives over the air, so an orb cabled before v1.9.0 keeps 2.75 MB
- * slots until one cable install gives it 3.5 MB ones. The sentence carries no client bytes.
- * Pure (snprintf only): host_confirm_test.py compiles it on its own and parses the JSON. */
-#define OTA_TOO_LARGE_BYTES 384
-static void ota_too_large_body(char *out, size_t cap, uint32_t size, uint32_t max)
+ * The io bracket and the receiving loop stay here, textual:
+ *   orb_io_upload_begin / httpd_req_recv / orb_io_upload_end — F24, and the
+ * one-call-per-request rule the auth gate audits. */
+static void st_ota_answer(httpd_req_t *req, orb_ota_stage_t *s)
 {
-    snprintf(out, cap,
-             "{\"error\":\"too large\",\"max\":%u,\"size\":%u,\"detail\":\"this firmware is %u bytes "
-             "and this orb's update slot holds %u. An orb set up before v1.9.0 has the smaller "
-             "slots: install this firmware once over the USB cable (Orb Manager's cable install, "
-             "or the setup page), and its Wi-Fi, pairings, apps and themes stay\"}",
-             (unsigned)max, (unsigned)size, (unsigned)size, (unsigned)max);
-}
-
-static esp_err_t ota_reject(httpd_req_t *req, esp_ota_handle_t *h,
-                            const char *status, const char *msg, esp_err_t logged)
-{
-    if (h && *h) {
-        esp_ota_abort(*h);      /* frees the ops entry; slot left uncommitted */
-        *h = 0;
-    }
-    if (s_ota_busy) orb_restart_ota_mark("refused");   /* F8: the door's last stage */
-    s_ota_busy = false;
-    if (logged != ESP_OK) ESP_LOGE(TAG, "ota: %s (%s)", msg, esp_err_to_name(logged));
-    else                  ESP_LOGE(TAG, "ota: %s", msg);
-    httpd_resp_set_status(req, status);
-    /* Echo the reason in the body, not just the status line: every msg here is a
-     * string literal (never client data, so no escaping hazard), and an upload
-     * that fails while the user is staring at a progress bar has to say why
-     * without anyone attaching a serial cable to a mounted device. */
-    char body[160];
-    const int n = (logged != ESP_OK)
-        ? snprintf(body, sizeof(body), "{\"error\":\"%s\",\"detail\":\"%s\"}", msg, esp_err_to_name(logged))
-        : snprintf(body, sizeof(body), "{\"error\":\"%s\"}", msg);
-    if (n < 0 || (size_t)n >= sizeof(body))
-        return httpd_resp_sendstr(req, "{\"error\":\"update rejected\"}");
-    return httpd_resp_sendstr(req, body);
-}
-
-/* ---- K1-2: the signed-only order (docs/specs/k1-2-ota.md) ----------------------
- *
- * The flow the contract dictates: receive before erasing, read the version
- * before the first erase, let the knob answer a downgrade, and only trust the
- * bytes once a compiled-in release key has signed exactly clen of them. */
-
-/* A reader on a memory block (the buffered first chunk) for the orb_sig core,
- * which bounds every read by file_len before calling — but the bound is
- * re-checked here, because this reader is the promise itself. */
-typedef struct { const uint8_t *b; size_t n; } ota_mem_t;
-
-static int ota_mem_read(void *ctx, size_t off, void *dst, size_t n)
-{
-    const ota_mem_t *m = (const ota_mem_t *)ctx;
-    if (n == 0 || off > m->n || n > m->n - off) return -1;
-    memcpy(dst, m->b + off, n);
-    return 0;
-}
-
-/* A reader on the staged slot for the post-write signature check: the file is
- * exactly the clen bytes written at the slot's start, so a signature sector
- * that claims more than the upload delivered fails as damaged, not as a read
- * past the partition. */
-static int ota_part_read(void *ctx, size_t off, void *dst, size_t n)
-{
-    const esp_partition_t *p = (const esp_partition_t *)ctx;
-    if (n == 0 || off > p->size || n > p->size - off) return -1;
-    return esp_partition_read(p, off, dst, n) == ESP_OK ? 0 : -1;
-}
-
-/* Client-named bytes enter a JSON body only through here. orb_sig_fw_version
- * already refuses non-printables in a version, and the running stamp comes
- * from the image descriptor, but the handler escapes '"' and '\' and dots
- * anything outside printable ASCII anyway — an echo is an echo. */
-static void ota_json_esc(char *dst, size_t dstsz, const char *src)
-{
-    size_t o = 0;
-    for (const char *p = src; *p && o + 1 < dstsz; p++) {
-        const unsigned char c = (const unsigned char)*p;
-        if (c == '"' || c == '\\') {
-            if (o + 2 >= dstsz) break;
-            dst[o++] = '\\'; dst[o++] = (char)c;
-        } else if (c < 0x20 || c > 0x7E) {
-            dst[o++] = '.';
-        } else {
-            dst[o++] = (char)c;
-        }
-    }
-    dst[o] = '\0';
-}
-
-/* Refuse before anything is staged and before the glass is parked: release
- * the flag, name the refusal once (an ESP_LOGW line per refusal, the contract's
- * tally), and send the caller-built JSON body. */
-static esp_err_t ota_refuse(httpd_req_t *req, const char *status, const char *json)
-{
-    orb_restart_ota_mark("refused");   /* F8: every caller holds the door */
-    s_ota_busy = false;
-    ESP_LOGW(TAG, "ota: refused: %s", json);
-    httpd_resp_set_status(req, status);
-    return httpd_resp_sendstr(req, json);
-}
-
-/* The card's words. which: 0 = an older install, 1 = a differently-built
- * same release, 2 = no provable order (a stamp that does not parse). Stamps
- * reach the label clamped to 20 chars — the contract's sentences fit the
- * card's 160 bytes against that bound (the longest is 144), and a dropped
- * build-metadata tail hides nothing the owner decides on. */
-static void ota_confirm_words(const char *from, const char *to, int which,
-                              char title[16], char body[161])
-{
-    char fc[21], tc[21];
-    const size_t lf = strlen(from), lt = strlen(to);
-    memcpy(fc, from, lf < 20 ? lf : 20); fc[lf < 20 ? lf : 20] = '\0';
-    memcpy(tc, to,   lt < 20 ? lt : 20); tc[lt < 20 ? lt : 20] = '\0';
-    switch (which) {
-        case 0:
-            snprintf(title, 16, "%s", "OLDER FIRMWARE");
-            snprintf(body, 161, "Install firmware %s over %s? Press the knob to allow. Turn it to cancel.",
-                     tc, fc);
-            break;
-        case 1:
-            snprintf(title, 16, "%s", "SAME RELEASE");
-            snprintf(body, 161, "Install another build of %s over %s? Press the knob to allow. Turn it to cancel.",
-                     tc, fc);
-            break;
-        default:
-            snprintf(title, 16, "%s", "FIRMWARE");
-            snprintf(body, 161, "Install firmware %s? This orb can't tell if it is newer than %s. Press the knob to allow. Turn it to cancel.",
-                     tc, fc);
-            break;
-    }
+    const char *status = orb_ota_stage_http_status(s);
+    if (!status)
+        return;
+    httpd_resp_set_status(req, status);   /* the stager's status line, verbatim */
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, orb_ota_stage_json(s));
 }
 
 static esp_err_t h_ota_body(httpd_req_t *req)
 {
+    static char want_version[32];
+    static char want_sha[65];
+    orb_ota_stage_t *s = NULL;
+    esp_err_t e;
+    int hdr_len, got;
+    orb_ota_policy_t policy = ORB_OTA_LAN;
+    char pol[8];
+
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 
-    /* Was `static char ota_buf[OTA_CHUNK]` — 4 KB out of internal .bss. The
-     * 2026-10-24 boot audit put the ESP_ERR_HTTPD_TASK failure on the last few KB
-     * of link-time internal RAM; this buffer is one of the reclaimed blocks.
-     * PSRAM is correct here: the OTA stream handler is pure CPU between recv and
-     * esp_ota_write (the flash driver bounce-handles the PSRAM source itself),
-     * and the block is allocated once, on the first upload, then kept. */
-    static char *s_ota_buf;
-    if (!s_ota_buf) {
-        s_ota_buf = heap_caps_malloc(OTA_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!s_ota_buf) return ota_reject(req, NULL, "503 Service Unavailable",
-                                          "ota buffer alloc failed (psram)", ESP_ERR_NO_MEM);
+    /* The offered order (F5.5c): the exact version this upload claims to be,
+     * and the lowercase hex sha256 of the image the download served. Only the
+     * site channel requires them, and only the stager's policy reads them. */
+    hdr_len = httpd_req_get_hdr_value_len(req, "X-Orb-Want-Version");
+    if (hdr_len > 0 && hdr_len < (int)sizeof(want_version))
+        httpd_req_get_hdr_value_str(req, "X-Orb-Want-Version", want_version, hdr_len + 1);
+    else
+        want_version[0] = '\0';
+    hdr_len = httpd_req_get_hdr_value_len(req, "X-Orb-Want-Sha256");
+    if (hdr_len > 0 && hdr_len < (int)sizeof(want_sha))
+        httpd_req_get_hdr_value_str(req, "X-Orb-Want-Sha256", want_sha, hdr_len + 1);
+    else
+        want_sha[0] = '\0';
+    pol[0] = '\0';
+    if (httpd_req_get_hdr_value_len(req, "X-Orb-OTA-Policy") < (int)sizeof(pol) &&
+        httpd_req_get_hdr_value_str(req, "X-Orb-OTA-Policy", pol, sizeof(pol)) == ESP_OK &&
+        strcmp(pol, "site") == 0)
+        policy = ORB_OTA_SITE;
+
+    e = orb_ota_stage_begin(&s, (int)req->content_len, policy, want_version, want_sha);
+    if (e == ESP_ERR_INVALID_ARG && !s) {
+        /* A site order without the full pair never starts a stage (F-D2.2):
+         * the promise the offer was made on is already broken. */
+        ESP_LOGW(TAG, "ota: refused: site order without the offered pair");
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req,
+            "{\"error\":\"refused\",\"code\":\"orb.link.ota-not-offered\","
+            "\"message\":\"the image is not the version offered\"}");
+        return ESP_OK;
     }
-
-    const int clen = (int)req->content_len;
-
-    /* Content-Length is mandatory, not mere strictness. esp_ota_begin() erases
-     * align_up(size, sector) when given a size, but the ENTIRE 2 MB slot when
-     * handed OTA_SIZE_UNKNOWN (esp_ota_ops.c:147-153) — and flash erase runs with
-     * the cache disabled, which stalls the LVGL task and blanks the clock for
-     * seconds. Taking the declared length shrinks that stall to the ~1.3 MB
-     * actually being written. A chunked upload gets 411, not a blackout. */
-    if (clen <= 0) return ota_reject(req, NULL, "411 Length Required",
-                                     "Content-Length required", ESP_OK);
-    if (clen < OTA_MIN_BYTES) return ota_reject(req, NULL, "400 Bad Request",
-                                                "body too small to be an image", ESP_OK);
-    if (s_ota_busy) return ota_reject(req, NULL, "409 Conflict",
-                                      "an update is already in progress", ESP_OK);
-
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    const esp_partition_t *target  = esp_ota_get_next_update_partition(NULL);
-    if (!target) return ota_reject(req, NULL, "507 Insufficient Storage",
-                                   "no spare app slot found", ESP_OK);
-    if (running && target->subtype == running->subtype) {
-        /* The S3 cannot OTA into the partition it is running from. With only
-         * ota_0/ota_1, hitting this means the slot pairing is broken. */
-        return ota_reject(req, NULL, "507 Insufficient Storage",
-                          "next update slot is the running one", ESP_OK);
+    if (e != ESP_OK && !s) {
+        /* the door is taken by a live stage: the flag's own answer, as today */
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"error\":\"ota_busy\"}");
+        return ESP_OK;
     }
-    if ((size_t)clen > target->size) {
-        EXT_RAM_BSS_ATTR static char m[OTA_TOO_LARGE_BYTES];   /* PSRAM: internal RAM is the board's cliff */
-        ota_too_large_body(m, sizeof m, (uint32_t)clen, (uint32_t)target->size);
-        ESP_LOGE(TAG, "ota: %d B refused, the spare slot %s holds %u B",
-                 clen, target->label, (unsigned)target->size);
-        httpd_resp_set_status(req, "413 Payload Too Large");
-        return httpd_resp_sendstr(req, m);
-    }
-
-    s_ota_busy = true;
-    orb_restart_ota_stage("receiving", 0, (uint32_t)clen);   /* F8: stages kept in RTC memory */
-    ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
-             clen, target->label, (unsigned)target->address);
-
-    /* K1-2, in this order: the first chunk, then the version, then the knob —
-     * and only then the glass and the flash. The image header and app
-     * descriptor live in the first 80 bytes, so one chunk already says whether
-     * this is an image at all and what stamp it carries; a refusal below costs
-     * no erase and no parked clock, and the upload's remaining bytes wait in
-     * TCP while the owner reads the card (the contract's edge case, stated). */
-    const int first = clen < OTA_CHUNK ? clen : OTA_CHUNK;
-    const int first_got = httpd_req_recv(req, s_ota_buf, (size_t)first);
-    if (first_got <= 0) {
-        const esp_err_t rv = ota_reject(req, NULL, "400 Bad Request", "upload aborted by client", ESP_OK);
-        orb_restart_ota_mark("aborted");
-        return rv;
-    }
-
-    ota_mem_t mr = { .b = (const uint8_t *)s_ota_buf, .n = (size_t)first_got };
-    char incoming[32];
-    int vrc;
-    orb_tls_mem_psram_begin();   /* F2: whatever the checker's mbedTLS working set wants, PSRAM first */
-    vrc = orb_sig_fw_version(ota_mem_read, &mr, (size_t)first_got, incoming);
-    orb_tls_mem_psram_end();     /* the scope ends at the call: every refusal below costs no mbedTLS */
-    if (vrc != 0) {
-        /* No descriptor where an app image must have one: garbage, a text
-         * file, or a chunk too short. A constant detail — the bytes stay in
-         * the buffer, and the answer names only the rule that failed. */
-        return ota_refuse(req, "400 Bad Request",
-                          "{\"error\":\"not_an_image\",\"detail\":\"no app descriptor in the first bytes\"}");
-    }
-
-    /* The one version order (docs/signing.md §5) against the running stamp. */
-    const char *running_v = esp_app_get_description()->version;
-    char esc_from[80], esc_to[80];
-    ota_json_esc(esc_from, sizeof esc_from, running_v);
-    ota_json_esc(esc_to, sizeof esc_to, incoming);
-
-    const orb_ver_order_t ord = orb_version_order(running_v, incoming);
-    if (ord == ORB_VER_IDENTICAL) {
-        EXT_RAM_BSS_ATTR static char js[160];   /* PSRAM (F2) */
-        snprintf(js, sizeof js, "{\"error\":\"same_version\",\"version\":\"%s\"}", esc_to);
-        return ota_refuse(req, "409 Conflict", js);
-    }
-    if (ord == ORB_VER_ASK) {
-        /* The card's wording splits three ways: a real downgrade says OLDER;
-         * two stamps that parse and sit equal are a rebuild of the same
-         * release; a stamp that does not parse cannot be placed at all. */
-        int cmp = 1;
-        const bool parses = (orb_version_cmp(running_v, incoming, &cmp) == 0);
-        const int which = !parses ? 2 : (cmp == 0 ? 1 : 0);
-        char title[16], body[161];
-        ota_confirm_words(running_v, incoming, which, title, body);
-        orb_restart_ota_mark("asking");
-        const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
-        if (a == ORB_CONFIRM_YES) {
-            ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
-                     which == 0 ? "downgrade" : which == 1 ? "same-release rebuild" : "unprovable install",
-                     running_v, incoming);
-            orb_sigstore_downlog("firmware", running_v, incoming);   /* the audit trail before the act */
-        } else if (a == ORB_CONFIRM_BUSY) {
-            /* F18: the same body the glass gate answers (the door has no stem) */
-            EXT_RAM_BSS_ATTR static char busy_js[160];   /* PSRAM (F2) */
-            if (orb_auth_glass_busy_json("", busy_js, sizeof busy_js) < 0)
-                strlcpy(busy_js, "{\"error\":\"confirm_busy\"}", sizeof busy_js);
-            return ota_refuse(req, "409 Conflict", busy_js);
-        } else {   /* NO or TIMEOUT — turned away, or nobody home */
-            EXT_RAM_BSS_ATTR static char js[256];   /* PSRAM (F2) */
-            snprintf(js, sizeof js,
-                     "{\"error\":\"downgrade_not_confirmed\",\"from\":\"%s\",\"to\":\"%s\"}",
-                     esc_from, esc_to);
-            return ota_refuse(req, "409 Conflict", js);
-        }
-    }
-
-    /* ORB_VER_NEWER, or an ask the knob blessed: stage it. */
-
-    /* The same courtesy the card upload pays: the handler owns the one httpd
-     * task for the whole body, so the board answers no HTTP at all while this
-     * runs, and erase runs the cache disabled even if it did. Without a park
-     * the update is a frozen clock for as long as the Wi-Fi takes. Park before
-     * esp_ota_begin — that call erases with the cache off and stalls the LVGL
-     * task on its own, so the glass must already name the wait when it lands.
-     * A park that loses to a raced resume says so once and the staging
-     * proceeds anyway: the frames are courtesy, the image is the job. */
-    bool parked = orb_theme_upload_park((uint32_t)clen, orb_boot_word(ORB_BOOT_UPLOAD_UPDATING));
-
-    esp_ota_handle_t h = 0;
-    orb_restart_ota_stage("erasing", 0, (uint32_t)clen);
-    esp_err_t e = esp_ota_begin(target, (size_t)clen, &h);
     if (e != ESP_OK) {
-        /* ESP_ERR_OTA_ROLLBACK_INVALID_STATE lands here: rollback is compiled in
-         * and this boot is still PENDING_VERIFY, i.e. esp_ota_mark_app_valid_cancel_rollback()
-         * has not run yet (main.c does it once the dial is confirmed up). Refusing
-         * the second upgrade is the point of that check — it stops a still-unproven
-         * image from overwriting its own fallback before anyone knows whether it
-         * works. */
-        if (parked) orb_theme_upload_unpark();
-        return ota_reject(req, &h, "500 Internal Server Error", "ota_begin failed", e);
+        /* 411, 400-too-small, 503, 413, 507: the answer the stager already
+         * computed, sent once, the body not read. */
+        st_ota_answer(req, s);
+        orb_ota_stage_abort(s);
+        return ESP_OK;
     }
 
-    /* The first chunk was read off the wire before the erase and goes into the
-     * slot first — what the version check saw is exactly what gets written. */
-    int got = 0;
-    e = esp_ota_write(h, s_ota_buf, (size_t)first_got);
-    if (e != ESP_OK) {
-        if (parked) orb_theme_upload_unpark();
-        return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
-    }
-    got = first_got;
-    orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
-    if (parked) orb_theme_upload_progress((uint32_t)got, (uint32_t)clen);
-    while (got < clen) {
-        const int want = clen - got;
-        const int r = httpd_req_recv(req, s_ota_buf,
-                                    (size_t)(want < OTA_CHUNK ? want : OTA_CHUNK));
+    /* Receive. Only as many bytes as the stager's current window asks for —
+     * the same chunk arithmetic the moved ladder ran, now read from
+     * orb_ota_stage_write_window. A failed read unwinds through
+     * orb_ota_stage_abort: the handle is aborted and a partial write erased,
+     * whatever state the ladder had reached. */
+    got = 0;
+    while (got < (int)req->content_len) {
+        char *dst = NULL;
+        size_t room = 0, n;
+        int r;
+        orb_ota_stage_write_window(s, &dst, &room);
+        if (!dst || room == 0 || orb_ota_stage_answered(s))
+            break;
+        n = room;
+        if ((int)req->content_len - got < (int)n)
+            n = (size_t)((int)req->content_len - got);
+        r = httpd_req_recv(req, dst, n);
         if (r <= 0) {
-            /* Client vanished mid-upload. The slot is left uncommitted and the
-             * boot partition still points at the working image — this failure
-             * mode is the whole reason staging and rebooting are two requests. */
-            if (parked) orb_theme_upload_unpark();
-            const esp_err_t rv = ota_reject(req, &h, "400 Bad Request", "upload aborted by client", ESP_OK);
+            orb_ota_stage_abort(s);
             orb_restart_ota_mark("aborted");
-            return rv;
+            return ESP_OK;
         }
-        e = esp_ota_write(h, s_ota_buf, (size_t)r);
-        if (e != ESP_OK) {
-            if (parked) orb_theme_upload_unpark();
-            return ota_reject(req, &h, "500 Internal Server Error", "flash write failed", e);
-        }
+        orb_ota_stage_feed(s, dst, (size_t)r);
+        if (orb_ota_stage_answered(s))
+            break;                    /* the gate answered mid-chunk: stop reading */
         got += r;
-        orb_restart_ota_stage("writing", (uint32_t)got, (uint32_t)clen);
-        /* The overlay's own 10 Hz throttle keeps this per-chunk call cheap;
-         * every 4 KB the glass says how far the flash has actually come, which
-         * is the figure the erase-stalled dial could not otherwise show. */
-        if (parked) orb_theme_upload_progress((uint32_t)got, (uint32_t)clen);
     }
 
-    /* esp_ota_end() CONSUMES the handle — it LIST_REMOVEs + free()s the ops entry
-     * and validates via esp_image_verify() — so h must not be aborted after it.
-     * This validation is the reason to be here at all: a truncated or garbage
-     * upload fails and the boot partition is left pointing at the working image. */
-    orb_restart_ota_mark("verifying");
-    e = esp_ota_end(h);
-    h = 0;
-    if (e == ESP_ERR_OTA_VALIDATE_FAILED) {
-        if (parked) orb_theme_upload_unpark();
-        return ota_reject(req, NULL, "400 Bad Request",
-                          "image failed validation (valid app image for this chip?)", e);
-    }
-    if (e != ESP_OK) {
-        if (parked) orb_theme_upload_unpark();
-        return ota_reject(req, NULL, "500 Internal Server Error", "ota_end failed", e);
-    }
-
-    /* K1-2, the gate the whole step exists for: nothing is bootable until a
-     * compiled-in release key has signed exactly these clen bytes (docs/
-     * signing.md §2). The check reads the SLOT, not the upload — the verdict
-     * belongs to what would actually boot. On any non-OK the first sector is
-     * erased so the bootloader's own image check refuses the slot even if
-     * otadata were ever pointed at it by hand; the running image and otadata
-     * are untouched either way, so the orb stands exactly where it stood. */
-    orb_sig_verdict_t sv;
-    orb_tls_mem_psram_begin();   /* F2: the verify's RSA/ECDSA working set goes to PSRAM; the
-                                  * flight feed's sessions already live there per task, and a
-                                  * PSRAM exhaustion here falls back to internal, as today */
-    orb_sig_fw_check(ota_part_read, (void *)target, (size_t)clen,
-                     orb_trusted_keys, orb_trusted_keys_n, &sv);
-    orb_tls_mem_psram_end();
-    if (sv.result != ORB_SIG_OK) {
-        (void)esp_partition_erase_range(target, 0, 4096);
-        if (parked) orb_theme_upload_unpark();
-        /* A build that trusts no release key says so plainly — the owner did
-         * nothing wrong and the fix is a cable, not a different file. */
-        bool have_release = false;
-        for (size_t i = 0; i < orb_trusted_keys_n; i++)
-            if (orb_trusted_keys[i].role == ORB_KEY_RELEASE) { have_release = true; break; }
-        char esc_why[224];
-        ota_json_esc(esc_why, sizeof esc_why, sv.why);
-        const char *detail = (!have_release && sv.result == ORB_SIG_UNTRUSTED)
-            ? "this build trusts no release key: update it over the USB cable"
-            : esc_why;
-        EXT_RAM_BSS_ATTR static char js[384];   /* PSRAM (F2) */
-        snprintf(js, sizeof js, "{\"error\":\"signature\",\"verdict\":\"%s\",\"detail\":\"%s\"}",
-                 orb_sig_result_name(sv.result), detail);
-        orb_restart_ota_mark("refused");
-        s_ota_busy = false;
-        ESP_LOGW(TAG, "ota: signature refused the staged image: %s (%s)",
-                 orb_sig_result_name(sv.result), detail);
-        httpd_resp_set_status(req, "403 Forbidden");
-        return httpd_resp_sendstr(req, js);
-    }
-
-    /* Commits the slot as next-to-boot (and re-validates independently). */
-    e = esp_ota_set_boot_partition(target);
-    if (e != ESP_OK) {
-        if (parked) orb_theme_upload_unpark();
-        return ota_reject(req, NULL, "500 Internal Server Error", "set_boot_partition failed", e);
-    }
-
-    orb_restart_ota_mark("staged");
-    s_ota_busy = false;
-    ESP_LOGW(TAG, "ota: staged %d B; boot slot -> %s, reboot to activate", clen, target->label);
-
-    /* The staging verb's debt is paid: the glass comes back to its owner. The
-     * reboot is a separate request and may not come for minutes — a dial
-     * parked on "updating" while a board runs a staged-but-unbooted slot would
-     * be a lie and a freeze in one. h_reboot parks again on its way out. */
-    if (parked) orb_theme_upload_unpark();
-
-    static char resp[160];
-    snprintf(resp, sizeof(resp),
-             "{\"state\":\"staged\",\"slot\":\"%s\",\"bytes\":%d,"
-             "\"reboot\":\"POST /api/v1/reboot\"}", target->label, clen);
-    return httpd_resp_sendstr(req, resp);
+    /* The body is over. Whatever the ladder has decided, one answer goes out;
+     * finish answers an unfinished stage (short body → the moved refusal). */
+    orb_ota_stage_finish(s);
+    st_ota_answer(req, s);
+    orb_ota_stage_abort(s);           /* release: idempotent, never restarts */
+    return ESP_OK;
 }
 
 /* The OTA door is a multi-megabyte write that starves the LVGL task's guests: bracket

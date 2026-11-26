@@ -226,33 +226,39 @@ def read(path):
     return open(path, encoding="utf-8").read()
 
 def lint_net(bad):
-    src = read(os.path.join(ROOT, "main", "net", "orb_net.c"))
-    lo = src.find("static esp_err_t h_ota_body(")
-    hi = src.find("static esp_err_t h_ota(")
-    if lo < 0 or hi < 0 or hi <= lo:
-        bad.append("net: could not locate h_ota_body()'s body")
+    # OM-F2: the ladder h_ota_body carried moved into the stager verbatim; the
+    # lint follows it. The order is the contract, not the file: the same seven
+    # orders, the same six needles, the same erase-before-403 rule.
+    src = read(os.path.join(ROOT, "main", "net", "orb_ota_stage.c"))
+    lo = src.find("static void ota_stage_gate(")
+    if lo < 0:
+        bad.append("stage: could not locate ota_stage_gate()'s body")
         return
-    body = src[lo:hi]
+    body = src[lo:]
 
     def order(a, b, why):
         ia, ib = body.find(a), body.find(b)
         if ia < 0 or ib < 0 or ia > ib:
             bad.append("net order: %r must precede %r — %s" % (a, b, why))
 
-    order("orb_sig_fw_version(ota_mem_read", "esp_ota_begin(target",
+    order("orb_sig_fw_version(ota_mem_read", "esp_ota_begin(s->target",
           "the version comes off the buffered first chunk BEFORE any erase")
-    order("orb_version_order(running_v", "esp_ota_begin(target",
+    order("orb_version_order(running_v", "esp_ota_begin(s->target",
           "the one version order decides BEFORE any erase")
-    order("orb_confirm_ask(", "bool parked = orb_theme_upload_park(",
+    order("orb_confirm_ask(", "s->parked = orb_theme_upload_park(",
           "the knob answer arrives BEFORE the glass is parked")
-    order("e = esp_ota_end(h)", "orb_sig_fw_check(",
+    order("e = esp_ota_end(s->h)", "orb_sig_fw_check(",
           "the signature is checked over the fully staged slot")
-    order("orb_sig_fw_check(", "e = esp_ota_set_boot_partition(target)",
+    order("orb_sig_fw_check(", "e = esp_ota_set_boot_partition(s->target)",
           "nothing becomes bootable before a trusted key has signed it")
-    order("esp_partition_erase_range(", "e = esp_ota_set_boot_partition(target)",
+    order("esp_partition_erase_range(", "e = esp_ota_set_boot_partition(s->target)",
           "the refusal path erases the staged slot's first sector before any commit line")
-    order("orb_sig_fw_check(", "esp_partition_erase_range(",
-          "the erase answers the verdict, not an earlier failure")
+    # the erase that answers the VERDICT: search from the check, not from the
+    # gate's top — OM-F2 adds earlier SITE erases that answer a failed
+    # validation or a damaged offer, and those are the stager's own contract.
+    ic = body.find("orb_sig_fw_check(")
+    if ic < 0 or body.find("esp_partition_erase_range(", ic) < 0:
+        bad.append("net order: the erase answers the verdict, not an earlier failure")
     for needle, why in (
         ("\"403 Forbidden\"", "a signature refusal answers 403"),
         ("not_an_image", "a first chunk with no descriptor answers 400 not_an_image"),
@@ -264,8 +270,28 @@ def lint_net(bad):
         if needle not in body:
             bad.append("net: %r missing — %s" % (needle, why))
     # the erase belongs to the refusal branch: between the check and its 403.
-    if body.find("esp_partition_erase_range(") > body.find("403 Forbidden"):
+    if body.find("esp_partition_erase_range(", body.find("orb_sig_fw_check(")) > body.find("403 Forbidden"):
         bad.append("net: the erase must sit on the refusal path, before the 403 is sent")
+    # OM-F2: the caller must stay a caller — no confirm, no ladder of its own.
+    net = read(os.path.join(ROOT, "main", "net", "orb_net.c"))
+    nlo = net.find("static esp_err_t h_ota_body(")
+    nhi = net.find("static esp_err_t h_ota(")
+    if nlo < 0 or nhi < 0 or nhi <= nlo:
+        bad.append("net: could not locate h_ota_body()'s body")
+        return
+    nbody = net[nlo:nhi]
+    for needle, why in (
+        ("orb_confirm_ask(", "the caller never asks the knob itself — F-D2.2"),
+        ("orb_sig_fw_check(", "the caller never checks a signature itself"),
+        ("esp_ota_begin(", "the caller never opens the slot itself"),
+        ("esp_ota_set_boot_partition(", "the caller never commits a slot itself"),
+    ):
+        if needle in nbody:
+            bad.append("net: %r in h_ota_body — %s" % (needle, why))
+    for needle in ("orb_ota_stage_begin(", "orb_ota_stage_feed(",
+                   "orb_ota_stage_finish(", "orb_ota_stage_abort("):
+        if needle not in nbody:
+            bad.append("net: h_ota_body must drive the stager through %s" % needle)
 
 
 def lint_router(bad):
@@ -530,10 +556,11 @@ int main(int argc, char **argv)
 
 
 def too_large_checks():
-    """docs/specs/layout-e-design.md §4b: compile ota_too_large_body() out of orb_net.c on its
-    own and read what a Layout D orb (2.75 MB slot) and a Layout E one (3.5 MB) answer."""
+    """docs/specs/layout-e-design.md §4b: compile ota_too_large_body() out of the
+    stager (OM-F2: it moved there with the ladder) on its own and read what a
+    Layout D orb (2.75 MB slot) and a Layout E one (3.5 MB) answer."""
     import json
-    src = read(os.path.join(ROOT, "main", "net", "orb_net.c"))
+    src = read(os.path.join(ROOT, "main", "net", "orb_ota_stage.c"))
     fails = 0
 
     def ck(cond, what):
@@ -570,9 +597,8 @@ def too_large_checks():
                "too large (%s): the image's size and the slot's, in the sentence" % layout)
             ck("USB cable" in j.get("detail", "") and "stay" in j.get("detail", ""),
                "too large (%s): the sentence sends the owner to the cable, and says what stays" % layout)
-    body = src[src.find("static esp_err_t h_ota_body("):src.find("static esp_err_t h_ota(")]
-    ia, ib, ic = (body.find("ota_too_large_body(m"), body.find("s_ota_busy = true"),
-                  body.find("esp_ota_begin(target"))
+    ia, ib, ic = (src.find("ota_too_large_body(m"), src.find("s_ota_busy = true"),
+                  src.find("esp_ota_begin(s->target"))
     ck(0 <= ia < ib < ic, "too large: refused before the door is taken and before any erase")
     return fails
 

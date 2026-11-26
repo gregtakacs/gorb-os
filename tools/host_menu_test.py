@@ -3132,10 +3132,11 @@ esp_err_t orb_sd_fm_rm(const char *rel, bool recursive, int *removed_out);
 
 def card_titles():
     """F10: every title the confirm card can be handed, read from the two askers
-    (ota_confirm_words, app_confirm_words) rather than restated, so a new or
+    (ota_confirm_words — which om-fw-2 moved into the OTA stager — and
+    app_confirm_words) rather than restated, so a new or
     renamed title is measured against the round glass without anyone listing it."""
     found = []
-    for rel in (("main", "net", "orb_net.c"), ("main", "app", "orb_app_install.c")):
+    for rel in (("main", "net", "orb_ota_stage.c"), ("main", "app", "orb_app_install.c")):
         path = os.path.join(ROOT, *rel)
         got = re.findall(r'snprintf\(title, 16, "%s", "([^"]+)"\)', open(path).read())
         if len(got) < 3:

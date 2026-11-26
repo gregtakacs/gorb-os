@@ -38,7 +38,9 @@ ROOT = os.path.normpath(os.path.join(HERE, ".."))
 WORDS = "main/net/words.en.json"
 NET, AUTH, SDW, INSTALL = ("main/net/orb_net.c", "main/net/orb_auth.c", "main/sd/orb_sdw_core.c",
                            "main/app/orb_app_install.c")
-SCANNED = (NET, AUTH, SDW, INSTALL)
+# OM-F2: the OTA door's answers moved from orb_net.c into the stager; the scan follows them.
+STAGE = "main/net/orb_ota_stage.c"
+SCANNED = (NET, STAGE, AUTH, SDW, INSTALL)
 
 # Doors no orb page calls, by handler (and the helpers only they use). Their refusals are the
 # hub's, a tool's or a bench's to read; they keep their English and no code.
@@ -47,8 +49,14 @@ OUT_OF_SCOPE = {
     "h_config_post": "GET/POST /api/v1/config: the hub's and the tools' door",
     "h_wifi_mode": "POST /api/v1/wifi/mode: a tool's door",
     "ota_too_large_body": "POST /api/v1/ota: Orb Manager's and the SDK's door",
-    "ota_reject": "POST /api/v1/ota",
     "h_ota_body": "POST /api/v1/ota",
+    # OM-F2: the stager is the same door, behind h_ota_body. Same exemption, new home.
+    "st_reject": "POST /api/v1/ota: the stager",
+    "st_refuse": "POST /api/v1/ota: the stager",
+    "st_refuse_site": "POST /api/v1/ota: the stager",
+    "ota_stage_gate": "POST /api/v1/ota: the stager",
+    "orb_ota_stage_begin": "POST /api/v1/ota: the stager",
+    "orb_ota_stage_finish": "POST /api/v1/ota: the stager",
     "h_screen": "GET /api/v1/screen: a bench door",
     "h_fb": "GET /api/v1/fb: a bench door",
     "h_debug_panic": "/api/v1/debug/*: bench doors",
@@ -285,8 +293,9 @@ def check(files, words):
             say(entries[code] == text, "%s: orb.err.%s says %r, the answer says %r" % (where, code, entries[code], text))
 
     for fn in sorted(OUT_OF_SCOPE):
-        say(re.search(r"^static [^\n;]*\b%s\(" % fn, files[NET], re.M) is not None,
-            "out-of-scope %s is a function of orb_net.c" % fn)
+        where = (re.search(r"^static [^\n;]*\b%s\(" % fn, files[NET], re.M) is not None
+                 or re.search(r"^[^\n;]*\b%s\(" % fn, files.get(STAGE, ""), re.M) is not None)
+        say(where, "out-of-scope %s is a function of orb_net.c or the stager" % fn)
     n_lit = 0
     for path in SCANNED:
         for s in sites(path, files[path]):

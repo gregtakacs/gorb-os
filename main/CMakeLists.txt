@@ -137,6 +137,10 @@ idf_component_register(
         "net/orb_crypto.c"
         "net/orb_auth.c"
         "net/orb_net.c"
+        # OM-F2: the firmware stager — one door, two policies, no second
+        # stager (docs/specs/ota-one-door.md). Policy is the pure table.
+        "net/orb_ota_stage.c"
+        "net/orb_ota_policy.c"
         "net/orb_https.c"
         # O1-claim (docs/specs/o1-claim-design.md): the cable CLAIM, its call and the device
         # token; the core is pure C, compiled verbatim by tools/host_claim_test.py.

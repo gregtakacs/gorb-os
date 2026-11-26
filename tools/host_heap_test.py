@@ -147,6 +147,9 @@ def auth_soak(rounds_requests):
 # ------------------------------------------------------- (b) the structural half
 
 FILES = {
+    # OM-F2: the OTA ladder's bodies moved into the stager's one struct; the
+    # three js[] statics h_ota_body carried are now s_one's body_static.
+    "stage": "main/net/orb_ota_stage.c",
     "net": os.path.join(ROOT, "main", "net", "orb_net.c"),
     "sig": os.path.join(ROOT, "main", "sign", "orb_sig.c"),
     "mem": os.path.join(ROOT, "main", "net", "orb_tls_mem.c"),
@@ -182,8 +185,10 @@ ATTR_BUFFERS = [
     ("net", r"static char s_gate_ptok\[33\]"),
     ("net", r"static char out\[1024\]", 2),
     ("net", r"static char out\[2048\]"), ("net", r"static char out\[256\]"),
-    ("net", r"static char js\[160\]"), ("net", r"static char js\[256\]"),
-    ("net", r"static char js\[384\]"),
+    # OM-F2: the OTA ladder's js statics live in the stager now: one PSRAM
+    # struct (s_one) and the too-large answer's buffer, as they shipped.
+    ("stage", r"static struct orb_ota_stage s_one"),
+    ("stage", r"static char m\[OTA_TOO_LARGE_BYTES\]"),
     ("net", r"static char pname\[ORB_AUTH_NAME_MAX"),
     ("net", r"static char pid\[17\], psec\[65\]"),
     ("net", r"static char url\[48\]"),
@@ -235,7 +240,8 @@ def b2_blob_routes(S):
 
 
 def b3_scope_wraps(S):
-    sites = [("net", "orb_sig_fw_version("), ("net", "orb_sig_fw_check("),
+    # OM-F2: the OTA reads moved into the stager; the installer's did not move.
+    sites = [("stage", "orb_sig_fw_version("), ("stage", "orb_sig_fw_check("),
              ("inst", "orb_sig_app_check(")]
     for fkey, pat in sites:
         lines = S[fkey].splitlines()
@@ -336,7 +342,7 @@ MUTATIONS = [
          "    return httpd_resp_send(req, (const char *)settings_html_gz_start,\n"
          "                           settings_html_gz_end - settings_html_gz_start);"))),
     ("the OTA verify runs without closing its scope",
-     lambda S: S.__setitem__("net", S["net"].replace(
+     lambda S: S.__setitem__("stage", S["stage"].replace(
          "                     orb_trusted_keys, orb_trusted_keys_n, &sv);\n"
          "    orb_tls_mem_psram_end();",
          "                     orb_trusted_keys, orb_trusted_keys_n, &sv);"))),

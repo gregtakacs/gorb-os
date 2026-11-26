@@ -581,5 +581,10 @@
   "orb.err.volume_range": {"text": "volume runs 0..100"},
   "orb.err.zone_not_string": {"text": "zone not a string, or too long"},
   "orb.err.zone_unknown": {"text": "zone not in the zone table"},
-  "orb.err.zone_unprintable": {"text": "zone name unprintable or too long"}
+  "orb.err.zone_unprintable": {"text": "zone name unprintable or too long"},
+  "orb.link.ota-not-newer": {"text": "not newer than the running firmware"},
+  "orb.link.ota-not-offered": {"text": "the image is not the version offered"},
+  "orb.link.ota-damaged": {"text": "the download is damaged"},
+  "orb.link.ota-unsigned": {"text": "not signed by a release key this orb trusts"},
+  "orb.link.ota-too-large": {"text": "too large for this orb's update slot"}
 }

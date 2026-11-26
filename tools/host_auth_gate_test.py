@@ -35,6 +35,7 @@ ROOT = os.path.dirname(HERE)
 
 # The files the gate owns or is wired through; a mutation touches one line of one of them.
 FILES = ["main/net/orb_net.c", "main/net/orb_net.h", "main/net/orb_auth.c", "main/net/orb_auth.h",
+         "main/net/orb_ota_stage.c",
          "main/net/orb_crypto.c", "main/net/orb_crypto.h",   # the probe's link, as host_auth_test's
          "main/app/orb_json.c", "main/app/orb_json.h",
          "main/net/orb_mdns.c", "main/net/orb_mdns.h",
@@ -64,7 +65,9 @@ AUDIT = {
     "h_pages_open": None,
     # The four streaming routes open their destination before the bytes arrive, which is what
     # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
-    "h_ota_body": r"ota_reject\(", "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
+    # om-fw-2-stager: the ladder moved into the stager; the abort is the unwind.
+    "h_ota_body": r"orb_ota_stage_abort\(",
+    "h_sd_write": r"orb_sd_fm_write_close\(w, false\)",
     # Bench integration-9b F27: the two upload doors hand their body to the bulk lane's worker,
     # so the reads (and the unwinds) live in their body functions now, and the one read helper
     # they share answers -1 on a failed recv before anything is written.
@@ -126,7 +129,10 @@ def uncomment(text):
 
 def fn_body(text, name):
     """One function's text, definition only, or "" when the file has no such definition."""
-    for sig in ("static esp_err_t %s(" % name, "static int %s(" % name, "static void %s(" % name):
+    # om-fw-2-stager: the unwinding moved into the stager's PUBLIC abort — public
+    # definitions carry no `static`, so the three shapes below widen to all four.
+    for sig in ("static esp_err_t %s(" % name, "static int %s(" % name, "static void %s(" % name,
+                "esp_err_t %s(" % name, "int %s(" % name, "void %s(" % name):
         try:
             return func(text, sig, name)
         except (ValueError, AssertionError):
@@ -166,17 +172,22 @@ def readers(net):
     return out
 
 
-def audit(net, verbose=False):
+def audit(net, stager, verbose=False):
     """Print the audit and re-run it as assertions: the reader reads, its guard guards, the
     failure path unwinds whatever the read began, and no write is reachable before the guard.
     §4's whole promise is that the LAST chunk's failure leaves nothing committed."""
     net = uncomment(net)          # the audit judges calls and guards, never the prose about them
+    STAGER = uncomment(stager)   # om-fw-2-stager: the OTA unwinding lives in the stager
     found = readers(net)
     check(len(found) >= 10, "the commit audit found only %d body readers" % len(found))
     for name in found:
         check(name in AUDIT, "%s reads a request body and is not in the commit audit" % name)
-    ota = fn_body(net, "ota_reject")
-    check("esp_ota_abort" in ota, "ota_reject no longer aborts the OTA handle it was given")
+    ota = fn_body(net, "orb_ota_stage_abort") or fn_body(STAGER, "orb_ota_stage_abort")
+    # om-fw-2-stager: the OTA handle moved out of orb_net.c with the ladder, so the
+    # abort-or-erase promise now lives in the stager's release helper. Same rule: a
+    # failed streaming read unwinds what it wrote, wherever the unwinding is done.
+    check("esp_ota_abort" in ota,
+          "orb_ota_stage_abort no longer aborts the OTA handle it was given")
     for name in sorted(AUDIT):
         body = fn_body(net, name)
         check(bool(body), "the commit audit names %s, which orb_net.c no longer defines" % name)
@@ -1317,7 +1328,7 @@ def run_all(root):
                t["main/input/input_router.c"], t["main/input/input_router.h"])
     extra_checks(t["main/net/orb_net.c"], t["main/net/orb_auth.c"])
     page_wiring(t["main/net/orb_net.c"])
-    audit(t["main/net/orb_net.c"], bool(AUDIT_VERBOSE[0]))
+    audit(t["main/net/orb_net.c"], t["main/net/orb_ota_stage.c"], bool(AUDIT_VERBOSE[0]))
     ok, out = compile_probe(root, net_table(t["main/net/orb_net.c"]))
     if ok is None:
         print("  skip: %s (route classes checked textually only)" % out)

@@ -48,6 +48,7 @@ PIN = {
     "orb.link.work-install-busy": "the orb is busy with another install",
     "orb.link.work-not-app": "not a valid app file",
     "orb.link.work-refused": "the orb refused",
+    "orb.link.work-other-app": "That file is another app, not this one. Nothing was changed.",
 }
 
 # Review F6: the sentences a work report (or a firmware fetch) sends the site, moved out of
@@ -55,7 +56,8 @@ PIN = {
 REPORT_WORDS = dict((k, PIN[k]) for k in (
     "orb.link.work-app-not-newer", "orb.link.work-broke-off", "orb.link.work-site-refused",
     "orb.link.work-damaged", "orb.link.work-no-memory", "orb.link.work-ota-busy",
-    "orb.link.work-install-busy", "orb.link.work-not-app", "orb.link.work-refused"))
+    "orb.link.work-install-busy", "orb.link.work-not-app", "orb.link.work-refused",
+    "orb.link.work-other-app"))
 
 FAILS = []
 RAN = [0]

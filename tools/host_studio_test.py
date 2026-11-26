@@ -17,9 +17,9 @@ check; the 401 erase runs on the radio task; usage data is the link's (owner rul
 setting, no serial verb, no menu row. --mutations
 proves the checks bite.
 
-Review fix F2 is driven, not linted: fw_sink and fetch_firmware (with staged_caps, run_app_work
-and update_app beside them) are lifted verbatim out of orb_studio.c and run against the real
-stager, core and .orbapp reader (glue_checks).
+Review fixes F2/F4 (docs/specs/om-fw-design.md §6.1) are driven, not linted: fw_sink,
+fetch_firmware, staged_caps, run_app_work and update_app are lifted verbatim out of orb_studio.c
+and run against the real stager, core and .orbapp reader (glue_checks).
 
 Run:  python3 tools/host_studio_test.py              (rc 0 = pass)
       python3 tools/host_studio_test.py --mutations  (also prove the checks bite)
@@ -45,7 +45,7 @@ RAN = [0]                                 # checks run, for the summary line
 QUIET = False                             # a mutant's sanitizer report is its death, not news
 THEME_MAX = 0x00800000 + 0x20000          # ORB_THEME_UPLOAD_MAX (orb_theme.h), pinned below
 APP_MAX = 3000000
-OM_WORDS_N = 22                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
+OM_WORDS_N = 23                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
 
 HARNESS = r"""
 #include <stdio.h>
@@ -2615,6 +2615,14 @@ MUTANTS = [
     ("F2 a refusal's body reaches the ladder", G,
      "    if (!f->is200) {                /* a refusal's body never reaches the ladder */", "    if (0) {"),
     ("F2 a wrong announced length is fed anyway", G, "    if (f->declared_bad) return false;\n", ""),
+    ("F4 the container's slug is not checked", G,
+     " || strcmp(hd.slug, slug) != 0) return ST_HDR_OTHER_APP;", ") return ST_HDR_OTHER_APP;"),
+    ("F4 the container's version is not ordered", G,
+     "    if (have && orb_version_order(have, hd.version) != ORB_VER_NEWER) return ST_HDR_NOT_NEWER;\n", ""),
+    ("F4 the glass shows the site's label", G,
+     '"APPNAME", dv->slug, "VERSION", hver, "{caps}", caps);', '"APPNAME", dv->slug, "VERSION", dv->version, "{caps}", caps);'),
+    ("F4 update_app files a refused container", G,
+     "            if (hc != ST_HDR_OK) {\n                dl_cancel(&d);", "            if (0) {\n                dl_cancel(&d);"),
 ]
 
 
@@ -2630,6 +2638,7 @@ MUTANTS = [
 
 sys.path.insert(0, HERE)
 import host_ota_stage_test as ots   # noqa: E402  (the stager's shims and image maker)
+import orbapp                       # noqa: E402  (the one writer of .orbapp containers)
 
 GLUE_PRE = r"""
 #include <stdbool.h>
@@ -2991,6 +3000,55 @@ def glue_checks(files):
         ok = bool(row) and row[0] == "FW" and len(row) == 10 and pred(row) and row[8] == "0"
         ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
 
+    # ---- F4: the container's own slug and version ---------------------------------------------
+    def box(name, slug, version):
+        os.makedirs(os.path.join(d, name), exist_ok=True)
+        p = os.path.join(d, name, slug + ".orbapp")      # the writer names the file after the slug
+        orbapp.write_container(p, slug, slug.capitalize(), version=version)
+        return p
+    newer = box("clock-v2", "clock", "v2.0.0")
+    older = box("clock-v1", "clock", "v1.0.0")
+    other = box("radar-v9", "radar", "v9.0.0")
+    with open(os.path.join(d, "junk.orbapp"), "wb") as f:
+        f.write(b"\0" * 4096)
+    junk = os.path.join(d, "junk.orbapp")
+    apps = []
+    for mode in ("work", "update"):
+        apps += [
+            ("F4 %s: a genuine newer container installs" % mode,
+             "app %s %s clock v2.0.0 v1.5.0" % (mode, newer),
+             lambda r: r[2] == "1" and r[3] == "1" and r[7] == "1" and r[8] == "1"),
+            ("F4 %s: an older container under a newer label is refused, nothing filed or installed" % mode,
+             "app %s %s clock v2.0.0 v1.5.0" % (mode, older),
+             lambda r: r[3] == "0" and r[4] == "That is not newer than the app already here."
+             and r[6] == "1" and r[7] == "0" and r[8] == "0" and r[9] == "-"),
+            ("F4 %s: the installed version itself under a newer label is refused" % mode,
+             "app %s %s clock v2.0.0 v1.0.0" % (mode, older),
+             lambda r: r[3] == "0" and r[7] == "0" and r[8] == "0"),
+            ("F4 %s: another app's container under this slug is refused, nothing filed or installed" % mode,
+             "app %s %s clock v10.0.0 v1.5.0" % (mode, other),
+             lambda r: r[3] == "0" and r[4] == "That file is another app, not this one. Nothing was changed."
+             and r[6] == "1" and r[7] == "0" and r[8] == "0" and r[9] == "-"),
+            ("F4 %s: an unreadable container is refused with the nothing word" % mode,
+             "app %s %s clock v2.0.0 v1.5.0" % (mode, junk),
+             lambda r: r[3] == "0" and r[4] == "The site's app file could not be read. Nothing was changed."
+             and r[7] == "0" and r[8] == "0"),
+        ]
+    apps += [
+        ("F4 work: the glass shows the CONTAINER's version, not the site's label",
+         "app work %s clock v9.9.9 v1.5.0" % newer,
+         lambda r: "v2.0.0" in r[9] and "v9.9.9" not in r[9] and r[8] == "1"),
+        ("F4 work: a first install (nothing installed) still checks the slug",
+         "app work %s clock v1.0.0 -" % other,
+         lambda r: r[3] == "0" and r[8] == "0"),
+        ("F4 work: a first install of the right app installs, its own version on the glass",
+         "app work %s clock v0.0.1 -" % older,
+         lambda r: r[3] == "1" and r[8] == "1" and "v1.0.0" in r[9]),
+    ]
+    rows, r = glue_run(built, [c for _, c, _ in apps])
+    for (name, _, pred), row in zip(apps, rows):
+        ok = bool(row) and row[0] == "APP" and len(row) == 10 and row[2] == "1" and pred(row)
+        ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
     if r.returncode:
         ck("the glue harness exits clean (rc %d): %s" % (r.returncode, r.stderr[-400:]), False)
     return fails

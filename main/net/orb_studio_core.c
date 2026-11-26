@@ -1705,6 +1705,7 @@ static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.work-install-busy", "the orb is busy with another install" },
     { "orb.link.work-not-app",      "not a valid app file" },
     { "orb.link.work-refused",      "the orb refused" },
+    { "orb.link.work-other-app",    "That file is another app, not this one. Nothing was changed." },
 };
 
 const char *orb_studio_core_word(const char *key)

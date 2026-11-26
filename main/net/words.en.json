@@ -612,6 +612,7 @@
   "orb.link.work-install-busy": {"text": "the orb is busy with another install"},
   "orb.link.work-not-app": {"text": "not a valid app file"},
   "orb.link.work-refused": {"text": "the orb refused"},
+  "orb.link.work-other-app": {"text": "That file is another app, not this one. Nothing was changed."},
   "orb.link.ota-not-newer": {"text": "not newer than the running firmware"},
   "orb.link.ota-not-offered": {"text": "the image is not the version offered"},
   "orb.link.ota-damaged": {"text": "the download is damaged"},

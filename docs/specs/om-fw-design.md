@@ -75,6 +75,16 @@ The owner (2026-11-25) wants My Orbs on the site to apply firmware, app and them
 | F3 `om-fw-3-fetch-and-confirm` | glue: app/firmware items and the firmware offer — confirm, fetch, install, report; `work: true` → session; the LAN address; glass words | yes |
 | F4 `om-fw-4-check-now` | settings page button, `POST /api/v1/studio/check`, the auth table row, page words | no (last step: full gate) |
 
+### 6.1 Review fixes (2026-11-26, after F4)
+
+An independent review of F2-F4 found these; each has a host test that failed before its fix.
+
+- **R-F1** `orb_ota_stage_finish` returned `INVALID_ARG` for every unanswered stage, i.e. every good upload, so no firmware update could stage on either door. It refuses only a NULL stage now. The same driver found two release bugs: `abort` never erased a written, uncommitted slot (it now erases on `wrote && !committed`) and the glass was unparked twice. `tools/host_ota_stage_test.py` §4 compiles the stager verbatim and drives it to `200 OK` for both policies, both callers and every chunking.
+- **R-F2** the site fetch's sink fed `orb_https`'s `(NULL, Content-Length)` announcement to the stager. The announcement is now checked against the offered size and never fed; a status other than 200 never reaches the stager.
+- **R-F3** a chunk that overran the 4 KB head lost its tail. `feed` now writes the rest of that chunk in the same call.
+- **R-F4** app work trusted the site's slug and label. The staged container's own header must name the item's slug and, over an installed copy, a strictly newer version; the glass shows the header's version. Same in `update_app`. `tools/host_studio_test.py` lifts the glue and drives F2 and F4.
+- **R-F6** the work reports' sentences moved into `orb.link.work-*` words (`host_om_words_test.py` pins them). An app that is not newer has its own word, `orb.link.work-app-not-newer`, and another app's file has `orb.link.work-other-app`.
+
 ## 7. Not here
 
 - Any remove kind (OM-R1). Orb Manager (`tools/orb-manager`) changes. A push channel. Signing v1.9.3 (a release step).

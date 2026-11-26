@@ -1090,6 +1090,44 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
 
 /* ---- the update prompt and the update (§9.5) --------------------------------------------------- */
 
+/* What the STAGED CONTAINER says it is (F-D1 / D19: the file's own word, never the site's).
+ * The scratch header is read under the card lock while the door still holds the upload, and
+ * (review F4) it must name the app the item named and, over an installed copy, a version
+ * strictly newer than that copy's: the site's slug and label only chose what to fetch, the
+ * installer files whatever this header says. ver gets the header's own version for the glass,
+ * caps its caps. Anything but ST_HDR_OK is refused, with staged_word(), before the glass is
+ * asked and before a byte is filed. */
+enum { ST_HDR_OK = 0, ST_HDR_UNREADABLE, ST_HDR_OTHER_APP, ST_HDR_NOT_NEWER };
+
+static int staged_caps(const char *slug, const char *have, char *ver, size_t vcap, char *out, size_t cap)
+{
+    uint32_t hdr[ORBAPP_HDR_WORDS];
+    orbapp_hdr_t hd;
+    char why[96];
+    out[0] = '\0';
+    ver[0] = '\0';
+    orb_sd_lock();
+    FILE *f = fopen("/sd/apps/upload.part", "rb");        /* APPS_SCRATCH, orb_app_install.c */
+    const size_t got = f ? fread(hdr, 1, sizeof hdr, f) : 0;
+    if (f) fclose(f);
+    orb_sd_unlock();
+    if (got != sizeof hdr) return ST_HDR_UNREADABLE;
+    if (orbapp_parse_header(hdr, &hd, why, sizeof why) != NULL) return ST_HDR_UNREADABLE;
+    if (!memchr(hd.slug, '\0', sizeof hd.slug) || strcmp(hd.slug, slug) != 0) return ST_HDR_OTHER_APP;
+    if (!memchr(hd.version, '\0', sizeof hd.version)) return ST_HDR_UNREADABLE;
+    if (have && orb_version_order(have, hd.version) != ORB_VER_NEWER) return ST_HDR_NOT_NEWER;
+    snprintf(ver, vcap, "%s", hd.version);
+    orbapp_caps_names(hd.caps, out, cap);
+    return ST_HDR_OK;
+}
+
+static const char *staged_word(int hc)
+{
+    return orb_studio_core_word(hc == ST_HDR_OTHER_APP ? "orb.link.work-other-app"
+                                : hc == ST_HDR_NOT_NEWER ? "orb.link.work-app-not-newer"
+                                : "orb.link.add-app-nothing");
+}
+
 static void set_step(int x, int n)
 {
     s_step_n = n;
@@ -1115,11 +1153,22 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
         if (got == DL_GONE) why = "the site no longer offers this update";
         if (got == DL_OK) {
             /* The newer file replaces the card's copy of the same app (overwrite: a site update
-             * is always newer, ruling 56); then the installer, K1-3's signature check and all. */
-            const char *door = NULL;
-            const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
-            dl_release();
-            if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : orb_studio_core_word("orb.link.work-not-app");
+             * is always newer, ruling 56, and review F4 holds the FILE to that: its own header
+             * must be this app at a version newer than the installed one); then the installer,
+             * K1-3's signature check and all. */
+            const orb_app_t *have = orb_app_find_slug(a->slug);
+            char hver[ORBAPP_VERSION_MAX], caps[128];
+            const int hc = staged_caps(a->slug, have ? have->version : NULL, hver, sizeof hver,
+                                       caps, sizeof caps);
+            if (hc != ST_HDR_OK) {
+                dl_cancel(&d);                         /* the scratch goes, the card's app stays */
+                why = staged_word(hc);
+            } else {
+                const char *door = NULL;
+                const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
+                dl_release();
+                if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : orb_studio_core_word("orb.link.work-not-app");
+            }
         }
         if (!why) {
             input_router_page_activity(NULL, false);
@@ -1225,26 +1274,6 @@ static bool work_report(const char *id, bool ok, const char *sentence, bool decl
     orb_studio_core_fetch_done(&s_sm, id);
     unlock();
     return report(&r) == ORB_STUDIO_V_ANSWER;
-}
-
-/* The caps the STAGED CONTAINER declares (F-D1 / D19: the file's own word, never the site's).
- * The scratch header is read under the card lock while the door still holds the upload; a
- * header that cannot be read is refused with the nothing word before the glass is asked. */
-static bool staged_caps(char *out, size_t cap)
-{
-    uint32_t hdr[ORBAPP_HDR_WORDS];
-    orbapp_hdr_t hd;
-    char why[96];
-    out[0] = '\0';
-    orb_sd_lock();
-    FILE *f = fopen("/sd/apps/upload.part", "rb");        /* APPS_SCRATCH, orb_app_install.c */
-    const size_t got = f ? fread(hdr, 1, sizeof hdr, f) : 0;
-    if (f) fclose(f);
-    orb_sd_unlock();
-    if (got != sizeof hdr) return false;
-    if (orbapp_parse_header(hdr, &hd, why, sizeof why) != NULL) return false;
-    orbapp_caps_names(hd.caps, out, cap);
-    return true;
 }
 
 /* "{size}" as a person reads it: MB to one decimal at or above a meg, whole KB below. */
@@ -1403,15 +1432,17 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
         (void)work_report(dv->id, false, why ? why : orb_studio_core_word("orb.link.work-damaged"), false);
         return session_on();
     }
-    char caps[128];
-    if (!staged_caps(caps, sizeof caps)) {             /* no readable header: no lie on the glass */
+    char caps[128], hver[ORBAPP_VERSION_MAX];
+    const int hc = staged_caps(dv->slug, installed ? installed->version : NULL, hver, sizeof hver,
+                               caps, sizeof caps);
+    if (hc != ST_HDR_OK) {                             /* the file is not what was offered: no lie on the glass */
         dl_cancel(&d);
-        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.add-app-nothing"), false);
+        (void)work_report(dv->id, false, staged_word(hc), false);
         return session_on();
     }
     char body[ORB_CONFIRM_BODY_MAX + 1];
     orb_studio_core_word_fill(body, sizeof body, installed ? "orb.link.update-app" : "orb.link.add-app",
-                              "APPNAME", dv->slug, "VERSION", dv->version, "{caps}", caps);
+                              "APPNAME", dv->slug, "VERSION", hver, "{caps}", caps);
     const char *title = orb_studio_core_word(installed ? "orb.link.update-app-title" : "orb.link.add-app-title");
     const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_NO) {

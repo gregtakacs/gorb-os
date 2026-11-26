@@ -39,6 +39,7 @@ RAN = [0]                                 # checks run, for the summary line
 QUIET = False                             # a mutant's sanitizer report is its death, not news
 THEME_MAX = 0x00800000 + 0x20000          # ORB_THEME_UPLOAD_MAX (orb_theme.h), pinned below
 APP_MAX = 3000000
+OM_WORDS_N = 22                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
 
 HARNESS = r"""
 #include <stdio.h>
@@ -2281,8 +2282,8 @@ def lint_checks(files):
        and ci.index("if (s_checkin_on && s_cupd.work") < ci.index("orb_studio_start(false)"))
     ck("F3 a fetchable firmware offer alone still prompts on the glass",
        "s_upd.fw_cable" in pr and "!s_upd.n && !fw_now" in pr and "offer_firmware()" in pr)
-    ck("F3 the glass's words are one table in the core, thirteen entries",
-       len(re.findall(r'\{ "orb\.link\.[a-z0-9-]+",\s+"', core)) == 13
+    ck("F3 the glass's and the work reports' words are one table in the core, %d entries" % OM_WORDS_N,
+       len(re.findall(r'\{ "orb\.link\.[a-z0-9-]+",\s+"', core)) == OM_WORDS_N
        and "const char *orb_studio_core_word(const char *key)" in core)
     ck("F-D6 the gather hands the bodies the station address and the fetch kinds",
        "h->lan_ip = orb_net_sta_ip();" in f3.get("holds_of", "")

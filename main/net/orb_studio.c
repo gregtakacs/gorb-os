@@ -1119,13 +1119,13 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
             const char *door = NULL;
             const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
             dl_release();
-            if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : "not a valid app file";
+            if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : orb_studio_core_word("orb.link.work-not-app");
         }
         if (!why) {
             input_router_page_activity(NULL, false);
             const esp_err_t pe = orb_app_install_post(a->slug, true, NULL, 0);
             if (pe != ESP_OK) {
-                why = "the orb is busy with another install";
+                why = orb_studio_core_word("orb.link.work-install-busy");
             } else {
                 job_wait();
                 const char *err = orb_app_install_try_error();
@@ -1215,7 +1215,7 @@ static bool work_report(const char *id, bool ok, const char *sentence, bool decl
     orb_studio_holds_t h;
     holds_of(&h, true);
     const orb_studio_report_t r = {
-        .work_id = id, .work_ok = ok, .work_sentence = ok ? NULL : (sentence ? sentence : "the orb refused"),
+        .work_id = id, .work_ok = ok, .work_sentence = ok ? NULL : (sentence ? sentence : orb_studio_core_word("orb.link.work-refused")),
         .work_declined = !ok && declined,
         .holds = h.n_themes >= 0 ? &h : NULL,
     };
@@ -1290,7 +1290,8 @@ static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, cons
         else if (c.status == 404)
             sentence = orb_studio_core_word("orb.link.work-gone");
         else if (c.status != 200)
-            sentence = f.broke ? "the download broke off" : "the site refused the download";
+            sentence = f.broke ? orb_studio_core_word("orb.link.work-broke-off")
+                            : orb_studio_core_word("orb.link.work-site-refused");
         else if (orb_ota_stage_finish(st) == ESP_OK)
             ok = true;
         else
@@ -1300,11 +1301,11 @@ static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, cons
         sentence = orb_ota_stage_why(st);
         orb_ota_stage_abort(st);
     } else {
-        sentence = be == ESP_ERR_NO_MEM ? "the orb is short on memory"
-                                        : "the orb is already taking an update";
+        sentence = be == ESP_ERR_NO_MEM ? orb_studio_core_word("orb.link.work-no-memory")
+                                        : orb_studio_core_word("orb.link.work-ota-busy");
     }
     orb_io_heavy_end();
-    if (!ok && !sentence) sentence = "the download was damaged";
+    if (!ok && !sentence) sentence = orb_studio_core_word("orb.link.work-damaged");
     if (id) (void)work_report(id, ok, sentence, false);
     else if (!ok) ESP_LOGW(TAG, "the offered firmware did not land: %s", sentence);
     if (ok) {
@@ -1349,7 +1350,7 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
     if (work_asked(dv->id)) return true;
     const orb_app_t *installed = orb_app_find_slug(dv->slug);
     if (installed && orb_version_order(installed->version, dv->version) != ORB_VER_NEWER) {
-        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-newer"), false);
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-app-not-newer"), false);
         return session_on();
     }
     if (!installed && orb_app_count() >= (size_t)ORB_APP_CAP) {
@@ -1375,7 +1376,7 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
         return true;
     }
     if (got != DL_OK) {
-        (void)work_report(dv->id, false, why ? why : "the download was damaged", false);
+        (void)work_report(dv->id, false, why ? why : orb_studio_core_word("orb.link.work-damaged"), false);
         return session_on();
     }
     char caps[128];
@@ -1403,10 +1404,10 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
     const char *door = NULL;
     const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
     dl_release();
-    if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : "not a valid app file";
+    if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : orb_studio_core_word("orb.link.work-not-app");
     if (!why) {
         input_router_page_activity(NULL, false);
-        if (orb_app_install_post(dv->slug, true, NULL, 0) != ESP_OK) why = "the orb is busy with another install";
+        if (orb_app_install_post(dv->slug, true, NULL, 0) != ESP_OK) why = orb_studio_core_word("orb.link.work-install-busy");
         else {
             job_wait();
             const char *err = orb_app_install_try_error();

@@ -1680,7 +1680,8 @@ static void cat(char *out, size_t cap, const char *s)
  * One pure table, the byte-for-byte mirror of the orb.link.* rows of this flow in
  * main/net/words.en.json; tools/host_om_words_test.py pins both directions, and a caller
  * reads only this C copy. Placeholders: APPNAME, VERSION (bare, as the cable line's),
- * {caps} and {size}. */
+ * {caps} and {size}. The rows after work-gone are the sentences a work report sends the site
+ * (review F6); the lower-case ones keep the bytes the site already read. */
 static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.add-app-title",    "Add app?" },
     { "orb.link.add-app",          "A site wants to add APPNAME (VERSION). Caps: {caps}. Confirm on the orb." },
@@ -1695,6 +1696,15 @@ static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.work-no-slot",     "The orb has no free app slot. Nothing was changed." },
     { "orb.link.work-no-room",     "The card has no room for that. Nothing was changed." },
     { "orb.link.work-gone",        "The site no longer offers that." },
+    { "orb.link.work-app-not-newer", "That is not newer than the app already here." },
+    { "orb.link.work-broke-off",    "the download broke off" },
+    { "orb.link.work-site-refused", "the site refused the download" },
+    { "orb.link.work-damaged",      "the download was damaged" },
+    { "orb.link.work-no-memory",    "the orb is short on memory" },
+    { "orb.link.work-ota-busy",     "the orb is already taking an update" },
+    { "orb.link.work-install-busy", "the orb is busy with another install" },
+    { "orb.link.work-not-app",      "not a valid app file" },
+    { "orb.link.work-refused",      "the orb refused" },
 };
 
 const char *orb_studio_core_word(const char *key)

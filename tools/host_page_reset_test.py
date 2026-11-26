@@ -463,7 +463,11 @@ def main():
     pyok(SEC6 in PAGE, "the §6 section sits in the page verbatim")
     wifi = PAGE.find('<summary><span class="t">Wi-Fi</span></summary>')
     rsec = PAGE.find('<details class="sec" id="resetSec">')
-    pyok(0 <= wifi < rsec and PAGE.count("<details", wifi, rsec) == 0,
+    # om-fw-design §2 OM-R2 puts the Check for updates now fold on this page, directly after Wi-Fi
+    # (F4): the one fold allowed between Wi-Fi and the reset. The assertion is unchanged for any
+    # other fold appearing there.
+    studio = PAGE.find('<summary><span class="t">Orb Studio</span></summary>')
+    pyok(0 <= wifi < rsec and PAGE.count("<details", wifi, rsec) == (1 if wifi < studio < rsec else 0),
          "the fold sits right after Wi-Fi")
     pyok(0 <= PAGE.find('<div class="pairc" id="pairSec" hidden>') < PAGE.find('id="p-settings"') < rsec,
          "the pair card stands outside the tabs, ahead of the Settings panel that holds the fold")

@@ -388,6 +388,8 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveDisplayPost(w, r)
 	case r.URL.Path == "/api/v1/reboot" && r.Method == http.MethodPost:
 		o.serveReboot(w)
+	case r.URL.Path == "/api/v1/studio/check" && r.Method == http.MethodPost:
+		o.serveStudioCheck(w)
 	case r.URL.Path == "/api/v1/ota" && r.Method == http.MethodPost:
 		o.serveOTA(w, r)
 	case r.URL.Path == "/api/v1/reprov" && r.Method == http.MethodPost:

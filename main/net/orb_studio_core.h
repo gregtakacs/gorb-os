@@ -38,6 +38,9 @@
 #define ORB_STUDIO_NAME_MAX     32      /* B11: an orb's name, the site's grammar          */
 #define ORB_STUDIO_MOVE_MAX     63      /* SM: site B's origin, O1's grammar (ORB_CLAIM_ORIGIN_MAX) */
 #define ORB_STUDIO_FREEKB_MAX   16777215u
+#define ORB_STUDIO_FW_IMG_MAX   0x00380000u   /* OM F1: the largest image a v1.9.0+ OTA slot holds (3.5 MB) */
+#define ORB_STUDIO_IP_MAX       15            /* OM F1: "255.255.255.255"                                   */
+#define ORB_STUDIO_REL_MAX      ORB_STUDIO_ID_MAX   /* OM F1: an AppRelease id, the site's id grammar        */
 
 #define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
 #define ORB_STUDIO_JITTER_MS    1000u   /* + 0..1 s on every poll                          */
@@ -127,13 +130,24 @@ enum { ORB_STUDIO_A_BAD = -1, ORB_STUDIO_A_NONE = 0, ORB_STUDIO_A_END, ORB_STUDI
 #define ORB_STUDIO_DNAME_RAW    95      /* BF7: a delivery's name as sent (orb_json's string cap) */
 #define ORB_STUDIO_GLASS_GLYPHS 24      /* BF7: the most of it the glass shows                  */
 
+/* OM F1 (§3.2): the kinds of a work item the orb takes. A kind outside this set is kept
+ * untakeable so the reader never fetches it but the answer still parses (design F1). */
+enum { ORB_STUDIO_K_OTHER = 0, ORB_STUDIO_K_THEME, ORB_STUDIO_K_APP, ORB_STUDIO_K_FIRMWARE };
+
 typedef struct {
     char     id[ORB_STUDIO_ID_MAX + 1];
     char     kind[ORB_STUDIO_KIND_MAX + 1];
     uint32_t size;
     char     sha256[65];        /* 64 lowercase hex                                        */
     bool     overwrite;
-    bool     takeable;          /* kind "theme" (the one kind this orb takes)              */
+    bool     takeable;          /* kind is theme, app or firmware (the kinds this orb takes) */
+    /* OM F1 (§3.2): what kind this is (ORB_STUDIO_K_*), and for an app or firmware item the
+     * keys that name its artifact. `version` holds an app's (orb_studio_version_ok) or a
+     * firmware's stamp (fw_ok); `release` is the app's, the AppRelease id it is fetched by. */
+    int      k;
+    char     slug[ORB_STUDIO_SLUG_MAX + 1];      /* app: orb_studio_slug_ok                */
+    char     version[ORB_STUDIO_FW_MAX + 1];     /* app / firmware: as above               */
+    char     release[ORB_STUDIO_REL_MAX + 1];    /* app: the AppRelease id                 */
     /* BF7 (bf-v191 firmware §1.2, §7.2): the design's display name, untrusted UTF-8 as the
      * site sent it. Optional; a name that is not one string of 1..95 bytes, or that comes
      * twice, is dropped and the item kept. Only orb_studio_core_glass_name may show it. */
@@ -151,10 +165,12 @@ typedef struct {
 } orb_studio_work_t;
 
 /** The work answer (a 200's body): A_END for end:true, A_WORK with w filled (n may be 0),
- *  or A_BAD for anything that breaks a rule — ignored whole, nothing fetched. theme_max is
- *  the store door's ceiling (ORB_THEME_UPLOAD_MAX). over: the body passed the read cap. */
+ *  or A_BAD for anything that breaks a rule — ignored whole, nothing fetched. theme_max,
+ *  app_max and fw_max are the store door's, the app door's and the OTA slot's ceilings. over:
+ *  the body passed the read cap. OM F1 (§3.2): an item's `kind` decides its required keys;
+ *  a broken known item is A_BAD whole, an unknown kind is kept with takeable false. */
 int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme_max,
-                         orb_studio_work_t *w);
+                         uint32_t app_max, uint32_t fw_max, orb_studio_work_t *w);
 
 typedef struct {
     char     id[ORB_STUDIO_ID_MAX + 1];
@@ -180,8 +196,12 @@ typedef struct {
 
 typedef struct {
     bool                 fw;                    /* a firmware is announced                  */
-    bool                 fw_cable;              /* ... and needs the cable (always, in O3)  */
+    bool                 fw_cable;              /* ... and needs the cable (true unless a fetchable offer) */
     char                 fw_version[ORB_STUDIO_FW_MAX + 1];
+    /* OM F1 (§3.2): a fetchable firmware offer — `cable: false` with a size and sha256. */
+    uint32_t             fw_size;               /* 0 unless !fw_cable                       */
+    char                 fw_sha256[65];         /* "" unless !fw_cable                      */
+    bool                 work;                  /* OM F1: the check-in answer said work: true */
     int                  n;
     orb_studio_app_upd_t a[ORB_STUDIO_UPD_MAX];
     orb_studio_seed_t    seed;                  /* the session answer's seed (B8)           */
@@ -289,6 +309,10 @@ typedef struct {
     const orb_studio_app_t  *apps;   int n_apps;
     const orb_studio_theme_t *themes; int n_themes;
     uint32_t                 free_kb;
+    /* OM F1 (§3.1): the station's IPv4 (private only, else the `lan` key is left out) and
+     * whether this orb fetches app and firmware beyond themes (the session body's `fetch`). */
+    const char              *lan_ip;  /* NULL or "" = leave `lan` out; else written only if private */
+    bool                     fetch;   /* write "fetch":["app","firmware"] (session body only)       */
 } orb_studio_holds_t;
 
 /** {"firmware","apps","freeKb","ask"}: its length, or -1 when it does not fit cap. Apps whose
@@ -300,6 +324,9 @@ typedef struct {
     const char *dl_id;      bool dl_ok;   const char *dl_sentence;
     /* app: slug NULL = absent */
     const char *app_slug;   const char *app_version; bool app_ok; const char *app_sentence;
+    /* work (OM F1, §3.1's report): id NULL = absent; sentence when !ok (cut to 120 bytes);
+     * declined only with !ok (the knob said not now). */
+    const char *work_id;    bool work_ok;  const char *work_sentence;  bool work_declined;
     /* step: has_step false = absent; n 0 = null (clears it) */
     bool        has_step;   int step_x;  int step_n;
     /* declined: has_declined false = absent */
@@ -486,3 +513,7 @@ bool orb_studio_id_ok(const char *s);         /* [A-Za-z0-9_-]{1,64}            
 bool orb_studio_slug_ok(const char *s);       /* [a-z0-9_-]{1,32}                           */
 bool orb_studio_version_ok(const char *s);    /* v?<maj>.<min>.<patch>, at most 16 bytes     */
 bool orb_studio_theme_id_ok(const char *s);   /* [a-z0-9_-]{1,64}                           */
+
+/** OM F1 (§3.1, F-D6): RFC1918 or link-local 169.254/16 in four decimal octets 0..255
+ *  without leading zeros, nothing else. The same rule the site applies to `lan.ip`. */
+bool orb_studio_core_private_ipv4(const char *s);

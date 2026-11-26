@@ -1528,7 +1528,8 @@ static void session_poll(void)
     const int v = session_call(ORB_HTTPS_GET, P_WORK, NULL, 0, NULL, NULL, &c);
     if (v != ORB_STUDIO_V_ANSWER) return;
     int a = ORB_STUDIO_A_NONE;
-    if (c.status == 200) a = orb_studio_core_work(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX, &s_work);
+    if (c.status == 200) a = orb_studio_core_work(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX,
+                                                  ORB_APP_UPLOAD_MAX, ORB_STUDIO_FW_IMG_MAX, &s_work);
     else if (c.status != 204) a = ORB_STUDIO_A_BAD;
     wipe(s_resp, sizeof s_resp);
     if (a == ORB_STUDIO_A_END) {

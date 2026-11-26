@@ -106,6 +106,39 @@ static bool sha_ok(const char *s)
     return true;
 }
 
+/* OM F1 (§3.1, F-D6): four decimal octets 0..255, no leading zeros, nothing after, and one
+ * of the private ranges (10/8, 172.16/12, 192.168/16) or link-local (169.254/16). Manual
+ * walk: sscanf's %hhu would swallow a leading zero and a trailing space both. */
+bool orb_studio_core_private_ipv4(const char *s)
+{
+    if (!s) return false;
+    unsigned v[4];
+    const char *p = s;
+    for (int part = 0; part < 4; part++) {
+        if (!is_digit(*p)) return false;
+        if (*p == '0' && is_digit(p[1])) return false;        /* a leading zero */
+        unsigned x = 0;
+        int n = 0;
+        while (is_digit(*p)) {
+            if (++n > 3) return false;                        /* over 255 anyway, stop early */
+            x = x * 10u + (unsigned)(*p - '0');
+            p++;
+        }
+        if (x > 255u) return false;
+        v[part] = x;
+        if (part < 3) {
+            if (*p != '.') return false;
+            p++;
+        }
+    }
+    if (*p != '\0') return false;                             /* nothing after the fourth octet */
+    if (v[0] == 10) return true;                              /* 10/8                           */
+    if (v[0] == 172 && v[1] >= 16 && v[1] <= 31) return true; /* 172.16/12                      */
+    if (v[0] == 192 && v[1] == 168) return true;              /* 192.168/16                     */
+    if (v[0] == 169 && v[1] == 254) return true;              /* 169.254/16 link-local          */
+    return false;                                             /* public or unusable: no lan   */
+}
+
 /* ---- the state machine (§9.2) ---------------------------------------------------------------- */
 
 void orb_studio_sm_init(orb_studio_sm_t *sm)
@@ -330,51 +363,119 @@ static bool once(unsigned *seen, unsigned bit)
 
 /* ---- the work answer (§3.2, §9.4 step 1) ----------------------------------------------------- */
 
-/* One delivery object, opened at depth d (its members at d + 1). */
-static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, orb_studio_delivery_t *o)
+/* The §3.2 kind keys, as bit i of the `seen` mask a delivery's members set: the five a
+ * theme needs, the two only an app carries (slug, release), firmware's stamp, plus name. */
+#define K_ID      1u
+#define K_KIND    2u
+#define K_SIZE    4u
+#define K_SHA     8u
+#define K_OVER   16u
+#define K_NAME   32u
+#define K_SLUG   64u
+#define K_VERSION 128u
+#define K_REL    256u
+#define K_KNOWN (K_ID | K_KIND | K_SIZE | K_SHA | K_OVER | K_NAME | K_SLUG | K_VERSION | K_REL)
+
+/* One delivery object, opened at depth d (its members at d + 1). OM F1 (§3.2): `kind`
+ * decides the required keys; theme_max, app_max and fw_max are the size ceilings of the
+ * three kinds' doors. A hard fault (id or kind off grammar, or either of them twice, or
+ * more than one kind) means the whole answer is broken; a soft fault (a member of a
+ * known kind off its own grammar) is only decided once `kind` is known, so an item of an
+ * unknown kind - whose other keys are skipped whole - can carry a malformed one. */
+static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app_max,
+                          uint32_t fw_max, orb_studio_delivery_t *o)
 {
     unsigned seen = 0;
+    bool dup_soft = false;                  /* a non-(id|kind) known key, twice */
+    bool soft = false;                       /* a known member off grammar */
+    double size_raw = 0;                     /* size checked against the kind's max at the end */
+    bool over_raw = false;
     orb_json_tok_t t;
     memset(o, 0, sizeof *o);
     for (;;) {
         const int32_t r = orb_json_next(j, &t);
         if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
         if (r == ORB_JSON_OBJ_END && t.depth == d) break;
-        if (key_is(&t, "id")) {
-            if (!once(&seen, 1) || !take_str(&t, r, o->id, sizeof o->id) || !orb_studio_id_ok(o->id))
+        if (key_is(&t, "id")) {                   /* required for every kind, always checked */
+            if (!once(&seen, K_ID) || !take_str(&t, r, o->id, sizeof o->id) || !orb_studio_id_ok(o->id))
                 return false;
-        } else if (key_is(&t, "kind")) {
-            if (!once(&seen, 2) || !take_str(&t, r, o->kind, sizeof o->kind) || !kind_ok(o->kind))
+        } else if (key_is(&t, "kind")) {          /* required, and it decides the rest */
+            if (!once(&seen, K_KIND) || !take_str(&t, r, o->kind, sizeof o->kind) || !kind_ok(o->kind))
                 return false;
-        } else if (key_is(&t, "size")) {
-            if (!once(&seen, 4) || !take_size(&t, r, theme_max, &o->size)) return false;
-        } else if (key_is(&t, "sha256")) {
-            if (!once(&seen, 8) || !take_str(&t, r, o->sha256, sizeof o->sha256) || !sha_ok(o->sha256))
-                return false;
-        } else if (key_is(&t, "overwrite")) {
-            if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) return false;
-            o->overwrite = r == ORB_JSON_TRUE;
+            o->k = !strcmp(o->kind, "theme") ? ORB_STUDIO_K_THEME
+                 : !strcmp(o->kind, "app") ? ORB_STUDIO_K_APP
+                 : !strcmp(o->kind, "firmware") ? ORB_STUDIO_K_FIRMWARE
+                 : ORB_STUDIO_K_OTHER;
         } else if (key_is(&t, "name")) {
             /* BF7: optional and only ever shown, so a bad one costs the name, never the item:
              * anything but one whole string of 1..95 bytes is dropped, and so is a name sent
-             * twice (which one would the glass believe?). */
+             * twice (which one would the glass believe?). Allowed on any known kind. */
             if (!skip_value(j, r)) return false;
-            const bool first = !(seen & 32);
-            seen |= 32;
+            const bool first = !(seen & K_NAME);
+            seen |= K_NAME;
             o->has_name = first && r == ORB_JSON_STR && !t.str_trunc && t.str[0];
             if (o->has_name) memcpy(o->name, t.str, strlen(t.str) + 1);
             else o->name[0] = '\0';
+        } else if ((seen & K_KIND) && o->k == ORB_STUDIO_K_OTHER) {
+            if (!skip_value(j, r)) return false;  /* an unknown kind: everything else skipped */
+        } else if (key_is(&t, "size")) {          /* a number kept raw, its door named by kind */
+            if (!once(&seen, K_SIZE)) { dup_soft = true; }
+            else if (r != ORB_JSON_NUM) soft = true;
+            else size_raw = t.num;
+        } else if (key_is(&t, "overwrite")) {
+            if (!once(&seen, K_OVER)) dup_soft = true;
+            else if (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE) soft = true;
+            else over_raw = r == ORB_JSON_TRUE;
+        } else if (key_is(&t, "sha256")) {
+            if (!once(&seen, K_SHA)) dup_soft = true;
+            else if (!take_str(&t, r, o->sha256, sizeof o->sha256) || !sha_ok(o->sha256)) soft = true;
+        } else if (key_is(&t, "slug")) {
+            if (!once(&seen, K_SLUG)) dup_soft = true;
+            else if (!take_str(&t, r, o->slug, sizeof o->slug) || !orb_studio_slug_ok(o->slug))
+                soft = true;
+        } else if (key_is(&t, "version")) {
+            if (!once(&seen, K_VERSION)) dup_soft = true;
+            else if (!take_str(&t, r, o->version, sizeof o->version)) soft = true;
+        } else if (key_is(&t, "release")) {
+            if (!once(&seen, K_REL)) dup_soft = true;
+            else if (!take_str(&t, r, o->release, sizeof o->release) || !orb_studio_id_ok(o->release))
+                soft = true;
         } else if (!skip_value(j, r)) {
-            return false;
+            return false;                         /* unknown member: skipped, stays uncounted */
         }
     }
-    if ((seen & 31) != 31) return false;           /* every one of the five, each once */
-    o->takeable = !strcmp(o->kind, "theme");
+    /* id and kind are required whatever the kind is; their absence breaks the whole answer. */
+    if ((seen & K_ID) == 0 || (seen & K_KIND) == 0) return false;
+    if (o->k == ORB_STUDIO_K_OTHER) {             /* kept, never fetched, other keys ignored */
+        o->takeable = false;
+        return true;
+    }
+    /* A known kind: any soft fault, a doubled member, a foreign key or a missing one, is whole-
+     * answer broken. required is the must-appear set, allowed the set that may appear at all. */
+    unsigned required, allowed;
+    uint32_t max;
+    if (o->k == ORB_STUDIO_K_THEME) {
+        required = K_ID | K_KIND | K_SIZE | K_SHA | K_OVER; max = theme_max;
+    } else if (o->k == ORB_STUDIO_K_APP) {
+        required = K_ID | K_KIND | K_SLUG | K_VERSION | K_SIZE | K_SHA | K_REL; max = app_max;
+    } else {
+        required = K_ID | K_KIND | K_VERSION | K_SIZE | K_SHA; max = fw_max;
+    }
+    allowed = required | K_NAME;                  /* an app or firmware may carry the name too */
+    if (soft || dup_soft || (seen & ~allowed) || (seen & required) != required) return false;
+    if (o->k == ORB_STUDIO_K_APP && !orb_studio_version_ok(o->version)) return false;
+    if (o->k == ORB_STUDIO_K_FIRMWARE && !fw_ok(o->version)) return false;
+    if (!(size_raw >= 1.0) || size_raw > (double)max) return false;
+    const uint32_t sz = (uint32_t)size_raw;
+    if ((double)sz != size_raw) return false;
+    o->size = sz;
+    o->overwrite = over_raw;
+    o->takeable = true;
     return true;
 }
 
 int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme_max,
-                         orb_studio_work_t *w)
+                         uint32_t app_max, uint32_t fw_max, orb_studio_work_t *w)
 {
     orb_json_t j;
     orb_json_tok_t t;
@@ -395,7 +496,7 @@ int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme
                 const int32_t q = orb_json_next(&j, &t);
                 if (q == ORB_JSON_ARR_END && t.depth == 1) break;
                 if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX) goto bad;
-                if (!read_delivery(&j, 2, theme_max, &w->d[w->n])) goto bad;
+                if (!read_delivery(&j, 2, theme_max, app_max, fw_max, &w->d[w->n])) goto bad;
                 for (int k = 0; k < w->n; k++)             /* one id twice: which one wins? */
                     if (!strcmp(w->d[k].id, w->d[w->n].id)) goto bad;
                 w->n++;
@@ -432,10 +533,16 @@ bad:
 
 /* ---- the session and check-in answers (§3.1, §3.6) -------------------------------------------- */
 
-/* updates.firmware: null, or {version, cable}. Opened at depth d. */
+/* updates.firmware: null, or {version, cable[, size, sha256]}. Opened at depth d. OM F1
+ * (§3.2): `cable: false` with a size (1..ORB_STUDIO_FW_IMG_MAX) and a valid sha256 is a
+ * fetchable offer (fw_cable false, fw_size, fw_sha256); anything short of that reads as the
+ * cable-only announcement it was - fw_cable true, rest of the answer unchanged. */
 static bool read_fw(orb_json_t *j, int d, orb_studio_updates_t *u)
 {
     unsigned seen = 0;
+    bool cable_false = false;
+    bool size_ok = false;
+    bool sha_good = false;
     orb_json_tok_t t;
     for (;;) {
         const int32_t r = orb_json_next(j, &t);
@@ -447,14 +554,23 @@ static bool read_fw(orb_json_t *j, int d, orb_studio_updates_t *u)
                 return false;
         } else if (key_is(&t, "cable")) {
             if (!once(&seen, 2) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) return false;
-            u->fw_cable = r == ORB_JSON_TRUE;
+            cable_false = r == ORB_JSON_FALSE;
+        } else if (key_is(&t, "size")) {
+            uint32_t sz;
+            if (!once(&seen, 4)) return false;
+            size_ok = take_size(&t, r, ORB_STUDIO_FW_IMG_MAX, &sz);
+            if (size_ok) u->fw_size = sz;
+        } else if (key_is(&t, "sha256")) {
+            if (!once(&seen, 8)) return false;
+            sha_good = take_str(&t, r, u->fw_sha256, sizeof u->fw_sha256) && sha_ok(u->fw_sha256);
         } else if (!skip_value(j, r)) {
             return false;
         }
     }
     if (!(seen & 1)) return false;
-    /* O3 has no firmware over the air: whatever the answer says, it needs the cable. */
-    u->fw_cable = true;
+    /* Only a complete `cable: false` offer is fetchable; the rest is the cable's. */
+    u->fw_cable = !(cable_false && size_ok && sha_good);
+    if (u->fw_cable) { u->fw_size = 0; u->fw_sha256[0] = '\0'; }
     u->fw = true;
     return true;
 }
@@ -646,6 +762,9 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
                 memcpy(u->move, t.str, strlen(t.str) + 1);
                 u->has_move = true;
             }
+        } else if (key_is(&t, "work")) {      /* OM F1 (§3.2): the check-in's work-is-waiting */
+            if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) goto bad;
+            u->work = r == ORB_JSON_TRUE;
         } else if (key_is(&t, "seed")) {      /* BF13: the check-in's too */
             /* Skipped whole here and read alone after: a broken seed drops the seed, never the
              * answer (the prompt still comes). A second seed drops both. */
@@ -950,6 +1069,17 @@ static void put_themes(wr_t *w, const orb_studio_holds_t *h, size_t reserve)
     put(w, "]");
 }
 
+/* OM F1 (§3.1, F-D6): the station's private LAN address, when the orb has one that is
+ * private. Written before `themes` so the existing cut-to-fit keeps the whole body legal;
+ * a public or malformed address (or none) costs no bytes at all. */
+static void put_lan(wr_t *w, const orb_studio_holds_t *h)
+{
+    if (!h->lan_ip || !orb_studio_core_private_ipv4(h->lan_ip)) return;
+    put(w, ",\"lan\":{\"ip\":");
+    put_str(w, h->lan_ip);
+    put(w, "}");
+}
+
 int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t *h, bool ask)
 {
     wr_t w = { out, cap, 0, cap == 0 };
@@ -958,6 +1088,8 @@ int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t
     put_str(&w, h->firmware);
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
+    put_lan(&w, h);
+    if (h->fetch) put(&w, ",\"fetch\":[\"app\",\"firmware\"]");   /* OM F1: session body only */
     /* BF20 (§20): what themes the card holds, in the shape the Apps row already reads for
      * apps. A card that cannot be listed now (`n_themes` is -1) says nothing about its
      * themes at all rather than an empty list the site would believe.
@@ -1012,6 +1144,15 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
         put_str(&w, r->app_version);
         put(&w, r->app_ok ? ",\"ok\":true" : ",\"ok\":false,\"sentence\":");
         if (!r->app_ok) put_sentence(&w, r->app_sentence);
+        put(&w, "}");
+    }
+    if (r->work_id) {
+        if (!orb_studio_id_ok(r->work_id)) return -1;
+        put(&w, parts++ ? ",\"work\":{\"id\":" : "\"work\":{\"id\":");
+        put_str(&w, r->work_id);
+        put(&w, r->work_ok ? ",\"ok\":true" : ",\"ok\":false,\"sentence\":");
+        if (!r->work_ok) put_sentence(&w, r->work_sentence);
+        if (!r->work_ok && r->work_declined) put(&w, ",\"declined\":true");
         put(&w, "}");
     }
     if (r->has_seed) {
@@ -1457,6 +1598,7 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
     put_str(&w, h->firmware);
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
+    put_lan(&w, h);   /* OM F1 (§3.1, F-D6): the check-in body gains `lan` (never `fetch`) */
     /* BF35 (v1.9.2 §4): the daily check-in carries the themes too - the one reader's whole
      * answer, the same shape the session body and a report's holds already use. Nothing
      * held says `"themes":[]` (present); a card that cannot be listed now (`n_themes` -1)

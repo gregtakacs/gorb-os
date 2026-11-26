@@ -129,6 +129,8 @@ static int parse_holds(orb_studio_holds_t *h)
     }
     h->n_themes = n;
     h->free_kb = (uint32_t)strtoul(kv("holds_free") ? kv("holds_free") : "0", NULL, 10);
+    h->lan_ip = kv("holds_lan");        /* NULL = leave `lan` out; else the core decides */
+    h->fetch = kvn("holds_fetch", 0);   /* OM F1: the session body's `fetch` */
     return 1;
 }
 
@@ -138,7 +140,7 @@ static void print_upd(int r, const orb_studio_updates_t *u)
     for (int i = 0; i < u->n; i++)
         printf(" %s,%s,%s,%u,%s", u->a[i].slug, u->a[i].version, u->a[i].id[0] ? u->a[i].id : "-",
                u->a[i].size, u->a[i].sha256[0] ? u->a[i].sha256 : "-");
-    printf("\n");
+    printf(" FW %u %s WORK %d\n", u->fw_size, u->fw_sha256[0] ? u->fw_sha256 : "-", u->work);
 }
 
 int main(void)
@@ -178,13 +180,13 @@ int main(void)
             printf("BROKE %d\n", orb_studio_core_fetch_broke(&sm, id)); }
         else if (op == 'k') { char id[200]; if (unhexb(a, id, sizeof id) < 0) { puts("BAD"); continue; }
             orb_studio_core_fetch_done(&sm, id); puts("DONE"); }
-        else if (op == 'A') {                 /* A <w|s|c> <over> <max> <hex body> */
-            char kind; int over; unsigned max; char hx[sizeof ln];
-            if (sscanf(a, "%c %d %u %s", &kind, &over, &max, hx) != 4) { puts("BAD"); continue; }
+        else if (op == 'A') {                 /* A <w|s|c> <over> <m1> <m2> <m3> <hex body> */
+            char kind; int over; unsigned m1, m2, m3; char hx[sizeof ln];
+            if (sscanf(a, "%c %d %u %u %u %s", &kind, &over, &m1, &m2, &m3, hx) != 6) { puts("BAD"); continue; }
             const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
             if (kind == 'w') {
                 orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
-                const int r = orb_studio_core_work(body, (size_t)n, over, max, &w);
+                const int r = orb_studio_core_work(body, (size_t)n, over, m1, m2, m3, &w);
                 printf("WORK %d %d", r, w.n);
                 for (int i = 0; i < w.n && i < ORB_STUDIO_DELIV_MAX; i++)
                     printf(" %s,%s,%u,%s,%d,%d", w.d[i].id, w.d[i].kind, w.d[i].size, w.d[i].sha256,
@@ -192,8 +194,8 @@ int main(void)
                 printf("\n");
             } else {
                 orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
-                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, over, max, 0x00820000u, &u)
-                                          : orb_studio_core_checkin(body, (size_t)n, over, 3000000, 0x00820000u, &u);
+                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, over, m1, m2, &u)
+                                          : orb_studio_core_checkin(body, (size_t)n, over, m1, m2, &u);
                 print_upd(r, &u);
             }
         }
@@ -247,6 +249,8 @@ int main(void)
                     rp.declined_apps = decl; rp.n_declined = dn;
                 }
                 rp.has_seed = kvn("has_seed", 0); rp.seed_ok = kvn("seed_ok", 0); rp.seed_sentence = kv("seed_sentence");
+                rp.work_id = kv("work_id"); rp.work_ok = kvn("work_ok", 0);
+                rp.work_sentence = kv("work_sentence"); rp.work_declined = kvn("work_declined", 0);
                 rp.holds = hh ? &h : NULL;
                 rp.has_worn = kvn("has_worn", 0); rp.worn = kvn("worn", 0); rp.worn_why = kv("worn_why");
                 r = orb_studio_core_report_body(out, cap, &rp);
@@ -290,7 +294,7 @@ int main(void)
         else if (op == 'O') {                 /* O <hex work body>: the work answer's name */
             const int n = unhexb(a, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
             orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
-            const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &w);
+            const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, 0x00380000u, 0x00380000u, &w);
             printf("WNAME %d %d %s %d\n", r, w.has_name, w.has_name ? w.name : "-", w.n);
         }
         else if (op == 'm') {                 /* SM: m <w|s|c> <hex body>: the move in an answer */
@@ -301,7 +305,7 @@ int main(void)
             const char *val = "-";
             if (kind == 'w') {
                 orb_studio_work_t wm; memset(&wm, 0x5a, sizeof wm);
-                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &wm);
+                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, 0x00380000u, 0x00380000u, &wm);
                 has = wm.has_move; if (has) val = wm.move;
                 printf("MOVE %d %d %s\n", r, has, has ? val : "-");
             } else {
@@ -328,6 +332,10 @@ int main(void)
             char site[300], ap[300]; char h1[700], h2[700];
             if (sscanf(a, "%699s %699s", h1, h2) != 2 || unhexb(h1, site, sizeof site) < 0 || unhexb(h2, ap, sizeof ap) < 0) { puts("BAD"); continue; }
             printf("NAMEOK %d %d\n", orb_studio_core_name_ok(site), orb_studio_core_name_due(site, strcmp(h2, "-") ? ap : NULL));
+        }
+        else if (op == 'i') {                 /* i <hex address>: OM F1 private-IPv4 rule */
+            char s[64]; if (unhexb(a, s, sizeof s) < 0) { puts("BAD"); continue; }
+            printf("PRIV %d\n", orb_studio_core_private_ipv4(s));
         }
         else if (op == 'u') {                 /* u <want> <first feed> <declared after resume> <second feed> */
             unsigned want, f1, f2; long long dl2;
@@ -356,7 +364,7 @@ int main(void)
                 static orb_studio_arrive_t ar;
                 const int n = unhexb(rest, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
                 orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
-                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, &w);
+                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, 0x00380000u, 0x00380000u, &w);
                 if (wd[0] == 'w') {
                     printf("WN %d %d", r, w.n);
                     for (int i = 0; i < w.n; i++) {
@@ -548,16 +556,16 @@ def core_checks(exe):
 
     c = Studio(exe)
     try:
-        def work(doc, over=0, mx=THEME_MAX):
+        def work(doc, over=0, mx=THEME_MAX, amax=0x00380000, fmax=0x00380000):
             b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
-            return c.op("A w %d %d %s" % (over, mx, hx(b)))
+            return c.op("A w %d %d %d %d %s" % (over, mx, amax, fmax, hx(b)))
 
         def wr(r):
             return int(r.split()[1])
 
         def sess(doc, over=0, mx=APP_MAX, kind="s"):
             b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
-            return c.op("A %s %d %d %s" % (kind, over, mx, hx(b)))
+            return c.op("A %s %d %d %d %d %s" % (kind, over, mx, 0x00820000, 0x00380000, hx(b)))
 
         def d(**kw):
             x = dict(DEL)
@@ -600,8 +608,9 @@ def core_checks(exe):
         ck("F1 a 64-char id is read", wr(work({"deliveries": [d(id="A-_" + "z" * 61)]})) == A_WORK)
         for bad in [7, None, "Theme", "the me", "", "x" * 17, ["theme"]]:
             ck("F1 a bad kind %r is refused" % (bad,), wr(work({"deliveries": [d(kind=bad)]})) == A_BAD)
-        r = work({"deliveries": [d(kind="app")]})
-        ck("F1 a well-formed kind the orb does not take is read, not takeable", r.startswith("WORK 2 1 ") and r.endswith(",app,1234567,%s,0,0" % SHA))
+        r = work({"deliveries": [d(kind="widget")]})
+        ck("F1 an unknown well-formed kind is kept, untakeable",
+           r == "WORK 2 1 cm3x9k2l40000abcd,widget,0,,0,0")
         for bad in [0, -1, 1.5, THEME_MAX + 1, "12", None, True, 1e30]:
             ck("F1 a bad size %r is refused" % (bad,), wr(work({"deliveries": [d(size=bad)]})) == A_BAD)
         ck("F1 size 1 is read", wr(work({"deliveries": [d(size=1)]})) == A_WORK)
@@ -622,15 +631,109 @@ def core_checks(exe):
         ck("F1 a key longer than the reader's is never taken for a known key",
            wr(work('{"%s":true}' % ("end" + "x" * 40))) == A_WORK)
 
+        # ---- OM F1 (§3.2): app and firmware work items ------------------------------------------------
+        APP_IT = {"id": "w1", "kind": "app", "slug": "weather", "version": "v1.9.1",
+                  "size": 123456, "sha256": SHA, "release": "rel1"}
+        FW_IT = {"id": "w2", "kind": "firmware", "version": "v1.9.3", "size": 100000, "sha256": SHA}
+        ck("OM F1 a good app item is read and takeable",
+           work({"deliveries": [APP_IT]}) == "WORK 2 1 w1,app,123456,%s,0,1" % SHA)
+        ck("OM F1 a good firmware item is read and takeable",
+           work({"deliveries": [FW_IT]}) == "WORK 2 1 w2,firmware,100000,%s,0,1" % SHA)
+        for miss in ["id", "kind", "slug", "version", "size", "sha256", "release"]:
+            it = {k: v for k, v in APP_IT.items() if k != miss}
+            ck("OM F1 an app item without %s is A_BAD" % miss, wr(work({"deliveries": [it]})) == A_BAD)
+        for miss in ["id", "kind", "version", "size", "sha256"]:
+            it = {k: v for k, v in FW_IT.items() if k != miss}
+            ck("OM F1 a firmware item without %s is A_BAD" % miss, wr(work({"deliveries": [it]})) == A_BAD)
+        ck("F1 app item missing release is A_BAD",
+           wr(work({"deliveries": [{k: v for k, v in APP_IT.items() if k != "release"}]})) == A_BAD)
+        for bad in ["../x", "a/b", "a" * 33, "A/b", "", "a b"]:
+            ck("F1 slug %r is A_BAD" % (bad,),
+               wr(work({"deliveries": [dict(APP_IT, slug=bad)]})) == A_BAD)
+        ck("F1 33-char slug is A_BAD",
+           wr(work({"deliveries": [dict(APP_IT, slug="a" * 33)]})) == A_BAD)
+        ck("F1 app version off grammar is A_BAD",
+           wr(work({"deliveries": [dict(APP_IT, version="1.9")]})) == A_BAD)
+        ck("F1 firmware version off grammar is A_BAD",
+           wr(work({"deliveries": [dict(FW_IT, version="1.9.3")]})) == A_BAD)
+        ck("F1 app release off id grammar is A_BAD",
+           wr(work({"deliveries": [dict(APP_IT, release="a b")]})) == A_BAD)
+        ck("F1 theme with slug key is A_BAD",
+           wr(work({"deliveries": [dict(DEL, slug="weather")]})) == A_BAD)
+        ck("F1 theme with version key is A_BAD",
+           wr(work({"deliveries": [dict(DEL, version="v1")]})) == A_BAD)
+        ck("F1 app with overwrite key is A_BAD",
+           wr(work({"deliveries": [dict(APP_IT, overwrite=False)]})) == A_BAD)
+        ck("F1 firmware with overwrite key is A_BAD",
+           wr(work({"deliveries": [dict(FW_IT, overwrite=True)]})) == A_BAD)
+        ck("F1 app size over app_max is A_BAD",
+           wr(work({"deliveries": [dict(APP_IT, size=1000001)]}, amax=1000000)) == A_BAD)
+        ck("F1 firmware size over fw_max is A_BAD",
+           wr(work({"deliveries": [dict(FW_IT, size=500001)]}, fmax=500000)) == A_BAD)
+        ck("OM F1 app size at app_max is read",
+           wr(work({"deliveries": [dict(APP_IT, size=1000000)]}, amax=1000000)) == A_WORK)
+        ck("OM F1 firmware size at fw_max is read",
+           wr(work({"deliveries": [dict(FW_IT, size=500000)]}, fmax=500000)) == A_WORK)
+        ck("F1 app bad sha A_BAD",
+           wr(work({"deliveries": [dict(APP_IT, sha256="zz" * 32)]})) == A_BAD)
+        ck("F1 five items A_BAD (mixed kinds)",
+           work({"deliveries": [APP_IT, FW_IT, d(id="a3"), d(id="a4"), d(id="a5")]}) == "WORK -1 0")
+        ck("F1 duplicate id A_BAD (app and firmware share one id)",
+           wr(work({"deliveries": [APP_IT, dict(FW_IT, id="w1")]})) == A_BAD)
+        ck("OM F1 an unknown kind's malformed foreign key still keeps the item",
+           work({"deliveries": [{"id": "z1", "kind": "widget", "size": "not-a-number"}]})
+           == "WORK 2 1 z1,widget,0,,0,0")
+
+        # ---- OM F2 (§3.2): the cable:false firmware offer ----------------------------------------------
+        ck("F2 cable false without size reads as cable",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False}, "apps": []}})
+           == "UPD 2 1 1 v1.9.3 0 FW 0 - WORK 0")
+        ck("F2 cable false with size and sha is fetchable",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False, "size": 1000, "sha256": SHA},
+                             "apps": []}})
+           == "UPD 2 1 0 v1.9.3 0 FW 1000 %s WORK 0" % SHA)
+        ck("F2 cable false with size but no sha reads as cable",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False, "size": 1000}, "apps": []}})
+           == "UPD 2 1 1 v1.9.3 0 FW 0 - WORK 0")
+        ck("F2 cable false with sha but no size reads as cable",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False, "sha256": SHA}, "apps": []}})
+           == "UPD 2 1 1 v1.9.3 0 FW 0 - WORK 0")
+        ck("F2 a size past the OTA slot's ceiling is not fetchable",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False, "size": 0x00380000 + 1,
+                                          "sha256": SHA}, "apps": []}}).startswith("UPD 2 1 1 "))
+        ck("F2 a malformed offer sha does not make it fetchable",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False, "size": 1000,
+                                          "sha256": "zz" * 32}, "apps": []}})
+           == "UPD 2 1 1 v1.9.3 0 FW 0 - WORK 0")
+        ck("F2 cable true ignores a size and sha",
+           sess({"updates": {"firmware": {"version": "v1.9.3", "cable": True, "size": 1000,
+                                          "sha256": SHA}, "apps": []}}).startswith("UPD 2 1 1 "))
+
+        # ---- OM F1 (§3.2): the check-in's work-is-waiting flag -----------------------------------------
+        ck("check-in work true sets the flag",
+           sess({"work": True}, kind="c").endswith("WORK 1"))
+        ck("check-in work false is the flag clear",
+           sess({"work": False}, kind="c").endswith("WORK 0"))
+        ck("check-in work absent is the flag clear",
+           sess({"updates": None}, kind="c").endswith("WORK 0"))
+        ck('check-in work "yes" is A_BAD',
+           sess({"work": "yes"}, kind="c").startswith("UPD -1 "))
+        ck("check-in work a number is A_BAD", sess({"work": 1}, kind="c").startswith("UPD -1 "))
+        ck("check-in work twice is A_BAD",
+           sess('{"work":true,"work":true}', kind="c").startswith("UPD -1 "))
+        ck("check-in work true reads as work with nothing else",
+           sess('{"work":true,"updates":null}', kind="c").startswith("UPD 2 0 0 ")
+           and sess('{"work":true,"updates":null}', kind="c").endswith("WORK 1"))
+
         # ---- the session answer (§3.1) ---------------------------------------------------------
         APPU = {"id": "rel1", "slug": "weather", "version": "v1.9.1", "size": 123456, "sha256": SHA}
         S_OK = {"orb": {"name": "Kitchen orb"}, "poll": 15, "idle": 900,
                 "updates": {"firmware": {"version": "v1.9.1", "cable": True}, "apps": [APPU]}}
         r = sess(S_OK)
-        ck("session: a good answer is read", r == "UPD 2 1 1 v1.9.1 1 weather,v1.9.1,rel1,123456,%s" % SHA)
-        ck("session: firmware null, no apps", sess({"updates": {"firmware": None, "apps": []}}) == "UPD 2 0 0  0")
-        ck("session: updates null", sess({"updates": None}) == "UPD 2 0 0  0")
-        ck("session: no updates key", sess({"orb": {}}) == "UPD 2 0 0  0")
+        ck("session: a good answer is read", r == "UPD 2 1 1 v1.9.1 1 weather,v1.9.1,rel1,123456,%s FW 0 - WORK 0" % SHA)
+        ck("session: firmware null, no apps", sess({"updates": {"firmware": None, "apps": []}}) == "UPD 2 0 0  0 FW 0 - WORK 0")
+        ck("session: updates null", sess({"updates": None}) == "UPD 2 0 0  0 FW 0 - WORK 0")
+        ck("session: no updates key", sess({"orb": {}}) == "UPD 2 0 0  0 FW 0 - WORK 0")
         ck("session: cable false is still the cable (no OTA in O3)",
            sess({"updates": {"firmware": {"version": "v1.9.1", "cable": False}}}).startswith("UPD 2 1 1 "))
         for name, fw in [("no version", {"cable": True}), ("a bad stamp", {"version": "1.9.1"}),
@@ -661,11 +764,11 @@ def core_checks(exe):
         ck("session: a duplicate updates key is refused", sess('{"updates":null,"updates":{}}').startswith("UPD -1 "))
         ck("session: a duplicate apps key is refused", sess('{"updates":{"apps":[],"apps":[]}}').startswith("UPD -1 "))
         ck("session: over 8 KiB is refused", sess(json.dumps(dict(S_OK, pad="x" * 8200))).startswith("UPD -1 "))
-        ck("session: a refused answer leaves nothing behind", sess("[]") == "UPD -1 0 0  0")
+        ck("session: a refused answer leaves nothing behind", sess("[]") == "UPD -1 0 0  0 FW 0 - WORK 0")
         # the check-in's answer: notices only
         ck("check-in: slug and version only",
            sess({"updates": {"firmware": None, "apps": [{"slug": "weather", "version": "v1.9.1"}]}}, kind="c")
-           == "UPD 2 0 0  1 weather,v1.9.1,-,0,-")
+           == "UPD 2 0 0  1 weather,v1.9.1,-,0,- FW 0 - WORK 0")
         ck("check-in: an app without its version is refused",
            sess({"updates": {"apps": [{"slug": "weather"}]}}, kind="c").startswith("UPD -1 "))
         ck("check-in: extra keys on an app are ignored",
@@ -814,6 +917,56 @@ def core_checks(exe):
         b = body("B", ask=0, holds_fw=HF, holds_apps=";".join("a%d=1.0.0" % i for i in range(40)), holds_free=1)
         ck("body: at most 32 apps go", b and len(json.loads(b[1])["apps"]) == 32)
         ck("body: a cap too small is refused, not cut", body("B", cap=40, holds_fw=HF, holds_free=1) is None)
+
+        # ---- OM F1/F3 (§3.1, F-D6): the private-IPv4 rule and the lan/fetch body keys ------------------
+        def priv(s):
+            return c.op("i " + hx(s)).endswith("PRIV 1")
+        for bad in [None, "", "8.8.8.8", "0.0.0.0", "010.0.0.1", "10.0.0.256", "10.0.0.1 ",
+                    "10.0.0", "10.0.0.1.2", "172.15.0.1", "172.32.0.1", "192.167.1.1", "1.2.3", "999.1.1.1"]:
+            ck("F3 no lan for %r" % (bad,), not priv(bad if bad is not None else ""))
+        for good in ["10.0.0.1", "172.16.5.4", "192.168.1.23", "169.254.1.1", "10.255.255.255"]:
+            ck("lan written for %s" % good, priv(good))
+        ck("F3 a null address is not private", c.op("i " + hx("")).endswith("PRIV 0"))
+        # a session body with a private lan and fetch keeps the keys before themes and within 4 KiB
+        th64 = ";".join("clock-skeleton-%012x=%d" % (i, 4294967295) for i in range(64))
+        b = body("B", ask=1, holds_fw=HF, holds_apps="clock=v1.9.0", holds_themes=th64,
+                 holds_free=16777215, holds_lan="10.0.0.1", holds_fetch=1)
+        j = json.loads(b[1]) if b else {}
+        ck("session body with lan and fetch and 64 themes stays within 4096 bytes and parses back as JSON",
+           b and b[0] <= 4096 and j.get("lan") == {"ip": "10.0.0.1"} and j.get("fetch") == ["app", "firmware"]
+           and 0 < len(j["themes"]) <= 64)
+        ck("F-D7 lan and fetch ride before themes",
+           b and b[1].find('"lan"') < b[1].find('"themes"') and b[1].find('"fetch"') < b[1].find('"themes"'))
+        b = body("B", ask=0, holds_fw=HF, holds_free=1, holds_lan="8.8.8.8")
+        ck("F3 a public address leaves lan out", b and "lan" not in json.loads(b[1]))
+        b = body("B", ask=0, holds_fw=HF, holds_free=1, holds_lan="")
+        ck("F3 an empty address leaves lan out", b and "lan" not in json.loads(b[1]))
+        b = body("B", ask=0, holds_fw=HF, holds_free=1)
+        ck("no lan key at all without one, and no fetch without the flag",
+           b and list(json.loads(b[1])) == ["firmware", "apps", "themes", "freeKb", "ask"])
+        b = body("C", tel=0, holds_fw=HF, holds_free=1, holds_lan="192.168.1.23", holds_fetch=1)
+        j = json.loads(b[1]) if b else {}
+        ck("check-in body carries lan but never fetch",
+           b and j.get("lan") == {"ip": "192.168.1.23"} and "fetch" not in j)
+        # ---- OM F1 (§3.1): the report's work part, after app ---------------------------------------------
+        b = body("E", work_id="w1", work_ok=1)
+        ck("report work ok", b and json.loads(b[1]) == {"work": {"id": "w1", "ok": True}})
+        b = body("E", work_id="w1", work_ok=0, work_sentence="not newer")
+        ck("report work failed with sentence",
+           b and json.loads(b[1]) == {"work": {"id": "w1", "ok": False, "sentence": "not newer"}})
+        b = body("E", work_id="w1", work_ok=0, work_sentence="not now", work_declined=1)
+        ck("report work declined",
+           b and json.loads(b[1]) == {"work": {"id": "w1", "ok": False, "sentence": "not now", "declined": True}})
+        b = body("E", work_id="w1", work_ok=1, work_declined=1)
+        ck("report declined with ok writes no declined",
+           b and json.loads(b[1]) == {"work": {"id": "w1", "ok": True}})
+        b = body("E", app_slug="weather", app_version="v1.9.1", app_ok=1, work_id="w1", work_ok=1)
+        ck("report work rides after app in §3.1's order",
+           b and list(json.loads(b[1])) == ["app", "work"])
+        ck("report work bad id is never sent", body("E", work_id="a b", work_ok=1) is None)
+        b = body("E", work_id="w1", work_ok=0)
+        ck("report work failure with no sentence still gives one",
+           b and json.loads(b[1])["work"]["sentence"] == "the orb gave no reason")
         # BF20 (§20): the session's own body carries the themes, the way a report's holds do.
         all64 = ";".join("clock-skeleton-%012x=%d" % (i, 4294967295) for i in range(64))
         apps32 = ";".join("app%02d=v1000.1000.1000" % i for i in range(32))
@@ -1322,7 +1475,7 @@ def bf_core_checks(exe):
            arr([dict(DLV, id="b1"), dict(DLV, id="b2", name="x"), dict(DLV, id="b3")]) == (3, "Arriving: 3 designs"))
         ck("A7.1 an old id beside a new one: only the new one counts",
            arr([dict(DLV, id="b1"), dict(DLV, id="b4", name="Fresh")]) == (1, "Arriving: Fresh"))
-        ck("A7.1 an item this orb cannot take raises no card", arr([dict(DLV, id="c1", kind="app")]) == (0, ""))
+        ck("A7.1 an item this orb cannot take raises no card", arr([dict(DLV, id="c1", kind="widget")]) == (0, ""))
         ck("A7.1 an empty list raises no card", arr([]) == (0, ""))
 
         # ---- §7.2: the pill, monotone percentages ----
@@ -1840,7 +1993,8 @@ def lint_checks(files):
     ck("F2 a Retry-After wait holds neither the lane nor the arc",
        re.search(r"if \(v != ORB_STUDIO_V_ANSWER\) dl_cancel\(d\);[\s\S]{0,200}if \(nap\(wait\)\) continue;", dlb) is not None)
     ck("store door: the delivery ceiling passed is the store door's own",
-       "orb_studio_core_work(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX, &s_work)" in glue and
+       re.search(r"orb_studio_core_work\(s_resp, s_resp_n, s_resp_over, ORB_THEME_UPLOAD_MAX,\s*"
+                 r"ORB_APP_UPLOAD_MAX, ORB_STUDIO_FW_IMG_MAX, &s_work\)", glue) is not None and
        "#define ORB_THEME_UPLOAD_MAX  (0x00800000u + 0x20000u)" in theme_h)
 
     # F4: 401 erases the record on the radio task and says so.
@@ -2179,10 +2333,17 @@ MUTANTS = [
     ("the over flag ignored", CORE, "if (over || !body || len == 0", "if (!body || len == 0"),
     ("trailing bytes accepted", CORE, "    if (!tail_clean(&j)) goto bad;\n    if (end) {", "    if (end) {"),
     ("a duplicate deliveries key accepted", CORE, 'if (!once(&seen, 2) || r != ORB_JSON_ARR) goto bad;', 'if (r != ORB_JSON_ARR) goto bad;'),
-    ("a duplicate id in a delivery accepted", CORE, "if (!once(&seen, 1) || !take_str(&t, r, o->id", "if (!take_str(&t, r, o->id"),
+    ("a required app key (release) not demanded", CORE, "        required = K_ID | K_KIND | K_SLUG | K_VERSION | K_SIZE | K_SHA | K_REL; max = app_max;",
+      "        required = K_ID | K_KIND | K_SLUG | K_VERSION | K_SIZE | K_SHA; max = app_max;"),
     ("five deliveries read", CORE, "if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX) goto bad;", "if (q != ORB_JSON_OBJ || w->n >= ORB_STUDIO_DELIV_MAX + 1) goto bad;"),
-    ("a missing field accepted", CORE, "    if ((seen & 31) != 31) return false;           /* every one of the five, each once */",
-     "    if (!(seen & 1)) return false;"),
+    ("a missing required field accepted", CORE, "    if (soft || dup_soft || (seen & ~allowed) || (seen & required) != required) return false;",
+     "    if (soft || dup_soft || (seen & ~allowed)) return false;"),
+    ("a foreign key on a known kind accepted", CORE, "    if (soft || dup_soft || (seen & ~allowed) || (seen & required) != required) return false;",
+     "    if (soft || dup_soft || (seen & required) != required) return false;"),
+    ("the app's size ceiling ignored", CORE, "        required = K_ID | K_KIND | K_SLUG | K_VERSION | K_SIZE | K_SHA | K_REL; max = app_max;",
+     "        required = K_ID | K_KIND | K_SLUG | K_VERSION | K_SIZE | K_SHA | K_REL; max = theme_max;"),
+    ("the firmware's size ceiling ignored", CORE, "        required = K_ID | K_KIND | K_VERSION | K_SIZE | K_SHA; max = fw_max;",
+     "        required = K_ID | K_KIND | K_VERSION | K_SIZE | K_SHA; max = app_max;"),
     ("the same id twice accepted", CORE, "                    if (!strcmp(w->d[k].id, w->d[w->n].id)) goto bad;\n", ""),
     ("a fractional size accepted", CORE, "    if ((double)v != t->num) return false;\n", ""),
     ("a size past the store door accepted", CORE, "t->num > (double)max", "t->num > (double)max * 2"),
@@ -2192,7 +2353,7 @@ MUTANTS = [
      "        if (c == ' ') return false;"),
     ("the NUL escape let through", CORE, " || has_nul_escape(body, len))\n        return false;", ")\n        return false;"),
     ("end:true loses to deliveries", CORE, "    if (end) {\n        memset(w, 0, sizeof *w);\n        return ORB_STUDIO_A_END;\n    }\n", ""),
-    ("an unknown kind taken", CORE, 'o->takeable = !strcmp(o->kind, "theme");', "o->takeable = true;"),
+    ("an unknown kind taken", CORE, "        o->takeable = false;", "        o->takeable = true;"),
     ("Retry-After uncapped", CORE, "    if (s > ORB_STUDIO_RA_CAP_S) s = ORB_STUDIO_RA_CAP_S;\n", ""),
     ("no jitter on Retry-After", CORE, "    return base + (uint32_t)((uint64_t)base * (rnd % 2001u) / 10000u);   /* + 0..20.00 % */", "    return base;"),
     ("absent Retry-After waits nothing", CORE, "uint32_t s = retry_after_s ? retry_after_s : ORB_STUDIO_RA_DEFAULT_S;", "uint32_t s = retry_after_s;"),
@@ -2220,7 +2381,7 @@ MUTANTS = [
     ("telemetry sent when off", CORE, "    if (!t || !t->on) {", "    if (!t) {"),
     ("the first check-in too early", CORE, "return boot_us + HOUR_US + ", "return boot_us + "),
     ("no spread on the next check-in", CORE, "((int64_t)(rnd % 3601u) - 1800) * 1000000", "0"),
-    ("the firmware's cable dropped", CORE, "    u->fw_cable = true;\n    u->fw = true;", "    u->fw = true;"),
+    ("the firmware offer fetchable without size or sha", CORE, "    u->fw_cable = !(cable_false && size_ok && sha_good);", "    u->fw_cable = !cable_false;"),
     ("17 app updates read", CORE, "if (q != ORB_JSON_OBJ || u->n >= ORB_STUDIO_UPD_MAX) return false;", "if (q != ORB_JSON_OBJ || u->n > ORB_STUDIO_UPD_MAX) return false;"),
     # glue
     ("the token logged", G, 'ESP_LOGI(TAG, "studio mode: in session");', 'ESP_LOGI(TAG, "studio mode: in session %s", s_link.token);'),
@@ -2321,6 +2482,31 @@ MUTANTS = [
     ("§6 the mirror drifts from the words file", G,
      '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes; send a design now"',
      '#define ORB_STUDIO_LINK_NOTE "Studio Mode is on for 15 minutes. Send a design now"'),
+     # ---- OM F1: the v1.9.3 wire contract's own rules -------------------------------------------------
+     ("F1 a private address is not gated on the reader", CORE,
+      '    if (!h->lan_ip || !orb_studio_core_private_ipv4(h->lan_ip)) return;',
+      '    if (!h->lan_ip) return;'),
+     ("F1 the session body drops fetch", CORE,
+      '    if (h->fetch) put(&w, ",\\"fetch\\":[\\"app\\",\\"firmware\\"]");   /* OM F1: session body only */',
+      '    /* fetch left out */'),
+     ("F1 the report writes declined without the flag", CORE,
+      '        if (!r->work_ok && r->work_declined) put(&w, ",\\"declined\\":true");',
+      '        if (!r->work_ok) put(&w, ",\\"declined\\":true");'),
+     ("F1 the check-in's work member may repeat", CORE,
+      '            if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) goto bad;',
+      '            if (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE) goto bad;'),
+     ("F3 private-ipv4 accepts a leading zero", CORE,
+      "        if (*p == '0' && is_digit(p[1])) return false;",
+      "        if (0) return false;"),
+     ("F3 private-ipv4 widens 172.16/12 to 172.0/8", CORE,
+      '    if (v[0] == 172 && v[1] >= 16 && v[1] <= 31) return true;',
+      '    if (v[0] == 172) return true;'),
+     ("F3 private-ipv4 drops the 10/8 range", CORE,
+      '    if (v[0] == 10) return true;',
+      '    if (v[0] == 11) return true;'),
+     ("F3 private-ipv4 drops link-local", CORE,
+      '    if (v[0] == 169 && v[1] == 254) return true;',
+      '    if (0) return true;'),
 ]
 
 

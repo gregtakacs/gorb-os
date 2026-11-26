@@ -302,7 +302,9 @@ const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t diges
 /* ---- the bodies (§3.1, §3.5, §3.6) -------------------------------------------------------- */
 
 typedef struct { const char *slug; const char *version; bool held; } orb_studio_app_t;   /* BF8: held */
-typedef struct { const char *id; uint32_t serial; } orb_studio_theme_t;
+/* baked_s (SH §10): when the theme was baked, Unix seconds, 0 = unstated — the check-in's
+ * holds go newest-first by it; the session and report bodies do not read it. */
+typedef struct { const char *id; uint32_t serial; uint32_t baked_s; } orb_studio_theme_t;
 
 typedef struct {
     const char              *firmware;
@@ -313,6 +315,11 @@ typedef struct {
      * whether this orb fetches app and firmware beyond themes (the session body's `fetch`). */
     const char              *lan_ip;  /* NULL or "" = leave `lan` out; else written only if private */
     bool                     fetch;   /* write "fetch":["app","firmware"] (session body only)       */
+    /* SH (orb-os-net sh-design §10): the check-in's face arm, one number per themes[i] - the
+     * day's whole seconds on the glass, or -1 not measured. NULL = no arm, and the check-in is
+     * v1.9.2's (top-level `themes`); set, the check-in carries `holds.themes` instead. The
+     * session and report bodies never read it. */
+    const int32_t           *face_s;
 } orb_studio_holds_t;
 
 /** {"firmware","apps","freeKb","ask"}: its length, or -1 when it does not fit cap. Apps whose
@@ -360,7 +367,11 @@ typedef struct {
     uint32_t    heap_min_kb;        /* capped at 65535                                      */
 } orb_studio_telemetry_t;
 
-/** {"firmware","apps","freeKb","telemetry"}: telemetry false, or exactly §3.6's four fields. */
+/** {"firmware","apps","freeKb","telemetry"}: telemetry false, or exactly §3.6's four fields.
+ *  SH (sh-design §10): with h->face_s set and the card listed, `holds` takes the place of the
+ *  top-level `themes` - {"themes":[{"id","serial","faceS"?}]}, the held pairs verbatim, no id
+ *  twice, newest bake first, at most 64, cut whole from the back to fit cap; `faceS` only for
+ *  a measured number (0..86400). A card that cannot be listed (n_themes -1) sends no `holds`. */
 int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *h,
                                  const orb_studio_telemetry_t *t);
 

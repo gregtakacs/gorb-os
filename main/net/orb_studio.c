@@ -41,6 +41,7 @@
 #include "orb_ota_stage.h"     /* OM F3: the one firmware stager, now also the site's door */
 #include "orb_sd.h"
 #include "orb_studio_core.h"
+#include "orb_face_time.h"   /* SH §10: the check-in's face time per theme */
 #include "orb_theme.h"         /* the store door */
 #include "orb_version.h"       /* OM F3 (F-D2): the one version order, before any byte */
 #include "orb_tls_mem.h"
@@ -284,6 +285,7 @@ static int gather_themes(void)
         snprintf(s_theme_id[n], sizeof s_theme_id[n], "%s", e[i].id);
         s_themes[n].id = s_theme_id[n];
         s_themes[n].serial = e[i].serial;
+        s_themes[n].baked_s = e[i].baked_s;   /* SH §10: the check-in's newest-first order */
         n++;
     }
     heap_caps_free(e);
@@ -1906,6 +1908,9 @@ static const char *reset_word(void)
     }
 }
 
+/* SH (orb-os-net sh-design §10): the day's face time per gathered theme, for the check-in. */
+EXT_RAM_BSS_ATTR static int32_t s_face_s[ORB_STUDIO_THEMES_MAX];
+
 static void checkin(void)
 {
     orb_claim_move_report_kick();                    /* BF §16: and the check-in */
@@ -1927,6 +1932,12 @@ static void checkin(void)
                             * the bench saw "Holds 0 apps" with the clock installed because this
                             * gathered without themes; the body builder omits themes honestly
                             * when the card will not list, and never prints a half-entry. */
+    /* SH (sh-design §10): the held themes ride as holds.themes with the seconds each was on
+     * the glass today (orb_face_time.c); a card that will not list carries no holds at all. */
+    if (hd.n_themes >= 0) {
+        orb_face_time_fill(s_themes, hd.n_themes, s_face_s);
+        hd.face_s = s_face_s;
+    }
     const orb_studio_telemetry_t t = {
         .on = orb_studio_telemetry_enabled(),   /* R1: the link's, and this call holds one */
         .uptime_s = (uint32_t)(now / 1000000),

@@ -102,6 +102,7 @@ struct orb_ota_stage {
     esp_ota_handle_t h;     /* 0 until the decision is passed */
     bool parked;
     bool wrote;             /* bytes reached the slot: a refusal after this erases its first sector */
+    bool committed;         /* finish() set the boot partition: the one written slot abort() keeps */
     char incoming[32];      /* the image's own descriptor stamp, read at the gate */
     char want_version[32];  /* site only, mandatory there */
     char want_sha[65];      /* site only, lowercase hex, mandatory there */
@@ -235,6 +236,16 @@ static void ota_confirm_words(const char *from, const char *to, int which,
  * EXT_RAM_BSS_ATTR statics, sized exactly as they shipped): one stage at a
  * time, so one owner each is the same discipline, and the getter hands the
  * bytes straight to httpd_resp_sendstr(). */
+
+/* The glass goes back exactly once: every path that raises it clears the mark,
+ * so the release in abort() never unparks a second time after finish() did. */
+static void st_unpark(orb_ota_stage_t *s)
+{
+    if (!s->parked)
+        return;
+    orb_theme_upload_unpark();
+    s->parked = false;
+}
 
 static const char *st_send(orb_ota_stage_t *s, const char *status, const char *body, const char *why)
 {
@@ -375,6 +386,7 @@ esp_err_t orb_ota_stage_begin(orb_ota_stage_t **out, int clen, orb_ota_policy_t 
     s->h = 0;
     s->parked = false;
     s->wrote = false;
+    s->committed = false;
     s->sha_live = false;
     s->incoming[0] = '\0';
     s->want_version[0] = '\0';
@@ -465,7 +477,7 @@ static esp_err_t st_write(orb_ota_stage_t *s, const void *bytes, size_t n)
  * raised first exactly as today. */
 static const char *st_write_failed(orb_ota_stage_t *s, esp_err_t e)
 {
-    if (s->parked) orb_theme_upload_unpark();
+    st_unpark(s);
     return st_reject(s, &s->h, "500 Internal Server Error", "flash write failed", e);
 }
 
@@ -584,7 +596,7 @@ static void ota_stage_gate(orb_ota_stage_t *s)
          * the second upgrade is the point of that check — it stops a still-unproven
          * image from overwriting its own fallback before anyone knows whether it
          * works. */
-        if (s->parked) orb_theme_upload_unpark();
+        st_unpark(s);
         st_reject(s, NULL, "500 Internal Server Error", "ota_begin failed", e);
         return;
     }
@@ -686,9 +698,11 @@ static bool site_sha_matches(orb_ota_stage_t *s)
  * if otadata were ever pointed at it by hand. */
 esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
 {
-    if (!s || !s->status)
+    /* No answer yet is the normal case here: a good upload has none until this
+     * ladder answers it below. Only an already-answered stage short-circuits. */
+    if (!s)
         return ESP_ERR_INVALID_ARG;
-    if (s->state == ST_ANSWERED || s->state == ST_DONE)
+    if (s->status || s->state == ST_ANSWERED || s->state == ST_DONE)
         return ESP_OK;                       /* the answer stands; nothing re-runs */
     if (s->state == ST_OPEN) {
         /* The body ended before a chunk could be judged. No erase has happened
@@ -704,7 +718,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
         /* Client vanished mid-upload. The slot is left uncommitted and the
          * boot partition still points at the working image — this failure
          * mode is the whole reason staging and rebooting are two requests. */
-        if (s->parked) orb_theme_upload_unpark();
+        st_unpark(s);
         st_reject(s, &s->h, "400 Bad Request", "upload aborted by client", ESP_OK);
         return ESP_ERR_INVALID_SIZE;
     }
@@ -713,7 +727,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     esp_err_t e = esp_ota_end(s->h);
     s->h = 0;
     if (e == ESP_ERR_OTA_VALIDATE_FAILED) {
-        if (s->parked) orb_theme_upload_unpark();
+        st_unpark(s);
         if (s->policy == ORB_OTA_SITE) {
             (void)esp_partition_erase_range(s->target, 0, 4096);
             st_refuse_site(s, "400 Bad Request", ORB_OTA_W_DAMAGED);
@@ -724,7 +738,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
         return e;
     }
     if (e != ESP_OK) {
-        if (s->parked) orb_theme_upload_unpark();
+        st_unpark(s);
         st_reject(s, NULL, "500 Internal Server Error", "ota_end failed", e);
         return e;
     }
@@ -745,7 +759,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     orb_tls_mem_psram_end();
     if (sv.result != ORB_SIG_OK) {
         (void)esp_partition_erase_range(s->target, 0, 4096);
-        if (s->parked) orb_theme_upload_unpark();
+        st_unpark(s);
         /* A build that trusts no release key says so plainly — the owner did
          * nothing wrong and the fix is a cable, not a different file. */
         bool have_release = false;
@@ -779,12 +793,12 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
             !site_pair_ok(s->want_version, s->want_sha)) {
             /* The offer named a version the delivered bytes do not carry —
              * the sentence says exactly that, whatever else is true of them. */
-            if (s->parked) orb_theme_upload_unpark();
+            st_unpark(s);
             st_refuse_site(s, "409 Conflict", ORB_OTA_W_NOT_OFFERED);
             return ESP_FAIL;
         }
         if (!site_sha_matches(s)) {
-            if (s->parked) orb_theme_upload_unpark();
+            st_unpark(s);
             st_refuse_site(s, "400 Bad Request", ORB_OTA_W_DAMAGED);
             return ESP_FAIL;
         }
@@ -796,11 +810,12 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     /* Commits the slot as next-to-boot (and re-validates independently). */
     e = esp_ota_set_boot_partition(s->target);
     if (e != ESP_OK) {
-        if (s->parked) orb_theme_upload_unpark();
+        st_unpark(s);
         st_reject(s, NULL, "500 Internal Server Error", "set_boot_partition failed", e);
         return e;
     }
 
+    s->committed = true;
     orb_restart_ota_mark("staged");
     s_ota_busy = false;
     ESP_LOGW(TAG, "ota: staged %d B; boot slot -> %s, reboot to activate", s->clen, s->target->label);
@@ -809,7 +824,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
      * reboot is a separate request and may not come for minutes — a dial
      * parked on "updating" while a board runs a staged-but-unbooted slot would
      * be a lie and a freeze in one. h_reboot parks again on its way out. */
-    if (s->parked) orb_theme_upload_unpark();
+    st_unpark(s);
 
     char resp[160];
     snprintf(resp, sizeof(resp),
@@ -844,8 +859,10 @@ void orb_ota_stage_abort(orb_ota_stage_t *s)
         s->h = 0;
     }
     /* written but nothing staged (refused, failed, cut short): the same
-     * first-sector erase every post-write refusal pays. */
-    if (s->wrote && s->state != ST_DONE && s->state != ST_ANSWERED)
+     * first-sector erase every post-write refusal pays. Read off `committed`,
+     * not the state: the unanswered stage was just answered above, and a LAN
+     * refusal in finish() (a short body) answers without erasing itself. */
+    if (s->wrote && !s->committed && s->target)
         (void)esp_partition_erase_range(s->target, 0, 4096);
     if (s->parked) {
         orb_theme_upload_unpark();

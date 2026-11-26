@@ -20,6 +20,15 @@ Three things are pinned here that no ESP-IDF build can see:
    offer's pair is checked before any stage exists, and the two files are
    registered in main/CMakeLists.txt.
 
+4. THE DRIVEN LADDER (review fix F1) — orb_ota_stage.c compiled verbatim
+   against a RAM flash, a real SHA-256 and a scripted signature core, driven
+   begin -> feed -> finish -> abort the way h_ota_body drives it (its write
+   window) over every
+   image size and chunking listed in CHUNKINGS/SIZES, under LAN and SITE: a good
+   image must reach "200 OK" with the slot holding exactly its bytes and
+   committed; every refusal must still refuse and release the door, the handle
+   and the glass.
+
 Run with --mutations to check the checks: each mutant breaks one promise in a
 copy of the sources, and every mutant must be caught.
 """
@@ -256,6 +265,613 @@ def cmake_checks():
         say(bool(row), "%s is a live source row in main/CMakeLists.txt" % rel)
 
 
+# ---- 4. the driven ladder (review fix F1) -------------------------------------
+#
+# orb_ota_stage.c compiled VERBATIM (a byte-identical copy beside the shims, so its
+# quoted includes find the shims and not main/net's real headers) against a flash
+# that is a RAM slot, an esp_ota_* that erases and writes it, a real streaming
+# SHA-256, and a scripted orb_sig whose version read and signature check go through
+# the stager's own readers. The driver then does what the two callers do:
+#
+#   window  h_ota_body's loop: recv into orb_ota_stage_write_window(), feed that.
+#   push    fetch_firmware's sink: the caller's own buffer, any chunk size.
+#
+# and reads the answer the way they do. A good image must reach "200 OK" and a
+# committed slot holding exactly its bytes, under LAN and SITE, for every chunking.
+
+STAGE_SHIMS = {
+    "esp_err.h": r"""#pragma once
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_FAIL -1
+#define ESP_ERR_NO_MEM 0x101
+#define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_INVALID_STATE 0x103
+#define ESP_ERR_INVALID_SIZE 0x104
+#define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_OTA_VALIDATE_FAILED 0x1503
+#define ESP_ERR_OTA_ROLLBACK_INVALID_STATE 0x1508
+const char *esp_err_to_name(esp_err_t e);
+""",
+    "esp_app_desc.h": r"""#pragma once
+typedef struct { char version[32]; } esp_app_desc_t;
+const esp_app_desc_t *esp_app_get_description(void);
+""",
+    "esp_heap_caps.h": r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#define MALLOC_CAP_SPIRAM 1u
+#define MALLOC_CAP_8BIT 2u
+#define MALLOC_CAP_INTERNAL 4u
+#define EXT_RAM_BSS_ATTR
+void *heap_caps_malloc(size_t n, uint32_t caps);
+""",
+    "esp_log.h": r"""#pragma once
+#include <stdio.h>
+#define ESP_LOGI(t, ...) (fprintf(stderr, "I %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+#define ESP_LOGW(t, ...) (fprintf(stderr, "W %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+#define ESP_LOGE(t, ...) (fprintf(stderr, "E %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+""",
+    "esp_partition.h": r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+typedef struct { int subtype; uint32_t address; uint32_t size; const char *label; } esp_partition_t;
+esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, size_t n);
+esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n);
+""",
+    "esp_ota_ops.h": r"""#pragma once
+#include "esp_partition.h"
+typedef uint32_t esp_ota_handle_t;
+const esp_partition_t *esp_ota_get_running_partition(void);
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *start);
+esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *out);
+esp_err_t esp_ota_write(esp_ota_handle_t h, const void *buf, size_t n);
+esp_err_t esp_ota_end(esp_ota_handle_t h);
+esp_err_t esp_ota_abort(esp_ota_handle_t h);
+esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p);
+""",
+    "mbedtls/sha256.h": r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef struct { uint32_t h[8]; uint64_t len; uint8_t blk[64]; size_t n; } mbedtls_sha256_context;
+void mbedtls_sha256_init(mbedtls_sha256_context *c);
+int  mbedtls_sha256_starts(mbedtls_sha256_context *c, int is224);
+int  mbedtls_sha256_update(mbedtls_sha256_context *c, const unsigned char *d, size_t n);
+int  mbedtls_sha256_finish(mbedtls_sha256_context *c, unsigned char out[32]);
+void mbedtls_sha256_free(mbedtls_sha256_context *c);
+int  mbedtls_sha256(const unsigned char *in, size_t n, unsigned char out[32], int is224);
+""",
+    "orb_auth.h": r"""#pragma once
+#include <stddef.h>
+int orb_auth_glass_busy_json(const char *target, char *out, size_t cap);
+""",
+    "orb_boot_words.h": r"""#pragma once
+typedef enum { ORB_BOOT_UPLOAD_UPDATING = 1 } orb_boot_word_id_t;
+const char *orb_boot_word(orb_boot_word_id_t id);
+""",
+    "orb_confirm.h": r"""#pragma once
+#include <stdint.h>
+#define ORB_CONFIRM_WAIT_MS 60000
+#define ORB_CONFIRM_BODY_MAX 160
+typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY } orb_confirm_t;
+orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t wait_ms);
+""",
+    "orb_restart.h": r"""#pragma once
+#include <stdint.h>
+void orb_restart_ota_stage(const char *stage, uint32_t done, uint32_t total);
+void orb_restart_ota_mark(const char *stage);
+""",
+    "orb_sig.h": r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+typedef int (*orb_sig_read_fn)(void *ctx, size_t off, void *dst, size_t n);
+typedef enum { ORB_SIG_OK = 0, ORB_SIG_UNSIGNED, ORB_SIG_UNTRUSTED, ORB_SIG_DAMAGED } orb_sig_result_t;
+typedef struct { orb_sig_result_t result; int role; char why[112]; } orb_sig_verdict_t;
+typedef enum { ORB_KEY_RELEASE = 1, ORB_KEY_APP = 2 } orb_key_role_t;
+typedef struct { orb_key_role_t role; } orb_trusted_key_t;
+extern const orb_trusted_key_t orb_trusted_keys[];
+extern const size_t orb_trusted_keys_n;
+int  orb_sig_fw_version(orb_sig_read_fn rd, void *ctx, size_t file_len, char out[32]);
+void orb_sig_fw_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
+                      const orb_trusted_key_t *keys, size_t n_keys, orb_sig_verdict_t *v);
+const char *orb_sig_result_name(orb_sig_result_t r);
+""",
+    "orb_sigstore.h": r"""#pragma once
+void orb_sigstore_downlog(const char *kind, const char *from, const char *to);
+""",
+    "orb_theme.h": r"""#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+bool orb_theme_upload_park(uint32_t total, const char *stage);
+void orb_theme_upload_progress(uint32_t done, uint32_t total);
+void orb_theme_upload_unpark(void);
+""",
+    "orb_tls_mem.h": r"""#pragma once
+void orb_tls_mem_psram_begin(void);
+void orb_tls_mem_psram_end(void);
+""",
+    # strlcpy is glibc >= 2.38 only; the sandbox image is older (see SANDBOX_SKIP)
+    "stage_prelude.h": r"""#pragma once
+#include <string.h>
+#include <stddef.h>
+#if defined(__GLIBC__) && (__GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 38))
+static inline size_t stage_strlcpy(char *d, const char *s, size_t n)
+{
+    const size_t l = strlen(s);
+    if (n) { const size_t c = l < n - 1 ? l : n - 1; memcpy(d, s, c); d[c] = '\0'; }
+    return l;
+}
+#define strlcpy stage_strlcpy
+#endif
+""",
+}
+
+# The platform, in RAM. The slot is a byte array; erase is 0xFF; an esp_ota handle
+# writes it in order. The image's "signature" is a 16-byte trailer the check reads
+# through the stager's own slot reader, every byte of it; the version read goes
+# through the stager's buffered-head reader at the descriptor's real offsets.
+STAGE_PLATFORM_C = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_ota_ops.h"
+#include "mbedtls/sha256.h"
+#include "orb_auth.h"
+#include "orb_boot_words.h"
+#include "orb_confirm.h"
+#include "orb_restart.h"
+#include "orb_sig.h"
+#include "orb_sigstore.h"
+#include "orb_theme.h"
+#include "orb_tls_mem.h"
+
+#define SLOT_SIZE (64u * 1024u)
+uint8_t g_slot[SLOT_SIZE];
+static const esp_partition_t P0 = { 0x10, 0x10000, SLOT_SIZE, "ota_0" };
+static const esp_partition_t P1 = { 0x11, 0x30000, SLOT_SIZE, "ota_1" };
+int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
+orb_confirm_t g_knob = ORB_CONFIRM_YES;
+esp_app_desc_t g_desc = { "v1.0.0" };
+static size_t s_wr;
+
+const char *esp_err_to_name(esp_err_t e) { static char b[16]; snprintf(b, sizeof b, "0x%x", (unsigned)e); return b; }
+const esp_app_desc_t *esp_app_get_description(void) { return &g_desc; }
+void *heap_caps_malloc(size_t n, uint32_t caps) { (void)caps; return malloc(n); }
+
+esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, size_t n)
+{
+    if (p != &P1 || off > SLOT_SIZE || n > SLOT_SIZE - off) return ESP_FAIL;
+    memcpy(dst, g_slot + off, n);
+    return ESP_OK;
+}
+esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n)
+{
+    if (p != &P1 || off > SLOT_SIZE || n > SLOT_SIZE - off) return ESP_FAIL;
+    memset(g_slot + off, 0xFF, n);
+    g_erases++;
+    return ESP_OK;
+}
+const esp_partition_t *esp_ota_get_running_partition(void) { return &P0; }
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *s) { (void)s; return &P1; }
+esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *out)
+{
+    if (p != &P1 || size > SLOT_SIZE || g_open_handles) return ESP_FAIL;
+    memset(g_slot, 0xFF, (size + 4095u) & ~4095u);
+    s_wr = 0;
+    g_open_handles++;
+    *out = 7;
+    return ESP_OK;
+}
+esp_err_t esp_ota_write(esp_ota_handle_t h, const void *buf, size_t n)
+{
+    if (h != 7 || !g_open_handles || n > SLOT_SIZE - s_wr) return ESP_FAIL;
+    memcpy(g_slot + s_wr, buf, n);
+    s_wr += n;
+    return ESP_OK;
+}
+esp_err_t esp_ota_end(esp_ota_handle_t h)
+{
+    if (h != 7 || !g_open_handles) return ESP_ERR_INVALID_ARG;
+    g_open_handles--;
+    return g_slot[0] == 0xE9 ? ESP_OK : ESP_ERR_OTA_VALIDATE_FAILED;
+}
+esp_err_t esp_ota_abort(esp_ota_handle_t h)
+{
+    if (h != 7 || !g_open_handles) return ESP_ERR_INVALID_ARG;
+    g_open_handles--;
+    return ESP_OK;
+}
+esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
+{
+    if (p != &P1) return ESP_FAIL;
+    g_boot_set = 1;
+    return ESP_OK;
+}
+
+/* ---- SHA-256, FIPS 180-4, streaming ---- */
+static const uint32_t K[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u };
+#define ROR(x,n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha_round(uint32_t *h, const uint8_t *b)
+{
+    uint32_t w[64];
+    for (int t = 0; t < 16; t++)
+        w[t] = ((uint32_t)b[t*4] << 24) | ((uint32_t)b[t*4+1] << 16) | ((uint32_t)b[t*4+2] << 8) | b[t*4+3];
+    for (int t = 16; t < 64; t++)
+        w[t] = w[t-16] + (ROR(w[t-15],7) ^ ROR(w[t-15],18) ^ (w[t-15] >> 3)) + w[t-7]
+             + (ROR(w[t-2],17) ^ ROR(w[t-2],19) ^ (w[t-2] >> 10));
+    uint32_t a=h[0],bb=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+    for (int t = 0; t < 64; t++) {
+        const uint32_t t1 = hh + (ROR(e,6) ^ ROR(e,11) ^ ROR(e,25)) + ((e & f) ^ (~e & g)) + K[t] + w[t];
+        const uint32_t t2 = (ROR(a,2) ^ ROR(a,13) ^ ROR(a,22)) + ((a & bb) ^ (a & c) ^ (bb & c));
+        hh=g; g=f; f=e; e=d+t1; d=c; c=bb; bb=a; a=t1+t2;
+    }
+    h[0]+=a; h[1]+=bb; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+}
+void mbedtls_sha256_init(mbedtls_sha256_context *c) { memset(c, 0, sizeof *c); }
+int mbedtls_sha256_starts(mbedtls_sha256_context *c, int is224)
+{
+    static const uint32_t H0[8] = { 0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+                                    0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u };
+    if (is224) return -1;
+    memcpy(c->h, H0, sizeof H0); c->len = 0; c->n = 0;
+    return 0;
+}
+int mbedtls_sha256_update(mbedtls_sha256_context *c, const unsigned char *d, size_t n)
+{
+    c->len += n;
+    while (n) {
+        size_t k = 64 - c->n; if (k > n) k = n;
+        memcpy(c->blk + c->n, d, k); c->n += k; d += k; n -= k;
+        if (c->n == 64) { sha_round(c->h, c->blk); c->n = 0; }
+    }
+    return 0;
+}
+int mbedtls_sha256_finish(mbedtls_sha256_context *c, unsigned char out[32])
+{
+    const uint64_t bits = c->len * 8u;
+    static const unsigned char pad = 0x80, z = 0;
+    mbedtls_sha256_update(c, &pad, 1);
+    while (c->n != 56) mbedtls_sha256_update(c, &z, 1);
+    unsigned char L[8];
+    for (int i = 0; i < 8; i++) L[i] = (unsigned char)(bits >> (56 - 8 * i));
+    mbedtls_sha256_update(c, L, 8);
+    for (int i = 0; i < 8; i++) {
+        out[i*4] = (unsigned char)(c->h[i] >> 24); out[i*4+1] = (unsigned char)(c->h[i] >> 16);
+        out[i*4+2] = (unsigned char)(c->h[i] >> 8); out[i*4+3] = (unsigned char)c->h[i];
+    }
+    return 0;
+}
+void mbedtls_sha256_free(mbedtls_sha256_context *c) { memset(c, 0, sizeof *c); }
+int mbedtls_sha256(const unsigned char *in, size_t n, unsigned char out[32], int is224)
+{
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    if (mbedtls_sha256_starts(&c, is224)) return -1;
+    mbedtls_sha256_update(&c, in, n);
+    return mbedtls_sha256_finish(&c, out);
+}
+
+/* ---- the signing core's two calls, scripted on the image's own bytes ---- */
+const orb_trusted_key_t orb_trusted_keys[] = { { ORB_KEY_RELEASE } };
+const size_t orb_trusted_keys_n = 1;
+int orb_sig_fw_version(orb_sig_read_fn rd, void *ctx, size_t file_len, char out[32])
+{
+    uint8_t m[4], v[32];
+    if (file_len < 80 || rd(ctx, 0, m, 1) || m[0] != 0xE9) return -1;
+    if (rd(ctx, 32, m, 4) || !(m[0] == 0x32 && m[1] == 0x54 && m[2] == 0xCD && m[3] == 0xAB)) return -1;
+    if (rd(ctx, 48, v, 32) || !memchr(v, 0, 32) || !v[0]) return -1;
+    memcpy(out, v, 32);
+    return 0;
+}
+void orb_sig_fw_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
+                      const orb_trusted_key_t *keys, size_t n_keys, orb_sig_verdict_t *v)
+{
+    (void)keys; (void)n_keys;
+    memset(v, 0, sizeof *v);
+    uint8_t b[512], tail[16];
+    for (size_t off = 0; off < file_len; off += sizeof b) {     /* every byte, through the reader */
+        const size_t n = file_len - off < sizeof b ? file_len - off : sizeof b;
+        if (rd(ctx, off, b, n)) { v->result = ORB_SIG_DAMAGED; snprintf(v->why, sizeof v->why, "read"); return; }
+    }
+    if (file_len < 16 || rd(ctx, file_len - 16, tail, 16) || memcmp(tail, "ORB-TEST-SIGNED!", 16)) {
+        v->result = ORB_SIG_UNTRUSTED;
+        snprintf(v->why, sizeof v->why, "no trusted block");
+        return;
+    }
+    v->result = ORB_SIG_OK;
+    v->role = ORB_KEY_RELEASE;
+}
+const char *orb_sig_result_name(orb_sig_result_t r) { return r == ORB_SIG_OK ? "ok" : "untrusted"; }
+
+int orb_auth_glass_busy_json(const char *t, char *out, size_t cap) { (void)t; return snprintf(out, cap, "{\"error\":\"confirm_busy\"}"); }
+const char *orb_boot_word(orb_boot_word_id_t id) { (void)id; return "updating"; }
+orb_confirm_t orb_confirm_ask(const char *t, const char *b, uint32_t w) { (void)t; (void)b; (void)w; g_asks++; return g_knob; }
+void orb_restart_ota_stage(const char *s, uint32_t d, uint32_t t) { (void)s; (void)d; (void)t; }
+void orb_restart_ota_mark(const char *s) { (void)s; }
+void orb_sigstore_downlog(const char *k, const char *f, const char *t) { (void)k; (void)f; (void)t; }
+bool orb_theme_upload_park(uint32_t t, const char *s) { (void)t; (void)s; g_parked++; return true; }
+void orb_theme_upload_progress(uint32_t d, uint32_t t) { (void)d; (void)t; }
+void orb_theme_upload_unpark(void) { g_parked--; }
+void orb_tls_mem_psram_begin(void) {}
+void orb_tls_mem_psram_end(void) {}
+"""
+
+# One case per stdin line:
+#   <lan|site> <window|push> <image> <chunk,chunk,...> <want_ver|-> <want_sha|-> <running> <opts>
+# opts: "-" or a comma list of knob=yes|no|busy and cut=N (the client dies after N bytes:
+# abort, no finish — h_ota_body's dead-recv path). The chunk list repeats to the end.
+STAGE_DRIVER_C = r"""
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "orb_ota_stage.h"
+#include "orb_confirm.h"
+#include "esp_app_desc.h"
+#include "mbedtls/sha256.h"
+extern uint8_t g_slot[];
+extern int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
+extern orb_confirm_t g_knob;
+extern esp_app_desc_t g_desc;
+
+static void hex32(const unsigned char *d, char *o) { for (int i = 0; i < 32; i++) sprintf(o + 2 * i, "%02x", d[i]); }
+
+int main(void)
+{
+    char line[1024];
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    while (fgets(line, sizeof line, stdin)) {
+        char pol[8], mode[8], path[512], chunks[256], wv[40], ws[80], run[32], opts[64];
+        if (sscanf(line, "%7s %7s %511s %255s %39s %79s %31s %63s", pol, mode, path, chunks, wv, ws, run, opts) != 8) {
+            printf("BADLINE\n");
+            continue;
+        }
+        FILE *f = fopen(path, "rb");
+        if (!f) { printf("NOFILE\n"); continue; }
+        static unsigned char img[1 << 17];
+        const size_t clen = fread(img, 1, sizeof img, f);
+        fclose(f);
+        size_t ch[64]; int nch = 0;
+        for (char *t = strtok(chunks, ","); t && nch < 64; t = strtok(NULL, ",")) ch[nch++] = (size_t)strtoul(t, NULL, 10);
+        long cut = -1;
+        g_knob = ORB_CONFIRM_YES;
+        for (char *t = strtok(opts, ","); t; t = strtok(NULL, ",")) {
+            if (!strncmp(t, "cut=", 4)) cut = atol(t + 4);
+            else if (!strcmp(t, "knob=no")) g_knob = ORB_CONFIRM_NO;
+            else if (!strcmp(t, "knob=busy")) g_knob = ORB_CONFIRM_BUSY;
+        }
+        snprintf(g_desc.version, sizeof g_desc.version, "%s", run);
+        g_boot_set = 0; g_asks = 0; g_erases = 0;
+        memset(g_slot, 0xA5, 64 * 1024);          /* not erased, not the image: a stale slot */
+
+        orb_ota_stage_t *s = NULL;
+        const orb_ota_policy_t p = !strcmp(pol, "site") ? ORB_OTA_SITE : ORB_OTA_LAN;
+        const esp_err_t be = orb_ota_stage_begin(&s, (int)clen, p, strcmp(wv, "-") ? wv : NULL,
+                                                 strcmp(ws, "-") ? ws : NULL);
+        int fe = 0x7fff;
+        bool died = false;
+        if (be == ESP_OK) {
+            size_t got = 0; int ci = 0;
+            while (got < clen) {
+                size_t n = ch[ci++ % nch];
+                if (n > clen - got) n = clen - got;
+                if (cut >= 0 && got + n > (size_t)cut) { died = true; break; }
+                if (!strcmp(mode, "window")) {
+                    char *dst = NULL; size_t room = 0;
+                    orb_ota_stage_write_window(s, &dst, &room);
+                    if (!dst || room == 0 || orb_ota_stage_answered(s)) break;
+                    if (n > room) n = room;
+                    memcpy(dst, img + got, n);
+                    orb_ota_stage_feed(s, dst, n);
+                } else {
+                    static unsigned char mine[1 << 17];    /* the sink's own buffer, never the stager's */
+                    memcpy(mine, img + got, n);
+                    orb_ota_stage_feed(s, mine, n);
+                    memset(mine, 0x5A, n);                 /* a caller reuses its buffer at once */
+                }
+                if (orb_ota_stage_answered(s)) break;
+                got += n;
+            }
+            if (!died) fe = orb_ota_stage_finish(s);
+        }
+        const char *st = s ? orb_ota_stage_http_status(s) : NULL;
+        const char *js = s ? orb_ota_stage_json(s) : NULL;
+        const char *why = s ? orb_ota_stage_why(s) : NULL;
+        char stb[64], jsb[512], whyb[128];
+        snprintf(stb, sizeof stb, "%s", st ? st : "-");
+        snprintf(jsb, sizeof jsb, "%s", js ? js : "-");
+        snprintf(whyb, sizeof whyb, "%s", why ? why : "-");
+        if (s) orb_ota_stage_abort(s);             /* the release every caller ends with */
+        unsigned char d[32]; char hx[65];
+        mbedtls_sha256(g_slot, clen, d, 0);
+        hex32(d, hx);
+        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\n", be, fe, stb, jsb, whyb, hx,
+               g_boot_set, (int)orb_ota_stage_busy(), g_slot[0], g_open_handles, g_asks, g_parked);
+    }
+    return 0;
+}
+"""
+
+SLOT_SIZE = 64 * 1024
+
+
+def make_image(version, size, signed=True, magic=0xE9, seed=1):
+    """A byte image the stager's readers see as an app image: the header magic at 0,
+    the descriptor magic at 32, the version at 48, a deterministic body, and the
+    scripted signature trailer last."""
+    import random
+    rnd = random.Random(seed * 7919 + size)
+    b = bytearray(rnd.getrandbits(8) for _ in range(size))
+    b[0] = magic
+    b[32:36] = (0xABCD5432).to_bytes(4, "little")
+    v = version.encode()
+    b[48:80] = v + b"\0" * (32 - len(v))
+    b[-16:] = b"ORB-TEST-SIGNED!" if signed else b"NOT-SIGNED-AT-AL"
+    return bytes(b)
+
+
+def build_stage_driver(d, stager_src=None):
+    """Write the shims + a verbatim copy of the stager into d and compile the driver.
+    Returns the executable path, or None (and a FAIL) when it does not build."""
+    for rel, txt in STAGE_SHIMS.items():
+        p = os.path.join(d, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").write(txt)
+    open(os.path.join(d, "orb_ota_stage.c"), "w").write(stager_src if stager_src is not None else read(STAGER))
+    open(os.path.join(d, "platform.c"), "w").write(STAGE_PLATFORM_C)
+    open(os.path.join(d, "driver.c"), "w").write(STAGE_DRIVER_C)
+    exe = os.path.join(d, "stage_driver")
+    cmd = ["gcc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
+           "-fno-sanitize-recover=all",
+           # the verbatim hexd[16] table is a deliberate non-string (gcc 15 names it)
+           "-Wno-unterminated-string-initialization", "-include", os.path.join(d, "stage_prelude.h"),
+           "-I", d, "-I", os.path.join(ROOT, "main", "net"), "-I", os.path.join(ROOT, "main", "sign"),
+           "-o", exe, os.path.join(d, "orb_ota_stage.c"), os.path.join(d, "platform.c"),
+           os.path.join(d, "driver.c"), POLICY, VERSION]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        say(False, "the stager does not build in the host driver:\n" + r.stderr[-3000:])
+        return None
+    return exe
+
+
+def run_stage_cases(exe, lines):
+    """Feed every case to one driver process; one parsed row per case."""
+    r = subprocess.run([exe], input="".join(l + "\n" for l in lines), capture_output=True, text=True)
+    rows = []
+    for out in r.stdout.splitlines():
+        f = out.split("\t")
+        if f[0] != "RES" or len(f) != 13:
+            rows.append(None)
+            continue
+        rows.append(dict(begin=int(f[1]), finish=int(f[2]), status=f[3], body=f[4], why=f[5], slot=f[6],
+                         boot=f[7] == "1", busy=f[8] == "1", head=f[9], handles=int(f[10]),
+                         asks=int(f[11]), parked=int(f[12])))
+    while len(rows) < len(lines):
+        rows.append(None)
+    if r.returncode:
+        say(False, "the stage driver died (rc %d): %s" % (r.returncode, r.stderr[-300:]))
+    return rows
+
+
+MODES = ("window",)
+CHUNKINGS = ("1", "7", "1000", "1024", "4096", "4097", "1024,1024,1000,1024", "1,7,4096,4097", "100000")
+SIZES = (96, 3000, 4096, 4097, 20001, 40000)
+
+
+def drive_checks(stager_src=None, quiet=False):
+    import hashlib
+    with tempfile.TemporaryDirectory() as d:
+        exe = build_stage_driver(d, stager_src)
+        if not exe:
+            return
+        cases, want = [], []
+        for size in SIZES:
+            img = make_image("v1.1.0", size, seed=size)
+            path = os.path.join(d, "img%d.bin" % size)
+            open(path, "wb").write(img)
+            sha = hashlib.sha256(img).hexdigest()
+            for pol in ("lan", "site"):
+                for mode in MODES:
+                    for chunks in CHUNKINGS:
+                        wv, ws = ("v1.1.0", sha) if pol == "site" else ("-", "-")
+                        cases.append("%s %s %s %s %s %s v1.0.0 -" % (pol, mode, path, chunks, wv, ws))
+                        want.append((pol, mode, size, chunks, sha))
+        rows = run_stage_cases(exe, cases)
+        bad = {}
+        for (pol, mode, size, chunks, sha), row in zip(want, rows):
+            ok = (row is not None and row["begin"] == 0 and row["finish"] == 0
+                  and row["status"] == "200 OK" and '"state":"staged"' in row["body"]
+                  and '"bytes":%d' % size in row["body"] and row["slot"] == sha and row["boot"]
+                  and not row["busy"] and row["handles"] == 0 and row["parked"] == 0 and row["why"] == "-")
+            if not ok:
+                bad.setdefault((pol, mode), []).append((size, chunks, row and (row["status"], row["finish"],
+                                                                                row["slot"] == sha, row["body"][:60])))
+        for pol in ("lan", "site"):
+            for mode in MODES:
+                b = bad.get((pol, mode), [])
+                say(not b, "%s/%s: a good image reaches 200 staged, the slot holds exactly its bytes and is "
+                           "committed, the door is released, for every size %s x chunking %s%s"
+                    % (pol.upper(), mode, "/".join(map(str, SIZES)), "|".join(CHUNKINGS),
+                       "" if not b else "  (%d bad, first %r)" % (len(b), b[0])))
+
+        # the refusals still refuse, after any byte or none, and release everything
+        g = make_image("v1.1.0", 20001, seed=3)
+        gp = os.path.join(d, "good.bin"); open(gp, "wb").write(g)
+        gsha = hashlib.sha256(g).hexdigest()
+        u = make_image("v1.1.0", 20001, signed=False, seed=3)
+        up = os.path.join(d, "unsigned.bin"); open(up, "wb").write(u)
+        usha = hashlib.sha256(u).hexdigest()
+        o = make_image("v0.9.0", 20001, seed=4)
+        op = os.path.join(d, "older.bin"); open(op, "wb").write(o)
+        osha = hashlib.sha256(o).hexdigest()
+        junk = os.path.join(d, "junk.bin"); open(junk, "wb").write(b"\x00" * 20001)
+        neg = [
+            ("site: a hash that is not the image's -> 400 damaged, nothing committed",
+             "site window %s 1000 v1.1.0 %s v1.0.0 -" % (gp, "0" * 64),
+             lambda r: r["status"] == "400 Bad Request" and r["why"] == "the download is damaged"
+             and not r["boot"] and r["head"] == "ff"),
+            ("site: the version offered is not the image's -> 409 not offered",
+             "site window %s 4097 v1.2.0 %s v1.0.0 -" % (gp, gsha),
+             lambda r: r["status"] == "409 Conflict" and r["why"] == "the image is not the version offered"
+             and not r["boot"]),
+            ("site: an older image is refused at the gate, before any erase",
+             "site window %s 1000 v0.9.0 %s v1.0.0 -" % (op, osha),
+             lambda r: r["status"] == "409 Conflict" and r["why"] == "not newer than the running firmware"
+             and r["head"] == "a5" and r["asks"] == 0),
+            ("site: an unsigned image -> 403 unsigned, the first sector erased",
+             "site window %s 1024 v1.1.0 %s v1.0.0 -" % (up, usha),
+             lambda r: r["status"] == "403 Forbidden" and r["why"] == "not signed by a release key this orb trusts"
+             and not r["boot"] and r["head"] == "ff"),
+            ("lan: an unsigned image -> 403 signature, nothing committed",
+             "lan window %s 7 - - v1.0.0 -" % up,
+             lambda r: r["status"] == "403 Forbidden" and '"error":"signature"' in r["body"] and not r["boot"]),
+            ("lan: an older image asks the knob; NO refuses before any erase",
+             "lan window %s 1000 - - v1.0.0 knob=no" % op,
+             lambda r: r["status"] == "409 Conflict" and "downgrade_not_confirmed" in r["body"]
+             and r["asks"] == 1 and r["head"] == "a5"),
+            ("lan: an older image the knob allows stages",
+             "lan window %s 1000 - - v1.0.0 knob=yes" % op,
+             lambda r: r["status"] == "200 OK" and r["asks"] == 1 and r["boot"] and r["slot"] == osha),
+            ("lan: the identical stamp is refused 409 same_version",
+             "lan window %s 4096 - - v1.1.0 -" % gp,
+             lambda r: r["status"] == "409 Conflict" and "same_version" in r["body"] and r["head"] == "a5"),
+            ("lan: not an image -> 400 not_an_image, nothing erased",
+             "lan window %s 4097 - - v1.0.0 -" % junk,
+             lambda r: r["status"] == "400 Bad Request" and "not_an_image" in r["body"] and r["head"] == "a5"),
+            ("a body cut short of its length -> 400 aborted, nothing committed",
+             "lan window %s 1000 - - v1.0.0 cut=9000" % gp,
+             lambda r: r["status"] == "-" and not r["boot"] and r["head"] == "ff"),
+            ("site: a body cut short -> no commit, first sector erased",
+             "site window %s 4096 v1.1.0 %s v1.0.0 cut=12288" % (gp, gsha),
+             lambda r: not r["boot"] and r["head"] == "ff"),
+            ("a short body before the head fills -> finish answers 400 aborted",
+             "lan window %s 1000 - - v1.0.0 cut=3000" % gp,
+             lambda r: not r["boot"] and r["head"] == "a5"),
+            ("and after every one of these, a good image still stages (the door was released)",
+             "site window %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha),
+             lambda r: r["status"] == "200 OK" and r["boot"] and r["slot"] == gsha),
+        ]
+        rows = run_stage_cases(exe, [c for _, c, _ in neg])
+        for (name, _, pred), row in zip(neg, rows):
+            ok = row is not None and pred(row) and not row["busy"] and row["handles"] == 0 and row["parked"] == 0
+            say(ok, name + ("" if ok or quiet else "  (got %r)" % (row and {k: row[k] for k in
+                                                                              ("status", "why", "boot", "head", "busy", "handles", "parked", "asks")})))
+
+
 # ---- mutations ---------------------------------------------------------------------
 
 def _all_checks(quiet=True):
@@ -268,6 +884,7 @@ def _all_checks(quiet=True):
     stager_shape_checks()
     caller_checks()
     cmake_checks()
+    drive_checks(quiet=True)
     caught = len(FAILS) > before
     if quiet and caught:
         del FAILS[before:]
@@ -307,6 +924,16 @@ def mutate_all():
         ("orb_net.c: the want-version header stops being read",
          lambda: sub1(NET, net, 'httpd_req_get_hdr_value_len(req, "X-Orb-Want-Version")',
                       'httpd_req_get_hdr_value_len(req, "X-Orb-Wont-Version")')),
+        ("stager (F1): finish refuses the unanswered stage every good upload is",
+         lambda: sub1(STAGER, stager, "    if (!s)\n        return ESP_ERR_INVALID_ARG;\n    if (s->status ||",
+                      "    if (!s || !s->status)\n        return ESP_ERR_INVALID_ARG;\n    if (s->status ||")),
+        ("stager: abort keeps a half-written, uncommitted slot",
+         lambda: sub1(STAGER, stager, "if (s->wrote && !s->committed && s->target)", "if (0)")),
+        ("stager: the glass is unparked twice (finish, then the release)",
+         lambda: sub1(STAGER, stager, "    orb_theme_upload_unpark();\n    s->parked = false;\n}",
+                      "    orb_theme_upload_unpark();\n}")),
+        ("stager: a site offer's hash is never compared",
+         lambda: sub1(STAGER, stager, "return memcmp(hex, s->want_sha, 65) == 0;", "return hex[0] != 1;")),
         ("CMakeLists: the stager is left out of the build",
          lambda: sub1(CMAKE, cmake, '        "net/orb_ota_stage.c"', '#       "net/orb_ota_stage.c"')),
     ]
@@ -325,6 +952,7 @@ def main():
     stager_shape_checks()
     caller_checks()
     cmake_checks()
+    drive_checks()
     if MUTATE:
         print()
         mutate_all()

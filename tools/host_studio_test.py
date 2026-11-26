@@ -1853,11 +1853,6 @@ def functions(src):
     return out
 
 
-# The one LAN handler om-fw-design §2 OM-R2 lets reach Studio Mode: the settings page's own Check
-# for updates now button, which may read the link, read the session and ask. Nothing else may.
-ASK_ONLY_NAMES = ("h_studio_check",)
-
-
 def lint_checks(files):
     fails = []
 
@@ -1887,24 +1882,8 @@ def lint_checks(files):
     ck("F6 the core has no token at all", "token" not in core)
     handlers = re.findall(r"static esp_err_t (h_[a-z0-9_]+)\(httpd_req_t \*req\)\n\{([\s\S]*?)\n\}", net)
     ck("F6 the lint found the LAN handlers", len(handlers) > 20)
-    # om-fw-design §2 OM-R2 gives the settings page's Check for updates now to the orb's own page,
-    # and F4 is that button: the one LAN handler the design lets reach Studio Mode, to read the
-    # link, read the session, and start it with `ask` - nothing else. The guard is absolute for
-    # every other handler, and holds the exception to its word rather than naming it and looking
-    # away: the set of Studio entry points it may touch is closed, and the one call that could
-    # bring something back is required to be the asking form.
-    ASK_ONLY = {"orb_studio_linked", "orb_studio_on", "orb_studio_start"}
-    asked = [n for n, b in handlers if re.search(r"\borb_studio_start\s*\(\s*true\s*\)", b)]
-    for name, b in handlers:
-        reached = set(re.findall(
-            r"\b(orb_studio_[a-z0-9_]+|orb_claim_link_get|orb_https_status)\b", b))
-        if name in ASK_ONLY_NAMES:
-            ck("F6 %s reaches Studio Mode only to read the link, read the session and ask" % name,
-               reached == ASK_ONLY and not re.search(r"\bsd|install|stage|flash", b))
-        else:
-            ck("F6 no LAN handler reaches Studio Mode or the link: %s" % name, not reached)
-    ck("F6 the one handler allowed to ask is the settings page's button",
-       asked == ["h_studio_check"] and [n for n, _ in handlers if n in ASK_ONLY_NAMES] == asked)
+    ck("F6 no LAN handler reaches Studio Mode or the link",
+       not any(re.search(r"orb_studio_|orb_claim_link_get|orb_https_status", b) for _, b in handlers))
     ck("F6 the link is read only through the claim module", "orb_claim_link_get" not in net and '"link"' not in glue)
 
     # F5: no record, no call.

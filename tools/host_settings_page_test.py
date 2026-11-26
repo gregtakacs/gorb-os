@@ -168,10 +168,10 @@ def main():
     secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
     # The integration-9 merge: K2b's Factory reset is a fold right after Wi-Fi, and K2's Paired
     # devices and API keys close the tab (shown only to a paired phone).
-    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Orb Studio",
-                                   "Factory reset", "Storage", "Orb", "Paired devices", "API keys"],
-          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Orb Studio, "
-          "Factory reset, Storage, Orb, Paired devices, API keys: %r" % [t for _, t in secs])
+    check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Factory reset",
+                                   "Storage", "Orb", "Paired devices", "API keys"],
+          "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Factory reset, Storage, "
+          "Orb, Paired devices, API keys: %r" % [t for _, t in secs])
 
     # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
     # uninstall and delete, here; every destructive one asks first

@@ -777,7 +777,6 @@ var Routes = []Route{
 	{"/api/v1/carousel", http.MethodPost, ClassSettings},
 	{"/api/v1/apps/cfg", http.MethodPost, ClassSettings},
 	{"/api/v1/reboot", http.MethodPost, ClassSettings},
-	{"/api/v1/studio/check", http.MethodPost, ClassSettings}, // om-fw F4: the settings page's Check for updates now
 	{"/api/v1/config", http.MethodGet, ClassRead},
 	{"/api/v1/home", http.MethodGet, ClassRead},
 	{"/api/v1/places", http.MethodGet, ClassRead},

@@ -428,14 +428,6 @@ var deviceRoutes = map[string][]string{
 	// the orb's own settings page writes. Device config; it reaches neither card nor slot.
 	"/api/v1/display": {http.MethodGet, http.MethodPost},
 	"/api/v1/reboot":  {http.MethodPost},
-	// om-fw F4: the settings page's "Check for updates now" — an ask to open a Studio
-	// Mode session with the delivery set to ask. Nothing else may deliver firmware, so
-	// this is not a firmware-write door: it changes no slot, no app, no theme and no
-	// setting, and the session it opens asks again on the glass before a byte installs.
-	// It sits here because an orb behind a hub is still an orb its owner can look at,
-	// and this button is the one place OM-R2's ask mode is reachable from a browser that
-	// is not the Studio page itself.
-	"/api/v1/studio/check": {http.MethodPost},
 	// Recovery, not a reboot: arms D2's one-shot intent and comes back in its SoftAP with
 	// the stored credential intact. Allowlisted because the hub's Manage card has to be
 	// able to reach an orb it can no longer configure any other way — a wrong SSID or a

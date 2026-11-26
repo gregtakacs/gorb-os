@@ -1257,12 +1257,33 @@ static void size_text(char *out, size_t cap, uint32_t bytes)
         snprintf(out, cap, "%lu KB", (unsigned long)((bytes + 1023u) / 1024u));
 }
 
-/* fetch_firmware's sink: the site's bytes, pushed at the ladder. */
-typedef struct { orb_ota_stage_t *st; bool broke; } fw_fetch_t;
+/* fetch_firmware's sink: the site's bytes, pushed at the ladder. Only a 200's body reaches it
+ * (a refusal's page is read and dropped, as dl_sink does), and orb_https's first call, (NULL,
+ * Content-Length), is the length announcement, not a body byte: it is checked against the size
+ * the offer named and never fed (review F2). A wrong length is not stopped at the announcement
+ * (a stop before any byte would make the client ask again) but at the first byte. */
+typedef struct {
+    orb_ota_stage_t *st;
+    uint32_t         size;          /* the offered size, the stage's clen */
+    bool             broke, is200, declared_bad;
+    size_t           other;         /* a refusal's body bytes, read and dropped */
+} fw_fetch_t;
 
 static bool fw_sink(const char *buf, size_t len, void *ctx)
 {
     fw_fetch_t *f = ctx;
+    if (!buf) {                     /* each try's announcement: that try's status decides */
+        f->is200 = orb_https_status(s_cli) == 200;
+        f->declared_bad = f->is200 && len != (size_t)f->size;
+        return true;
+    }
+    if (!f->is200 && !f->other && !f->declared_bad)
+        f->is200 = orb_https_status(s_cli) == 200;    /* no announcement (no Content-Length) */
+    if (!f->is200) {                /* a refusal's body never reaches the ladder */
+        f->other += len;
+        return f->other <= ORB_STUDIO_ANSWER_MAX;
+    }
+    if (f->declared_bad) return false;
     if (!session_on() || orb_ota_stage_answered(f->st)) { f->broke = true; return false; }
     if (orb_ota_stage_feed(f->st, buf, len) != ESP_OK) { f->broke = true; return false; }
     return true;
@@ -1283,15 +1304,18 @@ static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, cons
     if (be == ESP_OK) {
         char path[sizeof P_FIRMWARE + ORB_STUDIO_FW_MAX];
         snprintf(path, sizeof path, "%s%s", P_FIRMWARE, ver);
-        fw_fetch_t f = { .st = st };
+        fw_fetch_t f = { .st = st, .size = size };
         const call_t c = call(s_cli, ORB_HTTPS_GET, path, NULL, 0, fw_sink, &f);
         if (orb_ota_stage_answered(st))
             sentence = orb_ota_stage_why(st);         /* the ladder refused while the body ran */
         else if (c.status == 404)
             sentence = orb_studio_core_word("orb.link.work-gone");
         else if (c.status != 200)
-            sentence = f.broke ? orb_studio_core_word("orb.link.work-broke-off")
-                            : orb_studio_core_word("orb.link.work-site-refused");
+            sentence = orb_studio_core_word("orb.link.work-site-refused");
+        else if (f.declared_bad)                      /* not the size offered: not one byte fed */
+            sentence = orb_studio_core_word("orb.link.work-damaged");
+        else if (f.broke)                             /* the session ended under the body */
+            sentence = orb_studio_core_word("orb.link.work-broke-off");
         else if (orb_ota_stage_finish(st) == ESP_OK)
             ok = true;
         else

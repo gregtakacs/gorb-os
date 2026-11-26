@@ -17,13 +17,19 @@ check; the 401 erase runs on the radio task; usage data is the link's (owner rul
 setting, no serial verb, no menu row. --mutations
 proves the checks bite.
 
+Review fix F2 is driven, not linted: fw_sink and fetch_firmware (with staged_caps, run_app_work
+and update_app beside them) are lifted verbatim out of orb_studio.c and run against the real
+stager, core and .orbapp reader (glue_checks).
+
 Run:  python3 tools/host_studio_test.py              (rc 0 = pass)
       python3 tools/host_studio_test.py --mutations  (also prove the checks bite)
 """
+import atexit
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2602,11 +2608,397 @@ MUTANTS = [
     ("F-D6 the gather offers no address and no fetch kinds", G,
      '    h->lan_ip = orb_net_sta_ip();                   /* OM F3 (F-D6): the builder gates it private */\n    h->fetch = true;                                /* this orb fetches app and firmware work too */',
      ''),
+    # review F2/F4: the lifted glue, driven
+    ("F2 the length announcement is fed to the ladder", G,
+     "    if (!buf) {                     /* each try's announcement: that try's status decides */",
+     "    if (0) {"),
+    ("F2 a refusal's body reaches the ladder", G,
+     "    if (!f->is200) {                /* a refusal's body never reaches the ladder */", "    if (0) {"),
+    ("F2 a wrong announced length is fed anyway", G, "    if (f->declared_bad) return false;\n", ""),
 ]
 
 
+# ---- review fixes F2, F4: the glue's fetch and app work, lifted and driven ------------------------
+#
+# orb_studio.c is ESP-IDF glue and never host-compiled whole, so the four pieces these fixes live
+# in are LIFTED verbatim out of it (dying by name if one moves): fw_sink and its context,
+# fetch_firmware, the staged-header reader (staged_caps / staged_word), run_app_work and
+# update_app. They compile against the REAL stager (host_ota_stage_test.py's RAM-flash shims),
+# the real core (its words), the real .orbapp reader, and scripted stand-ins for the rest: an
+# orb_https that announces (NULL, Content-Length) and then streams 1 KB pieces exactly as
+# orb_https.c's get_once does, a card scratch on a temp file, an installer that records.
+
+sys.path.insert(0, HERE)
+import host_ota_stage_test as ots   # noqa: E402  (the stager's shims and image maker)
+
+GLUE_PRE = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "esp_err.h"
+#include "esp_log.h"
+#include "orb_ota_stage.h"
+#include "orb_studio_core.h"
+#include "orb_version.h"
+#include "app/orb_app_manifest.h"
+
+static const char *TAG = "orb_studio";
+void orb_studio_core_holds_mark(bool *dirty);
+static bool s_holds_dirty;
+
+/* ---- the https surface: one scripted response ---- */
+typedef struct orb_https orb_https_t;
+typedef bool (*orb_https_sink_fn)(const char *buf, size_t len, void *ctx);
+typedef enum { ORB_HTTPS_GET = 0, ORB_HTTPS_POST } orb_https_method_t;
+typedef struct { bool ok; int status; uint32_t ra; } call_t;
+static orb_https_t *s_cli;
+static int g_status = 200;
+static long g_announce = -1;          /* Content-Length the server says; -1: none */
+static const unsigned char *g_body; static size_t g_body_n;
+static size_t g_sunk;                 /* body bytes the sink took */
+int orb_https_status(const orb_https_t *h) { (void)h; return g_status; }
+static call_t call(orb_https_t *h, orb_https_method_t m, const char *path, const char *body, int blen,
+                   orb_https_sink_fn sink, void *ctx)
+{
+    (void)h; (void)m; (void)path; (void)body; (void)blen;
+    call_t c = { .ok = true, .status = g_status };
+    g_sunk = 0;
+    if (g_announce > 0 && !sink(NULL, (size_t)g_announce, ctx)) return c;   /* orb_https.c: then no body */
+    for (size_t off = 0; off < g_body_n; ) {
+        const size_t n = g_body_n - off < 1024 ? g_body_n - off : 1024;
+        static char piece[1024];
+        memcpy(piece, g_body + off, n);
+        if (!sink(piece, n, ctx)) break;
+        g_sunk += n;
+        off += n;
+    }
+    return c;
+}
+static bool g_session = true;
+static bool session_on(void) { return g_session; }
+static void orb_io_heavy_begin(void) {}
+static void orb_io_heavy_end(void) {}
+static int g_reboots;
+static esp_err_t orb_jobs_reboot_soon(const char *why) { (void)why; g_reboots++; return ESP_OK; }
+#define P_APP      "/api/orb/v1/app/"
+#define P_FIRMWARE "/api/orb/v1/firmware/"
+#define ST_CARD_SPARE   (64u * 1024u)
+
+/* ---- the report the site would read ---- */
+static int g_rep_n; static bool g_rep_ok; static char g_rep_why[256];
+static bool work_report(const char *id, bool ok, const char *sentence, bool declined)
+{
+    (void)id; (void)declined;
+    g_rep_n++; g_rep_ok = ok;
+    snprintf(g_rep_why, sizeof g_rep_why, "%s", ok ? "-" : (sentence ? sentence : "(null)"));
+    return true;
+}
+static void set_step(int x, int n) { (void)x; (void)n; }
+static void holds_of(orb_studio_holds_t *h, bool t) { (void)t; memset(h, 0, sizeof *h); h->n_themes = -1; }
+static int report(const orb_studio_report_t *r)
+{
+    if (r->app_slug) {
+        g_rep_n++; g_rep_ok = r->app_ok;
+        snprintf(g_rep_why, sizeof g_rep_why, "%s", r->app_ok ? "-" : (r->app_sentence ? r->app_sentence : "(null)"));
+    }
+    return ORB_STUDIO_V_ANSWER;
+}
+
+/* ---- the app side: the registry, the card scratch, the door, the installer ---- */
+struct orb_app { char slug[32]; char version[32]; };   /* orb_svc.h names the type; the registry row, reduced */
+static orb_app_t g_inst; static bool g_have;
+static const orb_app_t *orb_app_find_slug(const char *slug) { return g_have && !strcmp(slug, g_inst.slug) ? &g_inst : NULL; }
+static size_t orb_app_count(void) { return 1; }
+#define ORB_APP_CAP 24
+static uint32_t free_kb(void) { return 1u << 20; }
+static bool work_asked(const char *id) { (void)id; return false; }
+static void input_router_page_activity(void *a, bool b) { (void)a; (void)b; }
+enum { DL_OK = 0, DL_DAMAGED, DL_BROKE, DL_GONE, DL_CARD, DL_END };
+typedef struct { int open; } orb_app_up_t;
+typedef struct { orb_app_up_t *aup; } dl_ctx_t;
+static orb_app_up_t g_up;
+static char g_scratch[512], g_src[512];
+static int g_downloads, g_cancels, g_filed, g_installs;
+static int download(const char *path, uint32_t size, const char *sha, bool theme, dl_ctx_t *d, const char **why)
+{
+    (void)path; (void)size; (void)sha; (void)theme;
+    *why = NULL;
+    FILE *in = fopen(g_src, "rb"), *out = fopen(g_scratch, "wb");
+    if (!in || !out) { if (in) fclose(in); if (out) fclose(out); *why = "harness"; return DL_DAMAGED; }
+    char b[4096]; size_t n;
+    while ((n = fread(b, 1, sizeof b, in)) > 0) fwrite(b, 1, n, out);
+    fclose(in); fclose(out);
+    g_up.open = 1; d->aup = &g_up;
+    g_downloads++;
+    return DL_OK;
+}
+static void dl_release(void) {}
+static void dl_cancel(dl_ctx_t *d) { d->aup = NULL; g_up.open = 0; remove(g_scratch); g_cancels++; }
+static void orb_sd_lock(void) {}
+static void orb_sd_unlock(void) {}
+static FILE *shim_fopen(const char *p, const char *m)
+{
+    return fopen(strcmp(p, "/sd/apps/upload.part") ? p : g_scratch, m);
+}
+#define ORB_APP_UPLOAD_KEPT 0x7001
+static esp_err_t orb_app_upload_end(orb_app_up_t **u, bool ow, const char **door)
+{
+    (void)ow; (void)door;
+    if (!*u || !(*u)->open) return ESP_FAIL;
+    (*u)->open = 0; g_filed++;
+    return ESP_OK;
+}
+static char g_inst_stem[32];
+static esp_err_t orb_app_install_post(const char *slug, bool a, void *b, int c)
+{
+    (void)a; (void)b; (void)c;
+    snprintf(g_inst_stem, sizeof g_inst_stem, "%s", slug);
+    g_installs++;
+    return ESP_OK;
+}
+static void job_wait(void) {}
+static const char *orb_app_install_try_error(void) { return ""; }
+static const char *orb_app_install_try_stem(void) { return g_inst_stem; }
+static const char *orb_app_install_try_why(void) { return ""; }
+
+/* ---- the glass ---- */
+#define ORB_CONFIRM_WAIT_MS 60000
+#define ORB_CONFIRM_BODY_MAX 160
+typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY } orb_confirm_t;
+static char g_glass[256]; static int g_glass_n;
+static orb_confirm_t orb_confirm_ask_glue(const char *t, const char *b, uint32_t w)
+{
+    (void)t; (void)w; g_glass_n++;
+    snprintf(g_glass, sizeof g_glass, "%s", b);
+    return ORB_CONFIRM_YES;
+}
+static void work_not_answered(const orb_studio_delivery_t *dv) { (void)dv; }
+#define orb_confirm_ask orb_confirm_ask_glue
+#define fopen(p, m) shim_fopen(p, m)
+/* ---- the lifted glue follows ---- */
+"""
+
+GLUE_POST = r"""
+#undef fopen
+extern int g_boot_set;
+extern uint8_t g_slot[];
+static void reset(void)
+{
+    memset(g_slot, 0xA5, 4096);                 /* a stale slot: any byte fed shows here */
+    g_rep_n = 0; g_rep_ok = false; g_rep_why[0] = 0; g_reboots = 0; g_boot_set = 0;
+    g_downloads = g_cancels = g_filed = g_installs = 0; g_glass[0] = 0; g_glass_n = 0; g_inst_stem[0] = 0;
+}
+int main(void)
+{
+    char line[1024];
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    snprintf(g_scratch, sizeof g_scratch, "%s/upload.part", getenv("GLUE_DIR"));
+    static unsigned char img[1 << 17];
+    while (fgets(line, sizeof line, stdin)) {
+        char kind[8];
+        reset();
+        if (sscanf(line, "%7s", kind) != 1) continue;
+        if (!strcmp(kind, "fw")) {
+            /* fw <status> <announce|-1> <image> <offered size> <ver> <sha> */
+            char path[512], ver[40], sha[80]; int st; long ann; unsigned long size;
+            if (sscanf(line, "fw %d %ld %511s %lu %39s %79s", &st, &ann, path, &size, ver, sha) != 6) { printf("BADLINE\n"); continue; }
+            FILE *f = fopen(path, "rb");
+            g_body_n = f ? fread(img, 1, sizeof img, f) : 0;
+            if (f) fclose(f);
+            g_body = img; g_status = st; g_announce = ann;
+            const bool ok = fetch_firmware(ver, (uint32_t)size, sha, "w1");
+            printf("FW\t%d\t%d\t%d\t%s\t%d\t%d\t%zu\t%d\t%02x\n", ok, g_rep_n, g_rep_ok, g_rep_why, g_reboots, g_boot_set,
+                   g_sunk, (int)orb_ota_stage_busy(), g_slot[0]);
+        } else {
+            /* app <work|update> <container> <item slug> <item version> <installed version|-> */
+            char mode[8], path[512], slug[40], ver[40], have[40];
+            if (sscanf(line, "app %7s %511s %39s %39s %39s", mode, path, slug, ver, have) != 5) { printf("BADLINE\n"); continue; }
+            snprintf(g_src, sizeof g_src, "%s", path);
+            g_have = strcmp(have, "-") != 0;
+            snprintf(g_inst.slug, sizeof g_inst.slug, "%s", slug);
+            snprintf(g_inst.version, sizeof g_inst.version, "%s", have);
+            bool ret;
+            if (!strcmp(mode, "work")) {
+                orb_studio_delivery_t dv;
+                memset(&dv, 0, sizeof dv);
+                snprintf(dv.id, sizeof dv.id, "w1");
+                snprintf(dv.slug, sizeof dv.slug, "%s", slug);
+                snprintf(dv.version, sizeof dv.version, "%s", ver);
+                snprintf(dv.release, sizeof dv.release, "rel1");
+                dv.size = 1000;
+                ret = run_app_work(&dv);
+            } else {
+                orb_studio_app_upd_t a;
+                memset(&a, 0, sizeof a);
+                snprintf(a.id, sizeof a.id, "u1");
+                snprintf(a.slug, sizeof a.slug, "%s", slug);
+                snprintf(a.version, sizeof a.version, "%s", ver);
+                a.size = 1000;
+                ret = update_app(&a, 1, 1);
+            }
+            printf("APP\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%s\n", ret, g_rep_n, g_rep_ok, g_rep_why, g_downloads,
+                   g_cancels, g_filed, g_installs, g_glass_n ? g_glass : "-");
+        }
+    }
+    return 0;
+}
+"""
+
+
+def _lift_fn(src, sig):
+    """The function whose definition starts with sig, braces matched; '' if absent."""
+    i = src.find(sig)
+    if i < 0:
+        return ""
+    j = src.find("{", i)
+    depth, k = 1, j + 1
+    while k < len(src) and depth:
+        depth += {"{": 1, "}": -1}.get(src[k], 0)
+        k += 1
+    return src[i:k] + "\n"
+
+
+def glue_lift(glue):
+    """The verbatim pieces, in file order; None (with the missing name) if any moved."""
+    parts = []
+    m = re.search(r"typedef struct \{\s*orb_ota_stage_t \*st;[\s\S]*?\} fw_fetch_t;\n", glue)
+    e = re.search(r"enum \{ ST_HDR_OK = 0[^}]*\};\n", glue)
+    if not m:
+        return None, "fw_fetch_t"
+    # the enum and staged_word are the F4 fix's own; a pre-fix tree (a bool staged_caps) still
+    # lifts and builds, so its failure is behaviour, not a missing name
+    if e:
+        parts.append(e.group(0))
+    for sig in ("static int staged_caps(", "static bool staged_caps(", "static const char *staged_word("):
+        t = _lift_fn(glue, sig)
+        if t:
+            parts.append(t)
+    if not any("staged_caps(" in t for t in parts):
+        return None, "staged_caps"
+    parts.append(m.group(0))
+    for sig in ("static bool fw_sink(", "static bool fetch_firmware(", "static bool update_app(",
+                "static bool run_app_work("):
+        t = _lift_fn(glue, sig)
+        if not t:
+            return None, sig
+        parts.append(t)
+    parts.sort(key=glue.find)      # file order: a use above its definition fails here as in IDF
+    return "\n".join(parts), None
+
+
+_GLUE_CACHE = {}
+
+
+def glue_build(glue):
+    """Build the lifted glue + the real stager + the real core and reader; cached on the text."""
+    lifted, missing = glue_lift(glue)
+    if lifted is None:
+        return None, "the lift lost %s" % missing
+    if lifted in _GLUE_CACHE:
+        return _GLUE_CACHE[lifted], None
+    d = tempfile.mkdtemp(prefix="studio-glue-")
+    atexit.register(shutil.rmtree, d, True)
+    for rel, txt in ots.STAGE_SHIMS.items():
+        p = os.path.join(d, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(txt)
+    crc = ("#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"
+           "static inline uint32_t esp_rom_crc32_le(uint32_t crc, const uint8_t *buf, size_t len)\n"
+           "{ crc = ~crc; for (size_t i = 0; i < len; i++) { crc ^= buf[i];\n"
+           "  for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u))); }\n"
+           "  return ~crc; }\n")
+    srcs = {"esp_rom_crc.h": crc, "orb_ota_stage.c": open(os.path.join(NET, "orb_ota_stage.c")).read(),
+            "platform.c": ots.STAGE_PLATFORM_C, "glue.c": GLUE_PRE + lifted + GLUE_POST}
+    for rel, txt in srcs.items():
+        with open(os.path.join(d, rel), "w") as f:
+            f.write(txt)
+    exe = os.path.join(d, "glue")
+    cmd = ["gcc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function",
+           "-Wno-unterminated-string-initialization", "-fsanitize=undefined", "-fno-sanitize-recover=all",
+           "-include", os.path.join(d, "stage_prelude.h"),
+           "-I", d, "-I", NET, "-I", os.path.join(ROOT, "main"), "-I", os.path.join(ROOT, "main", "app"),
+           "-I", os.path.join(ROOT, "main", "assets"), "-I", os.path.join(ROOT, "assets"),
+           "-I", os.path.join(ROOT, "main", "sign"), "-I", os.path.join(ROOT, "main", "art"),
+           "-o", exe, os.path.join(d, "glue.c"), os.path.join(d, "orb_ota_stage.c"), os.path.join(d, "platform.c"),
+           CORE, CLAIM_C, JSON_C, os.path.join(NET, "orb_ota_policy.c"),
+           os.path.join(ROOT, "main", "sign", "orb_version.c"),
+           os.path.join(ROOT, "main", "app", "orb_app_manifest.c"),
+           os.path.join(ROOT, "main", "assets", "orb_assets.c")]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        return None, "the lifted glue does not build:\n" + r.stderr[-2500:]
+    _GLUE_CACHE[lifted] = (exe, d)
+    return (exe, d), None
+
+
+def glue_run(built, lines):
+    exe, d = built
+    r = subprocess.run([exe], input="".join(l + "\n" for l in lines), capture_output=True, text=True,
+                       env=dict(os.environ, GLUE_DIR=d))
+    rows = [l.split("\t") for l in r.stdout.splitlines()]
+    while len(rows) < len(lines):
+        rows.append(None)
+    return rows, r
+
+
+def glue_checks(files):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    built, err = glue_build(files["main/net/orb_studio.c"])
+    if not built:
+        ck("review F2/F4: " + err, False)
+        return fails
+    d = built[1]
+
+    # ---- F2: the length announcement, and a refusal's body -----------------------------------
+    img = ots.make_image("v1.1.0", 20001, seed=5)
+    ip = os.path.join(d, "fw.bin")
+    with open(ip, "wb") as f:
+        f.write(img)
+    sha = hashlib.sha256(img).hexdigest()
+    n = len(img)
+    fw = [
+        ("F2 a 200 that announces its length: the sink takes (NULL, len), then the whole body, staged",
+         "fw 200 %d %s %d v1.1.0 %s" % (n, ip, n, sha),
+         lambda r: r[1] == "1" and r[3] == "1" and r[5] == "1" and r[6] == "1" and r[7] == str(n)),
+        ("F2 a 200 with no Content-Length still stages",
+         "fw 200 -1 %s %d v1.1.0 %s" % (ip, n, sha),
+         lambda r: r[1] == "1" and r[6] == "1"),
+        ("F2 an announced length that is not the size offered: damaged, not one byte fed, no reboot",
+         "fw 200 %d %s %d v1.1.0 %s" % (n + 1, ip, n, sha),
+         lambda r: r[1] == "0" and r[4] == "the download was damaged" and r[7] == "0" and r[5] == "0"
+         and r[6] == "0" and r[9] == "a5"),
+        ("F2 a 500: refused before any body byte reaches the ladder",
+         "fw 500 %d %s %d v1.1.0 %s" % (n, ip, n, sha),
+         lambda r: r[1] == "0" and r[4] == "the site refused the download" and r[6] == "0" and r[9] == "a5"),
+        ("F2 a 404: the item is gone",
+         "fw 404 %d %s %d v1.1.0 %s" % (n, ip, n, sha),
+         lambda r: r[1] == "0" and r[4] == "The site no longer offers that." and r[6] == "0" and r[9] == "a5"),
+        ("F2 a 200 whose bytes are not the offered hash: the stager's own damaged sentence",
+         "fw 200 %d %s %d v1.1.0 %s" % (n, ip, n, "0" * 64),
+         lambda r: r[1] == "0" and r[4] == "the download is damaged" and r[6] == "0" and r[5] == "0"),
+    ]
+    rows, r = glue_run(built, [c for _, c, _ in fw])
+    for (name, _, pred), row in zip(fw, rows):
+        ok = bool(row) and row[0] == "FW" and len(row) == 10 and pred(row) and row[8] == "0"
+        ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
+
+    if r.returncode:
+        ck("the glue harness exits clean (rc %d): %s" % (r.returncode, r.stderr[-400:]), False)
+    return fails
+
+
 def run_suite(exe, files):
-    return core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
+    return (core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
+            + glue_checks(files))
 
 
 def main():

@@ -320,6 +320,10 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/carousel",          ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/apps/cfg",          ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/reboot",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    /* om-fw F4 (§2 OM-R2, §5 F8): the settings page's Check for updates now — the same right a
+     * restart or a display change carries, and §6's SETTINGS row is the rule that says so: this
+     * is every other POST in orb_net.c's table. */
+    { "/api/v1/studio/check",      ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/config",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/home",              ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/places",            ORB_AUTH_M_GET,  ORB_AUTH_READ },

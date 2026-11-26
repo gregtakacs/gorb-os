@@ -140,6 +140,14 @@ type device struct {
 
 	// Rebooted counts accepted /api/v1/reboot calls.
 	Rebooted int
+	// StudioChecks counts accepted /api/v1/studio/check calls (h_studio_check, om-fw
+	// F4), the same way Rebooted counts reboots: a test asserts the press got through.
+	// StudioOn and StudioUnlinked are the other two answers that route can give — a
+	// session already running, and no link to ask through — both switches a test sets
+	// before dialling. Zero is the ordinary state: linked, idle, so the ask opens.
+	StudioChecks   int
+	StudioOn       bool
+	StudioUnlinked bool
 	// Staged and StagedBytes are h_ota's effect: the image a caller last pushed to
 	// /api/v1/ota, and its length. A reboot consumes them the way the bootloader
 	// consumes a staged slot — FW moves to the staged stamp and the stage clears —
@@ -1214,6 +1222,31 @@ func (o *Orb) Downlog() []string {
 // SetRebootDies arms the next N accepted /api/v1/reboot calls to boot the
 // staged slot and then die before answering — the lost-ack race, doubled.
 func (o *Orb) SetRebootDies(n int) { o.mu.Lock(); o.deviceLocked().RebootDies = n; o.mu.Unlock() }
+
+// --- studio/check (h_studio_check, om-fw F4) -------------------------------------
+//
+// The settings page's "Check for updates now": an ask to open a Studio Mode session
+// with delivery set to ask. The double has no Studio Mode of its own, so it answers
+// the way an idle, linked orb does — the session opens, nothing is staged, and the
+// whole effect is that the orb starts asking. The two other answers the orb can give
+// are exception switches a test sets before dialling: StudioOn says a session was
+// already running, StudioUnlinked says there is no site to ask.
+func (o *Orb) serveStudioCheck(w http.ResponseWriter) {
+	o.mu.Lock()
+	d := o.deviceLocked()
+	d.StudioChecks++
+	on, unlinked := d.StudioOn, d.StudioUnlinked
+	o.mu.Unlock()
+	if unlinked {
+		writeJSON(w, 409, `{"error":"not_linked","code":"not_linked"}`)
+		return
+	}
+	if on {
+		writeJSON(w, 200, `{"state":"already_on"}`)
+		return
+	}
+	writeJSON(w, 200, `{"state":"asking"}`)
+}
 
 // --- reboot (h_reboot, orb_net.c:2552) ------------------------------------------
 //

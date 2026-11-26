@@ -334,6 +334,17 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
+<details class="sec">
+  <summary><span class="t">{{orb.settings.studio}}</span></summary>
+  <div class="body">
+    <div class="row">
+      <div class="lab">{{orb.settings.check-now-label}}<div class="help">{{orb.settings.check-now-help}}</div></div>
+      <button class="act" id="chk" type="button">{{orb.settings.check-now}}</button>
+      <div class="msg" id="chkmsg"></div>
+    </div>
+  </div>
+</details>
+
 <details class="sec" id="resetSec">
   <summary><span class="t">{{orb.settings.factory-reset}}</span></summary>
   <div class="body">
@@ -2491,6 +2502,28 @@ $("rp").onclick = function () {
   if (!confirm(W("orb.settings.wifi-setup-ask"))) return;
   saving($("wmsg"), call("/api/v1/reprov", { method: "POST" }),
          W("orb.settings.wifi-setup-going"));
+};
+
+// ---- Orb Studio: Check for updates now (om-fw-design §2 OM-R2, §5 F8) ----
+// One question, one road: this button makes the orb ASK the site what is new — it opens a Studio
+// Mode session with ask set, the same session the notice's Update opens. It installs nothing:
+// what the session brings back is confirmed on the orb's glass, by the person standing there, and
+// this page never sees an install (OM-R2's one delivery path, and OM-R1's reason removals stay
+// here too). The button stops taking presses for ten seconds so a double tap cannot ask twice —
+// the line under it answers the press at once — and the answer is only that the ask went up, so
+// the sentence asks the person to look at the glass.
+$("chk").onclick = function () {
+  var b = $("chk"), m = $("chkmsg");
+  b.disabled = true;
+  setTimeout(function () { b.disabled = false; }, 10000);
+  say(m, W("orb.settings.check-now-asking"));
+  postJSON("/api/v1/studio/check", {}).then(function (j) {
+    say(m, j && j.state === "already_on" ? W("orb.settings.check-now-already")
+                                         : W("orb.settings.check-now-asking"));
+  }, function (e) {
+    say(m, (e.status === 409 && e.orbCode === "not_linked") ? W("orb.settings.check-now-not-linked")
+                                                            : W("orb.settings.refused", { why: e.message }), true);
+  });
 };
 
 // ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----

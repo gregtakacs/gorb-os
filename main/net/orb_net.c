@@ -6342,6 +6342,38 @@ static esp_err_t h_reprov(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"state\":\"rebooting\",\"into\":\"provisioning\"}");
 }
 
+/* POST /api/v1/studio/check — the settings page's Check for updates now (om-fw-design §2 OM-R2,
+ * §5 F8). The page asks; only the site's answers deliver. One press opens the claim's one Studio
+ * Mode session with `ask` set — the same door the notice's Update opens — so a version the person
+ * declined is offered again, and every firmware and app answer still confirms on the glass before
+ * a byte installs. This handler writes nothing, erases nothing, and reads no body: what the orb
+ * fetches is what the session's work answer names, which is OM-R2's one delivery path.
+ *
+ * The answers, and only these three:
+ *   200 {"state":"asking"}      — the press opened the session
+ *   200 {"state":"already_on"}  — a session was already running; the press is harmless
+ *   409 {"error":"not_linked"}  — this orb has no link, so there is no site to ask
+ * Gate refusals (unpaired, the wrong scope, a stale signature) are the gate's answer, as for every
+ * scoped route: the code rides with the slug here for that one reason, and the page says the
+ * situation in its own words (orb.settings.check-now-not-linked) rather than through this body. */
+static esp_err_t h_studio_check(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    if (!orb_studio_linked()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"error\":\"not_linked\",\"code\":\"not_linked\"}");
+    }
+    /* Read BEFORE the start: while a session runs, orb_studio_start answers false and changes
+     * nothing, and that state is what the page has to say. The call is made anyway — a press that
+     * finds a session open is a press, and the answer's difference is which sentence the page
+     * shows, not whether the orb was asked. */
+    const bool already_on = orb_studio_on();
+    (void)orb_studio_start(true);
+    return httpd_resp_sendstr(req, already_on ? "{\"state\":\"already_on\"}" : "{\"state\":\"asking\"}");
+}
+
 static bool q_param(httpd_req_t *req, const char *key, char *out, size_t outsz);
 static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t outsz);
 
@@ -10967,6 +10999,10 @@ static esp_err_t net_start_httpd(void)
          * that reboots a wall clock already needs the arm/disarm care plan 5.1 decision
          * 1 pins for /api/v1/menu. */
         { .uri = "/api/v1/reprov",  .method = HTTP_POST, .handler = h_reprov },
+        /* om-fw F4 (§2 OM-R2, §5 F8): the settings page's Check for updates now. It opens a
+         * Studio Mode session with ask and writes nothing itself — OM-R2's one delivery path is
+         * the session's, so this door is a question and not an install. */
+        { .uri = "/api/v1/studio/check", .method = HTTP_POST, .handler = h_studio_check },
         /* K2b §3.1: a factory reset asked for over the LAN, through the gate like
          * every other v1 route — so the host check, the class and the caller all
          * come from orb_auth_classify and orb_auth_check rather than from this

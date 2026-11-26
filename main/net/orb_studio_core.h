@@ -503,6 +503,17 @@ int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd);
 /** The prompt's body (§9.5), ASCII, at most cap - 1: "weather v1.9.1, pomodoro v1.9.2.
  *  firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now". */
 void orb_studio_core_prompt(const orb_studio_updates_t *u, char *out, size_t cap);
+
+/* ---- OM F3 (§4): the glass's fetch-and-confirm words ------------------------------------------ */
+
+/** The C copy of one orb.link.* fetch-and-confirm word (main/net/words.en.json, pinned both
+ *  ways by tools/host_om_words_test.py); NULL for a key the table does not hold. */
+const char *orb_studio_core_word(const char *key);
+/** A copy of that word with up to three placeholders filled (a mark of NULL ends the pairs);
+ *  cut to fit, always terminated. An unknown key leaves out empty. */
+void orb_studio_core_word_fill(char *out, size_t cap, const char *key,
+                               const char *m1, const char *v1, const char *m2, const char *v2,
+                               const char *m3, const char *v3);
 /** The check-in's notice (§9.6): "weather v1.9.1 available" (+ "and 2 more"), the
  *  firmware's line when only it is new, "" when nothing is. */
 void orb_studio_core_notice(const orb_studio_updates_t *u, char *out, size_t cap);

@@ -11560,6 +11560,13 @@ const char *orb_net_ip_str(void)
     return s_ip;
 }
 
+/* OM F3 (F-D6): the station's own IPv4 as the gate sees it. The Studio Mode body builder
+ * is what decides whether it may be sent (orb_studio_core_private_ipv4); this only copies. */
+const char *orb_net_sta_ip(void)
+{
+    return s_ip;
+}
+
 bool orb_net_time_synced(void)
 {
     return s_time_synced;
@@ -11755,6 +11762,8 @@ void orb_net_ap_ssid(char *out, size_t cap) { if (cap) out[0] = '\0'; }
 bool orb_net_request_provisioning(void) { return false; }
 
 const char *orb_net_ip_str(void) { return ""; }
+
+const char *orb_net_sta_ip(void) { return ""; }
 
 bool orb_net_time_synced(void) { return false; }
 

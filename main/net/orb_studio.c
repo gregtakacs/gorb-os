@@ -27,18 +27,22 @@
 #include "input_router.h"      /* the carousel held still while an update runs */
 #include "orb_app.h"
 #include "orb_app_install.h"   /* the app door and the installer (K1-3's signature check) */
+#include "orb_app_manifest.h"  /* OM F3: the caps a staged container declares, read off its header */
 #include "orb_claim.h"         /* the link: its one reader and its one eraser */
 #include "orb_claim_words.h"   /* BF v1.9.1: the glass's words */
 #include "orb_link_core.h"     /* SM: the link's states, for the move's dispatch */
 #include "orb_confirm.h"       /* the update prompt: the knob's own yes/no card */
 #include "orb_edge_arc.h"      /* §17: the download's ring, one tenth at a time */
 #include "orb_https.h"
+#include "orb_io_window.h"     /* OM F3: the firmware fetch is heavy I/O to a live app's budget */
 #include "orb_jobs.h"
 #include "orb_link_badge.h"    /* BF v1.9.1: the glass's notes (arriving, the cable's toasts) */
 #include "orb_net.h"           /* the bulk lane and the copy arc the LAN doors use */
+#include "orb_ota_stage.h"     /* OM F3: the one firmware stager, now also the site's door */
 #include "orb_sd.h"
 #include "orb_studio_core.h"
 #include "orb_theme.h"         /* the store door */
+#include "orb_version.h"       /* OM F3 (F-D2): the one version order, before any byte */
 #include "orb_tls_mem.h"
 
 static const char *TAG = "orb_studio";
@@ -75,6 +79,7 @@ static const char *TAG = "orb_studio";
 #define P_WORK     "/api/orb/v1/work"
 #define P_DELIVERY "/api/orb/v1/delivery/"
 #define P_APP      "/api/orb/v1/app/"
+#define P_FIRMWARE "/api/orb/v1/firmware/"   /* OM F3 (§3.2): the signed bundle's gorb-os.bin */
 #define P_REPORT   "/api/orb/v1/report"
 #define P_CHECKIN  "/api/orb/v1/checkin"
 #define P_SEED_APP   "/api/orb/v1/seed/app"     /* B8 */
@@ -292,6 +297,8 @@ static void holds_of(orb_studio_holds_t *h, bool themes)
     h->apps = s_apps;
     h->n_apps = gather_apps();
     h->free_kb = free_kb();
+    h->lan_ip = orb_net_sta_ip();                   /* OM F3 (F-D6): the builder gates it private */
+    h->fetch = true;                                /* this orb fetches app and firmware work too */
     if (themes) {
         h->themes = s_themes;
         h->n_themes = gather_themes();
@@ -1176,15 +1183,308 @@ static void run_update(void)
     }
 }
 
+/* ---- OM F3: app and firmware work items, confirmed on the glass (§4, F-D1, F-D2) ----------- */
+
+/* A question the person did not answer (a timeout, or the glass busy with another question):
+ * F-D1 — nothing reported, and the item is not asked about again inside this session. A ring
+ * of ids, the arrivals card's own shape. */
+EXT_RAM_BSS_ATTR static char s_asked[ORB_STUDIO_SEEN_MAX][ORB_STUDIO_ID_MAX + 1];
+EXT_RAM_BSS_ATTR static int  s_asked_next;
+
+static bool work_asked(const char *id)
+{
+    for (int i = 0; i < ORB_STUDIO_SEEN_MAX; i++)
+        if (s_asked[i][0] && !strcmp(s_asked[i], id)) return true;
+    return false;
+}
+
+static void work_not_answered(const orb_studio_delivery_t *dv)
+{
+    snprintf(s_asked[s_asked_next], sizeof s_asked[0], "%s", dv->id);
+    s_asked_next = (s_asked_next + 1) % ORB_STUDIO_SEEN_MAX;
+    lock();
+    orb_studio_core_fetch_done(&s_sm, dv->id);
+    unlock();
+    ESP_LOGI(TAG, "work %s was not answered on the glass; asked again at the next session", dv->id);
+}
+
+/* Every answered work item ends with a report under the work key (§3.1): ok, or a sentence —
+ * declined only when the knob itself said not now. */
+static bool work_report(const char *id, bool ok, const char *sentence, bool declined)
+{
+    orb_studio_holds_t h;
+    holds_of(&h, true);
+    const orb_studio_report_t r = {
+        .work_id = id, .work_ok = ok, .work_sentence = ok ? NULL : (sentence ? sentence : "the orb refused"),
+        .work_declined = !ok && declined,
+        .holds = h.n_themes >= 0 ? &h : NULL,
+    };
+    if (ok) ESP_LOGI(TAG, "work %s done", id);
+    else ESP_LOGW(TAG, "work %s: %s", id, r.work_sentence);
+    lock();
+    orb_studio_core_fetch_done(&s_sm, id);
+    unlock();
+    return report(&r) == ORB_STUDIO_V_ANSWER;
+}
+
+/* The caps the STAGED CONTAINER declares (F-D1 / D19: the file's own word, never the site's).
+ * The scratch header is read under the card lock while the door still holds the upload; a
+ * header that cannot be read is refused with the nothing word before the glass is asked. */
+static bool staged_caps(char *out, size_t cap)
+{
+    uint32_t hdr[ORBAPP_HDR_WORDS];
+    orbapp_hdr_t hd;
+    char why[96];
+    out[0] = '\0';
+    orb_sd_lock();
+    FILE *f = fopen("/sd/apps/upload.part", "rb");        /* APPS_SCRATCH, orb_app_install.c */
+    const size_t got = f ? fread(hdr, 1, sizeof hdr, f) : 0;
+    if (f) fclose(f);
+    orb_sd_unlock();
+    if (got != sizeof hdr) return false;
+    if (orbapp_parse_header(hdr, &hd, why, sizeof why) != NULL) return false;
+    orbapp_caps_names(hd.caps, out, cap);
+    return true;
+}
+
+/* "{size}" as a person reads it: MB to one decimal at or above a meg, whole KB below. */
+static void size_text(char *out, size_t cap, uint32_t bytes)
+{
+    if (bytes >= 1024u * 1024u)
+        snprintf(out, cap, "%lu.%lu MB", (unsigned long)(bytes / (1024u * 1024u)),
+                 (unsigned long)((bytes % (1024u * 1024u)) * 10u / (1024u * 1024u)));
+    else
+        snprintf(out, cap, "%lu KB", (unsigned long)((bytes + 1023u) / 1024u));
+}
+
+/* fetch_firmware's sink: the site's bytes, pushed at the ladder. */
+typedef struct { orb_ota_stage_t *st; bool broke; } fw_fetch_t;
+
+static bool fw_sink(const char *buf, size_t len, void *ctx)
+{
+    fw_fetch_t *f = ctx;
+    if (!session_on() || orb_ota_stage_answered(f->st)) { f->broke = true; return false; }
+    if (orb_ota_stage_feed(f->st, buf, len) != ESP_OK) { f->broke = true; return false; }
+    return true;
+}
+
+/* The fetch of one firmware the glass already said yes to: the stager under the SITE policy
+ * (its slot, its erasure, its signature gate, the offered size and hash enforced), io_heavy so
+ * the card forgives the writer, and the restart asked ONLY after a finish that landed (F5).
+ * `id` reports the result under the work key; NULL is the session's own offer, whose result
+ * the site reads from the next check-in's firmware string. */
+static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, const char *id)
+{
+    orb_io_heavy_begin();
+    orb_ota_stage_t *st = NULL;
+    const char *sentence = NULL;
+    bool ok = false;
+    const esp_err_t be = orb_ota_stage_begin(&st, (int)size, ORB_OTA_SITE, ver, sha);
+    if (be == ESP_OK) {
+        char path[sizeof P_FIRMWARE + ORB_STUDIO_FW_MAX];
+        snprintf(path, sizeof path, "%s%s", P_FIRMWARE, ver);
+        fw_fetch_t f = { .st = st };
+        const call_t c = call(s_cli, ORB_HTTPS_GET, path, NULL, 0, fw_sink, &f);
+        if (orb_ota_stage_answered(st))
+            sentence = orb_ota_stage_why(st);         /* the ladder refused while the body ran */
+        else if (c.status == 404)
+            sentence = orb_studio_core_word("orb.link.work-gone");
+        else if (c.status != 200)
+            sentence = f.broke ? "the download broke off" : "the site refused the download";
+        else if (orb_ota_stage_finish(st) == ESP_OK)
+            ok = true;
+        else
+            sentence = orb_ota_stage_why(st);
+        orb_ota_stage_abort(st);                      /* release the ladder either way */
+    } else if (st) {                                  /* refused, with the answer already known */
+        sentence = orb_ota_stage_why(st);
+        orb_ota_stage_abort(st);
+    } else {
+        sentence = be == ESP_ERR_NO_MEM ? "the orb is short on memory"
+                                        : "the orb is already taking an update";
+    }
+    orb_io_heavy_end();
+    if (!ok && !sentence) sentence = "the download was damaged";
+    if (id) (void)work_report(id, ok, sentence, false);
+    else if (!ok) ESP_LOGW(TAG, "the offered firmware did not land: %s", sentence);
+    if (ok) {
+        ESP_LOGI(TAG, "firmware %s staged from the site; the orb restarts into it", ver);
+        (void)orb_jobs_reboot_soon("site firmware update");   /* F5: only ever after a good finish */
+    }
+    return ok;
+}
+
+/* One firmware item, and the session's own fetchable offer through the same door: F-D2 first
+ * (not a byte before the order says strictly newer), then the glass, then the fetch. */
+static bool run_fw_work(const orb_studio_delivery_t *dv)
+{
+    if (work_asked(dv->id)) return true;
+    if (orb_version_order(esp_app_get_description()->version, dv->version) != ORB_VER_NEWER) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-newer"), false);
+        return session_on();
+    }
+    char body[ORB_CONFIRM_BODY_MAX + 1], sz[16];
+    size_text(sz, sizeof sz, dv->size);
+    orb_studio_core_word_fill(body, sizeof body, "orb.link.firmware",
+                              "VERSION", dv->version, "{size}", sz, NULL, NULL);
+    const char *wft = orb_studio_core_word("orb.link.firmware-title");
+    const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);
+    if (a == ORB_CONFIRM_YES) {
+        (void)fetch_firmware(dv->version, dv->size, dv->sha256, dv->id);
+        return session_on();
+    }
+    if (a == ORB_CONFIRM_NO) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-now"), true);
+        return session_on();
+    }
+    work_not_answered(dv);
+    return session_on();
+}
+
+/* One app item: the rules first (newer, a slot, room), then the fetch, then the glass with the
+ * container's OWN caps, then the install exactly as a session update takes it (F-D1's order:
+ * nothing is installed a person at the orb did not allow). false = the session ended. */
+static bool run_app_work(const orb_studio_delivery_t *dv)
+{
+    if (work_asked(dv->id)) return true;
+    const orb_app_t *installed = orb_app_find_slug(dv->slug);
+    if (installed && orb_version_order(installed->version, dv->version) != ORB_VER_NEWER) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-newer"), false);
+        return session_on();
+    }
+    if (!installed && orb_app_count() >= (size_t)ORB_APP_CAP) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-no-slot"), false);
+        return session_on();
+    }
+    if ((uint64_t)free_kb() * 1024u < (uint64_t)dv->size + ST_CARD_SPARE) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-no-room"), false);
+        return session_on();
+    }
+    char path[sizeof P_APP + ORB_STUDIO_REL_MAX];
+    snprintf(path, sizeof path, "%s%s", P_APP, dv->release);      /* the release id, never the slug */
+    const char *why = NULL;
+    dl_ctx_t d;
+    const int got = download(path, dv->size, dv->sha256, false, &d, &why);
+    if (got == DL_END) return false;
+    if (got == DL_GONE) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-gone"), false);
+        return session_on();
+    }
+    if (got == DL_CARD) {                              /* the card's busy: nothing asked, next poll */
+        ESP_LOGI(TAG, "work %s: %s; at the next poll", dv->id, why);
+        return true;
+    }
+    if (got != DL_OK) {
+        (void)work_report(dv->id, false, why ? why : "the download was damaged", false);
+        return session_on();
+    }
+    char caps[128];
+    if (!staged_caps(caps, sizeof caps)) {             /* no readable header: no lie on the glass */
+        dl_cancel(&d);
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.add-app-nothing"), false);
+        return session_on();
+    }
+    char body[ORB_CONFIRM_BODY_MAX + 1];
+    orb_studio_core_word_fill(body, sizeof body, installed ? "orb.link.update-app" : "orb.link.add-app",
+                              "APPNAME", dv->slug, "VERSION", dv->version, "{caps}", caps);
+    const char *title = orb_studio_core_word(installed ? "orb.link.update-app-title" : "orb.link.add-app-title");
+    const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+    if (a == ORB_CONFIRM_NO) {
+        dl_cancel(&d);                                 /* the scratch goes, the card's app stays */
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-now"), true);
+        return session_on();
+    }
+    if (a != ORB_CONFIRM_YES) {                        /* timeout or busy glass (F-D1, F7) */
+        dl_cancel(&d);
+        work_not_answered(dv);
+        return session_on();
+    }
+    bool ok = false;
+    const char *door = NULL;
+    const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
+    dl_release();
+    if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) why = door ? door : "not a valid app file";
+    if (!why) {
+        input_router_page_activity(NULL, false);
+        if (orb_app_install_post(dv->slug, true, NULL, 0) != ESP_OK) why = "the orb is busy with another install";
+        else {
+            job_wait();
+            const char *err = orb_app_install_try_error();
+            if (!strcmp(orb_app_install_try_stem(), dv->slug) && err && err[0])
+                why = orb_app_install_try_why()[0] ? orb_app_install_try_why() : err;
+            else ok = true;
+        }
+    }
+    orb_studio_core_holds_mark(&s_holds_dirty);        /* the app list moved either way */
+    (void)work_report(dv->id, ok, why, false);
+    return session_on();
+}
+
+/* The session's own fetchable firmware offer, asked by prompt(): the same door, and its
+ * result rides the next check-in's firmware string (a session offer carries no work id). */
+static void offer_firmware(void)
+{
+    if (orb_version_order(esp_app_get_description()->version, s_upd.fw_version) != ORB_VER_NEWER) {
+        ESP_LOGI(TAG, "the offered firmware %s is not newer than this one; not fetched", s_upd.fw_version);
+        return;
+    }
+    lock();
+    orb_studio_sm_pause(&s_sm, now_us());              /* the idle timer does not run meanwhile */
+    unlock();
+    (void)fetch_firmware(s_upd.fw_version, s_upd.fw_size, s_upd.fw_sha256, NULL);
+    lock();
+    orb_studio_sm_resume(&s_sm, now_us());
+    unlock();
+}
+
+/* A work answer's app and firmware items, each once: apps in the answer's order, firmware
+ * last (one restart takes it). Themes went through take_delivery already, wordlessly. */
+static void run_work_items(void)
+{
+    lock();
+    orb_studio_sm_pause(&s_sm, now_us());
+    unlock();
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < s_work.n; i++) {
+            const orb_studio_delivery_t *dv = &s_work.d[i];
+            if (!dv->takeable) continue;
+            const bool want = pass == 0 ? dv->k == ORB_STUDIO_K_APP : dv->k == ORB_STUDIO_K_FIRMWARE;
+            if (!want) continue;
+            s_recv_x = i + 1;
+            s_recv_n = s_work.n;
+            s_recv_pct = -1;
+            s_recv_on = true;
+            const bool on = pass == 0 ? run_app_work(dv) : run_fw_work(dv);
+            s_recv_on = false;                         /* worn or not: the pill is STUDIO again */
+            if (!on) return;                           /* the session ended under the question */
+        }
+    lock();
+    orb_studio_sm_resume(&s_sm, now_us());
+    unlock();
+    /* A code app that was copied with the restart held back: one restart for the whole
+     * answer, the session going on after it (run_update's owed rule, shared). */
+    const char *owed[1];
+    if (orb_app_install_owed(owed, 1) > 0) {
+        orb_studio_owe_session();
+        ESP_LOGI(TAG, "the site's apps load after a restart; the session goes on after it");
+        (void)orb_jobs_reboot_soon("site app update");
+    }
+}
+
 static void prompt(void)
 {
     char body[ORB_CONFIRM_BODY_MAX + 1];
     orb_studio_core_prompt(&s_upd, body, sizeof body);
-    if (!s_upd.n) return;                           /* a firmware alone: the row says it */
-    const orb_confirm_t a = orb_confirm_ask("UPDATES", body, ORB_CONFIRM_WAIT_MS);
+    const bool fw_now = s_upd.fw && !s_upd.fw_cable;   /* OM F3: a firmware the orb can fetch */
+    if (!s_upd.n && !fw_now) return;                   /* a cable firmware alone: the row says it */
+    const orb_confirm_t a = orb_confirm_ask(s_upd.n ? "UPDATES"
+                                                    : orb_studio_core_word("orb.link.firmware-title"),
+                                            body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_YES) {
-        ESP_LOGI(TAG, "update now: %d app%s", s_upd.n, s_upd.n == 1 ? "" : "s");
-        run_update();
+        ESP_LOGI(TAG, "update now: %d app%s%s", s_upd.n, s_upd.n == 1 ? "" : "s",
+                 fw_now ? (s_upd.n ? " and firmware" : " firmware") : "");
+        if (s_upd.n) run_update();
+        if (fw_now) offer_firmware();
     } else if (a == ORB_CONFIRM_NO) {
         /* Not now: the site leaves these versions out until a newer one exists or ask. */
         const orb_studio_report_t r = { .has_declined = true,
@@ -1551,6 +1851,9 @@ static void session_poll(void)
             orb_link_badge_note(card, 3000);
         }
         for (int i = 0; i < s_work.n; i++) {
+            const int k = s_work.d[i].k;
+            if (k == ORB_STUDIO_K_APP || k == ORB_STUDIO_K_FIRMWARE)
+                continue;                            /* OM F3: the next loop's, each with a yes */
             s_recv_x = i + 1;
             s_recv_n = s_work.n;
             s_recv_pct = -1;
@@ -1560,6 +1863,7 @@ static void session_poll(void)
             if (!on) return;
         }
         report_owed();                               /* §5(c): a failed post's report, retried in this same session, once */
+        run_work_items();                            /* OM F3: the app and firmware items, each asked */
     }
     lock();
     orb_studio_sm_polled(&s_sm, now_us(), esp_random());
@@ -1688,6 +1992,12 @@ static void checkin(void)
                 (void)seed_alone(&sd, client_new(true), false);
             } else if (s_order_checkin) {
                 order_clear("the site holds no seed for this orb");
+            }
+            /* F-D5: work waiting wakes exactly one session, and only the Check-for-updates
+             * setting gates it (R8 keeps the daily dial itself unconditional). */
+            if (s_checkin_on && s_cupd.work && !session_on()) {
+                ESP_LOGI(TAG, "check-in: the site says work waits; opening one session");
+                (void)orb_studio_start(false);
             }
         } else {
             ESP_LOGW(TAG, "check-in: the answer broke a rule; ignored");

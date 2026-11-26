@@ -129,6 +129,9 @@ bool orb_net_request_provisioning(void);
 
 /** The STA IPv4 as dotted-quad text, or "" when not associated. */
 const char *orb_net_ip_str(void);
+/** OM F3 (F-D6): the station IPv4 the HTTP gate answers from, as text; "" with no station
+ *  address. The caller decides whether it may leave the orb (orb_studio_core_private_ipv4). */
+const char *orb_net_sta_ip(void);
 
 /**
  * True once SNTP has landed and the system clock is real (i.e. the dial may

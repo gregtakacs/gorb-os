@@ -1676,6 +1676,73 @@ static void cat(char *out, size_t cap, const char *s)
     snprintf(out + n, cap - n, "%s", s);
 }
 
+/* ---- OM F3 (docs/specs/om-fw-design.md §2, §4): the glass's fetch-and-confirm words.
+ * One pure table, the byte-for-byte mirror of the orb.link.* rows of this flow in
+ * main/net/words.en.json; tools/host_om_words_test.py pins both directions, and a caller
+ * reads only this C copy. Placeholders: APPNAME, VERSION (bare, as the cable line's),
+ * {caps} and {size}. */
+static const struct { const char *key; const char *text; } s_link_words[] = {
+    { "orb.link.add-app-title",    "Add app?" },
+    { "orb.link.add-app",          "A site wants to add APPNAME (VERSION). Caps: {caps}. Confirm on the orb." },
+    { "orb.link.add-app-nothing",  "The site's app file could not be read. Nothing was changed." },
+    { "orb.link.update-app-title", "Update app?" },
+    { "orb.link.update-app",       "A site wants to update APPNAME to VERSION. Caps: {caps}. Confirm on the orb." },
+    { "orb.link.firmware-title",   "Update firmware?" },
+    { "orb.link.firmware",         "Firmware VERSION is offered ({size}). Confirm on the orb." },
+    { "orb.link.firmware-prompt",  "A site offers firmware VERSION. Confirm on the orb." },
+    { "orb.link.work-not-newer",   "That is not newer than the firmware already here." },
+    { "orb.link.work-not-now",     "The update was not confirmed. Nothing was changed." },
+    { "orb.link.work-no-slot",     "The orb has no free app slot. Nothing was changed." },
+    { "orb.link.work-no-room",     "The card has no room for that. Nothing was changed." },
+    { "orb.link.work-gone",        "The site no longer offers that." },
+};
+
+const char *orb_studio_core_word(const char *key)
+{
+    if (!key) return NULL;
+    for (unsigned i = 0; i < sizeof s_link_words / sizeof s_link_words[0]; i++)
+        if (!strcmp(s_link_words[i].key, key)) return s_link_words[i].text;
+    return NULL;
+}
+
+/* out = tpl with the first stand of each mark filled by its value; a NULL value fills "".
+ * Cut to fit, always terminated; a NULL tpl leaves out empty. */
+static void word_fill(char *out, size_t cap, const char *tpl,
+                      const char *m1, const char *v1, const char *m2, const char *v2,
+                      const char *m3, const char *v3)
+{
+    const struct { const char *m; const char *v; } p[3] = { { m1, v1 }, { m2, v2 }, { m3, v3 } };
+    if (!out || !cap) return;
+    out[0] = '\0';
+    if (!tpl) return;
+    size_t n = 0;
+    const char *s = tpl;
+    while (*s && n + 1 < cap) {
+        const char *val = NULL;
+        for (unsigned k = 0; k < 3 && !val; k++) {
+            if (!p[k].m) continue;
+            const size_t ml = strlen(p[k].m);
+            if (!strncmp(s, p[k].m, ml)) {
+                val = p[k].v ? p[k].v : "";
+                s += ml;
+                const size_t room = cap - n;
+                const int w = snprintf(out + n, room, "%s", val);
+                if (w < 0) { val = NULL; break; }
+                n += (size_t)w >= room ? room - 1 : (size_t)w;
+            }
+        }
+        if (!val) out[n++] = *s++;
+    }
+    out[n] = '\0';
+}
+
+void orb_studio_core_word_fill(char *out, size_t cap, const char *key,
+                               const char *m1, const char *v1, const char *m2, const char *v2,
+                               const char *m3, const char *v3)
+{
+    word_fill(out, cap, orb_studio_core_word(key), m1, v1, m2, v2, m3, v3);
+}
+
 void orb_studio_core_prompt(const orb_studio_updates_t *u, char *out, size_t cap)
 {
     if (!out || !cap) return;
@@ -1694,7 +1761,15 @@ void orb_studio_core_prompt(const orb_studio_updates_t *u, char *out, size_t cap
     if (u->n) cat(out, cap, ". ");
     if (u->fw) {
         char fw[ORB_STUDIO_FW_MAX + 48];
-        snprintf(fw, sizeof fw, "firmware %s needs the cable (/setup). ", u->fw_version);
+        if (u->fw_cable)
+            snprintf(fw, sizeof fw, "firmware %s needs the cable (/setup). ", u->fw_version);
+        else {
+            /* OM F3: a fetchable offer — the word asks on its own; the yes belongs to the orb. */
+            char one[ORB_STUDIO_FW_MAX + 45];      /* fits fw exactly, dot and NUL included */
+            word_fill(one, sizeof one, orb_studio_core_word("orb.link.firmware-prompt"),
+                      "VERSION", u->fw_version, NULL, NULL, NULL, NULL);
+            snprintf(fw, sizeof fw, "%s. ", one);
+        }
         if (strlen(out) + strlen(fw) + 32 < cap) cat(out, cap, fw);
     }
     if (u->n) cat(out, cap, "push: update now  turn: not now");

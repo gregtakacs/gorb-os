@@ -2035,7 +2035,7 @@ def lint_checks(files):
     ck("F7 the carousel holds still during the run", ua.count("input_router_page_activity(NULL, false);") >= 2)
     pr = fn_body(glue, "static void prompt(void)")
     ck("prompt: the knob's card asks; Not now reports declined; a timeout asks again later",
-       'orb_confirm_ask("UPDATES", body, ORB_CONFIRM_WAIT_MS)' in pr and
+       re.search(r"orb_confirm_ask\(s_upd\.n \? \"UPDATES\"\s*:\s*orb_studio_core_word\(\"orb\.link\.firmware-title\"\),", pr) is not None and
        re.search(r"else if \(a == ORB_CONFIRM_NO\) \{[\s\S]*?\.has_declined = true", pr) is not None and
        re.search(r"if \(a == ORB_CONFIRM_YES\) \{[^}]*run_update\(\);", pr) is not None)
 
@@ -2144,11 +2144,11 @@ def lint_checks(files):
                  r"const orb_studio_report_t rr = \{ \.holds = &hd \};[\s\S]*?"
                  r"call\(h, ORB_HTTPS_POST, P_REPORT, s_body, rn[\s\S]*?"
                  r"orb_studio_core_holds_fold\(&s_holds_dirty, true, paid\);", ci) is not None)
-    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset (v192 §5: and the journal's overflow degrade)",
+    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset (v192 §5: and the journal's overflow degrade; OM F3: and the work app)",
        all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
            for f in ("take_delivery", "update_app", "run_seed", "handover")) and
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
-       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 6)
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 7)
     ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
        "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
        ci.count("orb_studio_core_holds_fold(") == 1)
@@ -2228,6 +2228,45 @@ def lint_checks(files):
     ck("build: both studio files are in the component", '"net/orb_studio_core.c"' in cmake and '"net/orb_studio.c"' in cmake)
     ck("build: the core includes nothing of IDF",
        not re.search(r'#include\s+[<"](esp_|freertos|nvs|mbedtls|lwip)', files["main/net/orb_studio_core.c"]))
+
+    # ---- OM F3: fetch and confirm (docs/specs/om-fw-design.md §4, F-D1, F-D2, F5) ------------
+    f3 = functions(glue)
+    appw, fww, fet = f3.get("run_app_work", ""), f3.get("run_fw_work", ""), f3.get("fetch_firmware", "")
+    wrd, off, pr, ci = f3.get("work_report", ""), f3.get("offer_firmware", ""), f3.get("prompt", ""), f3.get("checkin", "")
+    ck("F3 an app item is confirmed on the glass before it is installed (F-D1)",
+       "orb_confirm_ask" in appw and "orb_app_upload_end" in appw
+       and appw.index("orb_confirm_ask") < appw.index("orb_app_upload_end"))
+    ck("F3 a firmware item is confirmed before the stager takes a byte (F-D1)",
+       "orb_confirm_ask" in fww and "fetch_firmware" in fww
+       and fww.index("orb_confirm_ask") < fww.index("fetch_firmware")
+       and "orb_ota_stage_begin" in fet)
+    ck("F3 an app item is refused before any byte when it is not newer (F-D2, F4)",
+       "orb_version_order" in appw and appw.index("orb_version_order") < appw.index("download("))
+    ck("F3 a firmware item is refused before any byte when it is not newer (F-D2, F4)",
+       "orb_version_order" in fww and fww.index("orb_version_order") < fww.index("fetch_firmware"))
+    ck("F3 the session's own firmware offer checks the order before it fetches (F-D2)",
+       "orb_version_order" in off and off.index("orb_version_order") < off.index("fetch_firmware"))
+    ck("F3 a work item reports under the work key, with its declined shape",
+       ".work_id = id" in wrd and ".work_ok = ok" in wrd and ".work_sentence" in wrd
+       and ".work_declined" in wrd and ".dl_id" not in wrd and '\\"work\\":{' in core)
+    ck("F3 the reboot is asked for only after a firmware fetch that finished well (F5)",
+       re.search(r"if \(ok\) \{[^{}]*orb_jobs_reboot_soon\(\"site firmware update\"\)", fet) is not None)
+    ck("F3 the firmware fetch brackets io_heavy around the whole stager run",
+       "orb_io_heavy_begin" in fet and "orb_io_heavy_end" in fet
+       and fet.index("orb_io_heavy_begin") < fet.index("orb_ota_stage_begin")
+       and fet.index("orb_io_heavy_end") > fet.index("orb_ota_stage_finish"))
+    ck("F3 work:true opens a session only through the Check-for-updates setting (F-D5)",
+       "if (s_checkin_on && s_cupd.work" in ci
+       and ci.index("if (s_checkin_on && s_cupd.work") < ci.index("orb_studio_start(false)"))
+    ck("F3 a fetchable firmware offer alone still prompts on the glass",
+       "s_upd.fw_cable" in pr and "!s_upd.n && !fw_now" in pr and "offer_firmware()" in pr)
+    ck("F3 the glass's words are one table in the core, thirteen entries",
+       len(re.findall(r'\{ "orb\.link\.[a-z0-9-]+",\s+"', core)) == 13
+       and "const char *orb_studio_core_word(const char *key)" in core)
+    ck("F-D6 the gather hands the bodies the station address and the fetch kinds",
+       "h->lan_ip = orb_net_sta_ip();" in f3.get("holds_of", "")
+       and "h->fetch = true;" in f3.get("holds_of", "")
+       and net.count("const char *orb_net_sta_ip(void)") == 2)
     return fails
 
 
@@ -2507,6 +2546,40 @@ MUTANTS = [
      ("F3 private-ipv4 drops link-local", CORE,
       '    if (v[0] == 169 && v[1] == 254) return true;',
       '    if (0) return true;'),
+    # OM F3: fetch and confirm (docs/specs/om-fw-design.md §4)
+    ("F-D1 an app item installs without a question", G,
+     'const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);',
+     'const orb_confirm_t a = ORB_CONFIRM_YES;'),
+    ("F-D1 a firmware item stages without a question", G,
+     'const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);',
+     'const orb_confirm_t a = ORB_CONFIRM_YES;'),
+    ("F-D2 an app item fetches before asking the order", G,
+     'if (installed && orb_version_order(installed->version, dv->version) != ORB_VER_NEWER) {',
+     'if (installed && dv->size == 0xFFFFFFFFu) {'),
+    ("F-D2 a firmware item fetches before asking the order", G,
+     'if (orb_version_order(esp_app_get_description()->version, dv->version) != ORB_VER_NEWER) {',
+     'if (dv->size == 0xFFFFFFFFu) {'),
+    ("F3 a work result reports under the delivery key", G,
+     '.work_id = id, .work_ok = ok',
+     '.dl_id = id, .work_ok = ok'),
+    ("F5 the reboot is asked for before the finish is known", G,
+     '    if (ok) {\n        ESP_LOGI(TAG, "firmware %s staged from the site; the orb restarts into it", ver);\n        (void)orb_jobs_reboot_soon("site firmware update");   /* F5: only ever after a good finish */\n    }',
+     '    (void)orb_jobs_reboot_soon("site firmware update");\n    if (ok) {\n        ESP_LOGI(TAG, "firmware %s staged from the site; the orb restarts into it", ver);\n    }'),
+    ("F3 the firmware fetch leaves the card unbudgeted", G,
+     '    orb_io_heavy_begin();\n    orb_ota_stage_t *st = NULL;',
+     '    orb_ota_stage_t *st = NULL;'),
+    ("F-D5 work wakes a session past the setting", G,
+     'if (s_checkin_on && s_cupd.work && !session_on()) {',
+     'if (s_cupd.work && !session_on()) {'),
+    ("F3 a fetchable firmware offer never prompts", G,
+     '    const bool fw_now = s_upd.fw && !s_upd.fw_cable;   /* OM F3: a firmware the orb can fetch */',
+     '    const bool fw_now = false;'),
+    ("F3 a glass word is dropped from the C table", CORE,
+     '{ "orb.link.work-gone",        "The site no longer offers that." },',
+     ''),
+    ("F-D6 the gather offers no address and no fetch kinds", G,
+     '    h->lan_ip = orb_net_sta_ip();                   /* OM F3 (F-D6): the builder gates it private */\n    h->fetch = true;                                /* this orb fetches app and firmware work too */',
+     ''),
 ]
 
 

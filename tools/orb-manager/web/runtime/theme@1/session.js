@@ -28,8 +28,6 @@
  *     overwrites the design this page opened and a renamed Save makes a new one;
  *   - a site's shared link (?shared=<id>&download=1): a design bundle in, baked here under the
  *     shared name <name> by @<handle> and downloaded, with nothing of it saved.
- *   - on the hub, an import (?import=<ticket>): a site's design bundle the hub fetched, baked here
- *     under its shared name and kept in the hub's library with where it came from (orb-os-net §7.1).
  *   - on a site, a save it refused because its editor was updated (orb-os-net §6.5): the design goes
  *     into this tab's sessionStorage, the tab reloads into the version the site named, and that
  *     editor opens the design back through the same checks and migrations any open runs.
@@ -229,12 +227,6 @@
       var s = (q && q.get('shared')) || '';
       return OrbTheme.hostInfo().kind === 'web' && /^[A-Za-z0-9_-]{22}$/.test(s) ? s : null;
     };
-    // ?import=<ticket> (the hub's Import from the design site): the ticket, when this page was opened
-    // on the hub for one; a site page ignores it entirely
-    var importOf = function (q) {
-      var t = (q && q.get('import')) || '';
-      return OrbTheme.hostInfo().kind === 'hub' && /^[0-9a-f]{32}$/.test(t) ? t : null;
-    };
     /* An open is a fetch and a decode, megabytes off an orb's card for a converted theme, and
      * until it lands the start sheet's presets sit under the pointer: a click there picks a dial
      * the open then overwrites. The editor covers itself while api.opening holds a line. Every
@@ -245,7 +237,6 @@
       var q = null; try { q = new URLSearchParams(root.location.search); } catch (e) { q = null; }
       if (!q) return;
       if (sharedOf(q)) api.opening = W('session.opening-the-shared-design');
-      else if (importOf(q)) api.opening = W('session.opening-the-imported-theme');
       else if (/^[A-Za-z0-9_.-]{1,64}$/.test(q.get('theme') || '')) api.opening = (OrbTheme.hostInfo().kind === 'web' ? W('session.opening-the-design') : (q.get('src') === 'shelf' ? W('session.opening-the-theme-s-design-from-the') : W('session.opening-the-theme-s-design-from-the-2')));
       else if (q.get('entry')) api.opening = W('session.opening-get-from-the-library', { get: q.get('entry') });
     })();
@@ -1772,7 +1763,7 @@
     };
     // boot: does this page keep journals, and does its host have the store
     var jBoot = async function (q) {
-      jallowed = !!api.hubOrb() && !sharedOf(q) && !importOf(q) && !(q && q.get('rebake') === '1') &&
+      jallowed = !!api.hubOrb() && !sharedOf(q) && !(q && q.get('rebake') === '1') &&
         typeof root.GorbRunner !== 'function' && host.journal !== false;
       if (!jallowed) return;
       // the host says whether it keeps journals (GorbHost's journal flag; the hub always does)
@@ -1825,14 +1816,11 @@
       // a design a stale refusal handed to this version of the editor opens instead of the open
       // this page was asked for, which is whatever the pre-reload tab had been asked for
       if (OrbTheme.hostInfo().kind === 'web' && handBack()) return true;
-      // an import page reads its library but opens and rebakes nothing: the import is what it came for
-      if (!importOf(q)) {
-        var entry = q && q.get('entry');
-        if (entry) await api.openEntry(entry);
-        else if (q && q.get('rebake') === '1') await api.rebakeAll();
-        // ?unsaved=1: the app's unsaved new design, its steps offered back
-        else if (q && q.get('unsaved') === '1' && !q.get('theme')) await api.carryOn(true);
-      }
+      var entry = q && q.get('entry');
+      if (entry) await api.openEntry(entry);
+      else if (q && q.get('rebake') === '1') await api.rebakeAll();
+      // ?unsaved=1: the app's unsaved new design, its steps offered back
+      else if (q && q.get('unsaved') === '1' && !q.get('theme')) await api.carryOn(true);
       return true;
     };
 
@@ -2040,52 +2028,9 @@
       say(W('session.downloaded-want', { want: want }));
       return true;
     };
-    /* ?import=<ticket> (the hub's Import from the design site, orb-os-net design §7.1): a site's design
-     * bundle the hub fetched and holds for one import. It opens here, bakes under the shared name
-     * the bundle carries, and the bake is what the hub files in its library beside where it came
-     * from. Nothing is saved as a draft, and the editor stays on the design: it can be looked at,
-     * closed, or sent with the editor's own Send. */
-    var openImport = async function (q) {
-      var ticket = importOf(q);
-      api.opened = null;
-      say(W('session.opening-the-imported-theme'));
-      var bundle = null, sd = null;
-      try {
-        var rb = await fetch(OrbTheme.hostUrl('/site/bundle?ticket=' + ticket));
-        if (!rb.ok) { var se = ''; try { se = (await rb.json()).error || ''; } catch (e) { se = ''; } say(W('session.could-not-open-that-theme-se', { why: se || W('session.the-hub-answered-status', { status: rb.status }) })); return false; }
-        try { bundle = JSON.parse(new TextDecoder().decode(new Uint8Array(await rb.arrayBuffer()))); } catch (e) { bundle = null; }
-        if (!bundle || bundle.format !== 'orb-design-bundle' || bundle.bundle !== 1) { say(W('session.could-not-open-that-theme-that-is')); return false; }
-        sd = await inflate(bundle.design, bundle);
-        var why = api.apply(sd, W('session.the-imported-theme'));
-        if (why) { say(W('session.could-not-open-that-theme-why', { why: why })); return false; }
-      } catch (e) { say(W('session.could-not-open-that-theme-message', { message: e && e.message ? e.message : String(e) })); return false; }
-      api.restart();
-      api.sayOpened(W('session.the-imported-theme'));
-      var sn = typeof bundle.sharedName === 'string' ? bundle.sharedName : '';
-      var want = api.bakeName(String((sd && (sd.themeName || sd.name || (sd.design && sd.design.name))) || 'design'));
-      if (want !== sn) { say(W('session.not-imported-the-design-does-not', { sn: sn })); return true; }
-      var mine = { keys: ['session.opening-the-imported-theme', 'host.baking-', 'studio.baking-', 'session.baking-', 'clock.baking-', 'session.imported-',
-        'session.not-imported-', 'session.could-not-open-'], words: ['Opening the imported', 'Baking', 'Imported', 'Not imported', 'Could not open'] };
-      var made = await bakeUnder(want, mine, W('session.baking-want-for-the-library', { want: want }));
-      if (made.why) { say(W('session.not-imported-why', { why: made.why })); return true; }
-      var data = null;
-      try {
-        var rk = await fetch(OrbTheme.hostUrl('/site/keep?ticket=' + ticket), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: made.bytes });
-        var env = null; try { env = await rk.json(); } catch (e) { env = null; }
-        if (!rk.ok || !env || env.ok === false) { say(W('session.not-imported-env', { why: (env && env.error) || W('session.the-hub-answered-status', { status: rk.status }) })); return true; }
-        data = env.data || null;
-      } catch (e) { say(W('session.not-imported-message', { message: e && e.message ? e.message : String(e) })); return true; }
-      say(W('session.imported-want-into-the-library', { want: want }));
-      await api.libraryRefresh();
-      // the page that opened this editor (the Themes tab's import door) takes the name it filed
-      // '*': the hub page is on another origin (S2); it checks source and origin itself
-      try { if (root.parent && root.parent !== root) root.parent.postMessage({ type: 'theme.imported', app: api.slug(), name: want, file: data && data.file }, '*'); } catch (e) { /* nothing asked to be told */ }
-      return true;
-    };
     var openTheme = async function () {
       var q = null; try { q = new URLSearchParams(location.search); } catch (e) { q = null; }
       if (sharedOf(q)) return await openShared(q);   // a site's share link: sharedOf is web-only
-      if (importOf(q)) return await openImport(q);    // the hub's import: importOf is hub-only
       var id = q && q.get('theme'); if (!id || !/^[A-Za-z0-9_.-]{1,64}$/.test(id)) return false;
       if (OrbTheme.hostInfo().kind === 'web') {
         // under a web host the id is a site design, not a card theme: orb and src are ignored

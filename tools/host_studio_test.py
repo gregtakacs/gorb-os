@@ -366,6 +366,9 @@ int main(void)
                 if (unhexb(rest, in, sizeof in) < 0) { puts("BAD"); continue; }
                 const int g = orb_studio_core_glass_name(in, o, (size_t)(kvn("gcap", 0) ? kvn("gcap", 0) : (long)sizeof o));
                 printf("GNAME %d ", g); for (const char *q = o; *q; q++) printf("%02x", (unsigned char)*q); printf("-\n"); }
+            else if (!strcmp(wd, "stamp")) { char in[300];   /* v1.9.5 A5: an installed app's stamp */
+                if (unhexb(rest, in, sizeof in) < 0) { puts("BAD"); continue; }
+                printf("STAMP %d\n", (int)orb_studio_app_stamp_ok(in)); }
             else if (!strcmp(wd, "gcap")) { snprintf(kv_buf, sizeof kv_buf, "gcap=%s", rest); puts("GCAP"); }
             else if (!strcmp(wd, "wname") || !strcmp(wd, "arr")) {
                 static orb_studio_arrive_t ar;
@@ -2306,6 +2309,14 @@ TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    # v1.9.5 A5: the apps every holds body carries
+    ("A5 put_apps back on the bare version grammar (the v1.9.2-v1.9.4 bug)", CORE,
+     "!orb_studio_app_stamp_ok(apps[i].version)) continue;", "!orb_studio_version_ok(apps[i].version)) continue;"),
+    ("A5 a 6-hex tail reads as a stamp", CORE, "    for (int i = 0; i < 7; i++)\n", "    for (int i = 0; i < 6; i++)\n"),
+    ("A5 any tail word after the hash", CORE, '    return h[7] == \'\\0\' || !strcmp(h + 7, "-dirty");', "    return true;"),
+    ("A5 the stamp's buffer back to the bare version's", G,
+     "s_app_ver[ORB_STUDIO_APPS_MAX][ORB_STUDIO_STAMP_MAX + 1];", "s_app_ver[ORB_STUDIO_APPS_MAX][ORB_STUDIO_VER_MAX + 1];"),
+    ("A5 an over-long stamp is cut and sent", G, "        if (strlen(a->version) > ORB_STUDIO_STAMP_MAX) continue;\n", ""),
     # BF v1.9.1
     ("A7.4 a refused switch reads worn", CORE, '        case ORB_STUDIO_ROUTE_REFUSED:    *why = "app-refused"; return 0;', '        case ORB_STUDIO_ROUTE_REFUSED:    return 1;'),
     ("A7.4 the card reads as overtaken", CORE, '        case ORB_STUDIO_ROUTE_CARD_HELD:  *why = "card-held";   return 0;', '        case ORB_STUDIO_ROUTE_CARD_HELD:  *why = "overtaken";   return 0;'),
@@ -3054,9 +3065,234 @@ def glue_checks(files):
     return fails
 
 
+# ---- v1.9.5 A5: the apps every holds body carries ------------------------------------------------
+# The v1.9.3 bench (Bronze, 2026-11-26): eight app rows on the orb, "apps": [] in every session,
+# report and check-in the site stored. Every shelf app's container header carries its build tail
+# (orbsdk.py: version.txt + "+" + 7 hex of the container), and put_apps asked the BARE version
+# grammar of it, so every row was dropped before the body was written. These checks drive the
+# real gather_apps (lifted verbatim out of orb_studio.c) over Bronze's own rows into the real
+# body writers, and pin the bytes in tests/fixtures/studio-shelf-bodies.json: the exact bodies the
+# site's parsers (orb-os-net src/lib/orb-delivery.ts parseSessionBody / parseReportBody /
+# parseCheckinBody) are fed in its own suite.
+
+# The site's grammar for an app's version (orb-os-net src/lib/orb-delivery.ts APP_VERSION_RE,
+# beta c057dbe). The site refuses the WHOLE body over one app it cannot read, so whatever the
+# orb lets through must match this; the orb's own grammar is the same with 1-4 digit parts.
+SITE_APP_VERSION_RE = re.compile(r"^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:\+[0-9a-f]{7}(?:-dirty)?)?$")
+SITE_SLUG_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+# Bronze's rows as the Orb Manager v1.9.2 Apps view listed them (findings A5); menu is the shell
+# row (orb_app.c's static s_apps[], no card, no version) and is never reported.
+SHELF = [("clock", "v1.9.0+6eda042"), ("flights", "v1.9.1+dade043"), ("gallery", "v1.9.0+5b0a375"),
+         ("color_picker", "v1.9.0+837f72e"), ("pomodoro", "v1.9.0+80d5db0"), ("radar", "v1.9.0+d9677ab"),
+         ("weather", "v1.9.0+2df8ef6")]
+SHELF_FIXTURE = os.path.join(ROOT, "tests", "fixtures", "studio-shelf-bodies.json")
+
+A5_GLUE = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "orb_studio_core.h"
+#define EXT_RAM_BSS_ATTR
+/* orb_app.h's row, cut to the members gather_apps reads */
+enum { ORB_APP_SIG_NONE = 0, ORB_APP_SIG_HELD = 4 };
+typedef struct { const char *slug; const char *version; bool installed; int sig_state; } orb_app_t;
+static orb_app_t rows[48]; static bool card[48]; static size_t nrows;
+static size_t orb_app_rows(void) { return nrows; }
+static const orb_app_t *orb_app_row(size_t i) { return i < nrows ? &rows[i] : NULL; }
+static bool orb_app_is_card(const orb_app_t *a) { return a >= rows && a < rows + nrows && card[a - rows]; }
+LIFTED
+int main(void)
+{
+    char ln[512], out[ORB_STUDIO_BODY_MAX];
+    static char strs[48][2][128];
+    while (fgets(ln, sizeof ln, stdin)) {
+        ln[strcspn(ln, "\n")] = 0;
+        if (ln[0] == 'r') {            /* r <slug|-> <version|-> <installed> <card> <held> */
+            int ins, cd, hd; char s[128], v[128];
+            if (sscanf(ln + 2, "%127s %127s %d %d %d", s, v, &ins, &cd, &hd) != 5 || nrows >= 48) { puts("BAD"); continue; }
+            snprintf(strs[nrows][0], 128, "%s", s); snprintf(strs[nrows][1], 128, "%s", v);
+            rows[nrows].slug = strcmp(s, "-") ? strs[nrows][0] : NULL;
+            rows[nrows].version = strcmp(v, "-") ? strs[nrows][1] : NULL;
+            rows[nrows].installed = ins; rows[nrows].sig_state = hd ? ORB_APP_SIG_HELD : ORB_APP_SIG_NONE;
+            card[nrows] = cd; nrows++;
+            puts("ROW");
+        } else if (ln[0] == 'b') {     /* b <s|e|c>: the gathered holds, written as that body */
+            static const orb_studio_theme_t th[2] = { { "clock-kids-watch-06535e0d3ac0", 473302614u, 0 },
+                                                      { "clock-omega-seamaster-dfb94543eebe", 2483248544u, 0 } };
+            orb_studio_holds_t h; memset(&h, 0, sizeof h);
+            h.firmware = "v1.9.5+0a1b2c3"; h.apps = s_apps; h.n_apps = gather_apps();
+            h.themes = th; h.n_themes = 2; h.free_kb = 29000000u / 1024u; h.fetch = true;
+            int n;
+            if (ln[2] == 's') n = orb_studio_core_session_body(out, sizeof out, &h, false);
+            else if (ln[2] == 'c') {
+                orb_studio_telemetry_t t = { false, 0, 0, NULL, 0 };
+                n = orb_studio_core_checkin_body(out, sizeof out, &h, &t);
+            } else {
+                orb_studio_report_t r; memset(&r, 0, sizeof r);
+                r.dl_id = "cm3x9k2l40000abcd"; r.dl_ok = true; r.holds = &h;
+                n = orb_studio_core_report_body(out, sizeof out, &r);
+            }
+            printf("GOT %d %d %s\n", h.n_apps, n, n > 0 ? out : "-");
+        } else puts("BAD");
+        fflush(stdout);
+    }
+    return 0;
+}
+"""
+
+
+def a5_lift(glue):
+    """gather_apps and the three statics it fills, verbatim; None with the name that moved."""
+    parts = []
+    for name in ("s_app_slug", "s_app_ver", "s_apps"):
+        m = re.search(r"^EXT_RAM_BSS_ATTR static [^\n]*\b%s\[[^\n]*\n" % name, glue, re.M)
+        if not m:
+            return None, name
+        parts.append(m.group(0))
+    fn = _lift_fn(glue, "static int gather_apps(")
+    if not fn:
+        return None, "gather_apps"
+    return "".join(parts) + fn, None
+
+
+def a5_build(glue):
+    lifted, missing = a5_lift(glue)
+    if lifted is None:
+        return None, "the lift lost %s" % missing
+    d = tempfile.mkdtemp(prefix="studio-a5-")
+    atexit.register(shutil.rmtree, d, True)
+    src = os.path.join(d, "a5.c")
+    with open(src, "w") as f:
+        f.write(A5_GLUE.replace("LIFTED", lifted))
+    exe = os.path.join(d, "a5")
+    r = subprocess.run(["gcc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", NET,
+                        "-I", os.path.join(ROOT, "main", "app"), "-o", exe, src, CORE, CLAIM_C, JSON_C],
+                       capture_output=True, text=True)
+    if r.returncode:
+        return None, "gather_apps does not build beside the core:\n" + r.stderr[-1500:]
+    return exe, None
+
+
+def a5_run(exe, rows, bodies="sec"):
+    lines = ["r %s %s %d %d %d" % (s or "-", v or "-", ins, cd, hd) for s, v, ins, cd, hd in rows]
+    lines += ["b %s" % k for k in bodies]
+    r = subprocess.run([exe], input="".join(l + "\n" for l in lines), capture_output=True, text=True)
+    got = {}
+    for k, l in zip(bodies, r.stdout.splitlines()[len(rows):]):
+        p = l.split(" ", 3)
+        got[k] = (int(p[1]), int(p[2]), p[3]) if len(p) == 4 and p[0] == "GOT" else None
+    return got, r.returncode
+
+
+def a5_checks(exe, files):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    # ---- the stamp grammar, against the site's ----
+    c = Studio(exe)
+    try:
+        def stamp(s):
+            return c.op("@ stamp " + hx(s)) == "STAMP 1"
+        good = ["v1.9.0+6eda042", "1.9.0+6eda042", "v1.9.0", "1.9.0", "v1.9.2+6b1d62a-dirty",
+                "v1234.1234.1234+abcdef0-dirty"] + [v for _, v in SHELF]
+        bad = ["v1.9.0+6EDA042", "v1.9.0+6eda04", "v1.9.0+6eda0423", "v1.9.0+", "+6eda042", "v1.9+6eda042",
+               "v1.9.0+6eda042-clean", "v1.9.0+6eda042-dirty-dirty", "v1.9.0+6eda042-", "v1.9.0-rc1",
+               "v1.9.0+6eda042\n", "v1.9.0+6eda042‮", "v1.9.0‮+6eda042", "v1.9.0 +6eda042",
+               "v1.9.0+6eda042 ", "v12345.1.1+6eda042", "v1.9.0+6eda042+6eda042", "v1.9.0+g6eda04",
+               "V1.9.0+6eda042", "", "vv1.9.0+6eda042", "v1.9.0+6eda042-dirtyx"]
+        ck("A5 every shelf stamp (version + build tail) is a stamp the orb reports",
+           all(stamp(s) for s in good))
+        ck("A5 the hostile stamps are not (case, length, tail word, control and bidi bytes, spaces)",
+           not any(stamp(s) for s in bad))
+        ck("A5 one past the bound (30 bytes) is not a stamp", not stamp("v1234.1234.1234+abcdef0-dirty" + "0")
+           and len("v1234.1234.1234+abcdef0-dirty") == 29)
+        ck("A5 every stamp the orb lets through is one the site's APP_VERSION_RE reads",
+           all(SITE_APP_VERSION_RE.fullmatch(s) for s in good))
+        ck("A5 the bare version grammar is unchanged (work and declined still read it)",
+           c.op("G " + hx("v1.9.0+6eda042"))[5:] == "0 0 0 0" and c.op("G " + hx("v1.9.0"))[5:] == "0 0 1 0")
+
+        # ---- the body writers over the stamps (the core alone) ----
+        apps = ";".join("%s=%s" % sv for sv in SHELF)
+        want = [{"slug": s, "version": v} for s, v in SHELF]
+        b = c.op("B %s" % kvs(ask=0, holds_fw="v1.9.5", holds_apps=apps, holds_free=1))
+        j = json.loads(b.split(" ", 2)[2]) if b.startswith("BODY ") else {}
+        ck("A5 the session body carries every shelf app with its stamp", j.get("apps") == want)
+        r = c.op("E %s" % kvs(dl_id="d1", dl_ok=1, holds_fw="v1.9.5", holds_apps=apps, holds_free=1))
+        j = json.loads(r.split(" ", 2)[2]) if r.startswith("BODY ") else {}
+        ck("A5 a report's holds carry every shelf app with its stamp", j.get("holds", {}).get("apps") == want)
+        r = c.op("C %s" % kvs(holds_fw="v1.9.5", holds_apps=apps, holds_free=1))
+        j = json.loads(r.split(" ", 2)[2]) if r.startswith("BODY ") else {}
+        ck("A5 the check-in carries every shelf app with its stamp", j.get("apps") == want)
+        b = c.op("B %s" % kvs(ask=0, holds_fw="v1.9.5", holds_free=1,
+                              holds_apps="clock=v1.9.0+6eda042;Evil=v1.0.0+6eda042;radar=v1.9.0+ZZZZZZZ;"
+                                         "weather=v1.9.0+2df8ef6!;clock=v1.9.4+0000000"))
+        j = json.loads(b.split(" ", 2)[2]) if b.startswith("BODY ") else {}
+        ck("A5 one bad row among good ones is skipped, the rest kept (held still says held, a slug once)",
+           j.get("apps") == [{"slug": "clock", "version": "v1.9.0+6eda042"},
+                             {"slug": "weather", "version": "v1.9.0+2df8ef6", "held": True}])
+    finally:
+        c.close()
+
+    # ---- the real gather_apps over Bronze's rows ----
+    built, err = a5_build(files["main/net/orb_studio.c"])
+    if not built:
+        ck("A5: " + err, False)
+        return fails
+    bronze = [("menu", None, 1, 0, 0)] + [(s, v, 1, 1, 0) for s, v in SHELF]
+    got, rc = a5_run(built, bronze)
+    ck("A5 the glue ran clean under the sanitizers (rc %d)" % rc, rc == 0)
+    names = {"s": "session", "e": "report", "c": "check-in"}
+    bodies = {}
+    for k in "sec":
+        g = got.get(k)
+        ok = bool(g) and g[0] == 7 and g[1] > 0
+        j = {}
+        if ok:
+            try:
+                j = json.loads(g[2])
+                bodies[{"s": "session", "e": "report", "c": "checkin"}[k]] = g[2]
+            except ValueError:
+                ok = False
+        listed = (j.get("holds", {}) if k == "e" else j).get("apps")
+        ck("A5 Bronze's rows: the %s body lists all seven card apps with their stamps, menu not among them%s"
+           % (names[k], "" if ok and listed == want or QUIET else "  (got %r)" % (g,)), ok and listed == want)
+        ck("A5 Bronze's rows: every app in the %s body passes the site's slug and version grammar" % names[k],
+           bool(listed) and all(SITE_SLUG_RE.match(a["slug"]) and SITE_APP_VERSION_RE.match(a["version"])
+                                for a in listed))
+    try:
+        with open(SHELF_FIXTURE) as f:
+            fixture = json.load(f)
+    except (OSError, ValueError):
+        fixture = None
+    ck("A5 the bodies are byte for byte tests/fixtures/studio-shelf-bodies.json (the site's fixture)",
+       fixture is not None and {k: fixture.get(k) for k in ("session", "report", "checkin")} == bodies)
+
+    # hostile rows beside the good ones: each left out, the rest kept
+    hostile = bronze + [("ghost", "v1.9.0+1111111", 0, 1, 0),        # not installed
+                        ("noversion", None, 1, 1, 0),                # a scan row that never stamped one
+                        ("long", "v1234.1234.1234+abcdef0-dirtyX" + "0" * 2, 1, 1, 0),   # cut by the buffer
+                        ("long2", "v1234.1234.1234+abcdef0-dirty", 1, 1, 1),   # 29 bytes: kept, held
+                        ("notcard", "v1.0.0+2222222", 1, 0, 0),      # a scan row off the carousel
+                        ("bidi", "v1.0.0+3333333‮", 1, 1, 0)]
+    got, rc = a5_run(built, hostile, "s")
+    g = got.get("s")
+    j = json.loads(g[2]) if g and g[1] > 0 else {}
+    ck("A5 hostile rows (uninstalled, no stamp, too long to hold, off the carousel, bidi) are left out, "
+       "the seven and the 29-byte stamp kept",
+       rc == 0 and j.get("apps") == want + [{"slug": "long2", "version": "v1234.1234.1234+abcdef0-dirty", "held": True}])
+    return fails
+
+
 def run_suite(exe, files):
     return (core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
-            + glue_checks(files))
+            + glue_checks(files) + a5_checks(exe, files))
 
 
 def main():

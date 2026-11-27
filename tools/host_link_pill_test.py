@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""host_link_pill_test.py — the studio-open pill on the link badge (v192 §7, ruling 6).
+"""host_link_pill_test.py — the studio-open sentence on the link badge's note card (v192 §7, ruling 6,
+as v1.9.5 rebuilt it after bench v1.9.3 A3/A4/A5).
 
-BF37: while a Studio Mode window stands, the link badge's note card wears the session's
-sentence — a green studio-open pill, standing until the window ends rather than counting
-down. It is the note path orb_link_badge.c already owns (the design Q's pick): a timed note
-that arrives mid-session takes the card transiently and the pill comes back when the note's
-own clock runs out; a close while a timed note holds the card drops the pill when the note is
-done, never the note early; a relink's handover that closes and re-opens asks the same pill
-back up rather than stacking a second one.
+When a Studio Mode window opens the note card says "Studio Mode is on for 15 minutes; send a
+design now" for the note family's 8 s and then comes down; the window itself is marked by the
+STUDIO pill. BF37 had the sentence stand on the card for the whole window: on the bench it never
+cleared and came back after every other note ran out. A second open of the same window says
+nothing; a close takes the sentence down early but never another note; a relink's handover says
+it once more for the new window. The card's rows are kept out of the compositor while it
+stands, with the strip it rises out of only while it rises: v1.9.3 kept that strip out for the
+card's whole life, a patch under the card where the second hand was never drawn (A5).
 
 The note path is lifted VERBATIM from main/app/orb_link_badge.c — its statics, orb_link_badge_note,
-the two studio calls, note_rise and note_tick — between fakes for the mux, the clock, LVGL and the
-keepout table, and main() walks the matrix: idle, open, idle-out, relink-reopen, a note over a pill,
-a close over a note, a close that races its own open, and the refusals. The lints pin the two hook
-sites in main/net/orb_studio.c and that the pill's word is still step 5's entry in
-main/net/words.en.json — reused, never reworded.
+the two studio calls, note_rise, the box and the tick — between fakes for the mux, the clock, LVGL
+and the keepout table, and main() walks the matrix. The lints pin the two hook sites in
+main/net/orb_studio.c and that the sentence is still step 5's entry in main/net/words.en.json.
+tools/host_note_glass_test.py drives the same path over a composited glass, pixel for pixel.
 
 Run:  python3 tools/host_link_pill_test.py              (rc 0 = pass)
       python3 tools/host_link_pill_test.py --mutations  (proves the checks bite)
@@ -53,7 +54,12 @@ def lifted(mut=None):
         os.path.join(ROOT, "main", "app", "orb_link_badge.h"), encoding="utf-8").read())
     if not nums or cap is None:
         raise SystemExit("the card's numbers are not where this bench reads them")
-    return nums, "#define ORB_LINK_NOTE_MAX %s\n" % cap.group(1), body
+    hdr = open(os.path.join(ROOT, "main", "app", "orb_link_badge.h"), encoding="utf-8").read()
+    st = re.search(r"#define ORB_LINK_STUDIO_MS\s+(\d+)", hdr)
+    if st is None:
+        raise SystemExit("ORB_LINK_STUDIO_MS is not where this bench reads it")
+    return nums, ("#define ORB_LINK_NOTE_MAX %s\n#define ORB_LINK_STUDIO_MS %s\n"
+                  % (cap.group(1), st.group(1))), body
 
 HARNESS = r"""
 #include <stdbool.h>
@@ -139,117 +145,118 @@ static int fails;
 int main(void)
 {
     s_note = &s_card_obj; s_note_text = &s_label_obj;
+    const int64_t MS = 1000;
 
-    /* ---- idle: no pill stands, and nothing says one should ---- */
+    /* ---- idle: nothing stands, and nothing says anything should ---- */
     RESET(); tick(); tick();
     CK(g_paints == 0 && g_hidden && !g_ko_up, "idle: nothing paints and the card stays down");
     orb_link_badge_studio_close(); tick();
     CK(g_paints == 0 && g_hides == 0 && g_ko_clear == 0,
-       "a close with no pill standing moves nothing at all");
+       "a close with no window open moves nothing at all");
     orb_link_badge_studio_open(""); orb_link_badge_studio_open(NULL); tick();
-    CK(g_paints == 0, "no sentence, no pill: an empty ask is refused at the door");
+    CK(g_paints == 0, "no sentence, no card: an empty ask is refused at the door");
 
-    /* ---- open: one pill, standing, kept out, risen once ---- */
-    RESET(); orb_link_badge_studio_open(PILL); tick();
+    /* ---- open: the sentence goes up, rises once, and its box is the card's ---- */
+    RESET(); const int64_t t0 = g_now;
+    orb_link_badge_studio_open(PILL); tick();
     CK(g_paints == 1 && !strcmp(g_text, PILL) && !g_hidden,
-       "the session opens: the card goes up wearing the sentence verbatim");
-    CK(g_anims == 1 && g_rise_from == NOTE_RISE && g_rise_to == 0 && g_rise_dur == 250,
+       "the window opens: the card goes up wearing the sentence verbatim");
+    CK(g_anims == 1 && g_rise_from == NOTE_RISE && g_rise_to == 0 && g_rise_dur == NOTE_RISE_MS,
        "and it rises the note path's own rise, once");
-    CK(g_ko_set == 1 && g_ko_up && g_ko[1] == 338 && g_ko[3] == 372 + NOTE_RISE,
-       "the card keeps its rows out, with the rise above it");
-    tick(); tick();
-    CK(g_paints == 1 && g_anims == 1,
-       "the pill stands without a clock: later ticks repaint nothing");
+    CK(g_ko_set == 1 && g_ko_up && g_ko[1] == 340 && g_ko[3] == 372 + NOTE_RISE,
+       "while it rises its rows are kept out, with the strip it rises out of");
+    g_now = t0 + NOTE_RISE_MS * MS; tick();
+    CK(g_ko_up && g_ko[0] == 92 && g_ko[1] == 340 && g_ko[2] == 372 && g_ko[3] == 372 && g_ko_clear >= 1,
+       "A5 risen: the box shrinks to the card itself and the strip is re-marked for the dial");
+    CK(g_paints == 1 && g_anims == 1, "the shrink repaints nothing on the card");
 
-    /* ---- a timed note over the pill: transient, then the pill is back ---- */
-    orb_link_badge_note("weather v1.9.1 available", 8000); tick();
-    CK(g_paints == 2 && !strcmp(g_text, "weather v1.9.1 available"),
-       "a delivery note takes the card transiently, pill and all");
-    g_now += 8000LL * 1000 - 1; tick();
-    CK(g_paints == 2 && !strcmp(g_text, "weather v1.9.1 available"),
-       "one ms short of its own time and the note still holds the card");
-    g_now += 1; tick();
-    CK(g_paints == 3 && !strcmp(g_text, PILL) && !g_hidden && g_ko_up,
-       "its time up with the session still open: the pill takes the card back");
-    CK(g_anims == 3, "the re-raise rises as an ask, not as a flicker in place");
-    tick();
-    CK(g_paints == 3, "and it stands again from there, still with no clock of its own");
+    /* ---- A3: it clears on its own time, the window still open ---- */
+    orb_link_badge_studio_open(PILL); g_now = t0 + 4000 * MS; tick();
+    CK(g_paints == 1 && g_anims == 1, "a second open of the same window moves nothing (the second press)");
+    g_now = t0 + ORB_LINK_STUDIO_MS * MS - 1; tick();
+    CK(!g_hidden && !strcmp(g_text, PILL), "one us short of its time and the sentence still stands");
+    g_now = t0 + ORB_LINK_STUDIO_MS * MS; tick();
+    CK(g_hidden && !g_ko_up && g_hides == 1, "A3 its time up: the card comes down, its keepout with it");
+    g_now += 60LL * 1000 * MS; tick(); tick();
+    CK(g_hidden && g_paints == 1 && g_shows == 1,
+       "A3 and it stays down for the rest of the window: nothing stands beside the STUDIO pill");
 
-    /* ---- idle-out: the pill comes down and stays down ---- */
+    /* ---- A4: a note over the sentence, and nothing comes back after it ---- */
     orb_link_badge_studio_close(); tick();
-    CK(g_hides == 1 && g_hidden && g_ko_clear == 1 && g_paints == 3,
-       "the session ends: the pill goes down, its keepout with it, nothing repaints");
-    tick(); tick();
-    CK(g_paints == 3 && g_hides == 1, "down means down: a closed session never raises it again");
-
-    /* A second ask for the sentence that already stands — the same window answered twice — is
-     * nothing at all: the pill up is the pill that stays, with no re-animation beside it. */
-    orb_link_badge_studio_open(PILL); tick();
-    const int p0 = g_paints, a0 = g_anims, h0 = g_hides;
-    orb_link_badge_studio_open(PILL); orb_link_badge_studio_open(PILL); tick(); tick();
-    CK(g_paints == p0 && g_anims == a0 && g_hides == h0 && !g_hidden,
-       "the same words asked again move nothing: one session, one pill");
-
-    /* ---- relink's handover: the same pill, once, on a fresh session ---- */
-    orb_link_badge_studio_close(); tick();          /* the floor: a window that has ended */
     RESET(); orb_link_badge_studio_open(PILL); tick();
-    orb_link_badge_studio_close(); tick();
-    orb_link_badge_studio_open(PILL); tick();
-    CK(g_paints == 2 && g_shows == 2 && !strcmp(g_text, PILL),
-       "a relink that re-opens asks the same pill back up: two shows, never a stack");
-    CK(g_hides == 1 && g_ko_clear == 1, "and the handover's own close is what put it down first");
-    orb_link_badge_studio_close(); tick();          /* whatever the block above left is down */
-    RESET(); orb_link_badge_studio_open(PILL); tick();
-    orb_link_badge_studio_close(); orb_link_badge_studio_open(PILL); tick();
-    CK(g_hides == 0 && !g_hidden && !strcmp(g_text, PILL),
-       "a re-open that races its close before the tick answers never lets the card down: one pill,"
-       " no gap");
-    tick(); tick();
-    CK(g_hides == 0 && !g_hidden && g_paints == 2,
-       "and the tick after it finds the same pill: a drop that raced the re-open stays answered");
-    /* The same race at the card's first ask, where the card has not come up yet: an unanswered
-     * drop may not be left standing to hide the next thing the card is asked to wear. */
-    orb_link_badge_studio_close(); tick();
-    RESET(); orb_link_badge_studio_open(PILL); orb_link_badge_studio_close();
-    orb_link_badge_studio_open(PILL); tick();
-    CK(g_paints == 1 && g_hides == 0 && !g_hidden,
-       "a close and a re-open before the first tick leave the pill up, not a drop to meet later");
-    orb_link_badge_note("receiving 2/3", 4000); tick();
-    g_now += 4000LL * 1000; tick(); tick();
-    CK(g_paints == 3 && !strcmp(g_text, PILL) && !g_hidden && g_hides == 0,
-       "that note's own clock ends with the pill back on the card and nothing stale behind it");
-    orb_link_badge_studio_close(); tick();
-    RESET(); orb_link_badge_studio_open(PILL); orb_link_badge_studio_close(); tick();
-    CK(g_paints == 0 && g_hidden,
-       "and a close that outruns the first tick leaves no pill painted out of politeness");
+    g_now += 1000 * MS; orb_link_badge_note("Arriving seamaster", 3000); tick();
+    CK(g_paints == 2 && !strcmp(g_text, "Arriving seamaster") && !g_hidden && g_anims == 2,
+       "an arriving note takes the card from the sentence");
+    CK(g_ko_clear >= 1 && g_ko_up, "and the old card's box is re-marked before the new one is kept out");
+    g_now += 3000 * MS; tick();
+    CK(g_hidden && g_paints == 2 && g_hides == 1,
+       "A4 the arriving note's time up: the card goes down, the sentence does not come back");
+    g_now += 60LL * 1000 * MS; tick();
+    CK(g_hidden && g_paints == 2, "A4 still down a minute later");
 
-    /* ---- a close while a timed note holds the card ---- */
+    /* ---- the close: the sentence comes down early, another note never ---- */
+    orb_link_badge_studio_close(); tick();
+    RESET(); orb_link_badge_studio_open(PILL); tick();
+    g_now += 1000 * MS; orb_link_badge_studio_close(); tick();
+    CK(g_hidden && g_hides == 1 && !g_ko_up, "the window ends with its sentence up: down at once");
     RESET(); orb_link_badge_studio_open(PILL); tick();
     orb_link_badge_note("receiving 1/3", 4000); tick();
+    const int64_t tn = g_now;
     orb_link_badge_studio_close(); tick();
-    CK(g_paints == 2 && !strcmp(g_text, "receiving 1/3") && !g_hidden && g_hides == 0,
-       "a close never hides a note it does not own, though it is the pill it drops");
-    g_now += 4000LL * 1000; tick();
-    CK(g_paints == 2 && g_hides == 1 && g_hidden,
-       "and when that note's own time is up the card goes down for good: the session is closed");
-    g_now += 60LL * 1000000; tick();
-    CK(g_paints == 2 && g_hides == 1, "no pill waits behind it");
+    CK(!g_hidden && !strcmp(g_text, "receiving 1/3") && g_hides == 0,
+       "a close never hides a note it does not own");
+    g_now = tn + 4000 * MS; tick();
+    CK(g_hidden && g_hides == 1, "and that note goes down on its own clock");
 
-    /* ---- a timed note with no session: the path BF37 did not touch ---- */
+    /* ---- the handover and the races ---- */
+    RESET(); orb_link_badge_studio_open(PILL); tick();
+    orb_link_badge_studio_close(); tick();
+    orb_link_badge_studio_open(PILL); tick();
+    CK(g_paints == 2 && g_shows == 2 && !strcmp(g_text, PILL) && g_hides == 1,
+       "a relink that closes and re-opens says the sentence once more, for the new window");
+    orb_link_badge_studio_close(); tick();
+    RESET(); orb_link_badge_studio_open(PILL); orb_link_badge_studio_close(); tick();
+    CK(g_paints == 0 && g_hidden, "a close that outruns the first tick leaves nothing painted out of politeness");
+    RESET(); orb_link_badge_studio_open(PILL); orb_link_badge_studio_close(); orb_link_badge_studio_open(PILL); tick();
+    CK(g_paints == 1 && !g_hidden && g_hides == 0, "open, close, open before the tick: one sentence up");
+    tick();
+    CK(!g_hidden && g_hides == 0, "and no drop is left over to meet it later");
+    orb_link_badge_studio_close(); tick();
+    RESET(); orb_link_badge_studio_open(PILL); tick();
+    orb_link_badge_studio_close(); orb_link_badge_studio_open(PILL); tick();
+    CK(!g_hidden && g_hides == 0 && g_paints == 1 && g_anims == 1,
+       "a re-open racing its close over the card up keeps it up, with no re-rise");
+    orb_link_badge_studio_close(); tick();
+
+    /* ---- the link path's own note, then the session's open: one card, one rise ---- */
+    RESET(); const int64_t tl = g_now;
+    orb_link_badge_note(PILL, 8000); tick();
+    g_now += 2000 * MS; orb_link_badge_studio_open(PILL); tick();
+    CK(g_paints == 1 && g_anims == 1 && !g_hidden, "the same words asked again while up: no second rise");
+    g_now = tl + 8000 * MS; tick();
+    CK(!g_hidden, "the later of the two times holds the card");
+    g_now = tl + 10000 * MS; tick();
+    CK(g_hidden && g_hides == 1, "and it goes down at that later time");
+    orb_link_badge_studio_close(); tick();
+    RESET(); orb_link_badge_note(PILL, 8000); tick(); orb_link_badge_studio_open(PILL); tick();
+    orb_link_badge_studio_close(); tick();
+    CK(g_hidden && g_hides == 1, "the window's close takes down the sentence it re-asked");
+
+    /* ---- a timed note with no window ---- */
     RESET(); orb_link_badge_note("design v2 landed", 1000); tick();
-    CK(g_paints == 1 && !strcmp(g_text, "design v2 landed") && !g_hidden,
-       "a note with no session paints as it did before the pill");
-    g_now += 1000LL * 1000; tick();
-    CK(g_hides == 1 && g_ko_clear == 1 && g_paints == 1,
-       "and it hides on its own clock with no pill to bring back");
+    CK(g_paints == 1 && !strcmp(g_text, "design v2 landed") && !g_hidden, "a note with no window paints");
+    g_now += 1000 * MS; tick();
+    CK(g_hides == 1 && g_ko_clear >= 1 && g_paints == 1 && !g_ko_up, "and hides on its own clock");
 
     /* ---- the refusals ---- */
-    RESET(); orb_link_badge_note("late", 0); tick();
-    CK(g_paints == 0, "orb_link_badge_note still refuses ms = 0: that ask is the pill's door only");
+    RESET(); orb_link_badge_note("late", 0); orb_link_badge_note("", 1000); orb_link_badge_note(NULL, 1000); tick();
+    CK(g_paints == 0, "orb_link_badge_note refuses ms = 0 and an empty or missing text");
     char big[512]; memset(big, 'x', sizeof big - 1); big[sizeof big - 1] = '\0';
     orb_link_badge_studio_open(big); tick();
-    CK(g_paints == 1 && (int)strlen(g_text) == ORB_LINK_NOTE_MAX,
-       "an oversize sentence is cut to the card's cap, not spilled");
+    CK(g_paints == 1 && (int)strlen(g_text) == ORB_LINK_NOTE_MAX, "an oversize sentence is cut to the card's cap, not spilled");
+    orb_link_badge_studio_close(); tick();
+    orb_link_badge_note(big, 1000); tick();
+    CK(g_paints == 2 && (int)strlen(g_text) == ORB_LINK_NOTE_MAX, "an oversize note likewise");
     CK(g_crit == 0, "every ask left the mux the way it entered");
     return fails ? 1 : 0;
 }
@@ -325,35 +332,39 @@ def lints():
                 "lv_label_set_text(s_note_text" in nt
                 and "lv_label_set_text(s_text" not in nt
                 and badge.count("lv_label_set_text(s_note_text") == 2))   # the paint and the init
-    out.append(("a pill's ask carries ms = 0, which orb_link_badge_note itself refuses",
-                "s_note_ms = 0;" in fn_body(badge, "orb_link_badge_studio_open")
+    out.append(("the studio ask is a timed note of ORB_LINK_STUDIO_MS, and a note door still refuses ms = 0",
+                "s_note_ms = ORB_LINK_STUDIO_MS;" in fn_body(badge, "orb_link_badge_studio_open")
                 and re.search(r"void orb_link_badge_note\(const char \*text, uint32_t ms\)\n"
                               r"\{\n\s*if \(!text \|\| !text\[0\] \|\| !ms\) return;", badge) is not None))
-    out.append(("a same-word re-open moves nothing: one session, one pill",
+    out.append(("ORB_LINK_STUDIO_MS is the note family's 8 s",
+                re.search(r"#define ORB_LINK_STUDIO_MS 8000\b", open(
+                    os.path.join(ROOT, "main", "app", "orb_link_badge.h"), encoding="utf-8").read()) is not None))
+    out.append(("a same-window re-open moves nothing: one window, one sentence",
                 "if (strcmp(s_studio_want, text) != 0) {" in fn_body(badge, "orb_link_badge_studio_open")))
     return out
 
 
 MUTATIONS = [
-    ("the pill never comes back when a note's time is up",
-     [("        if (s_studio_want[0]) {", "        if (0) {")]),
-    ("a close hides whatever card is up, note or pill",
-     [("        if (s_note_sticky) { s_note_sticky = false; hide = true; }", "        hide = true;")]),
-    ("a pill's ask is refused as though it were a note with no time",
-     [("        fresh = (ms != 0 || s_studio_want[0]);", "        fresh = (ms != 0);")]),
-    ("a re-open stops answering a close that raced it",
-     [("        s_note_drop = false;                      /* a re-open answers a close that raced it */",
-       "")]),
-    ("an open over the pill already up re-asks it",
+    ("the sentence never clears on its own time (A3)",
+     [("        if (s_note_until && now >= s_note_until) {", "        if (0) {")]),
+    ("the strip the card rose out of is never given back (A5)",
+     [("        if (s_rise_until && now >= s_rise_until) {", "        if (0) {")]),
+    ("a close hides whatever card is up, note or sentence",
+     [("        if (s_note_studio) hide = true;", "        hide = true;")]),
+    ("a studio ask a close withdrew is painted anyway",
+     [("        fresh = !studio || s_studio_want[0];", "        fresh = true;")]),
+    ("an open over the open window re-asks it",
      [("    if (strcmp(s_studio_want, text) != 0) {", "    if (1) {")]),
     ("an empty sentence is painted anyway",
      [("    if (!text || !text[0]) return;", "")]),
-    # orb_link_badge_studio_close's own `if (s_studio_want[0])` guard is not listed: with the
-    # tick's drop branch acting on s_note_sticky, a close that asked for a drop with no pill
-    # standing does the same thing either way. It is a fence, not a decision, and a mutation
-    # list may not claim one it cannot observe.
-    ("the pill gets the timed note's clock and idle out",
-     [("    s_note_sticky = (ms == 0);", "    s_note_sticky = false;")]),
+    ("the studio ask gets no clock of its own",
+     [("        s_note_ms = ORB_LINK_STUDIO_MS;", "        s_note_ms = 0;")]),
+    ("the same words asked again re-rise the card",
+     [("    if (s_note_until && !strcmp(text, s_note_up)) {", "    if (0) {")]),
+    ("a new card is kept out without re-marking the old card's box",
+     [("    gfx_keepout_clear(GFX_KO_NOTE);                 /* a card of other words may be shorter */\n", "")]),
+    # studio_open's own `s_note_drop = false;` is not listed: the tick's fresh path already wins
+    # over a drop that raced the re-open, so the line is a fence, not a decision the matrix can see.
 ]
 
 

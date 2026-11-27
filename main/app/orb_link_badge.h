@@ -25,14 +25,15 @@ esp_err_t orb_link_badge_init(void);
 #define ORB_LINK_NOTE_MAX 160
 void orb_link_badge_note(const char *text, uint32_t ms);
 
-/* BF37 (docs/specs/v192-fw-design.md §7, ruling 6): the studio-open pill — the same green note
- * card, standing for the window rather than for its milliseconds. The open call raises the
- * session's sentence and holds it up for as long as the session is open; the close call drops
- * it. Any task, both idempotent and cheap: the studio task calls the close on every idle poll,
- * and an open over an open shows exactly one card (a relink's handover drops and re-arms rather
- * than stacking). A plain note asked while the pill stands takes the card for its time, and the
- * pill returns when that note's time is up, session still open. The text is the caller's
- * compiled mirror of the words file's entry — orb_studio.c already keeps one. */
+/* BF37 (docs/specs/v192-fw-design.md §7, ruling 6), as v1.9.5 rebuilt it (bench v1.9.3 A3/A4):
+ * the window's sentence on the same note card, for ORB_LINK_STUDIO_MS, then down. The window
+ * itself is marked by the STUDIO pill, which stands for exactly the session; the card does not
+ * stand with it, and no other note's end brings the sentence back. The open call raises it once
+ * a window (an open over an open window is nothing); the close call takes it down early if it is
+ * still the card up, and never touches another note. Any task, both idempotent and cheap: the
+ * studio task calls the close on every idle poll. The text is the caller's compiled mirror of
+ * the words file's entry — orb_studio.c already keeps one. */
+#define ORB_LINK_STUDIO_MS 8000
 void orb_link_badge_studio_open(const char *text);
 void orb_link_badge_studio_close(void);
 

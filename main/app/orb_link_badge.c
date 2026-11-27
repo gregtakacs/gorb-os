@@ -36,6 +36,7 @@
 #define NOTE_W      280
 #define NOTE_BOTTOM 60
 #define NOTE_RISE   40               /* it slides up this far as it appears */
+#define NOTE_RISE_MS 250             /* in this long */
 
 static lv_obj_t *s_pill;
 static lv_obj_t *s_text;
@@ -47,14 +48,24 @@ static portMUX_TYPE s_note_mux = portMUX_INITIALIZER_UNLOCKED;
 static char      s_note_want[ORB_LINK_NOTE_MAX + 1];    /* the last asked for, under the mux */
 static uint32_t  s_note_ms, s_note_gen, s_note_seen;
 static int64_t   s_note_until;           /* uptime us the card hides at; 0 = hidden */
-/* BF37 (v192 §7): the studio-open pill rides this same path (the design Q's pick): the session's
- * sentence while the window is open ("" = not open), the drop the close call asks for, and the
- * one flag that says the card up NOW is the pill rather than a timed note — so a close that
- * arrives while a delivery note holds the card cannot hide a note it does not own. All four
- * under s_note_mux. A pill's ask carries ms = 0, which orb_link_badge_note itself refuses: 0
- * means "until studio_close", no other caller says it. */
+/* v1.9.5 (bench v1.9.3 A3/A4/A5): the studio-open sentence is a timed note like any other. BF37
+ * had it stand on the card for the whole 15-minute window, so it never cleared and came back
+ * after every other note ("Arriving ...") ran out; the window's own mark is the STUDIO pill
+ * above (badge_tick), which already stands for exactly the session. The session's sentence
+ * while the window is open ("" = not open, so a second open of the same window is nothing),
+ * whether the ask now pending is that sentence, and the drop the close call asks for: under
+ * s_note_mux. s_note_studio (LVGL task only) says the card up NOW wears the studio sentence, so
+ * a close that arrives while a delivery note holds the card cannot hide a note it does not own. */
 static char      s_studio_want[ORB_LINK_NOTE_MAX + 1];
-static bool      s_note_drop, s_note_sticky;
+static bool      s_note_drop, s_ask_studio;
+static bool      s_note_studio;
+/* The card's rows are kept out of the direct-push compositor while it stands. While it rises the
+ * box also covers the NOTE_RISE px it rises out of; once risen (s_rise_until, LVGL task) the box
+ * shrinks to the card itself and the strip below goes back to the compositor. v1.9.3 kept the
+ * strip out for as long as the card stood: a 280 x 40 px patch under the card the second hand
+ * was never drawn in (A5). */
+static int64_t   s_rise_until;           /* uptime us the rise is over; 0 = risen or hidden */
+static char      s_note_up[ORB_LINK_NOTE_MAX + 1];      /* what the card wears now, "" = hidden */
 
 void orb_link_badge_note(const char *text, uint32_t ms)
 {
@@ -64,14 +75,15 @@ void orb_link_badge_note(const char *text, uint32_t ms)
     for (; text[i] && i < ORB_LINK_NOTE_MAX; i++) s_note_want[i] = text[i];
     s_note_want[i] = '\0';
     s_note_ms = ms;
+    s_ask_studio = false;
     s_note_gen++;
     portEXIT_CRITICAL(&s_note_mux);
 }
 
-/* BF37: the pill's two calls, written to be said from any task at any rate — the studio task
- * closes it every idle poll whether or not it ever stood. An open over the pill already up is
- * the same sentence, so it is nothing at all: one session, one pill, no re-animation. ms = 0 in
- * the ask is what marks it a pill: the card then stands until the close, not a countdown. */
+/* The window's two calls, written to be said from any task at any rate: the studio task closes
+ * it every idle poll whether or not it ever stood. An open while the window is already open is
+ * nothing at all: one window, one note. The open asks the studio sentence as a timed note of
+ * ORB_LINK_STUDIO_MS, the note family's own 8 s. */
 void orb_link_badge_studio_open(const char *text)
 {
     if (!text || !text[0]) return;
@@ -81,10 +93,10 @@ void orb_link_badge_studio_open(const char *text)
         for (; text[i] && i < ORB_LINK_NOTE_MAX; i++) s_studio_want[i] = text[i];
         s_studio_want[i] = '\0';
         memcpy(s_note_want, s_studio_want, sizeof s_note_want);
-        s_note_ms = 0;
-        s_note_gen++;                             /* a handover's re-open outranks a drop racing
-                                                   * it, and one bump is enough to say so: the
-                                                   * tick answers the drop as it takes the ask */
+        s_note_ms = ORB_LINK_STUDIO_MS;
+        s_ask_studio = true;
+        s_note_drop = false;                      /* a re-open answers a close that raced it */
+        s_note_gen++;
     }
     portEXIT_CRITICAL(&s_note_mux);
 }
@@ -94,63 +106,94 @@ void orb_link_badge_studio_close(void)
     portENTER_CRITICAL(&s_note_mux);
     if (s_studio_want[0]) {
         s_studio_want[0] = '\0';
-        s_note_drop = true;                     /* the tick decides: the pill only, never a note */
+        s_note_drop = true;                     /* the tick decides: the studio note only */
     }
     portEXIT_CRITICAL(&s_note_mux);
 }
 
 static void note_rise(void *obj, int32_t v) { lv_obj_set_style_translate_y(obj, v, 0); }
 
+/* The card's box, risen: its own coordinates with the rise's translation taken off. */
+static void note_box(lv_area_t *a)
+{
+    lv_obj_set_style_translate_y(s_note, 0, 0);
+    lv_obj_update_layout(s_note);
+    lv_obj_get_coords(s_note, a);
+}
+
+static void note_hide(void)
+{
+    lv_obj_set_hidden(s_note, true);
+    gfx_keepout_clear(GFX_KO_NOTE);              /* the clear re-marks the box: the dial repaints it */
+    s_note_until = 0;
+    s_rise_until = 0;
+    s_note_studio = false;
+    s_note_up[0] = '\0';
+}
+
 static void note_tick(void)
 {
     char text[ORB_LINK_NOTE_MAX + 1];
     uint32_t ms = 0;
-    bool fresh = false, hide = false;
+    bool fresh = false, hide = false, studio = false;
     const int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_note_mux);
-    if (s_note_gen != s_note_seen) {                /* an ask to take up: note or pill */
+    if (s_note_gen != s_note_seen) {                /* an ask to take up */
         s_note_seen = s_note_gen;
         memcpy(text, s_note_want, sizeof text);
         ms = s_note_ms;
-        /* ms 0 means the pill — and a pill a studio_close already withdrew before this tick
-         * ever ran is withdrawn, not painted once out of politeness. */
-        fresh = (ms != 0 || s_studio_want[0]);
-        s_note_drop = false;                      /* a re-open answers a close that raced it */
-    } else if (s_note_drop) {                      /* the studio closed; the pill, if up, comes down */
+        studio = s_ask_studio;
+        /* a studio sentence a close already withdrew before this tick ran is not painted once
+         * out of politeness: the window it announces is gone */
+        fresh = !studio || s_studio_want[0];
+    }
+    if (s_note_drop) {                             /* the window closed: its sentence comes down */
         s_note_drop = false;
-        if (s_note_sticky) { s_note_sticky = false; hide = true; }
-    } else if (!s_note_sticky && s_note_until && now >= s_note_until) {
-        s_note_until = 0;
-        if (s_studio_want[0]) {                    /* the timed note's time is up and the session
-                                                    * is not: the pill takes the card back */
-            memcpy(text, s_studio_want, sizeof text);
-            fresh = true;
-        } else {
-            hide = true;
-        }
+        if (s_note_studio) hide = true;
     }
     portEXIT_CRITICAL(&s_note_mux);
-    if (hide) {
-        lv_obj_set_hidden(s_note, true);
-        gfx_keepout_clear(GFX_KO_NOTE);
+    if (hide && !fresh) {
+        note_hide();
         return;
     }
-    if (!fresh) return;
-    s_note_sticky = (ms == 0);                     /* the pill: no clock of its own */
+    if (!fresh) {
+        if (s_note_until && now >= s_note_until) {  /* its time is up: down, and nothing returns */
+            note_hide();
+            return;
+        }
+        if (s_rise_until && now >= s_rise_until) {  /* risen: the strip below goes back */
+            s_rise_until = 0;
+            lv_area_t a;
+            note_box(&a);
+            gfx_keepout_clear(GFX_KO_NOTE);          /* re-marks the strip the rise kept out */
+            gfx_keepout_set(GFX_KO_NOTE, a.x1, a.y1, a.x2, a.y2);
+        }
+        return;
+    }
+    if (s_note_until && !strcmp(text, s_note_up)) {  /* the words already up: no re-rise, the
+                                                      * later of the two times */
+        const int64_t until = now + (int64_t)ms * 1000;
+        if (until > s_note_until) s_note_until = until;
+        s_note_studio = studio;
+        return;
+    }
+    s_note_studio = studio;
+    snprintf(s_note_up, sizeof s_note_up, "%s", text);
     lv_label_set_text(s_note_text, text);
     lv_obj_set_hidden(s_note, false);
-    lv_obj_update_layout(s_note);
     lv_area_t a;
-    lv_obj_get_coords(s_note, &a);
-    gfx_keepout_set(GFX_KO_NOTE, a.x1, a.y1 - 2, a.x2, a.y2 + NOTE_RISE);
+    note_box(&a);
+    gfx_keepout_clear(GFX_KO_NOTE);                 /* a card of other words may be shorter */
+    gfx_keepout_set(GFX_KO_NOTE, a.x1, a.y1, a.x2, a.y2 + NOTE_RISE);
     lv_anim_t an;
     lv_anim_init(&an);
     lv_anim_set_var(&an, s_note);
     lv_anim_set_values(&an, NOTE_RISE, 0);
-    lv_anim_set_duration(&an, 250);
+    lv_anim_set_duration(&an, NOTE_RISE_MS);
     lv_anim_set_exec_cb(&an, note_rise);
     lv_anim_start(&an);
-    s_note_until = ms ? now + (int64_t)ms * 1000 : 0;
+    s_rise_until = now + (int64_t)NOTE_RISE_MS * 1000;
+    s_note_until = now + (int64_t)ms * 1000;
 }
 
 #define HELD_AFTER_US (15LL * 1000000)   /* the dial is up and its first app drawn by then */

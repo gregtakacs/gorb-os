@@ -1704,7 +1704,19 @@
       // punch stays to show the disc, and the geartrain under it is culled by the
       // subdial itself. Skeleton openings ('opening', below) keep their holes.
       if (!onSub || thost) hole.seal = true;
-      comps.push({ id: c.id, rrot: c.type === 'moon' && ROUND_MOON[c.style] ? rad(+c.rot || 0) : 0, type: c.type === 'moon' ? 'moon' : c.shows || 'date', fmt: c.fmt || 'ddd DD MMM', fcase: c.fcase, style: c.style, disc: c.disc || 'auto', dc: c.discColor, tc: c.textColor, wf: c.wfont, mc: c.moonColor, mc2: c.moonColor2, mbg: c.moonBg, host: onSub || 'dial', hole, k: sz });
+      /* D3 (v1.9.5, owner: "Window shows time too"): a custom window whose format names the time
+       * is a window frame and disc with no text of its own, and its words are a datetext line in
+       * the window -- the same line "Logo or words · Date (custom format)" is, with its "Time as
+       * digits" choice -- so the stage writes it live and the bake carries it as the dial's words
+       * rows (clockText) instead of one day's text frozen into the plate. A window that names no
+       * time is drawn exactly as it always was. */
+      const wt = c.type === 'window' && c.shows === 'custom' && fmtHasTime(c.fmt || 'ddd DD MMM');
+      comps.push(Object.assign({ id: c.id, rrot: c.type === 'moon' && ROUND_MOON[c.style] ? rad(+c.rot || 0) : 0, type: c.type === 'moon' ? 'moon' : c.shows || 'date', fmt: c.fmt || 'ddd DD MMM', fcase: c.fcase, style: c.style, disc: c.disc || 'auto', dc: c.discColor, tc: c.textColor, wf: c.wfont, mc: c.moonColor, mc2: c.moonColor2, mbg: c.moonBg, host: onSub || 'dial', hole, k: sz }, wt ? { blank: true, liveTime: true } : {}));
+      // the window's text size (drawComp: 700 at 15 px x its size) as a flare's (2 x size), its 1.5 px tracking as a share of that
+      if (wt) flares.push({ id: c.id, type: 'flare', icon: 'datetext', winText: true, fmt: c.fmt || 'ddd DD MMM', fcase: c.fcase, font: c.wfont, weight: 'bold', size: 7.5 * sz, spacing: 0.2,
+        style: 'print', color: 'auto', winTc: c.textColor, winDisc: c.disc || 'auto', ...(c.timeDigits === true ? { timeDigits: true } : {}), ...(c.glow && isHex(c.glow.color) ? { glow: c.glow } : {}),
+        ...(() => { const r = c.wshape === 'circle' ? 0 : g.rot || 0, dx = 0.75 * sz, dy = sz; return { x: g.x + dx * Math.cos(r) - dy * Math.sin(r), y: g.y + dx * Math.sin(r) + dy * Math.cos(r), rot: r }; })(),
+        hx: g.hx, hy: g.hy, host: onSub || 'dial' });
       (onSub && !thost ? subHoles[onSub] : dialHoles).push(hole);
       const b = holeBox(hole);
       hits.push({ id: c.id, x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, r: Math.max(b[2] - b[0], b[3] - b[1]) / 2 + 2, z: onSub ? subZ[onSub] + 0.005 : 0 });
@@ -2607,6 +2619,8 @@
   const DT_STRF = { Y: 0x00, y: 0x01, B: 0x02, b: 0x03, h: 0x03, m: 0x04, d: 0x09, e: 0x13, j: 0x06, A: 0x0B, a: 0x0C, u: 0x0F, w: 0x0E, V: 0x10, U: 0x14, q: 0x12, H: 0x15, I: 0x16, M: 0x17, S: 0x18, p: 0x19 };
   const DT_RE = /\[([^\]]*)\]|%([-]?)([A-Za-z%])|YYYY|YY|MMMM|MMM|MM|M|DDDD|DDD|Do|DD|D|dddd|ddd|dd|d|E|WW|W|Q/g;
   const dtCase = (s, cs) => (cs === 'lower' ? s.toLowerCase() : cs === 'asis' ? s : s.toUpperCase());
+  // D3: does a format name the time of day (%H %I %M %S %p, dashed or not)?
+  const fmtHasTime = (fmt) => dtCompile(fmt, 'upper').some((b) => b >= 0x80 && (b & 0x3F) >= 0x15 && (b & 0x3F) <= 0x19);
   function dtCompile(fmt, cs) {
     const out = [], lit = (s) => { for (const ch of s) { const c = ch.charCodeAt(0); out.push(c >= 0x20 && c < 0x7F ? c : 0x3F); } };
     const src = String(fmt == null ? 'ddd DD MMM' : fmt);
@@ -5345,6 +5359,8 @@
     // the flare, but the ink and its colour are the dial's, because the dial is the plane
     // the art actually prints on
     const hostEn = (id, alt) => { const l = id ? F.subLayers.find((q) => q.id === id) : null; return !l || l.transparent ? F.dialEn : (l.en || alt || F.dialEn); };
+    // D3: a window's line is inked as drawComp inks its disc: its own text colour, else light on a dark disc
+    lay.flares.forEach((f) => { if (f.winText) f.color = f.winTc && f.winTc !== 'auto' ? f.winTc : (f.winDisc === 'dark' || (f.winDisc !== 'light' && !!hostEn(f.host).dark)) ? '#ecdfbf' : '#18120b'; });
     const dfHost = (f) => (f.host === 'dial' ? { x: C, y: C, r: DR, en: F.dialEn } : (() => { const s = lay.subs.find((q) => q.id === f.host); return s ? { x: s.x, y: s.y, r: s.r, en: hostEn(f.host, en) } : { x: C, y: C, r: DR, en: F.dialEn }; })());
     const paintDF = (x, f, date, noClip, words) => { const h = dfHost(f); setFace(design.font || 'auto'); x.save(); x.beginPath(); if (noClip) x.rect(0, 0, S, S); else x.arc(h.x, h.y, h.r, 0, TAU); x.clip(); drawFlares(x, [f], h.en, pal, date, words, (F.inset || 1) * (F.dynK || 1)); x.restore(); setFace(fontKey); };
     // the bake's reads of the words (clock-logic textPass3): one fixed-set cell at one value, on
@@ -6143,6 +6159,7 @@
       }
       if (c.type === 'flare') { if (c.opacity != null && +c.opacity === 1) delete c.opacity; if (!c.bg || c.bg === 'none') ['bg', 'bgShape', 'bgW', 'bgH', 'bgX', 'bgY', 'fgScale', 'bgR'].forEach((k) => delete c[k]); if (c.icon === 'arctext') ['bgShape', 'bgX', 'bgY', 'fgScale'].forEach((k) => delete c[k]); if (c.bgR != null && !(isFinite(+c.bgR) && +c.bgR >= 0)) delete c.bgR; else if (c.bgR != null) c.bgR = Math.min(40, Math.round(+c.bgR * 10) / 10); if (!['start', 'end'].includes(c.align) || !['text', 'datetext'].includes(c.icon)) delete c.align; if (c.icon !== 'datetext' || c.arc !== true) delete c.arc; if (c.arc) delete c.align; if (c.icon !== 'datetext' || c.timeDigits !== true) delete c.timeDigits; if (c.icon !== 'datetext' || !c.glow || typeof c.glow !== 'object' || !isHex(c.glow.color)) delete c.glow; else c.glow = Object.assign({ color: c.glow.color, blur: Math.round(Math.max(0.5, Math.min(8, +c.glow.blur || 3)) * 10) / 10 }, c.glow.opacity != null && +c.glow.opacity !== 0.8 ? { opacity: Math.round(Math.max(0.05, Math.min(1, +c.glow.opacity)) * 100) / 100 } : {}); if (c.fgScale != null && +c.fgScale === 1) delete c.fgScale; if (!c.color) c.color = 'auto'; if (!['text', 'arctext', 'datetext'].includes(c.icon)) { delete c.font; delete c.weight; delete c.spacing; } if (!['text', 'arctext'].includes(c.icon)) delete c.text; if (c.icon !== 'datetext') { delete c.fmt; delete c.fcase; } else if (c.fcase === 'upper') delete c.fcase; if (c.height != null && +c.height === 0) delete c.height; if (c.icon !== 'image') delete c.img; if (c.icon === 'arctext') c.rot = 0; }
       if (c.type === 'window' && c.shows !== 'custom') { delete c.fmt; delete c.fcase; delete c.fit; }
+      if (c.type === 'window' && (c.shows !== 'custom' || c.timeDigits !== true)) delete c.timeDigits;
       if (c.type === 'window' && c.fcase === 'upper') delete c.fcase; if (c.type === 'window') delete c.fit;
       if (c.type === 'window') ['discColor', 'textColor', 'wfont'].forEach((k) => { if (!c[k] || c[k] === 'auto' || c[k] === 'dial') delete c[k]; });
       if (c.type === 'window') ['ww', 'wh'].forEach((k) => { if (c[k] != null && +c[k] === 1) delete c[k]; });

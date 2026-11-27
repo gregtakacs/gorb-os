@@ -4715,7 +4715,8 @@ class Component extends DCLogic {
             const cadence = P.secs ? 'clock.baked-as-n-small-images-one-per-3' : P.time ? 'clock.baked-as-n-small-images-one-per-2' : 'clock.baked-as-n-small-images-one-per';
             selFields.push(Nt('', (P.mode === 'fixed' ? CW(cadence, { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
           }
-          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
+          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')),
+            Nt(CW.label('clock.time-tokens'), CW('clock.time-tokens-help')));
         }
         if (sel.icon === 'text' || sel.icon === 'arctext' || sel.icon === 'datetext') {
           if (sel.icon !== 'datetext') selFields.push(Tx(CW.label('clock.text'), sel.text, set('text')));
@@ -4935,7 +4936,14 @@ class Component extends DCLogic {
       if (sel.type === 'window') {
         // D43 P5d.3d: a rendered display of text -- the date, day and month read on wheels now
         {
-          selFields.push(Tx(CW.label('clock.format'), sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
+          const wfmt = sel.fmt == null ? 'ddd DD MMM' : String(sel.fmt);
+          selFields.push(Tx(CW.label('clock.format'), wfmt, set('fmt')));
+          // D3 (v1.9.5): a window that names the time is written live, and its time can be digit images
+          // (the words' Z1-F1 choice); `undefined` writes the flag off, so a date-only window keeps its bytes
+          if (/%-?[HIMS]/.test(wfmt))
+            selFields.push(Ch(CW.label('clock.time-as-digits'), sel.timeDigits === true ? 'digits' : 'words',
+              [{ v: 'words', label: CW('clock.as-words') }, { v: 'digits', label: CW('clock.as-digits') }],
+              (v) => this.setComp(sel.id, { timeDigits: v === 'digits' ? true : undefined })));
           Cx(CW.label('clock.case'), 'fcase', [{ v: 'upper', label: CW('clock.upper') }, { v: 'asis', label: CW('clock.as-written') }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
           selFields.push(Ch(CW.label('clock.line'), sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: CW('clock.straight') }, { v: 'arc', label: CW('clock.round-the-dial') }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
@@ -4948,12 +4956,16 @@ class Component extends DCLogic {
               Nt('', CW('clock.baked-into-the-words-images-the-orb')));
           }
           {
-            const P = E.dt.plan(Object.assign({}, sel));
+            const P = E.dt.plan({ fmt: wfmt, fcase: sel.fcase, timeDigits: sel.timeDigits === true });
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
-            selFields.push(Nt('', (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
+            // a window that names the time: its digits or its line as the words rows the orb drives, at their
+            // cadence; a date-only window is plate paint, as it always was
+            const cadence = P.secs ? 'clock.baked-as-n-small-images-one-per-3' : P.time ? 'clock.baked-as-n-small-images-one-per-2' : 'clock.baked-as-n-small-images-one-per';
+            selFields.push(Nt('', (P.time ? (P.mode === 'fixed' ? CW(cadence, { n: n }) + ' ' + CW('clock.window-time-rows', { rows: P.parts.filter((p) => p.cell).length }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : CW('clock.written-by-the-orb-from-its-own-2')) + ' ' + CW('clock.window-time-rows', { rows: 1 }))
+              : (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : CW('clock.written-by-the-orb-from-its-own-3')))));
           }
-          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'));
-          selFields.push(Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
+          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(wfmt, this.now(), sel.fcase) || '—'));
+          selFields.push(Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')), Nt(CW.label('clock.time-tokens'), CW('clock.time-tokens-help')));
         }
         /* The aperture is the author's, not a consequence of the data: a cyclops over a
          * domed crystal and a single numeral punched through an enamel dial are both

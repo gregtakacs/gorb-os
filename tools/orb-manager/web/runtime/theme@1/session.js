@@ -1648,11 +1648,10 @@
           ? { title: JW.restoreTitle, body: JW.partialBody(rep.good, rep.total, rep.why), buttons: [{ label: JW.discard, value: 'discard' }, { label: JW.notNow, value: 'no' }].concat(rep.good ? [{ label: JW.restoreSome(rep.good), value: 'restore', primary: true }] : []) }
           : { title: JW.restoreTitle, body: JW.restoreBody(rep.total, Jd.at || rd.head.at), buttons: [{ label: JW.notNow, value: 'no' }, { label: JW.restore, value: 'restore', primary: true }] });
         if (v === 'discard') { var cl = await jclear(''); jslot = cl.ok && cl.data && Number.isInteger(cl.data.jrev) ? { jrev: cl.data.jrev, steps: 0, at: 0, from: '' } : null; say(JW.discarded); return false; }
-        if (v !== 'restore') {
-          // declined: the start it came from, the steps kept until the first edit replaces them
-          if (rep.docs.length && !jOpenDoc(rep.docs[0], Jd.anchor.schema, Jd.anchor.appVersion)) { api.restart(); jBegin({ from: Jd.anchor.from, jrev: rd.head.jrev, anchorDoc: jAnchorDocOf(Jd) }); return true; }
-          return false;
-        }
+        // declined (v1.9.7, owner 2026-11-27): nothing opens and nothing changes. It used to open the
+        // start the steps came from, so the editor showed and its first edit replaced the steps just
+        // declined; now the start screen stays, and its Carry on still offers them
+        if (v !== 'restore') return false;
       }
       if (!rep.good && rep.why) { say(JW.couldNotRestoreFirst(rep.why)); return false; }
       var okd = await jRestore(Jd, rep, rep.good, { from: Jd.anchor.from, jrev: rd.head.jrev, anchorDoc: jAnchorDocOf(Jd) });

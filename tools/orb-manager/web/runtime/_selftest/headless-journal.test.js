@@ -567,6 +567,25 @@ const quiet = () => advance(20000);
     ok(await c.ses.carryOn(false) && c.state.color === 'u2', 'Carry on restores it');
   }
 
+  // ---- v1.9.7 (owner 2026-11-27): Not now on ?unsaved=1 opens nothing and changes nothing; the
+  // start screen stays, and the steps are still there to carry on with (it used to open the start
+  // they came from, and the first edit there replaced the steps just declined)
+  {
+    fresh();
+    const a = await boot('');
+    a.ses.restart({ from: 'template:sun' }); a.ses.track(); await advance(10);
+    await edits(a, 3, (i) => ({ color: 'u' + i }));
+    await quiet();
+    const before = JSON.stringify(body(''));
+    const b = await boot('?unsaved=1', {}, ['no']);
+    await quiet();
+    ok(b.offers.length === 1 && b.state.color !== 'u2', 'Not now: the steps are not put back', b.state.color);
+    ok(!b.ses.journal(), 'and no editing session starts, so no edit can replace the declined steps', JSON.stringify(b.ses.journal() && b.ses.journal().anchor && b.ses.journal().anchor.from));
+    ok(JSON.stringify(body('')) === before && body('').steps.length === 3, 'and the unsaved slot is exactly as it was', body('') && body('').steps.length);
+    const c = await boot('');
+    ok(c.ses.unsavedSlot() && /3 steps/.test(c.ses.carryLabel('Sun')) && await c.ses.carryOn(false) && c.state.color === 'u2', 'the start screen still offers Carry on, and it restores all three', c.state.color);
+  }
+
   // ---- never: Rebake all, a shared link, the runner, off the hub
   {
     for (const [what, search, prep] of [['Rebake all', '?rebake=1', null], ['the migration runner', '', () => { global.GorbRunner = () => {}; }], ['off the hub', '', () => { location.pathname = '/v1.2.3/'; }]]) {

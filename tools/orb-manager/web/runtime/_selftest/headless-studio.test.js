@@ -59,14 +59,20 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(text(by(t, 'div', 'st-fit')[0]) === 'Fits · 15 fps' && btns[btns.length - 1].props.onClick === send && text(btns[btns.length - 1]) === 'Send to orb', 'the fit dot, and the primary action last');
   const bare = render(S.TopBar, { crumb: 'Radar' });
   ok(!by(bare, 'button').length && !by(bare, 'input').length, 'a bare top bar draws only its crumb and steps');
-  // nav 'list' (clock-bench-phase1 §5.2, P2-3): the steps as a compact Go to menu, Render from the fit's panel
-  const went = [];
-  const gt = render(S.TopBar, { crumb: 'Clock', goTo: { label: 'Go to', tip: 'Jump', value: 'dial', opts: [{ v: 'start', label: 'Start' }, { v: 'dial', label: 'Dial' }, { v: 'render', label: 'Render' }], pick: (v) => went.push(v) } });
-  const gsel = by(gt, 'select')[0];
-  ok(!by(by(gt, 'nav')[0], 'button').length && gsel && gsel.props.value === 'dial' && gsel.kids.map(text).join() === 'Start,Dial,Render' && gsel.props['aria-label'] === 'Go to' && /Go to/.test(text(by(gt, 'label', 'st-goto')[0])),
-    'with goTo the steps are one Go to menu, the step in it marked, no step tabs');
-  gsel.props.onChange({ target: { value: 'render' } });
-  ok(went.join() === 'render', 'choosing in it goes to that step', went.join());
+  // N1 (v1.9.4, owner): the bar has no Go to menu: a goTo prop draws nothing (the list on the left
+  // reaches every step, and its last row is Render)
+  const gt = render(S.TopBar, { crumb: 'Clock', goTo: { label: 'Go to', tip: 'Jump', value: 'dial', opts: [{ v: 'dial', label: 'Dial' }], pick: () => {} } });
+  ok(!by(gt, 'select').length && !/Go to/.test(text(gt)), 'no Go to menu in the top bar, whatever it is handed');
+  const rpress = []; const LR = (active) => render(S.Layers, { rows: [], render: { label: 'Render', note: 'Save, size, frame rate and export', title: 't', active, on: () => rpress.push(1) } });
+  const lr = by(LR(false), 'button', 'st-lrender')[0];
+  ok(lr && text(lr) === 'RenderSave, size, frame rate and export' && lr.props['aria-pressed'] === 'false', 'the Layers list ends with the Render row', lr && text(lr));
+  lr.props.onClick();
+  ok(rpress.length === 1 && /\bon\b/.test(by(LR(true), 'button', 'st-lrender')[0].props.className), 'it opens Render, and is marked while Render is open');
+  ok(!by(render(S.Layers, { rows: [] }), 'button', 'st-lrender').length, 'no render prop, no row');
+  const er = S.layerRows([{ id: 'a', band: 'b', label: 'A' }, { id: 'f', band: 'b', label: 'F', parent: 'a', noEye: true }], { move: () => ({ ok: false }), pick: () => {}, hidden: () => false, toggleEye: () => rpress.push('eye') });
+  ok(er[1].eyeVis === 'visible' && er[2].eyeVis === 'hidden', 'a row with nothing to hide hides its eye');
+  er[2].eyeToggle({ stopPropagation() {} });
+  ok(rpress.indexOf('eye') < 0, 'and its eye does nothing');
   let rendered = 0;
   STATE.next = true;
   const fp = render(S.FitButton, { fit: { dot: 'x', text: 'Fits', panel: [{ label: 'Rows', text: '3 of 24' }], go: { label: 'Open Render', tip: 't', on: () => rendered++ } } });

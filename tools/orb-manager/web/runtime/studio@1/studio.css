@@ -17,9 +17,6 @@ html,body{height:100%;overflow:hidden}
 .st-steps>button.on{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
 .st-steps>button:focus-visible{outline-offset:-2px}
 /* nav 'list': the steps as a compact Go to menu, the list doing the navigating (change 7) */
-.st-gonav{margin:0 0 0 auto;align-items:center}
-.st-goto{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;white-space:nowrap}
-.st-goto>select{width:auto;padding:3px 6px;font-size:12px}
 .st-fit-go{grid-column:1/-1;margin-top:4px}
 .st-fit{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;white-space:nowrap;cursor:default}
 .st-dot{width:8px;height:8px;border-radius:50%;flex:none}
@@ -91,6 +88,10 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-warnrow{font-size:11px;color:var(--warn);padding:3px 8px}
 .st-add{margin:8px 4px 4px;width:calc(100% - 8px);text-align:left;background:none;border:1px dashed var(--line-2);color:var(--mut)}
 .st-add:hover:not(:disabled){color:var(--fg)}
+/* N1 (v1.9.4): the Render pane's row, last in every app's list */
+.st-lrender{display:flex;flex-direction:column;align-items:flex-start;gap:1px;margin:4px 4px 4px;width:calc(100% - 8px);text-align:left;white-space:normal;background:none;border:1px solid var(--line-2)}
+.st-lrender>small{color:var(--mut);font-size:11px}
+.st-lrender.on{background:var(--sel);border-color:var(--accent)}
 .st-foot{border-top:1px solid var(--line);padding:8px 12px;display:flex;align-items:center;justify-content:space-between;color:var(--mut);font-size:12px}
 /* the inspector's fields (K7). Only a slider keeps the value column, at a fixed width; every
    other control reads its value on a line of its own under it, so a longer colour name never

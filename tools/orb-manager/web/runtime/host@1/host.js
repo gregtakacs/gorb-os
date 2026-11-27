@@ -482,6 +482,9 @@
     var hiNow = T.hostInfo ? T.hostInfo() : { kind: 'hub', send: true };
     var sendWay = hiNow.kind === 'web' ? (hiNow.send && T.orbs ? 'panel' : 'download') : 'hub';
     var spS = u(null), sp = spS[0], setSp = spS[1];
+    // N1 (v1.9.4): picks in the left pane while Render is open, counted, so an app that draws its
+    // own list (the clock) can leave Render for the part just picked: paneCtx.leftPick
+    var lpS = u(0), leftPick = lpS[0], setLeftPick = lpS[1];
     var spLoad = function () {
       return T.orbs.list().then(function (a) {
         setSp(function (o) {
@@ -719,7 +722,9 @@
     // (S.Layers' `start`), under the same rule as the kit's own pane: only over a design being
     // edited. The same words and the same handler as the bar's Start over… (§3.3, §ED1).
     var paneStart = function () { return chosen && step !== 'start' ? { label: W('host.start-over'), title: W('host.open-the-start-screen-again'), on: openStartOver } : null; };
-    var paneCtx = function () { return Object.assign({ d: d, step: step, goStep: setStep, view: view, env: env, ui: ui, setUi: setUi, say: say, push: push, set: setD, chosen: chosen, palette: palApi, startOver: paneStart() }, geoOf(geo, view)); };
+    // N1 (v1.9.4): the Render pane's row for any left list, the kit's or an app's own
+    var renderDoor = function () { return chosen ? { label: W('host.render'), note: W('host.render-row-note'), title: W('host.open-render-tip'), active: step === 'render', on: function () { setStep('render'); } } : null; };
+    var paneCtx = function () { return Object.assign({ d: d, step: step, goStep: setStep, view: view, env: env, ui: ui, setUi: setUi, say: say, push: push, set: setD, chosen: chosen, palette: palApi, startOver: paneStart(), render: renderDoor(), leftPick: leftPick }, geoOf(geo, view)); };
     // the sheet's acts: each one history step (the design and the palette change together)
     var palDo = function (r) { setD(r.d); setPal(r.pal); };
     var palSheetProps = {
@@ -967,7 +972,14 @@
     var verdict = T.fit(Object.assign({}, A.fit(d, view), paceNow && paceNow.done && paceNow.est ? { pace: paceNow.est, want: paceNow.want } : {}));
     var vw0 = S.verdictWords(verdict), sz = H.sizeWords(size, root.GorbBake && root.GorbBake.THEME_UPLOAD_MAX), fit = S.fitProps(verdict, W('host.fit-tip', { note: vw0.note, size: sz.line }));
     // the fit's click shows its three readings: the moving layers, the frame rate, the size
-    fit = Object.assign({}, fit, { text: W('host.fit-and-size', { fit: fit.text, size: sz.over && size.state === 'done' ? W('host.size-too-big', { size: sz.short }) : sz.short }),
+    // N1/E7 (v1.9.4): the readout's first word is honest about a red dot: a refused bake says Not
+    // baked and a bake an orb would refuse says Too big (over the layer cap it already says Over),
+    // and the frame rate stays beside it either way
+    var fitText = !verdict.fits ? W('host.fit-and-size', { fit: fit.text, size: sz.short })
+      : size.state === 'error' ? (verdict.known ? W('host.fit-refused-paced', { pace: verdict.pace }) : W('host.fit-refused'))
+      : sz.over ? (verdict.known ? W('host.fit-too-big-paced', { pace: verdict.pace, size: sz.short }) : W('host.fit-too-big', { size: sz.short }))
+      : W('host.fit-and-size', { fit: fit.text, size: sz.short });
+    fit = Object.assign({}, fit, { text: fitText,
       panel: [{ label: W('host.live-rows'), text: W('fit.note', { rows: verdict.rows, cap: verdict.cap }) },
         // E7 (v1.9.4): the rate stays when the bake is refused or not yet measured: the app's own
         // pace model answers it then, so the red dot's reason (the row above) never stands in for it
@@ -1024,9 +1036,21 @@
     };
 
     /* ---- the left pane: the app's parts ---- */
-    var items = list(A.parts).map(function (x) { return { id: x.id, band: 'parts', label: x.label, movable: false }; });
+    // N1 (v1.9.4, owner): the Go to menu is gone, so the list reaches every step itself. A step a
+    // part only names in its `also` (flights' Frames under Words) is a row of its own under that
+    // part, with nothing to hide; the Render pane is the list's last row (renderDoor, also handed
+    // to an app's own left pane).
+    var stepIds = STEPS.map(function (s) { return s[0]; }), partIds = list(A.parts).map(function (x) { return x.id; });
+    var items = [];
+    list(A.parts).forEach(function (x) {
+      items.push({ id: x.id, band: 'parts', label: x.label, movable: false });
+      list(x.also).forEach(function (a) {
+        if (partIds.indexOf(a) >= 0 || stepIds.indexOf(a) < 0 || items.some(function (i) { return i.id === a; })) return;
+        items.push({ id: a, band: 'parts', label: STEPS.filter(function (s) { return s[0] === a; })[0][1], movable: false, parent: x.id, noEye: true });
+      });
+    });
     var partOf = function (id) { return list(A.parts).filter(function (x) { return x.id === id; })[0] || {}; };
-    var lit = (list(A.parts).filter(function (x) { return x.id === step || list(x.also).indexOf(step) >= 0; })[0] || {}).id || step;
+    var lit = items.some(function (i) { return i.id === step; }) ? step : (list(A.parts).filter(function (x) { return list(x.also).indexOf(step) >= 0; })[0] || {}).id || step;
     var eyes = A.eyes !== false;
     var left = items.length ? h(S.Layers, { title: W('host.parts'),
       // §ED1: Start again on the spine, at the head of the parts list — one door with the bar's
@@ -1037,12 +1061,12 @@
       sel: lit, heads: { parts: W('host.bottom-to-top') },
       icon: function (it) { return partOf(it.id).icon || ''; },
       note: function (it) { var n = partOf(it.id).note; try { return n ? n(d) : ''; } catch (e) { return ''; } },
-      hidden: function (it) { return eyes && !!hidden[it.id]; }, move: function () { return { ok: false, reason: W('host.these-parts-keep-their-order') }; },
+      hidden: function (it) { return eyes && !it.noEye && !!hidden[it.id]; }, move: function () { return { ok: false, reason: W('host.these-parts-keep-their-order') }; },
       onMove: function () {}, pick: function (it) { if (STEPS.some(function (s) { return s[0] === it.id; })) setStep(it.id); },
-      eyeTip: function (it) { return (!eyes ? '' : (hidden[it.id] ? W('host.show-it-in-the-preview') : W('host.hide-it-in-the-preview-the-bake'))); },
+      eyeTip: function (it) { return (!eyes || it.noEye ? '' : (hidden[it.id] ? W('host.show-it-in-the-preview') : W('host.hide-it-in-the-preview-the-bake'))); },
       toggleEye: function (it) { if (!eyes) return; var n = Object.assign({}, hidden); n[it.id] = !n[it.id]; setHidden(n); },
       drag: { start: function () {}, over: function () {}, drop: function () {}, end: function () {} },
-    }) }) : null;
+    }), render: renderDoor() }) : null;
 
     /* ---- the start sheet: Start fresh, the templates, the library, import ---- */
     var drawThumb = function (k, c) {
@@ -1172,24 +1196,28 @@
         },
         backTip: from && W.has('host.back.' + from) ? W('host.back.' + from) : W('host.back-to-the-themes-page'), crumb: A.title,
         name: chosen ? { value: d.name, placeholder: W('host.theme-name'), title: W('host.the-theme-s-name-on-the-orb'), onChange: function (e) { upd('name', e.target.value); } } : null,
-        // nav 'list' (clock-bench-phase1 §5.2): the app's list does the navigating, so the steps
-        // are a compact Go to menu; without it, the step tabs
+        // nav 'list' (clock-bench-phase1 §5.2): the app's list does the navigating, so there are no
+        // step tabs; N1 (v1.9.4, owner) took away the Go to menu that stood in for them. Without
+        // a list of its own, an app keeps the step tabs
         steps: chosen && A.nav !== 'list' ? STEPS.map(function (s) { return { label: s[1], cls: s[0] === step ? 'on' : '', pick: function () { if (s[0] === 'start') setStartPick(''); toStep(s[0]); } }; }) : [],
-        goTo: chosen && A.nav === 'list' ? { label: W('host.go-to'), tip: W('host.go-to-tip'), value: step,
-          opts: STEPS.map(function (s) { return { v: s[0], label: s[1] }; }),
-          pick: function (v) { if (v === 'start') setStartPick(''); if (STEPS.some(function (s) { return s[0] === v; })) toStep(v); } } : null,
         undo: chosen ? { on: function () { ses.undo(); }, tip: W('host.undo'), op: ses.undoStack.length ? 1 : 0.35 } : null,
         redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
         extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on },
           { label: W('host.your-colours-button'), title: W('host.your-colours-tip'), on: function () { setPalSheet(true); } }] : [],
         saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
-        fit: chosen ? (A.nav === 'list' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null,
+        // the readout's panel opens Render too, for every app (N1: it was the list apps' alone)
+        fit: chosen ? (step !== 'render' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null,
         primary: !chosen ? null : sendWay === 'panel' ? { label: W('host.send'), title: W('host.send-panel-tip'), on: mainAct, popup: true, open: !!sp }
           : sendWay === 'download' ? { label: W('host.download'), title: W('host.download-tip'), on: mainAct }
           : { label: W('host.send'), title: W('host.bake-and-send-this-theme'), on: send },
         secondary: chosen && sendWay === 'hub' ? { label: W('host.download'), title: W('host.download-tip'), on: exportTheme } : null,
       }),
-      h(S.Pane, { side: 'left' }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
+      h(S.Pane, { side: 'left', onClickCapture: function (e) {
+        // N1: a pick in the list while Render is open is a way out of it (not the Render row, an
+        // eye, or the head row's Start over…); the kit's own rows set their step themselves
+        var t = e && e.target;
+        if (step === 'render' && !(t && typeof t.closest === 'function' && t.closest('.st-lrender, .st-eye, .st-ph'))) setLeftPick(function (n) { return n + 1; });
+      } }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
       h(S.Stage, null,
         h(S.Glass, Object.assign({ status: status, onDismiss: function () { say(''); } }, g),
           PN.stage ? PN.stage(Object.assign(paneCtx(), { size: g.size })) :

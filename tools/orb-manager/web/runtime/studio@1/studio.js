@@ -116,10 +116,9 @@
         p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
         h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
         nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange }) : null),
-      p.goTo ? h('nav', { className: 'st-steps st-gonav' }, h('label', { className: 'st-goto', title: p.goTo.tip || '' }, h('span', null, p.goTo.label),
-        h('select', { value: String(p.goTo.value), 'aria-label': p.goTo.label, onChange: function (e) { p.goTo.pick(e.target.value); } },
-          list(p.goTo.opts).map(function (o) { return h('option', { key: o.v, value: o.v }, o.label); }))))
-      : h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
+      // N1 (v1.9.4, owner): no Go to menu of the steps any more: parts are added in the left pane
+      // and edited in the right one. An app with no list of its own keeps its step tabs here.
+      h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
         return h('button', { key: i, className: t.cls || '', onClick: t.pick, title: t.tip || '' }, t.label);
       })),
       p.undo ? h('button', { className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null,
@@ -135,7 +134,7 @@
       pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null);
   };
 
-  S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left') }, p.children); };
+  S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left'), onClickCapture: p.onClickCapture }, p.children); };
   S.Stage = function (p) { return h('main', { className: 'st-stage' }, p.children); };
 
   /* the round glass the app's canvas sits in: size (css px), round (border-radius), scrollRef
@@ -1567,7 +1566,9 @@
         pick: function () { o.pick(it); },
         eye: hidden ? 'hidden' : 'shown', eyeIcon: hidden ? '○' : '◉', eyeFg: hidden ? 'var(--dim)' : 'var(--mut)',
         eyeTip: call(o.eyeTip, it, ''),
-        eyeToggle: function (e) { e.stopPropagation(); o.toggleEye(it); } });
+        // N1: a row that is a pane of its part (its `also`) and no layer has nothing to hide
+        eyeVis: it.noEye ? 'hidden' : 'visible',
+        eyeToggle: function (e) { e.stopPropagation(); if (!it.noEye) o.toggleEye(it); } });
     });
     // the row's explanation (its note, what it costs, why it cannot move) is its tooltip
     rows.forEach(function (r) { if (r.isRow) r.title = [r.label, r.note, r.tip].filter(Boolean).join(' · '); });
@@ -1580,7 +1581,8 @@
   };
   /* title, cap: {text, color, tip}, start: {label, title, on} (the head row's one control, at the
    * top of the list), rows (layerRows, with any gap), warnings: [{text}], add:
-   * {label, tip, on}, children: the footer (the app's switches) */
+   * {label, tip, on}, render: {label, note, title, on, active} (the Render pane's row, last),
+   * children: the footer (the app's switches) */
   S.Layers = function (p) {
     var cap = p.cap || {};
     return h(root.React.Fragment, null,
@@ -1601,10 +1603,14 @@
             h('span', { className: 'st-acts' },
               h('button', { className: 'st-mini', onClick: r.up, title: r.upTip, style: { opacity: r.upOp, visibility: r.arrows } }, '↑'),
               h('button', { className: 'st-mini', onClick: r.down, title: r.downTip, style: { opacity: r.downOp, visibility: r.arrows } }, '↓'),
-              h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg } }, r.eyeIcon)));
+              h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg, visibility: r.eyeVis } }, r.eyeIcon)));
         }),
         list(p.warnings).map(function (w, i) { return h('div', { key: 'w' + i, className: 'st-warnrow' }, '⚠ ' + w.text); }),
-        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '' }, p.add.label) : null),
+        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '' }, p.add.label) : null,
+        // N1 (v1.9.4): the way into the Render pane (save, size, each view's frame rate, export) now
+        // that no Go to menu lists it: the last row of every app's list, the kit's and the clock's
+        p.render ? h('button', { type: 'button', className: cx('st-lrender', p.render.active ? 'on' : ''), onClick: p.render.on, title: p.render.title || '',
+          'aria-pressed': p.render.active ? 'true' : 'false' }, h('b', null, p.render.label), h('small', null, p.render.note)) : null),
       p.children ? h('div', { className: 'st-foot' }, p.children) : null);
   };
 

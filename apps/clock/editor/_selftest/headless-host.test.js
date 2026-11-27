@@ -240,6 +240,24 @@ require('../clock-host.js');
     ok(pressed === 1, 'K2: and pressing it is the host’s Start over…');
   }
 
+  // N1 (v1.9.4): no Go to menu leads out of Render, and the Right pane (with its step sync) is not
+  // drawn there: a pick in the clock's list (the host counts it, c.leftPick) leaves Render for the
+  // step the class is on, and nothing moves without a pick
+  {
+    const went = [];
+    const atR = (pick) => { const cc = Object.assign({}, c, { push() {}, step: 'render', leftPick: pick, goStep: (s) => went.push(s) }); const el = app.panes.left(cc); el.type(el.props); };
+    ctl.goStep('dial');
+    atR(0);
+    ok(went.length === 0, 'N1: on Render with no pick the clock leaves the host where it is', went.join());
+    atR(1);
+    ok(went.join() === 'dial', 'N1: a pick in the list takes the host to the clock’s step', went.join());
+    atR(1);
+    ok(went.length === 1, 'N1: once per pick', went.join());
+    const so = Object.assign({}, c, { push() {}, render: { label: 'Render', note: 'n', on() {} } });
+    const lay = app.panes.left(so); const L2 = lay.type(lay.props);
+    ok(L2.props.render === so.render, 'N1: the clock hands the host’s Render row to its list');
+  }
+
   ctl.stopTimer && ctl.stopTimer();
   console.log((fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'RESULT: PASS — ' + checked + ' checks'));
   process.exit(fails ? 1 : 0);

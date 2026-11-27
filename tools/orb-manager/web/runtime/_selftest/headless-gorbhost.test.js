@@ -139,7 +139,9 @@ async function scenario(host, pathname, themeQuery, map) {
     ok(JSON.stringify(w.calls) === JSON.stringify(want), 'the web recording is the hub’s moved under /studio-api, minus editor/source, the journal and the versions, theme opened by id', JSON.stringify(w.calls) + ' vs ' + JSON.stringify(want));
     ok(w.hubOrb && w.hubOrb.slug === 'tint' && w.hubOrb.ip === null, 'hubOrb is truthy under web, so the library UI works unchanged', JSON.stringify(w.hubOrb));
     ok(w.sawOne && w.applied[0] === 'the library', 'the draft round-trips on the site’s library');
-    ok(w.status === 'Opening the design…', 'the web open’s status line is verbatim Opening the design…', w.status);
+    // v1.9.4: the open ends its own "Opening the design…" line, as every other open does (on the site
+    // it stayed up for good, a busy line no one cleared)
+    ok(w.status === 'Opened the design', 'the web open ends with Opened the design, not the busy line', w.status);
     ok(w.applied[w.applied.length - 1] === 'the design', 'a web theme open applies the design from “the design”', w.applied.join(','));
   }
   // ---- 5. sender with send: false: a download, never a request

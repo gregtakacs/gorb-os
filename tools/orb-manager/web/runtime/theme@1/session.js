@@ -2012,6 +2012,8 @@
         if (why) { say(W('session.could-not-open-that-design-why', { why: why })); return false; }
       } catch (e) { say(W('session.could-not-open-that-design-message', { message: e && e.message ? e.message : String(e) })); return false; }
       api.restart();
+      // v1.9.4: a plain open ends its "Opening…" line; a Download goes straight on to its own lines
+      if (!api.lastMade && q.get('download') !== '1') say(W('session.opened-the-shared-design'));
       api.sayOpened(W('session.the-shared-design'));
       if (q.get('download') !== '1') return true;
       var want = api.bakeName(String((sd && (sd.themeName || sd.name || (sd.design && sd.design.name))) || 'design'));
@@ -2088,6 +2090,9 @@
             api.opened = ent ? { id: id, name: ent.name } : null;
           }
           jOpenedTheme = api.opened ? { entry: api.opened.name, hash: owh } : {};
+          // v1.9.4: the "Opening the design…" line ends with the open, as every other open's does
+          // (it stayed up on the site, whose opens all come this way)
+          if (!api.lastMade) say(api.opened ? W('session.opened-name', { name: api.opened.name }) : W('session.opened-the-design'));
           api.sayOpened(W('session.the-design'));
           return true;
         } catch (e) { say(W('session.could-not-open-that-design-message', { message: e && e.message ? e.message : String(e) })); return false; }

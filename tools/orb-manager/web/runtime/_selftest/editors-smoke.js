@@ -93,10 +93,11 @@ const PROBE = "(function(){var e=[];function p(m){if(e.length<40)e.push(String(m
   // the Render step is where a send's words live, so walk there before the dump
   + "function start(){var c=document.querySelectorAll('button.st-choice');"
   + "for(var i=0;i<c.length;i++){var b=c[i].getElementsByTagName('b')[0];if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}return false;}"
-  // an editor whose list navigates (nav 'list', clock-bench-phase1 §5.2) has its steps in the Go to menu
+  // an editor whose list navigates (nav 'list', clock-bench-phase1 §5.2) reaches Render from the
+  // list's last row (N1, v1.9.4: the Go to menu is gone); one without keeps the step tabs
   + "function toRender(){var b=document.querySelectorAll('.st-steps button');"
   + "for(var i=0;i<b.length;i++){if((b[i].textContent||'').trim()==='Render'){b[i].click();return true;}}"
-  + "var g=document.querySelector('.st-goto select');if(g&&g.querySelector('option[value=render]')){g.value='render';g.dispatchEvent(new Event('change',{bubbles:true}));return true;}return false;}"
+  + "var r=document.querySelector('button.st-lrender');if(r){r.click();return true;}return false;}"
   + "window.addEventListener('load',function(){setTimeout(function(){try{"
   + "var h=(window.OrbTheme&&OrbTheme.hostInfo)?OrbTheme.hostInfo():null;"
   + "var n=document.body?document.body.getElementsByTagName('*').length:0;"

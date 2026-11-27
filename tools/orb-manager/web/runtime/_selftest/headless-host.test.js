@@ -292,8 +292,8 @@ const last = () => draws[draws.length - 1];
     HOST.app = app; OrbStudio.words.app = '';
   }
 
-  // ---- nav 'list' (clock-bench-phase1 §5.2, P2-3): an app whose own list reaches every pane has its
-  // steps as a Go to menu; an app without nav keeps its step tabs
+  // ---- nav 'list' (clock-bench-phase1 §5.2, P2-3): an app whose own list reaches every pane has no
+  // step tabs (and, N1 v1.9.4, no Go to menu either); an app without nav keeps its step tabs
   {
     location.search = '?step=colour';
     const T = mount(HOST.Editor, { app });
@@ -303,12 +303,26 @@ const last = () => draws[draws.length - 1];
     T.unmount();
     const N = mount(HOST.Editor, { app: Object.assign({}, app, { nav: 'list' }) });
     await N.settle(20);
-    const nav1 = by(by(N.tree, 'header')[0], 'nav')[0], sel = by(nav1, 'select')[0];
-    ok(!by(nav1, 'button').length && sel && sel.kids.map(text).join() === 'Start,Colour,Shape,Render' && sel.props.value === 'colour', 'nav \u2018list\u2019: the steps are one Go to menu, the step in it', sel && sel.props.value);
-    sel.props.onChange({ target: { value: 'shape' } }); N.render(); await N.settle();
-    ok(lastFields && lastFields.step === 'shape', 'and choosing in it is still a way to a step', lastFields && lastFields.step);
-    sel.props.onChange({ target: { value: 'nowhere' } }); N.render(); await N.settle();
-    ok(by(by(by(N.tree, 'header')[0], 'nav')[0], 'select')[0].props.value === 'shape', 'a value that is no step goes nowhere');
+    // N1 (v1.9.4, owner): no Go to menu at all; the list reaches every step, and Render is its last row
+    const nav1 = by(by(N.tree, 'header')[0], 'nav')[0];
+    ok(!by(nav1, 'button').length && !by(N.tree, 'select').filter((x) => x.props['aria-label'] === 'Go to').length && !/Go to/.test(text(by(N.tree, 'header')[0])),
+      'nav \u2018list\u2019: no step tabs and no Go to menu in the bar', text(by(N.tree, 'header')[0]));
+    const rowNames = () => by(N.tree, 'span', 'st-nm').map(text);
+    ok(rowNames().join() === 'Colour,Shape', 'a step a part names in its `also` is a row of its own under it', rowNames().join());
+    const shapeRow = by(N.tree, 'div', 'st-lr').filter((r) => text(by(r, 'span', 'st-nm')[0]) === 'Shape')[0];
+    ok(/child/.test(shapeRow.props.className) && by(shapeRow, 'button', 'st-eye')[0].props.style.visibility === 'hidden', 'indented under its part, with no eye (nothing to hide)');
+    shapeRow.props.onClick(); N.render(); await N.settle();
+    ok(lastFields && lastFields.step === 'shape' && /\bon\b/.test(by(N.tree, 'div', 'st-lr').filter((r) => text(by(r, 'span', 'st-nm')[0]) === 'Shape')[0].props.className),
+      'picking it opens its pane, and it is the row lit', lastFields && lastFields.step);
+    const rrow = () => by(N.tree, 'button', 'st-lrender')[0];
+    ok(rrow() && /Render/.test(text(rrow())) && /Save, size/.test(text(rrow())) && rrow().props['aria-pressed'] === 'false', 'the list ends with the Render row', rrow() && text(rrow()));
+    rrow().props.onClick(); N.render(); await N.settle();
+    ok(!!by(N.tree, 'div', 'st-render').length || /Save to library/.test(text(N.tree)), 'the Render row opens Render: save, size, frame rate, export', '');
+    ok(rrow().props['aria-pressed'] === 'true', 'and shows it is open');
+    by(N.tree, 'div', 'st-lr')[0].props.onClick(); N.render(); await N.settle();
+    ok(lastFields && lastFields.step === 'colour' && rrow().props['aria-pressed'] === 'false', 'a part picked in the list leaves Render', lastFields && lastFields.step);
+    const fitGo = global.__lastFit && global.__lastFit.go;
+    ok(fitGo && fitGo.label === 'Open Render', 'the readout\u2019s panel still opens Render too');
     ok(button(N, 'Send'), 'Send stays the primary action');
     N.unmount(); location.search = '';
   }
@@ -821,7 +835,8 @@ const last = () => draws[draws.length - 1];
     bakeWhy = 'pick a picture first';
     by(H.tree, 'input').filter((i) => /name/i.test(i.props.placeholder || ''))[0].props.onChange({ target: { value: 'Sun 4' } }); H.render();
     await wait(450); await H.settle(10);
-    ok(/Not baked: pick a picture first/.test(sizeLine()) && /not baked$/.test(fitText()), 'an app’s refusal is said on Render and in the top bar', sizeLine());
+    // N1 (v1.9.4): the readout's first word says it (never Fits beside a red dot), the rate kept
+    ok(/Not baked: pick a picture first/.test(sizeLine()) && /^Not baked( · \d+(\.\d+)? fps)?$/.test(fitText()), 'an app’s refusal is said on Render and in the top bar', sizeLine() + ' | ' + fitText());
     bakeWhy = null;
     // a theme an orb will not take says so
     const big2 = HOST.sizeWords({ state: 'done', bytes: 9 << 20, ms: 1500 }, GorbBake.THEME_UPLOAD_MAX);
@@ -1360,7 +1375,7 @@ const last = () => draws[draws.length - 1];
     const E7 = mount(HOST.Editor, { app: paced });
     await E7.settle(20); await wait(HOST.SIZE_PAUSE_MS + 400); await E7.settle(20);
     const fit = global.__lastFit, rate = (fit.panel || []).filter((r) => r.label === 'Frame rate')[0];
-    ok(fit.dot === 'var(--danger)' && /12 fps/.test(fit.text) && /not baked/.test(fit.text), 'E7: the readout keeps the fps beside the red dot’s word', fit.text);
+    ok(fit.dot === 'var(--danger)' && fit.text === 'Not baked · 12 fps', 'E7/N1: the readout says Not baked first and keeps the fps beside it', fit.text);
     ok(rate && /about 12 of 15/.test(rate.text), 'E7: and the panel’s frame rate row still has the rate', JSON.stringify(fit.panel));
     bakeWhy = null;
     E7.unmount();

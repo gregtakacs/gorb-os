@@ -143,6 +143,8 @@ check-editor:
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
+	@# E4: every case tile, as the round tile shows it, measurably apart from every other
+	cd apps/clock/editor/_selftest && $(PYTHON) case_distinguishability.py
 	@# the flights arm (f1-arms-design §8): schema 3's migration, the arm every schema-2 design drew,
 	@# the picture's fit and pivot, the frame-cost estimate, and the Arm step's words
 	cd apps/flights/editor/_selftest && $(NODE) headless-arm.test.js

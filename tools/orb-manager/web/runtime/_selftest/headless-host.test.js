@@ -807,7 +807,7 @@ const last = () => draws[draws.length - 1];
     const sizeLine = () => text(by(H.tree, 'div', 'hs-size')[0]);
     // the fit is a button now (its click shows the readings): found by its class, whatever the tag
     const fitText = () => text(all(H.tree, (x) => String(x.props.className || '').split(' ').includes('st-fit'))[0]);
-    ok(/Measuring its size when you pause/.test(sizeLine()) && /…$/.test(fitText()), 'before the pause it says it will measure', sizeLine() + ' / ' + fitText());
+    ok(/Measuring its size once you stop changing it/.test(sizeLine()) && /…$/.test(fitText()), 'before the pause it says it will measure', sizeLine() + ' / ' + fitText());
     await wait(350); await H.settle(10);
     ok(bakes === 1 && /^Size4 KB of the 8,320 KB an orb takes \(0%\) · baked in /.test(sizeLine()), 'after it, the size against what an orb takes', sizeLine());
     ok(/· 4 KB$/.test(fitText()), 'and in the top bar, in the same KB', fitText());

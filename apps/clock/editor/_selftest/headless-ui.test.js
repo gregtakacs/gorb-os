@@ -367,6 +367,32 @@ setTimeout(async () => {
     'the opening note says what the option does, and promises no cut, no clip and no rescale', JSON.stringify(openNote).slice(0, 150));
   it.state.caseStyle = 'polished';
   ok(!byLabel(labels('case'), 'clock.opening-radius'), 'a real case hides it again: its own rim owns that number');
+  // E5 (owner ruling 2026-11-26): Case, Outer shine and Glass each have their own pane with only
+  // their own controls, and every control the Light and Case & glass panes had is still reached in
+  // exactly one place. A slider is traced by what it writes, since Light and Outer shine both name
+  // a row Strength; every other control by its words key.
+  {
+    const PANES = ['light', 'case', 'outer', 'glass'], writes = {}, keysOf = {}, cfg0 = it.state.cfg;
+    for (const p of PANES) {
+      writes[p] = [];
+      keysOf[p] = labels(p).filter((f) => f.isRow && f.key).map((f) => f.key);
+      for (const f of labels(p).filter((q) => q.isRange && q.on)) {
+        const before = it.cfg();
+        f.on({ target: { value: String(+f.value === +f.max ? f.min : f.max) } });
+        const after = it.cfg();
+        Object.keys(after).filter((k) => after[k] !== before[k]).forEach((k) => writes[p].push(k));
+        it.state.cfg = cfg0;
+      }
+    }
+    const OUTER = ['outerLight', 'outerTemp', 'outerHue', 'outerSat', 'outerAngle'], INNER = ['glow', 'temp', 'hue', 'hueSat', 'innerAngle', 'wb'];
+    ok(OUTER.every((k) => writes.outer.includes(k)) && writes.outer.every((k) => OUTER.includes(k)), 'E5: the Outer shine pane holds the five room-light controls and nothing else', writes.outer.join());
+    ok(INNER.every((k) => writes.light.includes(k)) && !writes.light.some((k) => OUTER.includes(k)), 'E5: Light keeps the inner glow and the camera, and no outer-shine control', writes.light.join());
+    ok(!writes.case.length && !writes.glass.length, 'E5: Case and Glass write no light', writes.case.join() + ' | ' + writes.glass.join());
+    const one = (k, p) => PANES.filter((q) => keysOf[q].includes(k)).join() === p;
+    ok(one('clock.metal', 'case') && one('clock.screen-lines', 'glass') && one('clock.glare-photo', 'glass'),
+      'E5: the case metal is on Case alone, the screen lines and the glare photo on Glass alone', PANES.map((p) => p + ':' + keysOf[p].join('/')).join(' | '));
+    ok(!PANES.some((p) => keysOf[p].includes('clock.glass-surfaces')), 'E5: the old hint row pointing between the surfaces is gone');
+  }
   // D43 P5d.3 made the presets' date, day and month windows wheels; a window is still a part
   // (a custom text, a display), so one is added to test its panel on
   if (!(it.state.designs.calendar.comps || []).some((c) => c.type === 'window'))

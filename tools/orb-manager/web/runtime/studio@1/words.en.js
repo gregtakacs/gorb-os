@@ -323,7 +323,7 @@
   "studio.pick-a-sound-from-your-orb-studio": { "text": "Pick a sound from your orb-studio.net library" },
   "studio.pick-a-picture-from-your-orb-studio": { "text": "Pick a picture from your orb-studio.net library" },
   "studio.baking-it-to-measure-its-size": { "text": "Baking it to measure its size…" },
-  "studio.measuring-its-size-when-you-pause": { "text": "Measuring its size when you pause…" },
+  "studio.measuring-its-size-when-you-pause": { "text": "Measuring its size once you stop changing it…", "hint": "E6 (owner, 2026-11-26): the live size waits for a pause in the EDITING, never for the watch to be paused; the old \"when you pause\" read as the Pause button." },
   "studio.baked-on-the-hub-shelf-ready-to": { "text": "Baked: on the hub shelf, ready to install", "web": "Baked: in your library, ready to download" },
   "studio.read-the-bar-against-a-real-ruler": { "text": "Read the bar against a real ruler and type what it measures: this solves the calibration outright" },
   "studio.value-s-pcms-samples": { "text": "{value} s · {pcms} samples" },

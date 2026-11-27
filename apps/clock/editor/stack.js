@@ -117,6 +117,9 @@
     var push = function (it) { items.push(it); return it; };
 
     push({ id: 'outer', kind: 'case', label: CW('layer.case'), band: 'crystal', hide: 'outer', badge: CW('clock.crystal-overlay'), movable: false });
+    // E5: the outer shine is the room light on the case and glass, drawn into the case's own
+    // layer, so its row shares the case's eye; it is a row so it opens its own pane
+    push({ id: 'shine', kind: 'shine', label: CW('clock.outer-shine'), band: 'crystal', hide: 'outer', badge: CW('clock.crystal-overlay'), movable: false });
     push({ id: 'glass', kind: 'glass', label: CW('layer.glass'), band: 'crystal', hide: 'glass', badge: CW('clock.crystal-overlay'), movable: false });
     // P5d.3n: an index is painted on the crystal, over the wheel it reads
     comps.forEach(function (c) {

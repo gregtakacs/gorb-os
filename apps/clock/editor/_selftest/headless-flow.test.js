@@ -65,7 +65,12 @@ const stepOf = (it) => it.stepNow()[0];
   V().stepOpts[3].pick();
   const v4 = V();
   // D43 P5c: Parts is one view -- the catalogue, or the selected part's panel -- with no sub-tabs
-  ok(stepOf(it) === 'parts' && v4.isComps && !v4.hasSubs && v4.noSel, 'Parts opens on the catalogue, one view with no sub-tabs');
+  ok(stepOf(it) === 'parts' && v4.isComps && !v4.hasSubs && v4.noSel, 'Parts with nothing selected: one view with no sub-tabs');
+  // N3 (owner, 2026-11-26): the right always shows the selected element; nothing selected on Parts
+  // is the Dial selected, its Layers row marked, never a page of its own
+  it.componentDidUpdate();
+  ok(it.state.sel === 'dial' && it.state.selKind === 'dial' && V().pane === 'dial' && V().stackRows.some((r) => r.isRow && r.id === 'dial' && /\bon\b/.test(r.cls)),
+    'N3: nothing selected on Parts shows the Dial\u2019s properties on the right, its row marked', JSON.stringify([it.state.sel, it.state.step, V().pane]));
   ok(v4.catOpts.length === Object.keys(E.COMP_TYPES).length + 1 && v4.catOpts.every((c) => c.blurb) && /Hand/.test(v4.catOpts[0].label), 'the catalogue offers every kind of part, a hand first among them, each with a line on what it is', v4.catOpts.map((c) => c.label).join());
   v4.catOpts.find((c) => /Small dial/.test(c.label)).go();
   const sd = nonHand().find((c) => c.type === 'subdial');
@@ -84,12 +89,18 @@ const stepOf = (it) => it.stepNow()[0];
   ok(V().hasDel && /small dial/i.test(V().delLabel), 'and offers to remove it', V().delLabel);
   const n0 = nonHand().length; V().delSel();
   ok(nonHand().length === n0 - 1 && !V().hasDel && handsOn(sd.id).length === 0, 'Remove takes the part off the dial, and its own hand with it', n0 + ' -> ' + nonHand().length);
-  // the layers panel's Add opens the catalogue on the right, from any step
-  V().stepOpts[2].pick(); it.setState({ sel: handsOn('dial')[0].id, selKind: 'hand' });
+  // N2 (owner, 2026-11-26): the layers panel's Add opens the catalogue in the LEFT pane, under the
+  // button; the right keeps the selected element's properties until a pick selects the new part
+  V().stepOpts[2].pick(); const hsel = handsOn('dial')[0].id; it.setState({ sel: hsel, selKind: 'hand' });
+  const st0 = stepOf(it);
   V().toggleAdd();
-  ok(stepOf(it) === 'parts' && V().isComps && V().noSel && V().catOpts.length > 3 && it.state.sel == null, 'the layers panel\u2019s Add opens the catalogue in the inspector, from any step');
+  ok(V().addOpen && V().studioLayers.add.open && V().catOpts.length > 3 && stepOf(it) === st0 && it.state.sel === hsel,
+    'N2: Add opens the catalogue under it on the left, and the right keeps the selected hand', JSON.stringify([V().addOpen, st0, stepOf(it), it.state.sel]));
+  V().toggleAdd();
+  ok(!V().addOpen && !V().studioLayers.add.open, 'N2: and Add again closes it');
+  V().toggleAdd();
   V().catOpts.find((c) => /Logo or words/.test(c.label)).go();
-  ok(nonHand().some((c) => c.type === 'flare') && it.state.selKind === 'comp', 'picking from it adds the part and selects it');
+  ok(nonHand().some((c) => c.type === 'flare') && it.state.selKind === 'comp' && V().pane === 'flare' && !V().addOpen, 'picking from it adds the part, selects it, shows it on the right and closes the list', V().pane);
   // a hand is a part like the rest: added from the catalogue, it opens its own panel
   it.setState({ sel: null, selKind: null });
   const nh0 = handsOn('dial').length;
@@ -107,7 +118,7 @@ const stepOf = (it) => it.stepNow()[0];
   ok(/^\d+ of 24 moving layers$/.test(V().stackCap) && V().stackRows.filter((r) => r.isRow && /hand/i.test(r.label) && r.arrows === 'visible').length >= 10, 'each is a layer with its own arrows, counted against the 24 live rows', V().stackCap);
   V().stepOpts[4].pick();
   let v6 = V();
-  ok(stepOf(it) === 'finish' && v6.subOpts.map((t) => t.label).join() === 'Light,Case & glass,Sound', 'Finish holds light, case & glass and sound');
+  ok(stepOf(it) === 'finish' && v6.subOpts.map((t) => t.label).join() === 'Light,Case,Outer shine,Glass,Sound', 'Finish holds light, case, outer shine, glass and sound', v6.subOpts.map((t) => t.label).join());
   const mood = v6.fields.find((f) => f.label === 'Mood');
   ok(mood && mood.opts.length === 6 && /As designed/.test(mood.opts[0].label) && mood.opts.some((o) => o.label === 'No light'), 'Light opens on its moods, No light among them', mood && mood.opts.map((o) => o.label).join());
   mood.opts.find((o) => o.label === 'No light').pick();
@@ -178,10 +189,10 @@ const stepOf = (it) => it.stepNow()[0];
 {
   const it = mount('skeleton'), V = () => it.renderVals();
   it.setState({ step: 'start', tab: 'start', sel: null, selKind: null });
-  const reached = new Set(), seen = () => { const v = V(); reached.add(v.pane || (v.isComps && v.noSel ? 'catalogue' : '?')); return v; };
+  const reached = new Set(), seen = () => { const v = V(); if (v.addOpen) reached.add('catalogue'); else reached.add(v.pane || '?'); return v; };
   for (const r of V().stackRows.filter((x) => x.isRow)) { r.pick(); seen(); }
   const whole = V().wholeOpts;
-  ok(whole.map((w) => w.label).join() === 'Hand set,Timing,Light,Case & glass,Sound', 'For the whole watch: Hand set, Timing, Light, Case & glass and Sound', whole.map((w) => w.label).join());
+  ok(whole.map((w) => w.label).join() === 'Hand set,Timing,Light,Case,Outer shine,Glass,Sound', 'For the whole watch: Hand set, Timing, Light, Case, Outer shine, Glass and Sound (E5)', whole.map((w) => w.label).join());
   ok(whole.every((w) => w.note && w.icon), 'each with a line on what it holds');
   for (const w of whole) {
     w.pick(); const v = seen();
@@ -194,12 +205,13 @@ const stepOf = (it) => it.stepNow()[0];
     'Add a part: the everyday parts first, then the Watchmaker group (wheel, cutout, index, opening), nothing removed', cat.map((c) => (c.group ? '[' + c.group + '] ' : '') + c.label).join(', '));
   for (const label of cat.map((c) => c.label)) {
     it.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' });
-    const c = V().catOpts.find((x) => x.label === label); if (c) { c.go(); seen(); }
+    // a part that needs something selected first (a cutout, an index) adds nothing here: below
+    const c = V().catOpts.find((x) => x.label === label); if (c) { c.go(); if (it.state.sel != null) seen(); }
   }
   // a cutout and an index are read off a wheel: Add a part with the wheel selected
   const wh = it.design().comps.find((c) => c.type === 'wheel');
   for (const kind of [/Cutout/, /Index/]) { it.setState({ sel: wh.id, selKind: 'comp', step: 'parts', tab: 'comps' }); V().catOpts.find((x) => kind.test(x.label) || kind.test(x.tag || '')).go(); seen(); }   // the card's grey tag is the engine's name (P1-5)
-  const want = ['dial', 'handset', 'timing', 'geartrain', 'movement', 'light', 'case', 'sound', 'hand', 'catalogue'].concat(Object.keys(E.COMP_TYPES));
+  const want = ['dial', 'handset', 'timing', 'geartrain', 'movement', 'light', 'case', 'outer', 'glass', 'sound', 'hand', 'catalogue'].concat(Object.keys(E.COMP_TYPES));
   ok(want.every((p) => reached.has(p)) && !reached.has('?'), 'every pane is reachable from the list, Add a part or For the whole watch alone (' + reached.size + ')', want.filter((p) => !reached.has(p)).join(',') + ' | ' + [...reached].join(','));
   ok(/^\d+ of 24 moving$/.test(V().stackMoving) && V().studioLayers.cap.text === V().stackMoving && /shadow/.test(V().studioLayers.cap.tip), 'the moving counter tops the list, "{rows} of {cap} moving", the shadow note in its tip', V().stackMoving);
 }
@@ -245,7 +257,10 @@ const stepOf = (it) => it.stepNow()[0];
   const PRE = 'addOpts artNote bundleNote calDown calMax calMin calStep calText calUp calVal caseOpts clearLabel clearOp clearSel compRows copyId cursor dateKitNote designId dials dupCancel dupNm dupNote dupOpen dupReplace dupStem dupStop exportBundle exportFrames exportKit exportTheme fields frameLabel glassOpts handOpts handRows hasSelHead hasTabReset hasZoom idInput isCase isCompare isComps isDial isExport isHands isHub isMove kitNote loadBundle loadDesign mainRef mech metaLabel next noSel onDown onIdInput onMove onUp paneRef pickGuide playLabel prev renderOpts resetCal resetHands rulerPx rulerTicks seamText selTitle selectAll sendNote sendToOrb setCal setWipe showRuler slowLabel solve stackCap stackCapFg stackRows stackWarns stageCv stageDown stageFlow stageRing stageRing2 stageRound stageWin status tabReset tabResetLabel tabs themeNameIn themeNameLen themeNamePh themeNameVal themeNote timeOpts toggle toggleMech toggleSlow trainOpts viewOpts viewText wipeVal zipNote zoomOpts'.split(' ');
   // D43 P7 retired the layer kit, the flattened frames, the .wckit and the Design ID: the
   // .orbtheme is the one file the editor writes (K10 retired the design-file download too)
-  const RETIRED = new Set(['bundleNote', 'copyId', 'dateKitNote', 'designId', 'exportBundle', 'exportFrames', 'exportKit', 'idInput', 'kitNote', 'loadBundle', 'loadDesign', 'onIdInput', 'selectAll', 'zipNote']);
+  const RETIRED = new Set(['bundleNote', 'copyId', 'dateKitNote', 'designId', 'exportBundle', 'exportFrames', 'exportKit', 'idInput', 'kitNote', 'loadBundle', 'loadDesign', 'onIdInput', 'selectAll', 'zipNote',
+    // N2/N3 (owner, 2026-11-26): the catalogue is the left pane's, under Add a part (addOpen), and
+    // the right always shows a selected element, so the right's "Parts, nothing selected" view went
+    'isComps', 'noSel']);
   const RENAMED = { tabs: 'stepOpts', isDial: 'isStart',
     // P5b (§4.2): the layers panel arranges and the inspector removes, so the old
     // complication list (and its hidden add row) went; the stage box became the pane
@@ -350,10 +365,18 @@ const stepOf = (it) => it.stepNow()[0];
   {
     const it = mount('wave'), V = () => it.renderVals();
     const row = (id) => V().stackRows.find((r) => r.isRow && r.id === id);
-    row('glass').pick();
-    ok(it.state.step === 'finish' && it.state.tab === 'case' && it._scrollTo === 'case-glass', 'the Glass layer opens Case & glass at its Glass tiles', JSON.stringify([it.state.step, it.state.tab, it._scrollTo]));
-    it.setState({ step: 'parts', tab: 'comps' }); row('outer').pick();
-    ok(it.state.step === 'finish' && it.state.tab === 'case', 'the Case & outer shine layer opens Case & glass', JSON.stringify([it.state.step, it.state.tab]));
+    // E5 (owner ruling 2026-11-26): Case, Outer shine and Glass are three rows, each its own pane
+    const crystal = V().stackRows.filter((r) => r.isRow).slice(0, 3);
+    ok(crystal.map((r) => r.id + ':' + r.label).join() === 'outer:Case,shine:Outer shine,glass:Glass', 'E5: the crystal band lists Case, Outer shine and Glass as three rows', crystal.map((r) => r.id + ':' + r.label).join());
+    const opened = {};
+    for (const [id, tab, pane] of [['outer', 'case', 'case'], ['shine', 'outer', 'outer'], ['glass', 'glass', 'glass']]) {
+      it.setState({ step: 'parts', tab: 'comps', sel: null, selKind: null }); row(id).pick();
+      const v = V(); opened[id] = v;
+      ok(it.state.step === 'finish' && it.state.tab === tab && v.pane === pane && it.state.sel == null && it._scrollTo === '#',
+        'E5: the ' + row(id).label + ' row opens its own pane (' + pane + ')', JSON.stringify([it.state.step, it.state.tab, v.pane, it._scrollTo]));
+    }
+    ok(opened.outer.isCase && !opened.outer.isGlass && !opened.glass.isCase && opened.glass.isGlass && !opened.shine.isCase && !opened.shine.isGlass,
+      'E5: the case tiles show on Case alone and the glass tiles on Glass alone');
     it.setState({ step: 'start', tab: 'start' });
     V().dials.find((x) => /Wave/.test(x.name)).pick();
     const waveCase = it.state.caseStyle;

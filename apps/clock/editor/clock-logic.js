@@ -58,7 +58,7 @@ class Component extends DCLogic {
   state = { frame: 0, playing: true, slow: false, seam: CW('clock.rendering'), status: '', seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, dial: 'skeleton', designs: {}, sel: null, selKind: null, themeName: '', artSlot: null, pickKey: null, guide: 'auto', hands: 'auto', handFinish: 'auto', hidden: {}, timeMode: 'live', caseStyle: 'polished', caseMetal: 'auto', caseOpen: 221.5, glassStyle: 'domed', train: 'classic', tab: 'start', cfg: {}, addOpen: false, sounds: {}, sndSim: true, sndCut: true, sndMsg: '', render: 'design', wipe: 233, step: 'start', diag: false, more: {} };
   KEYS = Object.keys(this.DEF);
   RND = ['spokes', 'pinion', 'center', 'finish', 'etching'];
-  TABS = [['dial', CW('layer.dial')], ['comps', CW('clock.complications')], ['hands', CW('clock.hand-set')], ['timing', CW('clock.timing')], ['move', CW('layer.geartrain')], ['insides', CW('layer.movement')], ['light', CW('clock.light')], ['case', CW('clock.case-glass')], ['sound', CW('clock.sound')], ['export', CW('clock.export')]];
+  TABS = [['dial', CW('layer.dial')], ['comps', CW('clock.complications')], ['hands', CW('clock.hand-set')], ['timing', CW('clock.timing')], ['move', CW('layer.geartrain')], ['insides', CW('layer.movement')], ['light', CW('clock.light')], ['case', CW('clock.case')], ['outer', CW('clock.outer-shine')], ['glass', CW('layer.glass')], ['sound', CW('clock.sound')], ['export', CW('clock.export')]];
   LAYERS = [
     ['outer', '6', CW('layer.case'), CW('clock.bezel-vignette-halo')],
     ['glass', '5', CW('layer.glass'), CW('clock.reflections-follow-the-outer-light')],
@@ -485,6 +485,16 @@ class Component extends DCLogic {
   }
   // the preview's time (theme@1/preview): live, the 10:09 pose, or the clock's own date cycle
   now() { return window.OrbTheme.previewTime(this.state.timeMode, { cycle: (d) => WatchEngine.cycleDate(d, Math.floor(performance.now() / 450)) }); }
+  /* E6 (owner ruling 2026-11-26): Pause pauses the whole watch, not only the gears. The stage
+   * (and what a click on it picks) reads the time the watch showed when it was paused, so the
+   * hands, the cage and the dates hold with the bank frame; Play goes back to live time. A bake
+   * never reads this: it bakes the watch, not the preview's moment (now()). */
+  stageNow() {
+    const mode = this.state.timeMode;
+    if (this.state.playing) { this._pausedAt = null; return this.now(); }
+    if (!this._pausedAt || this._pausedAt.mode !== mode) this._pausedAt = { mode, t: this.now().getTime() };
+    return new Date(this._pausedAt.t);
+  }
   scr() { if (!this._scr) { this._scr = document.createElement('canvas'); this._scr.width = this._scr.height = 466; } return this._scr; }
   cb(group, id, draw) {
     const k = group + ':' + id;
@@ -673,11 +683,34 @@ class Component extends DCLogic {
     else this.stackApply(window.OrbStack.moveTo(inp, from, target));
   }
   stackDragEnd() { this._dragRow = null; if (this.state.dropAt || this.state.dragging) this.setState({ dropAt: null, dragging: null }); }
+  /* N3 (owner, 2026-11-26): the right pane always shows the selected element's properties, in its
+   * three depths. Parts with nothing selected (a part removed, Escape, a click beside the dial, a
+   * catalogue that has moved to the left) would leave it a page of its own, so nothing selected
+   * there is the Dial selected: the element every watch has, with its Layers row marked. A watch
+   * with its dial taken off shows its movement (the Geartrain), which every watch keeps. A pane
+   * that IS a layer's (the dial, the geartrain, the clock insides) selects that layer, so its row
+   * is marked whichever way the pane was reached; the panes For the whole watch and the crystal's
+   * are marked in their own lists and select no part. */
+  selectSomething() {
+    const s = this.state;
+    if (s.sel != null) return false;
+    if (s.step === 'parts') {
+      const d = this.design() || {};
+      this.setState(d.noDial ? { sel: 'geartrain', selKind: 'move', step: 'movement', tab: 'move' } : { sel: 'dial', selKind: 'dial', step: 'dial', tab: this.selTab.dial });
+      return true;
+    }
+    const own = { move: ['geartrain', 'move'], insides: ['movement', 'move'], dial: ['dial', 'dial'] }[s.tab];
+    if (!own || (s.tab === 'dial' && (this.design() || {}).noDial)) return false;
+    this.setState({ sel: own[0], selKind: own[1] });
+    return true;
+  }
   stackPick(it) {
-    // the crystal's two rows have no selection of their own: they open where they are set
-    if (it.id === 'outer' || it.id === 'glass') {
-      this._scrollTo = it.id === 'glass' ? 'case-glass' : '#';
-      return this.setState({ sel: null, selKind: null, step: 'finish', tab: 'case' });
+    // E5: the crystal's three rows (Case, Outer shine, Glass) have no selection of their own:
+    // each opens its own pane on the Finish step
+    const crystalTab = { outer: 'case', shine: 'outer', glass: 'glass' }[it.id];
+    if (crystalTab) {
+      this._scrollTo = '#';
+      return this.setState({ sel: null, selKind: null, step: 'finish', tab: crystalTab });
     }
     if (!it.sel) return;
     this._scrollTo = this.scrollTargetFor(it.sel);
@@ -825,9 +858,11 @@ class Component extends DCLogic {
     if (tab === 'timing') { drop(['tick', 'favour', 'plan', 'balance']); this.upd((d) => { d.comps.forEach((h) => { if (h.type === 'hand' && h.shows === 'second' && h.motion) { delete h.motion.cadence; delete h.motion.steps; } }); }); say(CW('clock.timing')); }
     if (tab === 'move') { drop(['rearFinish', 'spokes', 'etching', 'pinion', 'center', 'finish', 'trainAngle', 'orbD', 'orbTip', 'cageD']); this.setState({ train: P.train || 'classic' }); say(CW('layer.geartrain')); }
     if (tab === 'insides') { drop(['plateAngle', 'plateScale', 'plate']); say(CW('layer.movement')); }
-    if (tab === 'light') { drop(['glow', 'temp', 'innerAngle', 'outerLight', 'outerAngle', 'outerTemp', 'hue', 'hueSat', 'outerHue', 'outerSat', 'wb']); say(CW('clock.light')); }
+    if (tab === 'light') { drop(['glow', 'temp', 'innerAngle', 'hue', 'hueSat', 'wb']); say(CW('clock.light')); }
+    if (tab === 'outer') { drop(['outerLight', 'outerAngle', 'outerTemp', 'outerHue', 'outerSat']); say(CW('clock.outer-shine')); }
     if (tab === 'sound') { this.sndStop(); this.setState((st) => { const o = { ...st.sounds }; delete o[st.dial]; return { sounds: o, sndMsg: '' }; }); say(CW('clock.sound')); }
-    if (tab === 'case') { this.setState({ caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', glassStyle: P.glassStyle || 'domed' }); say(CW('clock.case-glass')); }
+    if (tab === 'case') { this.setState({ caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto' }); say(CW('clock.case')); }
+    if (tab === 'glass') { this.setState({ glassStyle: P.glassStyle || 'domed' }); say(CW('layer.glass')); }
   }
   /* P1-7 (§3.3): one part, back the way the design's template had it — the whole reset now works
    * part by part rather than tab by tab, and no press arms a second one: a part reset is small and
@@ -1261,6 +1296,7 @@ class Component extends DCLogic {
     // this commit has bound them, so this is the first place the jump can be honoured.
     if (this._scrollTo) { const a = this._scrollTo; this._scrollTo = null; this.scrollToAnchor(a); }
     if (!this.ready) return;
+    this.selectSomething();
     const D0 = this.design(); D0.comps.flatMap((c) => [c.font, c.wfont, ...(c.scale ? [c.scale.font, c.scale.font12, c.scale.fontQ] : [])]).forEach((k) => this.ensureFont(k));
     if (this._mk !== this.mvKey() || (!this.rendering && this.gt.length && this.gt.length !== this.B)) {
       /* The second clause is the self-heal for a superseded build: buildMovement
@@ -1379,6 +1415,11 @@ class Component extends DCLogic {
   }
   async buildMovement() {
     const id = (this.buildId = (this.buildId || 0) + 1);
+    /* E6: a build is in flight from here, though it stamps the key now and only says
+     * `rendering` after its first wait: settled3() reads this, so a bake never takes the
+     * old frames for the new movement in that window (a playing watch slows the build, and
+     * the bake then refused "rebuilt itself mid-bake" where a paused one got through) */
+    this._bmPending = id;
     this._mk = this.mvKey(); this._artKey = this.artKey();
     await new Promise((r) => setTimeout(r, 30));
     if (id !== this.buildId) return;
@@ -1402,7 +1443,7 @@ class Component extends DCLogic {
       await new Promise((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); });
     }
     if (id !== this.buildId) return;
-    this.gt = ng; this.rendering = false;
+    this.gt = ng; this.rendering = false; if (this._bmPending === id) this._bmPending = 0;
     const end = M.render(B), a = this.scr(), b = document.createElement('canvas'); b.width = b.height = 466;
     const flat = (c, m, g, noCage) => { const x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, 466, 466); x.drawImage(m, 0, 0); x.drawImage(g, 0, 0); if (g.cage && !noCage) x.drawImage(g.cage, 0, 0); return x.getImageData(0, 0, 466, 466).data; };
     const da = flat(a, M.plate, ng[0]), db = flat(b, M.plate, end.gt);
@@ -1545,7 +1586,7 @@ class Component extends DCLogic {
   }
   drawMain() {
     const c = this.mainRef.current, fc = this.viewFace(); if (!c || !fc) return;
-    const f = this.state.frame, gt = this.gt[f] || this.gt.find(Boolean), d = this.now(), x = c.getContext('2d');
+    const f = this.state.frame, gt = this.gt[f] || this.gt.find(Boolean), d = this.stageNow(), x = c.getContext('2d');
     WatchEngine.compose(x, this.base, gt, fc, d, this.state.hidden);
     if (+this.cfg().wb !== 6500) WatchEngine.wb(c, +this.cfg().wb);
     if (this.state.render === 'panel' || this.state.render === 'compare') this.drawPanel(c, x, gt, fc, d);
@@ -1577,7 +1618,7 @@ class Component extends DCLogic {
      * crystal, the dial, the train and the movement stay the switches they always were, D43
      * P5d.3d; an opening is cut through the dial, so its eye closes that hole, never the dial's
      * switch), and how it may move (stack.js's rules). */
-    const ICON = { case: '◎', glass: '◌', dial: '◯', subdial: '◷', disc: '◐', flare: 'A', opening: '◇', comp: '▭', hand: '╱', pointer: '╱', geartrain: '⚙', movement: '▦' };
+    const ICON = { case: '◎', shine: '✧', glass: '◌', dial: '◯', subdial: '◷', disc: '◐', flare: 'A', opening: '◇', comp: '▭', hand: '╱', pointer: '╱', geartrain: '⚙', movement: '▦' };
     const own = (it) => it.ref != null && (it.kind === 'hand' || it.kind === 'pointer' || it.kind === 'subdial' || it.kind === 'disc' || it.kind === 'cutout' || it.kind === 'opening' || it.kind === 'flare');
     const ids0 = s.hidden.ids || {};
     const rows = window.OrbStudio.layerRows(items, {
@@ -1592,7 +1633,7 @@ class Component extends DCLogic {
       move: (id, dir) => S.move(inp, id, dir),
       onMove: (id, dir) => this.stackMove(id, dir),
       pick: (it) => this.stackPick(it),
-      eyeTip: (it) => ((own(it) ? (it.kind === 'subdial' ? CW('clock.show-or-hide-label-on-the-stage-its', { label: it.label }) : (it.kind === 'cutout' || it.kind === 'opening' ? CW('clock.show-or-hide-label-on-the-stage-the', { label: it.label }) : (it.kind === 'disc' ? CW('clock.show-or-hide-label-on-the-stage-disc', { label: it.label }) : it.kind === 'hand' || it.kind === 'pointer' ? CW('clock.show-or-hide-label-on-the-stage-hand', { label: it.label }) : CW('clock.show-or-hide-label-on-the-stage', { label: it.label })))) : CW('clock.show-or-hide-value-on-the-stage-a', { value: { hands: CW('clock.every-hand'), subdials: CW('clock.every-sub-dial'), complications: CW('clock.every-disc'), dial: CW('clock.the-dial-the-wheels-under-it-then'), geartrain: CW('clock.the-geartrain'), movement: CW('clock.the-movement-2'), glass: CW('clock.the-glass'), outer: CW('clock.the-case') }[it.hide] || CW('clock.this-layer') }))),
+      eyeTip: (it) => ((own(it) ? (it.kind === 'subdial' ? CW('clock.show-or-hide-label-on-the-stage-its', { label: it.label }) : (it.kind === 'cutout' || it.kind === 'opening' ? CW('clock.show-or-hide-label-on-the-stage-the', { label: it.label }) : (it.kind === 'disc' ? CW('clock.show-or-hide-label-on-the-stage-disc', { label: it.label }) : it.kind === 'hand' || it.kind === 'pointer' ? CW('clock.show-or-hide-label-on-the-stage-hand', { label: it.label }) : CW('clock.show-or-hide-label-on-the-stage', { label: it.label })))) : CW('clock.show-or-hide-value-on-the-stage-a', { value: { hands: CW('clock.every-hand'), subdials: CW('clock.every-sub-dial'), complications: CW('clock.every-disc'), dial: CW('clock.the-dial-the-wheels-under-it-then'), geartrain: CW('clock.the-geartrain'), movement: CW('clock.the-movement-2'), glass: CW('clock.the-glass'), outer: it.id === 'shine' ? CW('clock.the-case-and-its-outer-shine') : CW('clock.the-case') }[it.hide] || CW('clock.this-layer') }))),
       toggleEye: (it) => this.setState((st) => {
         if (!own(it)) return { hidden: { ...st.hidden, [it.hide]: !st.hidden[it.hide] } };
         const ids = { ...(st.hidden.ids || {}) }; if (ids[it.ref]) delete ids[it.ref]; else ids[it.ref] = 1;
@@ -1623,7 +1664,7 @@ class Component extends DCLogic {
         if (ri >= 0) rows.splice(at.where === 'below' ? ri + 1 : ri, 0, gap);
       }
     }
-    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)', mechTag: 'R8',
+    return { stackRows: rows, stackWarns: warns, stackCap: CW('clock.rows-of-cap-live-rows', { rows: rc.rows, cap: rc.cap }), stackCapFg: rc.over ? 'var(--danger)' : 'var(--mut)', mechTag: CW('clock.mechanical-note'),
       stackCapShort: rc.rows + ' / ' + rc.cap, stackMoving: CW('clock.rows-of-cap-moving', { rows: rc.rows, cap: rc.cap }), mechCls: d.mechanical ? 'on' : '', warnCount: (warns.length ? (warns.length === 1 ? CW('clock.warns-warning', { warns: warns.length }) : CW('clock.warns-warnings', { warns: warns.length })) : ''),
       mech: d.mechanical ? { bg: 'var(--prim)', bd: 'var(--prim)', fg: 'var(--prim-fg)' } : off.mech, toggleMech: off.toggleMech };
   }
@@ -1896,7 +1937,7 @@ class Component extends DCLogic {
   }
   onDown(e) {
     const fc = this.face(); if (!fc) return;
-    const d = this.now(), [x, y] = this.pt(e);
+    const d = this.stageNow(), [x, y] = this.pt(e);
     if (this.state.calib) { this.calibPoint(x, y); return; }
     if (this.state.pickKey) { const [ax, ay] = this.ptArt(e); this.pickSeeColour(this.state.pickKey, ax, ay); return; }
     /* Where several things overlap, a second click on the same spot steps down the
@@ -2020,7 +2061,7 @@ class Component extends DCLogic {
   drawLayers() { this.LAYERS.forEach(([id]) => this.drawLayer(id)); }
   drawLayer(id) {
     const el = this.layerEls[id], fc = this.face(); if (!el || !fc) return;
-    const x = el.getContext('2d'), sc = this.scr(), s = sc.getContext('2d'), d = this.now();
+    const x = el.getContext('2d'), sc = this.scr(), s = sc.getContext('2d'), d = this.stageNow();
     s.setTransform(1, 0, 0, 1, 0, 0); s.globalCompositeOperation = 'source-over'; s.clearRect(0, 0, 466, 466);
     if (id === 'movement' && this.base) { s.drawImage(this.base.plate, 0, 0); if (fc.bgL) s.drawImage(fc.bgL, 0, 0); if (fc.plateFlares) s.drawImage(fc.plateFlares, 0, 0); }
     if (id === 'geartrain' && this.gt[0]) { s.drawImage(this.gt[0], 0, 0); WatchEngine.drawCage(s, this.base, this.gt[0], d); }
@@ -2092,18 +2133,17 @@ class Component extends DCLogic {
     const run = (i) => { if (i >= jobs.length || tok !== this._ck) return; setTimeout(() => { if (tok !== this._ck) return; this.drawCaseThumb(...jobs[i]); run(i + 1); }, 30); };
     run(0);
   }
-  /* CE5 (docs/specs/v192-ed-design.md §CE5): the slice of the 466 px render a case tile
-   * shows. The tile is one crop of the stage the composer has already drawn, so what a style
-   * looks like is decided here rather than by new art. The crop in use is the top arc's right
-   * shoulder, and at that slice stepped, coin edge, riveted and enamel insert are all a band
-   * of metal: nothing in the picture says where to look. The close-up candidate shows the
-   * upper rim and its profile at about twice the size, which is the thing a case tile is for.
-   * _selftest/case_distinguishability.py measures the two; the owner has not chosen, so the
-   * crop the tiles are drawn with stays the one stored themes were measured with, and the
-   * candidate rides here as a named alternative rather than a hunt through magic numbers. */
-  CASE_THUMB_CROP = { sx: 168, sy: -2, sw: 130, sh: 130 };
-  CASE_THUMB_CLOSEUP = { sx: 108, sy: -52, sw: 250, sh: 250 };
-  /* A tile at a named crop (the measurement's second preset); no crop is today's. */
+  /* E4 (owner ruling 2026-11-26, CE5 option B switched on): the slice of the 466 px render a
+   * case tile shows. The tile is one crop of the stage the composer has already drawn, so what a
+   * style looks like is decided here rather than by new art. The crop sits on the case
+   * perimeter at half past one, centred 224 px out where the case band runs corner to corner
+   * through the round tile, 64 px square: about twice the magnification of v1.9.3's 130 px
+   * slice of the top arc, where stepped, coin edge, riveted and enamel insert were all one band
+   * of metal. Here stepped shows its two ledges, coin edge its reeding, riveted a rivet, the
+   * insert its enamel ring and ticks, and the three bezels their own graduations.
+   * _selftest/case_distinguishability.py holds every pair of tiles apart by a measured margin. */
+  CASE_THUMB_CROP = { sx: 359, sy: 43, sw: 64, sh: 64 };
+  /* A tile at a named crop (the measurement compares against v1.9.3's); no crop is the one in use. */
   drawCaseThumb(kind, id, crop) {
     const el = (kind === 'case' ? this.caseEls : this.glassEls)[id], fc = this.face(); if (!el || !fc || !this.gt[0]) return;
     const E = WatchEngine, sc = this.scr(), x = sc.getContext('2d'), d = new Date(), o = { ...this.opts() }; d.setHours(10, 9, 36, 0);
@@ -2357,7 +2397,7 @@ class Component extends DCLogic {
    * or frames keyed to an older movement signature is not settled. */
   settled3() {
     const M = this.base, gt = this.gt, B = gt.length, fps = this.F, fc = this.face();
-    if (!M || !fc || B < 1 || B !== this.B || this.rendering || gt.some((g) => !g)
+    if (!M || !fc || B < 1 || B !== this.B || this.rendering || this._bmPending || gt.some((g) => !g)
         || this._mk !== this.mvKey()) return null;
     return { M, gt, B, fps, fc };
   }
@@ -2475,8 +2515,13 @@ class Component extends DCLogic {
     // it, gt shrinks to holes, and frameCanvas hands the walk blank canvases —
     // the silent-still bake, measured twice on the bench. Nothing walks until the
     // loop is settled again, on the same predicate, with the fresh frames.
-    const s1 = this.settled3();
+    let s1 = this.settled3();
     if (!s1) {
+      /* E6: a rebuild met mid-bake (the bake's own re-time, a late font, an edit) is waited
+       * out, and the walk starts over once on the settled movement, so a bake goes through
+       * whether the watch plays or not; only a movement that never settles refuses. */
+      for (const t0 = Date.now(); !(s1 = this.settled3()) && Date.now() - t0 < this.REBAKE_SETTLE_MS;) await new Promise((rs) => setTimeout(rs, 100));
+      if (s1 && !opts._resettled) return this._export3Body(Object.assign({}, opts, { _resettled: 1 }));
       this.setState({ status: CW('clock.not-baked-the-movement-rebuilt') });
       return;
     }
@@ -3992,10 +4037,10 @@ class Component extends DCLogic {
     // D43 P5c: one view. Nothing selected shows the catalogue (a hand is one of its entries);
     // a selected part, a hand included, shows its own panel alone.
     ['parts', CW('clock.parts'), ['comps', 'hands'], CW('clock.add-what-the-dial-shows-hands-sub')],
-    ['finish', CW('clock.finish'), ['light', 'case', 'sound'], CW('clock.light-case-and-glass-and-the-sounds')],
+    ['finish', CW('clock.finish'), ['light', 'case', 'outer', 'glass', 'sound'], CW('clock.light-case-and-glass-and-the-sounds')],
     ['render', CW('clock.render'), ['export'], CW('clock.check-it-fits-the-orb-then-send-it')],
   ];
-  SUBLABEL = { comps: CW('clock.parts'), hands: CW('clock.hand-set'), timing: CW('clock.timing'), dial: CW('layer.dial'), light: CW('clock.light'), case: CW('clock.case-glass'), sound: CW('clock.sound'), move: CW('layer.geartrain'), insides: CW('layer.movement'), export: CW('clock.export') };
+  SUBLABEL = { comps: CW('clock.parts'), hands: CW('clock.hand-set'), timing: CW('clock.timing'), dial: CW('layer.dial'), light: CW('clock.light'), case: CW('clock.case'), outer: CW('clock.outer-shine'), glass: CW('layer.glass'), sound: CW('clock.sound'), move: CW('layer.geartrain'), insides: CW('layer.movement'), export: CW('clock.export') };
   MOODS = [
     ['as', CW('clock.as-designed'), {}],
     ['lamp', CW('clock.warm-lamp'), { glow: 1.2, temp: 2200, hue: 30, hueSat: 0, outerLight: 0.8, outerTemp: 2700, outerHue: 210, outerSat: 0, wb: 6500 }],
@@ -4011,7 +4056,7 @@ class Component extends DCLogic {
   }
   /* The inspector's pane, as the depth table names it (clock-bench-phase1 §4.3): a selected hand
    * or part by its kind, else the tab's own pane; '' for the parts catalogue and the gallery. */
-  PANE_OF_TAB = { dial: 'dial', hands: 'handset', timing: 'timing', move: 'geartrain', insides: 'movement', light: 'light', case: 'case', sound: 'sound' };
+  PANE_OF_TAB = { dial: 'dial', hands: 'handset', timing: 'timing', move: 'geartrain', insides: 'movement', light: 'light', case: 'case', outer: 'outer', glass: 'glass', sound: 'sound' };
   paneOf() {
     const s = this.state, step = this.stepNow()[0];
     if (s.selKind === 'hand' && s.sel != null && step === 'parts') return 'hand';
@@ -4067,7 +4112,9 @@ class Component extends DCLogic {
       diagOpen: !!s.diag, diagLabel: (s.diag ? CW('clock.hide-diagnostics') : CW('clock.diagnostics')), toggleDiag: () => this.setState((x) => ({ diag: !x.diag })), diagCls: s.diag ? 'on' : '',
       // D43 §4.2: the studio's chrome
       playIcon: s.playing ? '\u275a\u275a' : '\u25b6',
-      addLabel: CW('clock.add-a-part'), toggleAdd: () => this.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' }),
+      // N2: Add a part opens and closes the catalogue under it, in the left pane; the selection
+      // and the right pane stay where they are (a part added on a selected sub-dial goes on it)
+      addLabel: CW('clock.add-a-part'), addOpen: !!s.addOpen, toggleAdd: () => this.setState((st) => ({ addOpen: !st.addOpen })),
       fitShort: '', fitDot: 'var(--dim)',
       fromScratch: () => this.fromScratch(),
     };
@@ -4100,12 +4147,13 @@ class Component extends DCLogic {
         const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
         return { label: name, tag: tg, blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
           wm: !!WM[t], group: WM[t] && !(i && WM[all[i - 1][0]]) ? CW('clock.watchmaker-parts') : '',
-          op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => this.addComp(t) };
+          op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => { this.setState({ addOpen: false }); this.addComp(t); } };
       }));
       // change 7: For the whole watch, under the list: the settings that are no layer, each opening
       // its own pane (the tab's), with no step tab pressed
       out.wholeOpts = [['hands', 'dial', CW('clock.hand-set'), CW('clock.whole-hand-set-note'), '∠'], ['timing', 'dial', CW('clock.timing'), CW('clock.whole-timing-note'), '◔'],
-        ['light', 'finish', CW('clock.light'), CW('clock.whole-light-note'), '☼'], ['case', 'finish', CW('clock.case-glass'), CW('clock.whole-case-note'), '◎'],
+        ['light', 'finish', CW('clock.light'), CW('clock.whole-light-note'), '☼'], ['case', 'finish', CW('clock.case'), CW('clock.whole-case-note'), '◎'],
+        ['outer', 'finish', CW('clock.outer-shine'), CW('clock.whole-outer-note'), '✧'], ['glass', 'finish', CW('layer.glass'), CW('clock.whole-glass-note'), '◌'],
         ['sound', 'finish', CW('clock.sound'), CW('clock.whole-sound-note'), '♪']].map(([tab, stp, label, note, icon]) => ({ tab, label, note, icon,
         on: s.tab === tab && step === stp && !(s.selKind === 'hand' && s.sel != null && step === 'parts'),
         pick: () => { this._scrollTo = '#'; this.setState({ sel: null, selKind: null, step: stp, tab }); } }));
@@ -4217,7 +4265,7 @@ class Component extends DCLogic {
         render: R.renderOpts, wipe: R.isCompare ? { value: R.wipeVal, on: R.setWipe } : null },
       studioLayers: { title: CW('clock.layers'), rows: R.stackRows, warnings: R.stackWarns,
         cap: { text: R.stackMoving || R.stackCapShort, color: R.stackCapFg, tip: CW('clock.r6-the-live-rows-the-bake-ships') },
-        add: { label: R.addLabel, on: R.toggleAdd, tip: CW('clock.open-the-parts-catalogue-on-the') } },
+        add: { label: R.addLabel, on: R.toggleAdd, open: !!R.addOpen, tip: CW('clock.open-the-parts-catalogue-on-the') } },
       studioFields: { fields: R.fields, depth: R.depth || null, fold: R.depthFold },
     };
   }
@@ -4899,15 +4947,18 @@ class Component extends DCLogic {
         Rg(CW.label('clock.hue'), +c0.hue, 0, 359, 1, cf('hue'), c0.hue + '°'),
         Rg(CW.label('clock.colour-tint'), +c0.hueSat, 0, 1, 0.02, cf('hueSat'), +c0.hueSat ? Math.round(c0.hueSat * 100) + '%' : 'off'),
         Rg(CW.label('clock.axis'), +c0.innerAngle, 0, 179, 1, cf('innerAngle'), c0.innerAngle + '°'),
-        H(CW.label('clock.outer-shine-room-light-on-glass-case')),
+        H(CW.label('clock.camera')),
+        Rg(CW.label('clock.white-balance'), +c0.wb, 2500, 10000, 100, cf('wb'), (+c0.wb === 6500 ? CW('clock.neutral') : CW('clock.wb-k', { wb: c0.wb }))),
+        Nt('', CW('clock.lower-cooler-picture-higher-warmer')));
+    }
+    // E5: Outer shine, its own pane and its own Layers row: the room light on the glass and case
+    if (ready && s.tab === 'outer') {
+      fields.push(H(CW.label('clock.outer-shine-room-light-on-glass-case')),
         Rg(CW.label('clock.strength'), +c0.outerLight, 0, 2, 0.05, cf('outerLight'), (+c0.outerLight).toFixed(2)),
         Rg(CW.label('clock.temperature'), +c0.outerTemp, 1500, 6500, 100, cf('outerTemp'), CW('clock.outertemp-k', { outertemp: c0.outerTemp })),
         Rg(CW.label('clock.hue'), +c0.outerHue, 0, 359, 1, cf('outerHue'), c0.outerHue + '°'),
         Rg(CW.label('clock.colour-tint'), +c0.outerSat, 0, 1, 0.02, cf('outerSat'), +c0.outerSat ? Math.round(c0.outerSat * 100) + '%' : 'off'),
-        Rg(CW.label('clock.from'), +c0.outerAngle, 0, 359, 1, cf('outerAngle'), c0.outerAngle + '°'),
-        H(CW.label('clock.camera')),
-        Rg(CW.label('clock.white-balance'), +c0.wb, 2500, 10000, 100, cf('wb'), (+c0.wb === 6500 ? CW('clock.neutral') : CW('clock.wb-k', { wb: c0.wb }))),
-        Nt('', CW('clock.lower-cooler-picture-higher-warmer')));
+        Rg(CW.label('clock.from'), +c0.outerAngle, 0, 359, 1, cf('outerAngle'), c0.outerAngle + '°'));
     }
     if (ready && s.tab === 'sound' && !(window.GorbBake && window.GorbBake.SOUND_SLOTS && window.SoundEngine)) {
       fields.push(H(CW.label('clock.sound')), Nt('', window.SoundEngine
@@ -4985,15 +5036,22 @@ class Component extends DCLogic {
     }
     if (ready && s.tab === 'case') {
       fields.push(H(CW.label('clock.case-metal')), Ch(CW.label('clock.metal'), s.caseMetal, ['auto', 'brass', 'copper', 'gunmetal', 'steel', 'rose', 'green'].map((id) => ({ v: id, label: id === 'auto' ? CW('clock.match-movement') : cap(id) })), (v) => this.setState({ caseMetal: v })));
-      /* CE2 (docs/specs/v192-ed-design.md §CE2): one decision — what lies over the dial — was
-       * being asked three times across two tabs with nothing to say which asking was which.
-       * The lines name the three surfaces where the first of them is chosen, and the chip
-       * reaches the image control at the bottom of the pane, which on a host that takes no
-       * files is otherwise a row that renders as nothing at all. */
-      fields.push(Nt('', CW('clock.three-surfaces-stand-over-this')),
-        mk({ label: CW.label('clock.glass-surfaces'), isChips: true, opts: [{ label: CW('clock.go-to-in-the-glass'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => { this._scrollTo = 'case-glare'; this.forceUpdate(); } }] }));
       // every bezel and the enamel insert take an insert colour; black unless the design says
       if (E.BEZEL[s.caseStyle] || s.caseStyle === 'insert') { const D2 = this.design() || {}; fields.push(H(CW.label('clock.bezel-insert')), Co(CW.label('clock.insert-colour'), D2.bezelInk, (v) => this.upd((d) => { d.bezelInk = v; }), CW('clock.black'), null, { addr: 'dial/bezelInk' })); }
+      /* The opening is only authorable under "no case": every other style owns its own rim
+       * geometry, and a slider that changed nothing (or fought the bezel) would be a lie.
+       * Under "none" it is a measurement the author declares about the hardware, and it
+       * draws nothing -- it is where the guide's ring sits, so the art can be aimed at it. */
+      if (s.caseStyle === 'none') {
+        const r = E.caseOpenR ? E.caseOpenR({ caseStyle: 'none', caseOpen: s.caseOpen }) : +s.caseOpen;
+        const mm = (v) => (v * (E.MM_PER_PX || 0.0954)).toFixed(2);
+        fields.push(H(CW.label('clock.case-opening')),
+          Rg(CW.label('clock.opening-radius'), r, E.CASE_OPEN_MIN || 90, E.CASE_OPEN_MAX || 233, 0.5, (v) => this.setState({ caseOpen: +v }), CW('clock.mm-mm', { mm: mm(r) })),
+          Nt('', (r < 221 ? CW.hint('clock.draws-no-metal-and-clips-nothing', { value: r.toFixed(1), mm: mm(r) }) : CW.hint('clock.draws-no-metal-and-clips-nothing-2', { value: r.toFixed(1), mm: mm(r) }))));
+      }
+    }
+    // E5: Glass, its own pane and its own Layers row: the crystal (the host's tiles) and what is in it
+    if (ready && s.tab === 'glass') {
       /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): in the glass the orb
        * already draws over everything, screen lines and a photo's glare. A dial with no glass and
        * no case gains the glass row for them, which is per-frame work the bench measures. */
@@ -5009,17 +5067,6 @@ class Component extends DCLogic {
           Rg(CW.label('clock.glare-strength'), gl.opacity == null ? 0.5 : +gl.opacity, 0.05, 1, 0.05, (v) => putG({ opacity: +v }), Math.round((gl.opacity == null ? 0.5 : +gl.opacity) * 100) + '%'),
           mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.remove-the-glare'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => putG(null) }] }));
         if ((crt || gl) && s.glassStyle === 'none' && s.caseStyle === 'none') fields.push(Nt('', CW('clock.this-dial-has-no-glass-or-case-the')));
-      }
-      /* The opening is only authorable under "no case": every other style owns its own rim
-       * geometry, and a slider that changed nothing (or fought the bezel) would be a lie.
-       * Under "none" it is a measurement the author declares about the hardware, and it
-       * draws nothing -- it is where the guide's ring sits, so the art can be aimed at it. */
-      if (s.caseStyle === 'none') {
-        const r = E.caseOpenR ? E.caseOpenR({ caseStyle: 'none', caseOpen: s.caseOpen }) : +s.caseOpen;
-        const mm = (v) => (v * (E.MM_PER_PX || 0.0954)).toFixed(2);
-        fields.push(H(CW.label('clock.case-opening')),
-          Rg(CW.label('clock.opening-radius'), r, E.CASE_OPEN_MIN || 90, E.CASE_OPEN_MAX || 233, 0.5, (v) => this.setState({ caseOpen: +v }), CW('clock.mm-mm', { mm: mm(r) })),
-          Nt('', (r < 221 ? CW.hint('clock.draws-no-metal-and-clips-nothing', { value: r.toFixed(1), mm: mm(r) }) : CW.hint('clock.draws-no-metal-and-clips-nothing-2', { value: r.toFixed(1), mm: mm(r) }))));
       }
     }
 
@@ -5050,7 +5097,7 @@ class Component extends DCLogic {
       toggleSlow: () => this.setState((st) => ({ slow: !st.slow })),
       timeOpts: [['live', CW('clock.live')], ['pose', '10:09'], ['cycle', CW('clock.cycle-dates')]].map(([id, label]) => ({ ...on(s.timeMode === id), label, pick: () => this.setState({ timeMode: id }) })),
       seamText: s.seam, status: s.status,
-      isDial: s.tab === 'dial', isComps: s.tab === 'comps', isHands: s.tab === 'hands', isMove: s.tab === 'move', isCase: s.tab === 'case', isExport: s.tab === 'export',
+      isDial: s.tab === 'dial', isComps: s.tab === 'comps', isHands: s.tab === 'hands', isMove: s.tab === 'move', isCase: s.tab === 'case', isGlass: s.tab === 'glass', isExport: s.tab === 'export',
       fields, noSel: !sel,
       resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.color; delete hc.outline; delete hc.gen; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
       dials: (ready ? Object.keys(E.PRESETS) : []).map((id) => ({

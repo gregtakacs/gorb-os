@@ -62,7 +62,7 @@ function walk() {
 // every kind of part (one of each added to Skeleton), each pane's rows sorted by the kit's own
 // OrbStudio.depthGroups with the pane's entry in clock-depth.js. Answers what each view drew and
 // how it was sorted, by key, so a reword can be held to the same sort.
-const PANE_VIEWS = [['dial', 'dial', { sel: 'dial', selKind: 'dial' }], ['dial', 'hands'], ['dial', 'timing'], ['movement', 'move'], ['movement', 'insides'], ['finish', 'light'], ['finish', 'case'], ['finish', 'sound']];
+const PANE_VIEWS = [['dial', 'dial', { sel: 'dial', selKind: 'dial' }], ['dial', 'hands'], ['dial', 'timing'], ['movement', 'move'], ['movement', 'insides'], ['finish', 'light'], ['finish', 'case'], ['finish', 'outer'], ['finish', 'glass'], ['finish', 'sound']];
 function depthWalk() {
   const out = { views: 0, lost: [], nopane: [], seen: {}, sig: [], looks: {} };
   for (const dial of Object.keys(E.PRESETS)) {
@@ -156,7 +156,12 @@ ok(etags.length > 0 && etags.every((t) => Object.values(E.COMP_TYPES).includes(t
   d.bgArt = d.sfArt = 'ui-art'; d.sfKey = '#112233'; d.surface = 'forged';
   d.bgFinishBlend = 'multiply'; d.bgFinishKey = '#c8322a';
   everyTab();
-  const wantTags = ['R6', 'R8', 'Flare', 'Opening', 'Subdial', 'Wheel', 'Cutout', 'Index', 'Rendered display', 'Stop-to-go', 'Clear within', 'Solid beyond', 'Key tolerance'];
+  // E8 (owner ruling 2026-11-26): the Mechanical check row no longer wears the bare rule id R8;
+  // it says what it does in words, and the tooltip that it never stops a change or a bake
+  const mv = it.renderVals();
+  ok(mv.mechTag === W('clock.mechanical-note') && !/\bR\d\b/.test(mv.mechTag) ,
+    'E8: the Mechanical check row says it warns and never blocks, with no bare R8', mv.mechTag);
+  const wantTags = ['R6', 'Flare', 'Opening', 'Subdial', 'Wheel', 'Cutout', 'Index', 'Rendered display', 'Stop-to-go', 'Clear within', 'Solid beyond', 'Key tolerance'];
   const missing = wantTags.filter((t) => ![...seen].some((s) => new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(s)));
   ok(!missing.length, 'the owner’s words leave the engine’s and rules’ tags drawn: ' + wantTags.join(', '), missing.join(', '));
   // and the refused row tells the cap and the next row's number, in the owner's words

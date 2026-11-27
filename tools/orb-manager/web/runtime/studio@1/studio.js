@@ -1581,7 +1581,8 @@
   };
   /* title, cap: {text, color, tip}, start: {label, title, on} (the head row's one control, at the
    * top of the list), rows (layerRows, with any gap), warnings: [{text}], add:
-   * {label, tip, on}, render: {label, note, title, on, active} (the Render pane's row, last),
+   * {label, tip, on, open, body} (open: body, the app's list, drawn directly under the button),
+   * render: {label, note, title, on, active} (the Render pane's row, last),
    * children: the footer (the app's switches) */
   S.Layers = function (p) {
     var cap = p.cap || {};
@@ -1606,7 +1607,9 @@
               h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg, visibility: r.eyeVis } }, r.eyeIcon)));
         }),
         list(p.warnings).map(function (w, i) { return h('div', { key: 'w' + i, className: 'st-warnrow' }, '⚠ ' + w.text); }),
-        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '' }, p.add.label) : null,
+        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '', 'aria-expanded': p.add.open ? 'true' : 'false' }, p.add.label) : null,
+        // N2 (owner, 2026-11-26): what the Add button opens, in the list directly under it
+        p.add && p.add.open && p.add.body ? h('div', { className: 'st-addlist' }, p.add.body) : null,
         // N1 (v1.9.4): the way into the Render pane (save, size, each view's frame rate, export) now
         // that no Go to menu lists it: the last row of every app's list, the kit's and the clock's
         p.render ? h('button', { type: 'button', className: cx('st-lrender', p.render.active ? 'on' : ''), onClick: p.render.on, title: p.render.title || '',

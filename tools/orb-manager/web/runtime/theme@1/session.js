@@ -961,7 +961,7 @@
       steps: function (n) { return W('session.journal.steps', { n: n }); },
       clock: function (at) { var d = new Date(at); return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); },
       get restoreTitle() { return W('session.journal.restore-title'); },
-      restoreBody: function (n, at) { return W('session.journal.restore-body', { steps: JW.steps(n), at: JW.clock(at) }); },
+      restoreBody: function (n, at) { return W('session.journal.restore-body', { n: n, at: JW.clock(at) }); },
       get restore() { return W('session.journal.restore'); },
       get notNow() { return W('session.journal.not-now'); },
       partialBody: function (k, n, why) { return W('session.journal.partial-body', { k: k + 1, n: n, why: why, steps: JW.steps(k) }); },

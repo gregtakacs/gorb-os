@@ -126,7 +126,7 @@ const canonHash = (o) => crypto.createHash('sha256').update(PATCH.canon(o)).dige
   B.ses.track();
   await B.ses.boot();
   B.ses.track(); await wait(400);
-  ok(B.offers.length === 1 && /Restore your unsaved changes \(\d+ steps/.test(B.offers[0].body), 'the reload offers the unsaved changes back', B.offers[0] && B.offers[0].body);
+  ok(B.offers.length === 1 && /^Puts back the \d+ steps you made since your last save/.test(B.offers[0].body), 'the reload offers the unsaved changes back', B.offers[0] && B.offers[0].body);
   await wait(500);
   const after = await app.toDoc(B.d, true);
   const hAfter = canonHash(JSON.parse(JSON.stringify(after)));

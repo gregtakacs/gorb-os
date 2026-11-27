@@ -437,7 +437,7 @@ async function main() {
     const A2 = await reload(driver, A);
     const offer = await waitFor('restore offer', 60000, async () => { const s = await stateOf(driver, A2).catch(() => null); return s && s.offer ? s : null; });
     note('offer after reload', offer.offer);
-    check('the reload offers “Restore your unsaved changes (' + N + ' steps, last at …)”', new RegExp('Restore your unsaved changes \\(' + N + ' steps, last at \\d\\d:\\d\\d\\)').test(offer.offer.body), offer.offer.body);
+    check('the reload offers “Puts back the ' + N + ' steps you made since your last save, the last at …”', new RegExp('^Puts back the ' + N + ' steps you made since your last save, the last at \\d\\d:\\d\\d\\. Undo walks back through them\\.$').test(offer.offer.body), offer.offer.body);
     await shot(driver, A2, '2-restore-offer', report);
     check('Restore pressed', (await offerPress(driver, A2, 'Restore')) === 'clicked');
     await sleep(3500);

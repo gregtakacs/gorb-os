@@ -580,7 +580,7 @@
   "session.journal.stale": { "text": "This editor was updated: Save to library to keep your work" },
   "session.journal.steps": { "text": { "one": "{n} step", "other": "{n} steps" }},
   "session.journal.restore-title": { "text": "Restore your unsaved changes?" },
-  "session.journal.restore-body": { "text": "Restore your unsaved changes ({steps}, last at {at})" },
+  "session.journal.restore-body": { "text": { "one": "Puts back the one change you made since your last save, at {at}. Undo takes it back off.", "other": "Puts back the {n} steps you made since your last save, the last at {at}. Undo walks back through them." }},
   "session.journal.restore": { "text": "Restore" },
   "session.journal.not-now": { "text": "Not now" },
   "session.journal.partial-body": { "text": "Step {k} of {n} could not be replayed: {why}. The {steps} before it can be restored." },

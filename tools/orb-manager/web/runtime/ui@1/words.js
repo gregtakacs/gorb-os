@@ -48,11 +48,24 @@
   var wordsPlural = function (locale, n) {
     try { return new Intl.PluralRules(locale).select(+n); } catch (e) { return +n === 1 ? 'one' : 'other'; }
   };
-  /* a placeholder the call did not pass is nothing; one it passed reads as the value would in a
-   * concatenation (a refusal's words and its English message read the same, undefined included) */
-  var wordsFill = function (s, vars) {
+  /* {site}, the Orb Studio site's name, when a call passes none (v1.9.5): the name a web host gives
+   * (GorbHost.site, the site's ORB_SITE_NAME, checked by OrbTheme.hostInfo), else the kit's own
+   * word for it, kit.site-name ("Orb Studio"): Orb Manager, standalone, names no site. So no word
+   * spells a domain, and a site that moves is an .env change. Read at each fill, never cached. */
+  var wordsSite = function (loc) {
+    var T = root.OrbTheme, hi = null;
+    try { hi = T && typeof T.hostInfo === 'function' ? T.hostInfo() : null; } catch (e) { hi = null; }
+    if (hi && typeof hi.site === 'string' && hi.site) return hi.site;
+    var e = wordsEntry(['kit'], loc || WORDS_LOCALE, 'kit.site-name');
+    return e && typeof e.text === 'string' ? e.text : '';
+  };
+  /* a placeholder the call did not pass is nothing ({site} excepted: the site's name above); one it
+   * passed reads as the value would in a concatenation (a refusal's words and its English message
+   * read the same, undefined included) */
+  var wordsFill = function (s, vars, loc) {
     return String(s).replace(/\{([a-z]+)\}/g, function (m, k) {
-      return vars && Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : '';
+      if (vars && Object.prototype.hasOwnProperty.call(vars, k)) return String(vars[k]);
+      return k === 'site' ? wordsSite(loc) : '';
     });
   };
   // the entry for a key: the app's own file, then the kit's, in the locale, then in en
@@ -74,7 +87,7 @@
       var n = vars && vars.n != null ? vars.n : 0, form = wordsPlural(locale, n);
       v = v[form] != null ? v[form] : v.other != null ? v.other : '';
     }
-    return wordsFill(v == null ? '' : v, vars);
+    return wordsFill(v == null ? '' : v, vars, locale);
   };
   S.words = function (app, locale) {
     var loc = locale || WORDS_LOCALE;
@@ -121,10 +134,10 @@
       raw = String(raw == null ? '' : raw);
       while ((m = re.exec(raw))) {
         if (!nodes[m[1]]) continue;
-        out.push(wordsFill(raw.slice(at, m.index), flatVars), nodes[m[1]]);
+        out.push(wordsFill(raw.slice(at, m.index), flatVars, loc), nodes[m[1]]);
         at = m.index + m[0].length;
       }
-      out.push(wordsFill(raw.slice(at), flatVars));
+      out.push(wordsFill(raw.slice(at), flatVars, loc));
       return out.filter(function (x) { return x !== ''; });
     };
     W.family = function (prefix, table) {

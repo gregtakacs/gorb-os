@@ -92,6 +92,27 @@ D['words:demo@pl'] = {
   ok(W('demo.site') === 'On the site', 'under the site, the entry’s web variant');
   window.OrbTheme = T0;
 }
+// ---- v1.9.5: {site}, the site's name, from the host and never a domain in the words
+{
+  const D2 = window.OrbData;
+  D2['words:demo@en']['demo.named'] = { text: 'Kept on {site}.', web: 'Saved on {site}, {name}.' };
+  const W = S.words('demo');
+  const T0 = window.OrbTheme;
+  delete window.OrbTheme;
+  ok(W('demo.named') === 'Kept on Orb Studio.', 'with no host, the kit’s own name: Orb Studio', W('demo.named'));
+  window.OrbTheme = { hostInfo: () => ({ kind: 'hub', site: '' }), hostText: (hub) => hub };
+  ok(W('demo.named') === 'Kept on Orb Studio.', 'a hub, which names no site: Orb Studio', W('demo.named'));
+  window.OrbTheme = { hostInfo: () => ({ kind: 'web', site: 'Test Studio' }), hostText: (hub, web) => web };
+  ok(W('demo.named', { name: 'Ann' }) === 'Saved on Test Studio, Ann.', 'a web host’s name fills {site}, web variant included', W('demo.named', { name: 'Ann' }));
+  ok(W('demo.named', { site: 'Given' }) === 'Saved on Given, .', 'a {site} the call passes wins');
+  ok(W.rich('demo.named', { name: 'Ann' }).join('') === 'Saved on Test Studio, Ann.', 'and the rich form fills it the same');
+  window.OrbTheme = { hostInfo: () => { throw new Error('boom'); }, hostText: (hub) => hub };
+  ok(W('demo.named') === 'Kept on Orb Studio.', 'a host that cannot answer is no name: Orb Studio');
+  window.OrbTheme = { hostInfo: () => ({ kind: 'web', site: '{name}' }), hostText: (hub, web) => web };
+  ok(W('demo.named', { name: 'Ann' }) === 'Saved on {name}, Ann.', 'a name is text, never read again as a placeholder');
+  window.OrbTheme = T0;
+  delete D2['words:demo@en']['demo.named'];
+}
 // ---- refusals as codes
 {
   const W = S.words('demo');

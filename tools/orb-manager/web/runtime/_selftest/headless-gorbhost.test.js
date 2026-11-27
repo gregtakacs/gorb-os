@@ -529,7 +529,7 @@ async function scenario(host, pathname, themeQuery, map) {
           if (cfg.keepThrow) throw new TypeError('Failed to fetch');
           st.keeps.push({ url: String(url), method: (o && o.method) || 'GET', type: o && o.headers && o.headers['Content-Type'], bytes: new Uint8Array(o.body) });
           if (cfg.keepStatus) return resp(cfg.keepStatus, { ok: false, error: cfg.keepError });
-          return resp(200, { ok: true, data: { name: SN, file: 'tint-Skeleton by @greg.orbtheme', origin: { site: 'https://orb-studio.net', designId: 'abcdefghijklmnopqrstuv', version: 3 } } });
+          return resp(200, { ok: true, data: { name: SN, file: 'tint-Skeleton by @greg.orbtheme', origin: { site: 'https://site.test', designId: 'abcdefghijklmnopqrstuv', version: 3 } } });
         }
         return resp(404, { ok: false, error: 'no route ' + p });
       };
@@ -747,6 +747,20 @@ async function scenario(host, pathname, themeQuery, map) {
     const words = ['Design', '1x', 'a'.repeat(25), 'x y', '', 7].filter((w) => H({ kind: 'web', back: site + '/me', from: w }).from !== '');
     ok(!words.length, 'a word of no token shape is no word', JSON.stringify(words));
     ok(H({ kind: 'web' }).back === '' && H({ kind: 'web' }).from === '', 'no back at all is none');
+    delete global.GorbHost;
+  }
+
+  // ---- v1.9.5: the site's name a web host gives (orb-os-net siteName()), checked again here
+  {
+    const H = (g) => { global.GorbHost = g; return OrbTheme.hostInfo(); };
+    ok(H({ kind: 'web', site: 'Test Studio' }).site === 'Test Studio', 'a web host’s name for itself is taken', JSON.stringify(H({ kind: 'web', site: 'Test Studio' })));
+    ok(H({ kind: 'web', site: '  Test Studio ' }).site === 'Test Studio' && H({ kind: 'web', site: 'test.theorb.studio' }).site === 'test.theorb.studio',
+      'trimmed, and a bare host (the site’s default name) is a name too');
+    const bad = ['', '   ', 'x'.repeat(65), 'Evil\nSubject', 'a\u0000b', 'a\u007fb', '<b>Studio</b>', 'Studio‮drow', 'a⁦b⁩', 'a‎b', 42, null, {}, ['Studio'], true];
+    const kept = bad.filter((s) => H({ kind: 'web', site: s }).site !== '');
+    ok(!kept.length, 'a name of no shape (empty, over 64, control, bidi or angle-bracket characters, not a string) is none', JSON.stringify(kept));
+    ok(H({ kind: 'web', site: 'x'.repeat(64) }).site.length === 64, 'exactly 64 characters is still a name');
+    ok(H({ kind: 'hub', site: 'Test Studio' }).site === '' && H(undefined).site === '', 'a hub carries none: Orb Manager never names a site');
     delete global.GorbHost;
   }
 

@@ -188,9 +188,9 @@ function tRowSite() {
   const ts = render(S.Fields, { fields: [sf] });
   const sbtn = by(ts, 'button').filter((n) => text(n) === 'Your library…');
   ok(pic.length === 0 && btns.length === 1 && btns[0].props.className === 'ui-ghost st-sm'
-    && btns[0].props.title === 'Pick a picture from your orb-studio.net library'
+    && btns[0].props.title === 'Pick a picture from your Orb Studio library'
     && by(ts, 'input').filter((n) => n.props.type === 'file').length === 0 && sbtn.length === 1
-    && sbtn[0].props.title === 'Pick a sound from your orb-studio.net library'
+    && sbtn[0].props.title === 'Pick a sound from your Orb Studio library'
     && text(t).indexOf('art.png') >= 0,
     'a file row under the site has no file input and a library button', btns.length + '/' + pic.length);
   const nf = render(S.Fields, { fields: [Kit.Fi('Art', () => {}, 'v')] });
@@ -261,13 +261,13 @@ async function tPickerStates() {
   T.library = { list: async () => ({ ok: true, assets: [] }), pick: async () => ({ ok: true }) };
   const t2 = render(S.LibraryPicker, P); await flush();
   const te = rerender();
-  const empty = text(te).indexOf('No pictures in your library yet.') >= 0 && text(te).indexOf('Add them on orb-studio.net, under Assets.') >= 0;
+  const empty = text(te).indexOf('No pictures in your library yet.') >= 0 && text(te).indexOf('Add them in Orb Studio, under Assets.') >= 0;
   const t2s = render(S.LibraryPicker, Object.assign({}, P, { kind: 'sound', accept: 'audio/*' })); await flush();
   const emptyS = text(rerender()).indexOf('No sounds in your library yet.') >= 0;
   T.library = { list: async () => ({ ok: false, message: 'Your library could not be reached' }), pick: async () => ({ ok: false }) };
   const t3 = render(S.LibraryPicker, P); await flush();
   const errt = text(rerender());
-  const errored = errt.indexOf('Your library could not be reached') >= 0 && errt.indexOf('Add them on orb-studio.net, under Assets.') < 0;
+  const errored = errt.indexOf('Your library could not be reached') >= 0 && errt.indexOf('Add them in Orb Studio, under Assets.') < 0;
   ok(loading && empty && emptyS && errored, "the picker's empty, loading and error states read as the contract says", [loading, empty, emptyS, errored].join());
 }
 async function tPickerPick() {
@@ -342,6 +342,15 @@ function tSoundPass() {
   tRowSite(); tRowHubDefault(); tRowLinkedHub();
   await tPickerFilter(); await tPickerStates(); await tPickerPick();
   tSoundPass();
+  // v1.9.5 D5: the words name the service (Orb Studio), never a domain, so they outlive the next move
+  {
+    const fs = require('fs'), path = require('path'), root = path.join(__dirname, '..', '..', '..', '..', '..');
+    const files = ['tools/orb-manager/web/runtime/studio@1/words.en.js', 'tools/orb-manager/web/words.en.js', 'apps/clock/editor/clock-words.en.js', 'apps/flights/editor/flights-words.en.js'];
+    const hits = [];
+    files.forEach((f) => { const p = path.join(root, f); if (!fs.existsSync(p)) return;
+      fs.readFileSync(p, 'utf8').split('\n').forEach((l, i) => { if (/"(text|web|hub)":\s*"[^"]*\b(orb-studio\.net|theorb\.studio)\b/.test(l) || /"(one|other)":\s*"[^"]*\borb-studio\.net/.test(l)) hits.push(f + ':' + (i + 1)); }); });
+    ok(!hits.length, 'D5: no user-facing word names the site by its domain (orb-studio.net, theorb.studio)', hits.join(', '));
+  }
   console.log(fails ? fails + ' FAIL' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL the suite threw: ' + ((e && e.stack) || e)); process.exit(1); });

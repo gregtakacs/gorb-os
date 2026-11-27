@@ -234,7 +234,8 @@ def write_summary(site, tag, prev, rows):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="publish_shelf.py",
                                  description="Publish a release's raised shelf apps to the site.")
-    ap.add_argument("--site", required=True, help="the site's host (or host:port), no scheme")
+    ap.add_argument("--site", required=True,
+                    help="the Orb Studio site's host (or host:port), no scheme")
     ap.add_argument("--tag", required=True, help="the release tag to publish")
     ap.add_argument("--root", default=os.path.abspath(os.path.join(HERE, os.pardir)),
                     help="the repository to read (default: this checkout)")
@@ -244,8 +245,8 @@ def main(argv=None):
 
     root = os.path.abspath(a.root)
     if not SITE_RE.match(a.site):
-        sys.stderr.write("publish_shelf: --site wants a host such as orb.takacsfamily.com, "
-                         "not %r\n" % a.site)
+        sys.stderr.write("publish_shelf: --site wants the Orb Studio site's host (or host:port), "
+                         "no scheme, not %r\n" % a.site)
         return 2
     if (git_text(root, "rev-parse", "--verify", "--quiet", "%s^{commit}" % a.tag) or "").strip() == "":
         sys.stderr.write("publish_shelf: %s is not a commit in %s\n" % (a.tag, root))

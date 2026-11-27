@@ -32,15 +32,16 @@ jobs:
         run: |
           test "$(cat version.txt)" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != version.txt $(cat version.txt)"; exit 1; }
           gh release create "${GITHUB_REF_NAME}" build/*.orbapp --generate-notes
-      # With ORB_SITE_TOKEN set (an orb-studio.net developer token for this app's slug), a tag push
-      # also queues the release on that site — docs/design.md §6.2 of orb-os-net. No secret,
-      # no step; the GitHub release alone is still a complete release.
-      - name: Publish to orb-studio.net
+      # With ORB_SITE_TOKEN set (a developer token from the Orb Studio site for this app's slug), a
+      # tag push also queues the release on that site — docs/design.md §6.2 of orb-os-net. No
+      # secret, no step; the GitHub release alone is still a complete release. The site is the
+      # ORB_SITE variable, else its production host (the SDK's DEFAULT_SITE).
+      - name: Publish to the Orb Studio site
         # (the secret is checked in the script: a step's own env is not visible to its `if`)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           ORB_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN }}
-          ORB_SITE: ${{ vars.ORB_SITE || 'orb-studio.net' }}
+          ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
         run: |
           if [ -z "$ORB_SITE_TOKEN" ]; then echo "publish: no ORB_SITE_TOKEN secret, skipped (GitHub release only)"; exit 0; fi
           SDK=$(find .sdk -name orbsdk.py | head -1)

@@ -7,7 +7,7 @@
 
 A release carries `sha256sums.txt`: one line per file the run attached, written once, at draft
 time, by `sha256sum -- *`. v1.7.0 through v1.8.3 were published without the
-`orb-web-<tag>.tar.gz` their own checksums list, and orb-studio.net's release pull refuses a
+`orb-web-<tag>.tar.gz` their own checksums list, and the Orb Studio site's release pull refuses a
 release whose files and checksums disagree — it requires every listed name to be served and
 refuses every served name that is not listed (src/lib/release-pull.ts: parseSha256Sums,
 verifyAssets). One disagreement therefore costs the whole release at the site. This program is

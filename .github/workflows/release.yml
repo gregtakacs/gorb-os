@@ -731,7 +731,9 @@ jobs:
       contents: read
     env:
       HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}
-      ORB_SITE: ${{ vars.ORB_SITE || 'orb.takacsfamily.com' }}
+      # the Orb Studio site's production host unless the ORB_SITE variable names another
+      # (orbsdk.py's DEFAULT_SITE; tools/host_publish_test.py holds this line to it)
+      ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
     defaults:
       run:
         working-directory: .

@@ -14,7 +14,7 @@ firmware, the shelf apps and the default theme built in:
 | `orb-manager-<tag>-linux-amd64.tar.gz` | Linux x86-64 | none (the sha256sums cover it) |
 | `orb-sdk-<os version>.tar.gz` | app developers ([apps/README.md](apps/README.md)); it carries the editor runtime and the migration runner, so `orbsdk.py check-migrations` works outside this repo | none |
 | `orb-firmware-<os version>.zip` | flashing a board over USB; the images and their flash plan ([docs/firmware-release-file.md](docs/firmware-release-file.md)) | none |
-| `orb-runtimes-<tag>.zip` | a site that hosts the editors: every runtime id, the migration runner and the editor API contract, with the `orb-runtimes.json` manifest orb-studio.net's release pull reads (SH1) | none (the sha256sums cover it) |
+| `orb-runtimes-<tag>.zip` | a site that hosts the editors: every runtime id, the migration runner and the editor API contract, with the `orb-runtimes.json` manifest the Orb Studio site's release pull reads (SH1) | none (the sha256sums cover it) |
 
 `.github/workflows/release.yml` builds and signs all three on GitHub Actions. It does
 the signing only when the secrets below exist. Without them it still ships: the
@@ -62,7 +62,7 @@ tell users how to get past the warning.
    **Publish release** at the bottom of the edit page. Nothing is public until you do.
    Publish it as it is: do not remove or add files on the edit page. `sha256sums.txt` names
    every file the run attached, the `release-check` workflow fails on a published release whose
-   files and checksums disagree, and orb-studio.net's release pull refuses such a release whole
+   files and checksums disagree, and the Orb Studio site's release pull refuses such a release whole
    (v1.7.0 to v1.8.3 were published without the `orb-web-<tag>.tar.gz` their checksums list). A
    file that must change takes a new tag.
 
@@ -308,7 +308,7 @@ on the site under that stamp and are named unchanged, not sent. A refused app fa
 job, not the release: the draft is out by the time the job runs, so fix the refusal and
 push the tag again (the site answers a re-send `already published`).
 
-**The secret `ORB_SITE_TOKEN`** is one developer token (orb-studio.net ruling 57) for the
+**The secret `ORB_SITE_TOKEN`** is one developer token (orb-os-net ruling 57) for the
 whole shelf: mint it on the site's `/dev` page with the account that owns the shelf apps —
 it is shown once — and store it as a **repository secret** (Settings → Secrets and
 variables → Actions → New repository secret; not a `release` environment secret: this job
@@ -317,9 +317,10 @@ app its account owns, which is why one secret is enough. A shelf app that
 is new to the site must be **claimed once on `/dev` first** (apps/README.md, step 5): a
 developer token publishes apps, it cannot create a slug.
 
-**The variable `ORB_SITE`** (same settings page, the Variables tab) names the site's host.
-Without it the job publishes to `orb.takacsfamily.com`; set it to `orb-studio.net` when
-that site goes live.
+**The variable `ORB_SITE`** (same settings page, the Variables tab) names the Orb Studio
+site's host. Without it the job publishes to the site's production host, `theorb.studio`
+(`DEFAULT_SITE` in `apps/sdk/orbsdk.py`, the one place this repo names it); set it to the
+beta's host, `test.theorb.studio`, to publish there instead.
 
 With no secret, the job prints what it would have published and a notice, and passes: a
 fork, and this repo before the first token, release exactly as before this job existed.
@@ -363,7 +364,7 @@ would publish before pushing it, from a clone with the tags fetched:
 - **`orb-runtimes-<tag>.zip`.** The editor runtimes as a release file of their own (SH1,
   orb-os-net design §12): `runtime/<id>/<file>` for every runtime id this hub serves,
   `runner/` with the migration runner, `contract/editor-api.json`, and the `orb-runtimes.json`
-  manifest that names all of it — the archive orb-studio.net's release pull reads with its own
+  manifest that names all of it — the archive the Orb Studio site's release pull reads with its own
   zip reader, and the one a site of your own can serve the editors from. `make runtimes` builds
   it from the hub binary you just built (the release job runs the same
   `packaging/orb-runtimes.py` directly); it is reproducible the way `make web` is, so two runs on

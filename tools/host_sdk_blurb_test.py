@@ -14,7 +14,10 @@ tests/fixtures/pagefix, reads the region back with `zipfile`, and checks that
     vendored-app reader's whole-statement match, and the runtime's migrate.js `{...};` match,
     which would stop early at a literal `};` in the text);
   * every hostile blurb is refused at build time by the sentence that says why;
-  * an app with neither an editor nor a page has no region to carry one, and is told so;
+  * an app with neither an editor nor a page still ships a region (v1.9.5): the stamp alone, so
+    its blurb rides too;
+  * app.json's icon rides the region as `orb-app-icon.png`, the file's own bytes, capped, and an
+    editor may not ship a member of that name;
   * no blurb means a stamp byte-identical to the one before this change.
 """
 import importlib.util
@@ -55,6 +58,20 @@ def scratch(appjson):
         m.pop(k) if v is None else m.update({k: v})
     json.dump(m, open(p, "w"), indent=2)
     return d
+
+
+def make_png(w, h, noise=False):
+    """An 8-bit RGB PNG, flat or random (random does not compress, so it is large)."""
+    import random
+    import struct
+    import zlib
+    rnd = random.Random(7)
+    rows = b"".join(b"\x00" + (bytes(rnd.getrandbits(8) for _ in range(w * 3)) if noise else b"\x40\x80\xc0" * w) for _ in range(h))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
 
 
 def refused(fn):
@@ -118,9 +135,53 @@ def main():
         why = refused(lambda: sdk.manifest(scratch({"blurb": bad})))
         ck(why is not None and "blurb" in why and says in why, "blurb %r refused saying %r (got %r)" % (bad, says, why))
 
-    # ---- an app with nowhere to carry it is told so ----
-    why = refused(lambda: sdk.manifest(scratch({"page": None, "blurb": "A fine app."})))
-    ck(why is not None and "neither an editor nor a page" in why, "blurb with no region is refused (%r)" % why)
+    # ---- an app with neither an editor nor a page: the stamp-only region carries it ----
+    dn = scratch({"page": None, "blurb": "A fine app."})
+    shutil.rmtree(os.path.join(dn, "page"))
+    zn = zipfile.ZipFile(io.BytesIO(sdk.editor_region(dn, sdk.manifest(dn), "v0.1.0")))
+    ck([i.filename for i in zn.infolist()] == ["orb-app.js"], "a stamp-only region (%r)" % [i.filename for i in zn.infolist()])
+    ck(json.loads(WHOLE.match(zn.read("orb-app.js")).group(1)).get("blurb") == "A fine app.", "its blurb rides the stamp")
+
+    # ---- the icon rides the region, as the file's own bytes ----
+    di = scratch({"icon": "icon.png"})
+    png = make_png(sdk.ICON_SIDE, sdk.ICON_SIDE)
+    open(os.path.join(di, "icon.png"), "wb").write(png)
+    zi = zipfile.ZipFile(io.BytesIO(sdk.editor_region(di, sdk.manifest(di), "v0.1.0")))
+    names = [i.filename for i in zi.infolist()]
+    ck(sdk.ICON_MEMBER in names and zi.read(sdk.ICON_MEMBER) == png, "the icon is a region member, byte for byte (%r)" % names)
+    ck(zi.getinfo(sdk.ICON_MEMBER).compress_type == zipfile.ZIP_STORED, "the icon member is stored")
+    ck(names.index(sdk.ICON_MEMBER) < min([names.index(n) for n in names if n.startswith("page/")] or [99]),
+       "the icon sits with the stored members, before the page's")
+    # a native app (no editor, no page) carries it too
+    dni = scratch({"page": None, "icon": "icon.png"})
+    shutil.rmtree(os.path.join(dni, "page"))
+    open(os.path.join(dni, "icon.png"), "wb").write(png)
+    zni = zipfile.ZipFile(io.BytesIO(sdk.editor_region(dni, sdk.manifest(dni), "v0.1.0")))
+    ck([i.filename for i in zni.infolist()] == ["orb-app.js", sdk.ICON_MEMBER], "a native app's region: stamp and icon")
+    # refusals: too big, the wrong size, not a PNG, and an editor shipping the member itself
+    big = scratch({"icon": "icon.png"})
+    open(os.path.join(big, "icon.png"), "wb").write(make_png(sdk.ICON_SIDE, sdk.ICON_SIDE, noise=True))
+    why = refused(lambda: sdk.editor_region(big, sdk.manifest(big), "v0.1.0"))
+    ck(why is not None and "at most %d" % sdk.ICON_PNG_MAX in why, "an icon over the cap is refused (%r)" % why)
+    small = scratch({"icon": "icon.png"})
+    open(os.path.join(small, "icon.png"), "wb").write(make_png(64, 64))
+    why = refused(lambda: sdk.editor_region(small, sdk.manifest(small), "v0.1.0"))
+    ck(why is not None and "px square" in why, "an icon of the wrong size is refused (%r)" % why)
+    fake = scratch({"icon": "icon.png"})
+    open(os.path.join(fake, "icon.png"), "wb").write(b"GIF89a not a png")
+    why = refused(lambda: sdk.editor_region(fake, sdk.manifest(fake), "v0.1.0"))
+    ck(why is not None and "not a PNG" in why, "a file that is not a PNG is refused (%r)" % why)
+    ed = scratch({"icon": "icon.png"})
+    open(os.path.join(ed, "icon.png"), "wb").write(png)
+    os.makedirs(os.path.join(ed, "editor"))
+    open(os.path.join(ed, "editor", "index.html"), "w").write("<!doctype html>\n")
+    open(os.path.join(ed, "editor", sdk.ICON_MEMBER), "wb").write(png)
+    json.dump({"entry": "index.html", "runtime": ["ui@1"]}, open(os.path.join(ed, "editor", "editor.json"), "w"))
+    mj = json.load(open(os.path.join(ed, "app.json"))); mj["editor"] = "editor"; mj.pop("page")
+    json.dump(mj, open(os.path.join(ed, "app.json"), "w"))
+    shutil.rmtree(os.path.join(ed, "page"))
+    why = refused(lambda: sdk.editor_region(ed, sdk.manifest(ed), "v0.1.0"))
+    ck(why is not None and sdk.ICON_MEMBER in why, "an editor shipping the icon member is refused (%r)" % why)
 
     # ---- the shelf's source-built apps each carry one, and it passes the rule ----
     for slug in ("clock", "flights"):

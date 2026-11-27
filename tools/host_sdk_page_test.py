@@ -278,9 +278,11 @@ def run(sdk, text=None):
     ck(b'"os_min": "v1.8.3"' in zmm.read("orb-app.js"),
        "a page-only app's stamp carries os_min (%r)" % zmm.read("orb-app.js"))
     ck(sdk.manifest(dm).get("os_min") == "v1.8.3", "os_min with a page and no editor is accepted")
-    ck(refused(lambda: sdk.manifest(scratch(appjson={"page": None, "os_min": "v1.8.3"})),
-                "neither an editor nor a page"),
-       "os_min with neither an editor nor a page is refused, and says both are missing")
+    # v1.9.5: every app ships a region (the stamp at least), so os_min rides an app with neither
+    dn = scratch(appjson={"page": None, "os_min": "v1.8.3"})
+    zn = read_region(region_of(sdk, dn))[0]
+    ck([i.filename for i in zn.infolist()] == ["orb-app.js"] and b'"os_min": "v1.8.3"' in zn.read("orb-app.js"),
+       "os_min with neither an editor nor a page rides a stamp-only region (%r)" % [i.filename for i in zn.infolist()])
     ck(refused(lambda: sdk.manifest(scratch(appjson={"os_min": 7})), "os_min is a release"),
        "os_min is still a release string")
 
@@ -456,10 +458,9 @@ def run(sdk, text=None):
        "the editor's bytes are the file's")
     ck(cd_size(rno) < CD_MAX and zfno.comment == b"", "no comment, and the directory is one piece")
     ck(sdk.editor_region(dno, sdk.manifest(dno), "v0.1.0") == rno, "and it is deterministic")
-    ck(refused(lambda: sdk.editor_region(scratch(rm="page"),
-                                        sdk.manifest(scratch(appjson={"page": None})), "v0.1.0"),
-                "neither an editor directory nor a page"),
-       "an app with neither asks for no region, and says so")
+    rn0 = sdk.editor_region(scratch(rm="page"), sdk.manifest(scratch(appjson={"page": None})), "v0.1.0")
+    ck([i.filename for i in read_region(rn0)[0].infolist()] == ["orb-app.js"],
+       "v1.9.5: an app with neither still ships a region, the stamp alone")
 
     # ---- the commands, through the CLI ----
     txt, rc, why = say(["build", scratch()])
@@ -514,7 +515,7 @@ def run(sdk, text=None):
 MUTANTS = (
     ("a page directory may be a symlink", "    if os.path.islink(d):", "    if 0:"),
     ("app.json may not name a page",
-     '"editor", "shelf", "os_min", "icon", "page"}', '"editor", "shelf", "os_min", "icon"}'),
+     '"editor", "shelf", "os_min", "icon", "page", "blurb"}', '"editor", "shelf", "os_min", "icon", "blurb"}'),
     ("any page value is a name", "    if not g:", "    if 0:"),
     ("a page may be its own editor",
      "    if ed is not None and os.path.realpath(d) == os.path.realpath(ed):", "    if 0:"),
@@ -549,17 +550,15 @@ MUTANTS = (
      "        for name, data in []:"),
     ("the editor's members stay home", "        for name, data in members:",
      "        for name, data in []:"),
-    ('os_min needs an editor still', '        if not m.get("editor") and not m.get("page"):',
-     '        if not m.get("editor"):'),
-    ("os_min rides nothing at all", '        if not m.get("editor") and not m.get("page"):',
-     "        if 0:"),
+    ("os_min rides nothing at all", '    if m.get("os_min"):\n        st["os_min"] = m["os_min"]',
+     "    if 0:\n        st[\"os_min\"] = m[\"os_min\"]"),
     ("a page joins a tree-built region", "    if editor and page_dir(appdir, m):", "    if 0:"),
     ("container builds no region for a page",
-     "    if not editor and (editor_dir(appdir, m) or page_dir(appdir, m)):",
+     '    if not editor and not (m.get("editor") and editor_dir(appdir, m) is None):',
      "    if not editor and editor_dir(appdir, m):"),
     ("build leaves the page to the compiler",
-     "        elif page_dir(d, m):\n            editor_region(d, m, version(d))",
-     "        elif 0:\n            editor_region(d, m, version(d))"),
+     '        if editor_dir(d, m) or page_dir(d, m) or not m.get("editor"):',
+     "        if editor_dir(d, m):"),
     ("a page names nothing in particular",
      '             "not %r" % (path, p))', '             "app.json: %r" % (path,))'),
 )

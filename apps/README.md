@@ -209,15 +209,19 @@ hub alike, however the app arrived (hub, or a file copied over USB and installed
 menu); older firmware refuses the same way but says only "failed". An app that needs a newer OS than its
 imports alone show (the flight tracker needs v1.2.8's theme pool and app-picked frames)
 names the oldest release in `app.json`: `"os_min": "v1.2.8"`. The SDK writes it into the
-stamp in the app's editor region, so it needs an `"editor"` or a `"page"`, and Orb Manager refuses to
+stamp in the app's editor region (every app ships one since v1.9.5), and Orb Manager refuses to
 install the app on older firmware, saying to update the firmware first.
 
 An app can say in one line what it does, for its page on the site: `"blurb": "Counts down 25
 minutes of work, then a break."` in `app.json`. It is plain text of at most 280 characters, one
 line, with no control or text-direction characters (the SDK refuses anything else at build time,
-with the reason). Like `os_min` it rides the stamp in the editor region, so it needs an
-`"editor"` or a `"page"`; Orb Manager's `extract-editors` reports it as the row's `blurb`, and the
-site shows it on the app's page when a version is published.
+with the reason). It rides the stamp in the editor region beside `os_min`. Since v1.9.5 every
+app ships that region, even one with neither an `"editor"` nor a `"page"` (the stamp alone; the
+orb never installs a region and serves a page only from `page/index.html`, so nothing changes on
+the device). The region also carries the PNG `app.json`'s `"icon"` names, as `orb-app-icon.png`
+(at most 64 KB; the module keeps the 565 disc the orb draws). Orb Manager's `extract-editors`
+reports the row's `blurb` and writes the icon to `app-icons/<slug>.png`, and the site shows both
+on the app's page when a version is published.
 
 ## Folding an app into gorb-os
 

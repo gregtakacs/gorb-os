@@ -61,7 +61,7 @@ Object.keys(E.PRESETS).forEach((k) => {
   const fc = E.face(Object.assign({}, OPTS, { design: d, train: P.train || 'classic', hands: P.hands, handFinish: P.handFinish }));
   const inp = input(d, fc), st = S.build(inp);
   presets++;
-  ok(st[0].id === 'outer' && st[1].id === 'glass' && st[st.length - 1].band === 'plate', k + ': crystal pinned on top, plate at the bottom');
+  ok(st[0].id === 'outer' && st[1].id === 'shine' && st[2].id === 'glass' && st[st.length - 1].band === 'plate', k + ': crystal pinned on top (case, outer shine, glass: E5), plate at the bottom');
   ok(new Set(ids(st)).size === st.length, k + ': every layer appears once');
   ok(fc.hands.every((h) => st.some((x) => x.id === 'hand:' + h.id)), k + ': every hand is a layer');
   ok((d.comps || []).every((c) => st.some((x) => x.id === (c.type === 'hand' ? 'hand:' : 'comp:') + c.id)), k + ': every complication is a layer, a hand as a hand');

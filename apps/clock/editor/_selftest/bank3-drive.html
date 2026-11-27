@@ -292,10 +292,11 @@
       ok('the preview row is one opaque square, the whole glass (§60)', pv.n_frames === 1 && pv.w === pv.h && pv.w === 466,
          pv.w + 'x' + pv.h + ' x' + pv.n_frames);
     }
-    // CE5 (?tiles=1, v1.9.2-ed): the case-tile rasters the distinguishability script measures.
-    // One tile per CASE_STYLES id at BOTH crops, drawn by the editor's own drawCaseThumb on a
-    // scratch 112px canvas; this page only hands over the pixels (zlib+base64 in PAYLOAD) and
-    // asserts the tiles drew. Pairwise separation is python's arithmetic, not the page's.
+    // CE5/E4 (?tiles=1): the case-tile rasters the distinguishability script measures. One
+    // tile per CASE_STYLES id at the crop in use (the editor's CASE_THUMB_CROP) and at v1.9.3's
+    // 130 px slice of the top arc, the before it is compared with, drawn by the editor's own
+    // drawCaseThumb on a scratch 112px canvas; this page only hands over the pixels (zlib+base64
+    // in PAYLOAD) and asserts the tiles drew. Pairwise separation is python's arithmetic.
     if (QP.get('tiles') === '1') {
       const CASE_IDS = Object.keys(E.CASE_STYLES);
       IT.caseEls = {};
@@ -308,8 +309,8 @@
         return btoa(s);
       };
       const CH0 = 8192;
-      const tiles = { current: {}, closeup: {} };
-      const CROPS = { current: IT.CASE_THUMB_CROP, closeup: IT.CASE_THUMB_CLOSEUP };
+      const tiles = { current: {}, before: {} };
+      const CROPS = { current: IT.CASE_THUMB_CROP, before: { sx: 168, sy: -2, sw: 130, sh: 130 } };
       for (const id of CASE_IDS) {
         IT.caseEls[id] = tile;
         for (const pk of Object.keys(tiles)) {
@@ -321,9 +322,9 @@
         }
       }
       ok('every case style got a tile at both crops',
-        CASE_IDS.every((id) => tiles.current[id] && tiles.closeup[id]), CASE_IDS.length + ' ids');
+        CASE_IDS.every((id) => tiles.current[id] && tiles.before[id]), CASE_IDS.length + ' ids');
       const payload = { ids: CASE_IDS, presets: Object.keys(tiles), current: 'current',
-        candidate: 'closeup', crops: CROPS, tiles };
+        before: 'before', crops: CROPS, tiles };
       say('TILES ' + JSON.stringify({ crops: CROPS, ids: CASE_IDS.length }));
       say('PAYLOAD: Z' + await z64(new TextEncoder().encode(JSON.stringify(payload))));
     }

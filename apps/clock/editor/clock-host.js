@@ -41,10 +41,12 @@
     '.wc-ifoot{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:8px}.wc-ifoot>button{flex:1}',
     '.wc-sec{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--mut);padding:10px 0 2px;border-top:1px solid var(--line);margin-top:4px}',
     '.wc-sec.first{border-top:0;margin-top:0}.wc-hint{font-size:12px;color:var(--mut)}',
+    '.wc-addcards{padding:2px 4px 8px}',
     '.wc-cards{display:grid;grid-template-columns:1fr;gap:6px}.wc-card{text-align:left;white-space:normal;padding:8px 10px;border-radius:var(--r)}',
     '.wc-card b{display:block;font-weight:600}.wc-card span{display:block;color:inherit;opacity:.75;font-size:11px;margin-top:2px}',
     '.wc-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}',
-    '.wc-tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:var(--r);border:1px solid;cursor:pointer;font-size:11px;white-space:nowrap}',
+    // E4: a tile's name wraps under its picture rather than running into the next tile
+    '.wc-tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:var(--r);border:1px solid;cursor:pointer;font-size:11px;line-height:1.25;min-width:0;text-align:center;white-space:normal;overflow-wrap:break-word}',
     '.wc-grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}',
     '.wc-right{display:flex;flex-direction:column;min-height:0;height:100%}',
     // For the whole watch (change 7): rows like the layers', under the list
@@ -269,9 +271,18 @@
   }
 
   /* ---- the panes ---- */
+  // the opened catalogue brings itself into the list's view, under its button
+  function addSeen(el) { var b = el && el.parentNode && el.parentNode.previousSibling; if (b && b.scrollIntoView) b.scrollIntoView({ block: 'start' }); }
   function Left(c) {
     var Rv = useCtl(c); R.useEffect(afterDraw);
     var L = ctl.studioVals(Rv).studioLayers || {};
+    // N2 (owner, 2026-11-26): parts are added from the left: Add a part opens the catalogue here,
+    // directly under its button; picking one adds it and selects it, and the right shows it
+    if (L.add) L = Object.assign({}, L, { add: Object.assign({}, L.add, { body: h('div', { className: 'wc-cards wc-addcards', ref: addSeen }, list(Rv.catOpts).map(function (a, i) {
+      var card = h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label, a.tag ? h('small', { className: 'st-etag' }, a.tag) : null), h('span', null, a.blurb));
+      // the Watchmaker parts, after the everyday ones, under their own head
+      return a.group ? h(R.Fragment, { key: i }, h('div', { className: 'wc-sec' }, a.group), card) : card;
+    })) }) });
     // change 7 (clock-bench-phase1 §5.2): under the list, For the whole watch, the settings that
     // are no layer; then the Mechanical switch
     return h(S.Layers, L,
@@ -317,7 +328,7 @@
   }
   function tiles(opts, sz) {
     return h('div', { className: 'wc-tiles' }, list(opts).map(function (t, i) {
-      return h('div', { key: i, className: 'wc-tile', onClick: t.pick, style: { borderColor: t.bd, background: t.bg, color: t.fg } },
+      return h('div', { key: i, className: 'wc-tile', onClick: t.pick, title: t.label || t.name || undefined, style: { borderColor: t.bd, background: t.bg, color: t.fg } },
         h('canvas', { ref: t.ref, width: sz, height: sz, style: { display: 'block', width: '100%', height: 'auto', borderRadius: '50%' } }), t.label || t.name || '');
     }));
   }
@@ -339,15 +350,9 @@
         Rv.isMove ? h('div', { className: 'wc-cards', style: { paddingTop: '6px' } }, list(Rv.trainOpts).map(function (t, i) {
           return h('button', { key: i, className: 'wc-card', onClick: t.pick, title: t.blurb, style: { background: t.bg, borderColor: t.bd, color: t.fg } }, h('b', null, t.name), h('span', null, t.short));
         })) : null,
-        Rv.isComps && Rv.noSel ? h(R.Fragment, null,
-          h('div', { className: 'wc-hint', style: { paddingTop: '8px' } }, CW('clock.select-a-part-on-the-dial-or-in')),
-          h('div', { className: 'wc-cards' }, list(Rv.catOpts).map(function (a, i) {
-            var card = h('button', { key: i, className: 'wc-card', onClick: a.go, title: a.tip, style: { opacity: a.op, cursor: a.cursor } }, h('b', null, a.label, a.tag ? h('small', { className: 'st-etag' }, a.tag) : null), h('span', null, a.blurb));
-            // the Watchmaker parts, after the everyday ones, under their own head
-            return a.group ? h(R.Fragment, { key: i }, h('div', { className: 'wc-sec' }, a.group), card) : card;
-          }))) : null,
-        Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112),
-          h('div', { className: 'wc-sec', 'data-a': 'case-glass' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
+        // E5: Case and Glass are panes of their own, each with its own tiles
+        Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112)) : null,
+        Rv.isGlass ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
         Rv.handGrid ? h(R.Fragment, null,
           h('div', { className: 'wc-sec first', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, CW('clock.default-style'),
             h('button', { className: 'ui-ghost wc-sm', onClick: Rv.resetHands, title: CW('clock.every-hand-back-to-the-default-style') }, CW('clock.reset'))),

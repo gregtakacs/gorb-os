@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
-"""CE5 — every case tile must read as a DIFFERENT CASE, not a different label.
+"""E4 (CE5 option B, owner ruling 2026-11-26): every case tile must read as a DIFFERENT
+CASE, not a different label.
 
-What the eye decides in the editor is the tile: one 112x112 canvas that crops a
-256x256 shelf render of the style. This script measures, for every ordered pair
-of case styles, how far apart the two tiles actually are — mean absolute channel
-difference at 64px and 96px — under the crop the editor uses today
-(CASE_THUMB_CROP) and under the close-up candidate CASE_THUMB_CLOSEUP. The
-close-up is the fix for "they all look alike at a glance" (v1.9.2-ed CE5).
+What the eye decides in the editor is the tile: one 112x112 canvas, shown round, that crops
+the editor's own 466 px render of the style. This script measures, for every pair of case
+styles, how far apart the two tiles actually are: the mean absolute channel difference over
+the visible disc at 64px and 96px, and the share of the disc that visibly changes at full
+size. It does that for the crop the editor draws with (CASE_THUMB_CROP: the case perimeter at
+half past one, about 2x) and, for comparison only, for v1.9.3's 130 px slice of the top arc.
 
-How: it drives _selftest/bank3-drive.html in chromium headless — the same page
-and pipeline the shelf re-bake uses (tools/orbchrome.py) — which mounts the
-editor on the Flux preset, renders one tile per CASE_STYLES id at both crops,
-and prints the rasters plus the editor's own crop constants. Python decodes,
-resizes, scores every pair, and prints the table.
+How: it drives _selftest/bank3-drive.html in chromium headless (the same page and pipeline
+the shelf re-bake uses, tools/orbchrome.py), which mounts the editor on the Flux preset,
+renders one tile per CASE_STYLES id at both crops with the editor's own drawCaseThumb, and
+prints the rasters. Python decodes, resizes, scores every pair and prints the table.
 
-Both presets are printed, and the worst pair with its margin against the floor. The crop in
-use is reported, never asserted: the task says a green run that calls today's crop
-indistinguishable is a pass, because that non-separation IS the finding. The candidate is
-reported the same way by default — this first measurement is what the owner decides on;
---strict turns the candidate's sub-floor pairs into exit 1 once a crop is being chosen.
+The crop in use is the gate: every pair must clear both floors, or the run exits 1. The
+v1.9.3 crop is printed beside it, never asserted.
 
-Run:  python3 apps/clock/editor/_selftest/case_distinguishability.py
-Flags: --verbose | --dump (PNGs to $DUMP_DIR) | --floor=N (default 8.0) | --strict
-Exit codes: 0 measured and reported / 1 --strict and the candidate fails / 2 drive or parse.
+Run:  python3 apps/clock/editor/_selftest/case_distinguishability.py   (make check-editor runs it)
+Flags: --verbose | --dump (PNGs to $DUMP_DIR) | --floor=N (mean floor) | --area=N (visible % floor)
+Exit codes: 0 every pair apart / 1 a pair too alike / 2 drive or parse.
 """
 import base64
 import html
@@ -43,15 +40,23 @@ import deploy_test_folder as deploy  # noqa: E402  same-directory staging
 
 TILE_PX = 112          # the editor's own tile box
 MEASURES = (64, 96)    # downscales the eye settles at, per the spec
-SEP_FLOOR = 8.0        # mean abs channel diff (0..255) a pair must beat
+# The floors. A style is named by a feature on its band (a rivet, the reeding, a ledge), so two
+# tiles share most of their pixels however good the crop is, and the mean is small even when the
+# eye tells them apart at once. The floors sit where v1.9.3's crop failed and the eye agreed
+# (coin edge / riveted there: 0.81 and 1.4%, one band of metal); a single rivet on the 2x rim is
+# about 3.5% of the disc. Below either floor a pair is called one case.
+SEP_FLOOR = 2.5        # mean abs channel diff (0..255) over the disc a pair must reach
+AREA_FLOOR = 2.5       # percent of the disc that must visibly change between two styles
+VIS_STEP = 24          # a channel step the eye sees on a 112 px tile
 PASS_MARK = "RESULT: PASS"
 
 VERBOSE = "--verbose" in sys.argv
 DUMP = "--dump" in sys.argv           # write every tile as a PNG (--dump-dir), for the eye
-STRICT = "--strict" in sys.argv       # make sub-floor candidate pairs exit 1, not just be reported
-for _a in sys.argv:                   # --floor=N sets the separation floor the table prints against
+for _a in sys.argv:                   # --floor=N / --area=N move the floors the table prints against
     if _a.startswith("--floor="):
         SEP_FLOOR = float(_a.split("=", 1)[1])
+    if _a.startswith("--area="):
+        AREA_FLOOR = float(_a.split("=", 1)[1])
 
 
 def write_png(path, rgba, side):
@@ -163,39 +168,77 @@ def downscale(px, n):
     return out
 
 
+def in_disc(n):
+    """The tile is drawn round (clock-host.js tiles(): border-radius 50%), so only the pixels
+    inside the inscribed circle are ever seen: the corners are left out of every score."""
+    r = n / 2.0
+    return [[(x + 0.5 - r) ** 2 + (y + 0.5 - r) ** 2 <= r * r for x in range(n)] for y in range(n)]
+
+
 def score(a, b):
-    """Mean absolute channel difference between two same-size RGB grids (0..255)."""
-    tot = sum(abs(ca[c] - cb[c]) for ra, rb in zip(a, b) for ca, cb in zip(ra, rb) for c in range(3))
-    return tot / (len(a) * len(a) * 3)
+    """Mean absolute channel difference (0..255) over the visible disc of two RGB grids."""
+    mask = in_disc(len(a))
+    tot = n = 0
+    for ra, rb, rm in zip(a, b, mask):
+        for ca, cb, m in zip(ra, rb, rm):
+            if m:
+                tot += sum(abs(ca[c] - cb[c]) for c in range(3))
+                n += 3
+    return tot / n
+
+
+def visible_area(a, b):
+    """Percent of the visible disc where the two tiles differ by at least VIS_STEP in some
+    channel at full tile size: how much of the tile the eye can see change, which the mean
+    understates when a style differs in a thin band (coin edge's reeding, a rivet)."""
+    mask = in_disc(len(a))
+    hit = n = 0
+    for ra, rb, rm in zip(a, b, mask):
+        for ca, cb, m in zip(ra, rb, rm):
+            if m:
+                n += 1
+                hit += max(abs(ca[c] - cb[c]) for c in range(3)) >= VIS_STEP
+    return 100.0 * hit / n
 
 
 def pair_scores(tiles, ids):
-    """{(a, b): [score@64, score@96]} for every ordered pair, tiles decoded once."""
-    grids = {i: [downscale(decode_tile(tiles[i]), n) for n in MEASURES] for i in ids}
+    """{(a, b): [mean@64, mean@96, visible % @112]} for every pair, tiles decoded once."""
+    full = {i: decode_tile(tiles[i]) for i in ids}
+    grids = {i: [downscale(full[i], n) for n in MEASURES] for i in ids}
     return {(a, b): [score(grids[a][k], grids[b][k]) for k in range(len(MEASURES))]
+            + [visible_area(full[a], full[b])]
             for i, a in enumerate(ids) for b in ids[i + 1:]}
 
 
-def report_pairs(scores, preset, label):
-    """Print every pair worst-first; return (all clear the floor?, worst pair line)."""
+def clears(s):
+    return min(s[:len(MEASURES)]) >= SEP_FLOOR and s[-1] >= AREA_FLOOR
+
+
+def report_pairs(scores, label):
+    """Print every pair worst-first; return (all clear both floors?, the pairs that do not)."""
     say(f"\n### {label}")
-    ranked = sorted(scores.items(), key=lambda kv: min(kv[1]))
-    worst = ranked[0]
+    ranked = sorted(scores.items(), key=lambda kv: min(kv[1][:len(MEASURES)]))
     for (a, b), s in ranked:
-        flag = "ok" if min(s) >= SEP_FLOOR else "NEAR-IDENTICAL"
-        say(f"  {a:<10} vs {b:<10}  64px {s[0]:7.2f}  96px {s[1]:7.2f}  {flag}")
-    say(f"  worst pair {worst[0][0]} vs {worst[0][1]} = {min(worst[1]):.2f} (floor {SEP_FLOOR})")
-    return min(worst[1]) >= SEP_FLOOR, worst
+        flag = "ok" if clears(s) else "TOO ALIKE"
+        say(f"  {a:<8} vs {b:<8}  64px {s[0]:6.2f}  96px {s[1]:6.2f}  visible {s[2]:5.1f}%  {flag}")
+    worst_mean = ranked[0]
+    worst_area = min(scores.items(), key=lambda kv: kv[1][-1])
+    say(f"  worst mean {worst_mean[0][0]} vs {worst_mean[0][1]} = {min(worst_mean[1][:len(MEASURES)]):.2f}"
+        f" (floor {SEP_FLOOR}); least visible {worst_area[0][0]} vs {worst_area[0][1]}"
+        f" = {worst_area[1][-1]:.1f}% (floor {AREA_FLOOR}%)")
+    bad = [(a, b) for (a, b), s in scores.items() if not clears(s)]
+    return not bad, bad
 
 
 def main():
     payload = drive()
     ids, tiles, crops = payload["ids"], payload["tiles"], payload["crops"]
     verbose(f"[drive] {len(ids)} case styles at crops {', '.join(crops)}; drive reported clean")
-    say("CE5 case-tile distinguishability — mean abs channel diff per pair")
-    say(f"  {TILE_PX}px tiles, measured at {'/'.join(str(n) + 'px' for n in MEASURES)};"
-        f" separation floor {SEP_FLOOR} (below it the pair reads as one case at a glance)")
-    cur, cand = payload["current"], payload["candidate"]
+    say("E4 case-tile distinguishability: every pair of case tiles, as the round tile shows them")
+    say(f"  {TILE_PX}px tiles; mean abs channel diff at {'/'.join(str(n) + 'px' for n in MEASURES)}"
+        f" (floor {SEP_FLOOR}) and the share of the disc that visibly changes, any channel"
+        f" >= {VIS_STEP} (floor {AREA_FLOOR}%)")
+    cur, before = payload["current"], payload["before"]
     if DUMP:
         ddir = os.environ.get("DUMP_DIR") or os.getcwd()
         os.makedirs(ddir, exist_ok=True)
@@ -203,34 +246,18 @@ def main():
             for i in ids:
                 write_png(os.path.join(ddir, f"{p}-{i}.png"), decode_rgba(tiles[p][i]), TILE_PX)
         say(f"  tiles dumped as PNGs under {ddir}")
-    scores = {p: pair_scores(tiles[p], ids) for p in (cur, cand)}
-    cur_green, cur_worst = report_pairs(scores[cur], cur,
-                                        f"CURRENT crop {crops[cur]} — reported, not a gate")
-    cand_green, cand_worst = report_pairs(scores[cand], cand,
-                                          f"CANDIDATE close-up crop {crops[cand]}")
-    n_bad = sum(1 for s in scores[cand].values() if min(s) < SEP_FLOOR)
+    _, before_bad = report_pairs(pair_scores(tiles[before], ids),
+                                 f"BEFORE: v1.9.3's crop {crops[before]}, reported, not a gate")
+    green, bad = report_pairs(pair_scores(tiles[cur], ids),
+                              f"IN USE: the editor's CASE_THUMB_CROP {crops[cur]}")
     say("\n## Summary")
-    if cur_green:
-        say(f"  current crop: every pair clears {SEP_FLOOR} (worst {min(cur_worst[1]):.2f})")
-    else:
-        say("  current crop: at least one pair is INDISTINGUISHABLE — the finding CE5 predicted:"
-            f" worst {cur_worst[0][0]} vs {cur_worst[0][1]} = {min(cur_worst[1]):.2f}, floor {SEP_FLOOR}")
-    if cand_green:
-        say(f"  candidate crop: every pair clears {SEP_FLOOR} (worst {min(cand_worst[1]):.2f})"
-            " — the close-up separates the cases and is the fix to adopt")
-    else:
-        say(f"  candidate crop: {n_bad} pair(s) still under the floor (worst "
-            f"{cand_worst[0][0]} vs {cand_worst[0][1]} = {min(cand_worst[1]):.2f})")
-        say("  WHAT THAT MEANS (CE5's measurement, reported not hidden): the close-up candidate is")
-        say("  WORSE than today's crop, not better. Both tiles are mostly the dial — the case band is")
-        say("  a few percent of the pixels — so the mean sees the same meteorite texture twice and the")
-        say("  profile that names the style never enters the number. No rectangle over the live render")
-        say("  fixes that; candidate (A), drawing the section itself, is the one that can, and these")
-        say("  numbers are the evidence for the owner's choice. --dump writes every tile as a PNG.")
-    if STRICT and not cand_green:
-        say("\nCE5 GATE (--strict): RED — the candidate crop does not separate every case pair.")
+    say(f"  v1.9.3's crop: {len(before_bad)} pair(s) too alike")
+    if not green:
+        say(f"  crop in use: {len(bad)} pair(s) too alike: " + ", ".join(f"{a}/{b}" for a, b in bad))
+        say("\nE4 GATE: RED, the case tiles in use do not tell every style apart.")
         return 1
-    say("\nCE5: MEASURED AND REPORTED — floor %s, both presets printed, drive clean." % SEP_FLOOR)
+    say(f"  crop in use: all {len(ids) * (len(ids) - 1) // 2} pairs clear both floors")
+    say("\nE4 GATE: GREEN, every case tile in use is measurably its own.")
     return 0
 
 

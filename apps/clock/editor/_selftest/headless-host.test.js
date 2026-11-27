@@ -188,6 +188,46 @@ require('../clock-host.js');
     ctl.componentDidUpdate = cdu; ctl.settled3 = st3; window.ClockHost.STALL_MS = 15000;
     ok(calls >= 5 && !/stopped drawing/.test(why || ''), 'a bake drives the class\u2019s update itself, so a rebuild needs no pane to draw', calls + ' updates · ' + (why || 'baked'));
   }
+  // E6 (owner ruling 2026-11-26): a bake never depends on Pause. With the watch playing (the
+  // ticker turning the bank while the bake runs), the host's bake hands back the theme, and the
+  // watch is still playing after it
+  {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const keepE6 = JSON.parse(JSON.stringify(window.ClockHost.snap()));
+    app.adopt(window.ClockHost.templateSnap('plain'));
+    ctl.setState({ playing: true }); ctl.startTimer();
+    let turned = 0, last = ctl.state.frame;
+    const spy = setInterval(() => { if (ctl.state.frame !== last) { turned++; last = ctl.state.frame; } }, 20);
+    let why = null, out = null;
+    try { out = await app.bake(window.ClockHost.snap(), {}); } catch (e) { why = e.message; }
+    await sleep(600);
+    clearInterval(spy);
+    // node's canvases paint nothing, so here the walk ends at the baker's blank-plate tripwire; what
+    // this holds is that a playing watch never keeps a bake at the movement's gate. The bytes of a
+    // bake made while the watch plays are bake-parity.js's (the runner's hosted page plays) and the
+    // browser proof's.
+    ok((out && out.bytes) || /walked plate came back blank/.test(why || ''), 'E6: the watch playing, the bake goes through the movement\u2019s gate to the walk, never waiting on Pause', why || (out && out.bytes ? out.bytes.length + ' B' : 'nothing'));
+    ok(ctl.state.playing && turned > 0, 'E6: and the watch kept playing through it, never paused for it', turned + ' frames turned');
+
+    app.adopt(keepE6);
+  }
+  // E6: Pause pauses the whole watch: the stage's time (the hands, the cage, the dates) holds where
+  // it was, Play goes back to live time, and a bake still reads the watch's own time, never the
+  // pause. (The suite's clock is frozen and ticks a millisecond per read: live time moves by reads.)
+  {
+    ctl.setState({ playing: false, timeMode: 'live' });
+    const t1 = ctl.stageNow().getTime();
+    for (let i = 0; i < 50; i++) Date.now();
+    const t2 = ctl.stageNow().getTime(), live = ctl.now().getTime();
+    ok(t1 === t2, 'E6: paused, the stage shows the time it was paused at, hands and all', (t2 - t1) + ' ms moved');
+    ok(live - t1 >= 50, 'E6: while the bake\u2019s clock (now) stays live', (live - t1) + ' ms on');
+    ctl.setState({ playing: true });
+    const t3 = ctl.stageNow().getTime(), now3 = Date.now();
+    ok(t3 > live && now3 - t3 <= 5, 'E6: Play goes back to live time', (now3 - t3) + ' ms behind');
+    ctl.setState({ playing: false }); const t4 = ctl.stageNow().getTime();
+    ok(t4 > t1 + 50, 'E6: and the next Pause holds the new moment, not the old one', (t4 - t1) + ' ms later');
+    ctl.setState({ playing: true });
+  }
   ok(window.ClockHost.ctl().REBAKE_SETTLE_MS === 30000, 'a re-timed bake waits 30 s for the rebuilt movement, not 2 minutes');
   // a picture the design names that never loads is refused by name, never baked as the fallback
   // dial or hands the stage shows for it (Bronze, 2026-11-21)

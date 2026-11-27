@@ -603,6 +603,23 @@ const quiet = () => advance(20000);
     global.GorbHost = undefined; global.fetch = async (url, o) => { if (down) throw new TypeError('Failed to fetch'); return fh.fetch(url, o); };
   }
 
+  // ---- the Versions panel on a site (orb-os-net v1.9.5): offered when GorbHost says versions
+  {
+    fresh(); fh = fakeHub({ site: true });
+    location.pathname = '/v1.2.3/';
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true };
+    const v0 = await boot('');
+    ok(v0.ses.versionsHere() === false, 'a site page whose GorbHost does not say versions keeps none here');
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true, versions: true };
+    const v1 = await boot('');
+    ok(v1.ses.versionsHere() === true && OrbTheme.hostInfo().versions === true, 'a site page whose GorbHost says versions has the Versions panel');
+    global.GorbHost = { kind: 'web', api: '/studio-api', versions: 'yes' };
+    ok(OrbTheme.hostInfo().versions === false, 'a versions flag that is not a boolean is no flag');
+    global.GorbHost = undefined; location.pathname = ON_HUB;
+    ok(OrbTheme.hostInfo().versions === true, 'the hub always has its versions');
+    global.fetch = async (url, o) => { if (down) throw new TypeError('Failed to fetch'); return fh.fetch(url, o); };
+  }
+
   // ---- the site: a journal names only art the owner's library holds (ruling 42); the kit uploads none
   {
     const site = () => {
@@ -698,6 +715,39 @@ const quiet = () => advance(20000);
     await edits(s1, 1, () => ({ size: 44 })); await quiet();
     ok(s1.state.size === 44 && sitePuts(seen) === before && s1.ses.journalStatus().text === NOT_HELD && body('').steps.length === 2,
       'site: a picture named only by the unsaved design’s starting document is checked too: no write, the same words', sitePuts(seen) - before + ' puts: ' + (s1.ses.journalStatus() || {}).text);
+    // orb-os-net v1.9.5: the address names what a reload reopens on the site too, as the site
+    // launches an editor: ?unsaved=1 for the unsaved design, ?theme=<design id> once it is saved
+    seen = site();
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true };
+    const w0 = await boot('?back=x');
+    w0.ses.restart({ from: 'blank' }); w0.ses.track(); await advance(10);
+    await edits(w0, 1); await quiet();
+    ok(/[?&]unsaved=1/.test(addresses[addresses.length - 1] || '') && /back=x/.test(addresses[addresses.length - 1] || ''), 'site: the unsaved design\u2019s address says ?unsaved=1, the rest of the query kept', addresses.join());
+    ok(await w0.ses.saveDraft({ name: 'Fresh', doc: await w0.ses.doc(true) }), 'site: Save makes it a design');
+    await edits(w0, 1, () => ({ size: 77 })); await quiet();
+    const wid = (w0.ses.opened || {}).id || '';
+    ok(wid.length === 22 && new RegExp('[?&]theme=' + wid).test(addresses[addresses.length - 1] || '') && !/unsaved=1/.test(addresses[addresses.length - 1] || ''), 'site: once saved, the address opens it by its design id, as the site launches it', addresses.join());
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true };
+    addresses.length = 0;
+    const w1 = await boot('');
+    w1.ses.restart({ from: 'blank' }); w1.ses.track(); await advance(10);
+    await edits(w1, 1); await quiet();
+    ok(!addresses.length, 'site: a page that keeps no journal leaves its address alone', addresses.join());
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true };
+    // orb-os-net v1.9.5: a template of the editor release itself carries a picture. The site counts
+    // it as held by everyone (its listing's `held`), so the unsaved design started from it is
+    // journaled, and a reload brings the picture back through the asset door, by its hash
+    seen = site();
+    fh.held.set(hashOf(PIC2), { prefix: PIC2.slice(0, PIC2.indexOf(',')), bytes: new Uint8Array(Buffer.from(PIC2.slice(PIC2.indexOf(',') + 1), 'base64')) });
+    const t0 = await boot('');
+    edit(t0, { pic: PIC2 });   // the template's own picture, on screen before the journal starts
+    t0.ses.restart({ from: 'template:plate' }); t0.ses.track(); await advance(10);
+    await edits(t0, 2, (i) => ({ size: 60 + i })); await quiet();
+    ok(body('') && body('').steps.length === 2 && body('').art[hashOf(PIC2)] && body('').anchor.from === 'template:plate' && !uploads(seen) && t0.ses.journalStatus().text !== NOT_HELD,
+      'site: a design started from a template with a picture the release carries is journaled (the listing says it is held), nothing uploaded', (t0.ses.journalStatus() || {}).text);
+    const t1 = await boot('?unsaved=1', {}, ['restore']);
+    ok(t1.state.pic === PIC2 && t1.state.size === 61, 'site: and Restore brings the template\u2019s picture back from the site by its hash', String(t1.state.pic).slice(0, 40) + ' ' + t1.state.size);
+    fh.held.clear();
     // the site's 413 cap counts the whole body, base and the unsaved design's anchorDoc included
     seen = site();
     const f = await boot('');

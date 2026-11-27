@@ -102,7 +102,7 @@
     var back = kind === 'web' && typeof raw.back === 'string' && raw.back.length <= 512 &&
       /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*$/.test(raw.back) ? raw.back : '';
     var from = kind === 'web' && typeof raw.from === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.from) ? raw.from : '';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', versions: typeof raw.versions === 'boolean' ? raw.versions : kind === 'hub', back: back, from: from });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
@@ -756,11 +756,12 @@
      * all, pinned ones included, on the hub (versions.go). An explicit save or a send keeps an
      * unnamed one; Save this version (an explicit save: the journal is cleared) a named, pinned
      * one. Opening a version puts it on screen as one undo step, and so one journal step, never
-     * writing the version; Save over writes the version from what is on screen. A site answers no
-     * version route yet (its panel says where its versions are kept), and off the hub there are
-     * none. api.versionsRev moves on whenever versions may have changed, for a panel to refetch. */
+     * writing the version; Save over writes the version from what is on screen. A site keeps them
+     * when its GorbHost says `versions` (orb-os-net v1.9.5: a signed-in studio session), under the
+     * same routes; a site page without it says where its versions are kept, and off the hub there
+     * are none. api.versionsRev moves on whenever versions may have changed, for a panel to refetch. */
     api.versionsRev = 0;
-    api.versionsHere = function () { return !!api.hubOrb() && OrbTheme.hostInfo().kind !== 'web'; };
+    api.versionsHere = function () { return !!api.hubOrb() && (OrbTheme.hostInfo().kind !== 'web' || OrbTheme.hostInfo().versions === true); };
     var vUrl = function (op, nm, q) {
       return OrbTheme.hostUrl(op ? '/library/version/' + op : '/library/versions') + app() + '&name=' + encodeURIComponent(nm) + (q || '');
     };
@@ -1373,6 +1374,9 @@
       if (!lr.ok || !lr.data || !Array.isArray(lr.data.assets)) return { r: Object.assign({}, lr, { ok: false, code: '' }) };
       jlib = new Set();
       lr.data.assets.forEach(function (a) { if (a && typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/.test(a.sha256)) jlib.add(a.sha256); });
+      // the art the editor release itself carries (its templates' pictures and sounds), which the
+      // site counts as held by everyone, as stock art is (orb-os-net v1.9.5): named, never listed
+      if (Array.isArray(lr.data.held)) lr.data.held.forEach(function (h) { if (typeof h === 'string' && /^[0-9a-f]{64}$/.test(h)) jlib.add(h); });
       return { missing: miss() };
     };
     var jFlush = async function (now, J) {
@@ -1446,15 +1450,21 @@
       return !!K && !K.dead && !K.nostore && !K.stopped && !K.writing && K.ver === K.written;
     };
 
-    // the address names what a reload reopens (K10's boot door): ?entry=<name>, or ?unsaved=1
+    // the address names what a reload reopens (K10's boot door): ?entry=<name>, or ?unsaved=1. On a
+    // web host (orb-os-net v1.9.5) an entry is opened by its design id, as the site launches it
+    // (?theme=<id>), so a reload of the tab reopens it and offers its journal; an entry this page
+    // knows no id for keeps the address it has
     var jAddress = function (J) {
-      if (J.addressed || OrbTheme.hostInfo().kind !== 'hub') return;
+      var web = OrbTheme.hostInfo().kind === 'web';
+      if (J.addressed || (web && !OrbTheme.hostInfo().journal)) return;
+      var wid = web && J.name && api.opened && api.opened.name === J.name && typeof api.opened.id === 'string' && /^[A-Za-z0-9_-]{22}$/.test(api.opened.id) ? api.opened.id : '';
+      if (web && J.name && !wid) return;
       var h = root.history, L = root.location;
       if (!h || typeof h.replaceState !== 'function' || !L) return;
       try {
         var q = new URLSearchParams(L.search);
         ['entry', 'unsaved', 'theme', 'src', 'orb'].forEach(function (k) { q.delete(k); });
-        if (J.name) q.set('entry', J.name); else q.set('unsaved', '1');
+        if (wid) q.set('theme', wid); else if (J.name) q.set('entry', J.name); else q.set('unsaved', '1');
         h.replaceState(h.state, '', L.pathname + '?' + q.toString());
         J.addressed = true;
       } catch (e) { /* an address this page cannot set */ }

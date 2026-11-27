@@ -61,7 +61,7 @@
     var back = kind === 'web' && typeof raw.back === 'string' && raw.back.length <= 512 &&
       /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*$/.test(raw.back) ? raw.back : '';
     var from = kind === 'web' && typeof raw.from === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.from) ? raw.from : '';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', versions: typeof raw.versions === 'boolean' ? raw.versions : kind === 'hub', back: back, from: from });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };

@@ -20,8 +20,9 @@
 // entry, pinned ones included; a save (/api/design/save) and a keep (fold) keep an unnamed one,
 // unless it repeats the newest version's design; &version=named&label= a named, pinned one,
 // refused before the save is written when every version is pinned; the oldest unpinned dropped
-// past ten; numbers never reused; forget what=all takes them, what=draft leaves them. The site
-// (opts.site) answers none of the version routes, as orb-os-net does not yet.
+// past ten; numbers never reused; forget what=all takes them, what=draft leaves them. The fake's
+// site (opts.site) answers none of the version routes: orb-os-net answers them since v1.9.5 (its
+// own suites hold them), and the kit offers them there only when GorbHost says versions.
 //   hub.versions // Map app -> Map name -> {next, list: [{n, label, pinned, at, appVersion, by, sum, doc}]}
 //
 // opts.site: the site's half (orb-os-net site-journal) instead of the hub's, by its rules
@@ -32,11 +33,15 @@
 // capped whole at 4 MB of changes plus 1 MB of anchor (base and anchorDoc count), 413; and the
 // assets doors read-only: GET /assets with no query (the library's listing), GET /asset?sha256=
 // (bytes), and no upload door (POST /asset answers 405).
+// hub.held (orb-os-net v1.9.5): the art the site's pinned editor release carries itself (its
+// templates' pictures and sounds), sha256 -> {prefix, bytes}: held by everyone, as stock art is.
+// The listing names it as `held` (no row of the library), the asset door serves it, and a journal
+// naming it is taken.
 'use strict';
 const crypto = require('crypto');
 module.exports = function fakeHub(opts) {
   opts = opts || {};
-  const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [], assets = new Map(), versions = new Map();
+  const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [], assets = new Map(), versions = new Map(), held = new Map();
   const res = (status, body) => ({ ok: status < 300, status, json: async () => JSON.parse(JSON.stringify(body)), arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer });
   const env = (data) => res(200, { ok: true, data });
   const no = (error) => res(400, { ok: false, error });
@@ -122,7 +127,7 @@ module.exports = function fakeHub(opts) {
     return { name, design, bytes: u.length };
   };
   const hub = {
-    drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, site: !!opts.site,
+    drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, held, site: !!opts.site,
     journalStore: opts.journal !== false,   // false: a host with no journal routes (the site before its half)
     source: opts.source || { source: 'library', relation: 'same' },
     refuse: null,                       // a sentence: every save and keep answers with it
@@ -145,9 +150,9 @@ module.exports = function fakeHub(opts) {
       if (u.pathname === '/api/editor/source') return env(hub.source);
       if (hub.site && u.pathname === '/api/assets' && (o && o.method && o.method !== 'GET')) return refuse(405, 'GET only');
       if (hub.site && u.pathname === '/api/assets' && u.search) return no('the library listing takes no query');
-      if (hub.site && u.pathname === '/api/assets') return env({ assets: [...assets.entries()].map(([h, a]) => ({ sha256: h, kind: 'picture', prefix: a.prefix, size: a.bytes.length, name: a.name })) });
+      if (hub.site && u.pathname === '/api/assets') return env(Object.assign({ assets: [...assets.entries()].map(([h, a]) => ({ sha256: h, kind: 'picture', prefix: a.prefix, size: a.bytes.length, name: a.name })) }, held.size ? { held: [...held.keys()].sort() } : {}));
       if (hub.site && u.pathname === '/api/asset' && (!o || !o.method || o.method === 'GET')) {
-        const a = assets.get(u.searchParams.get('sha256') || '');
+        const a = assets.get(u.searchParams.get('sha256') || '') || held.get(u.searchParams.get('sha256') || '');
         return a ? { ok: true, status: 200, arrayBuffer: async () => a.bytes.buffer.slice(a.bytes.byteOffset, a.bytes.byteOffset + a.bytes.length), json: async () => ({}) } : refuse(404, 'no such image');
       }
       if (hub.site && u.pathname === '/api/asset') return refuse(405, 'GET only');
@@ -169,7 +174,10 @@ module.exports = function fakeHub(opts) {
           if (!hub.site) addVersion(app, name, d, 'save', named ? u.searchParams.get('label') || '' : null);
           end(app, name);
           if (u.searchParams.get('unsaved') === '1') end(app, '');
-          return env({ name, rev: d.saved.at, docHash: sha(servedOf(app, name)) });
+          // the site answers a save by design id with the id it wrote (orb-os-net W4b step 3)
+          const did = hub.site && (u.searchParams.has('id') || u.searchParams.get('saveAs') === '1')
+            ? crypto.createHash('sha256').update(app + '/' + name).digest('base64').replace(/[^A-Za-z0-9]/g, 'x').slice(0, 22) : null;
+          return env(Object.assign({ name, rev: d.saved.at, docHash: sha(servedOf(app, name)) }, did ? { design: did } : {}));
         }
         case '/api/library/entries':
           return env(hub.entries(app));
@@ -269,7 +277,7 @@ module.exports = function fakeHub(opts) {
             const named = new Set(Object.keys(j.art && typeof j.art === 'object' ? j.art : {}));
             const walk = (v) => { if (typeof v === 'string') { const m = /^orb-asset:([0-9a-f]{64})$/.exec(v); if (m) named.add(m[1]); } else if (v && typeof v === 'object') for (const k of Object.keys(v)) walk(v[k]); };
             walk(j);
-            const missing = [...named].filter((h) => !assets.has(h)).sort();
+            const missing = [...named].filter((h) => !assets.has(h) && !held.has(h)).sort();
             if (missing.length) return refuse(400, 'a picture or sound these changes use is not in your library: save to library to keep it', { code: 'missing-art', missing: missing.slice(0, 64) });
           }
           const art = new Map(J.art);

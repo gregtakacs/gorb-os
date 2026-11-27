@@ -3,41 +3,41 @@
   "apps": [
     {
       "slug": "color_picker",
-      "version": "v1.9.0",
-      "sha256": "d3c563609283e35c62930f025494b72f57beca82748144a1dab4da144d68bfd5",
-      "source": "gregtakacs/orb-apps color_picker-v1.9.0 (36ce9b3)",
+      "version": "v1.9.5",
+      "sha256": "ef34d55068afc6a7043c855499874be23c3bea94138be84509ba5975f0b77dc5",
+      "source": "gregtakacs/orb-apps color_picker-v1.9.5 (be8a1e3)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": null
     },
     {
       "slug": "gallery",
-      "version": "v1.9.0",
-      "sha256": "b2bc52984623c481bd1e55165e380030c66faafa69f839c773903b5d0447fbb6",
-      "source": "gregtakacs/orb-apps gallery-v1.9.0 (44858cf)",
+      "version": "v1.9.5",
+      "sha256": "ea36ea25775100273bfe5a6e04a63d1bbc36ebb8b8b0dff15f6cd90178e7050d",
+      "source": "gregtakacs/orb-apps gallery-v1.9.5 (be8a1e3)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     },
     {
       "slug": "pomodoro",
-      "version": "v1.9.0",
-      "sha256": "60f0c5c7e2c84a188a6058ee52ef71aa2e312122d77ceaebf7d7dc2fc537927c",
-      "source": "gregtakacs/orb-apps pomodoro-v1.9.0 (a4da84b)",
+      "version": "v1.9.5",
+      "sha256": "f2793cd6251e19ecf6bc08711164062ac47acd0c7da07b5e8699456bf5acaba6",
+      "source": "gregtakacs/orb-apps pomodoro-v1.9.5 (be8a1e3)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     },
     {
       "slug": "radar",
-      "version": "v1.9.0",
-      "sha256": "22d0605ebb604bc3d0ce1d0596c74bcd96f105e806bb3861436ad4da3c78e90b",
-      "source": "gregtakacs/orb-apps radar-v1.9.0 (886cdcd)",
+      "version": "v1.9.5",
+      "sha256": "9bb90408f3910fb5a294656c3549f8eb53feb4e4125ce68074cfb7ec9854758a",
+      "source": "gregtakacs/orb-apps radar-v1.9.5 (be8a1e3)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     },
     {
       "slug": "weather",
-      "version": "v1.9.0",
-      "sha256": "e8af333655b44cf05d061b13daebd0a01a2156501e340489723a4624f0d10cd7",
-      "source": "gregtakacs/orb-apps weather-v1.9.0 (886cdcd)",
+      "version": "v1.9.5",
+      "sha256": "795da2d10976798a08c022c216c9add6e9cca62e5c96c4a76a78d23fe6ea387b",
+      "source": "gregtakacs/orb-apps weather-v1.9.5 (be8a1e3)",
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     }

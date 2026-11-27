@@ -26,6 +26,13 @@
     rubikmono: ['Funky · Rubik Mono', '"Rubik Mono One", sans-serif'], majormono: ['Funky · Major Mono', '"Major Mono Display", monospace'], glitch: ['Funky · Rubik Glitch', '"Rubik Glitch", sans-serif'], rampart: ['Funky · Rampart', '"Rampart One", sans-serif'],
     shrikhand: ['Funky · Shrikhand', '"Shrikhand", serif'], lobster: ['Funky · Lobster', '"Lobster", cursive'], pacifico: ['Funky · Pacifico', '"Pacifico", cursive'], creepster: ['Funky · Creepster', '"Creepster", cursive'],
     blackops: ['Funky · Black Ops', '"Black Ops One", sans-serif'], silkscreen: ['Pixel · Silkscreen', '"Silkscreen", monospace'], pressstart: ['Pixel · Press Start', '"Press Start 2P", monospace'], vt323: ['Pixel · VT323', '"VT323", monospace'],
+    // v1.9.5 (owner, 2026-11-27): the faces the old Orb Studio's text-time themes used, by how often
+    // (dseg7 300, bigshoulders 148, inter 105, sairastencil 40, montserrat 22, ...); the importer maps to these keys
+    dseg7: ['Digital · DSEG7', '"DSEG7 Classic", monospace'], bigshoulders: ['Big Shoulders Display', '"Big Shoulders Display", "Arial Narrow", sans-serif'],
+    inter: ['Inter', '"Inter", "Helvetica Neue", Arial, sans-serif'], sairastencil: ['Saira Stencil One', '"Saira Stencil One", sans-serif'],
+    montserrat: ['Montserrat', '"Montserrat", sans-serif'], manrope: ['Manrope', '"Manrope", sans-serif'], poppins: ['Poppins', '"Poppins", sans-serif'],
+    specialelite: ['Special Elite (typewriter)', '"Special Elite", "Courier New", monospace'], newsreader: ['Newsreader', '"Newsreader", Georgia, serif'],
+    cinzeldeco: ['Cinzel Decorative', '"Cinzel Decorative", Georgia, serif'], plexmono: ['IBM Plex Mono', '"IBM Plex Mono", monospace'],
   };
   const FONT_NAME = (k) => { const f = FONTS[k] && FONTS[k][1], m = f && f.match(/"([^"]+)"/); return m ? m[1] : null; };
   const TYPEFACES = Object.fromEntries(Object.entries(FONTS).filter(([k]) => k !== 'auto').map(([k, v]) => [k, v[0]]));

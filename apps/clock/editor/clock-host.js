@@ -104,7 +104,7 @@
   function snap() {
     var s = ctl.state;
     var snd = ctl.sndDesign ? ctl.sndDesign() : null;
-    return { name: ctl.themeName(), dial: s.dial, design: ctl.design(), cfg: ctl.cfg(), seeds: s.seeds, hands: s.hands, handFinish: s.handFinish,
+    return { name: ctl.themeName(), dial: s.dial, design: ctl.design(), cfg: ctl.cfg(), seeds: s.seeds,
       caseStyle: s.caseStyle, caseMetal: s.caseMetal, glassStyle: s.glassStyle, train: s.train, caseOpen: s.caseOpen, themeName: s.themeName,
       scratch: !!s.scratch, sounds: snd ? sndSnap(snd) : null, base: s.scratch ? 'blank' : s.dial };
   }
@@ -122,7 +122,7 @@
   }
   // a snapshot's identity in one field order, whoever built it (the host stamps base, a
   // template builds its fields in its own order): the same watch is the same key
-  var FIELDS = ['dial', 'design', 'cfg', 'seeds', 'hands', 'handFinish', 'caseStyle', 'caseMetal', 'glassStyle', 'train', 'caseOpen', 'themeName', 'scratch', 'sounds'];
+  var FIELDS = ['dial', 'design', 'cfg', 'seeds', 'caseStyle', 'caseMetal', 'glassStyle', 'train', 'caseOpen', 'themeName', 'scratch', 'sounds'];
   var keyOf = function (d) {
     try { return JSON.stringify(FIELDS.map(function (k) { return d[k] === undefined ? null : d[k]; })); } catch (e) { return String(Math.random()); }
   };
@@ -146,7 +146,7 @@
     var Ee = E();
     var o = { dial: d.dial, designs: Object.assign({}, ctl.state.designs), themeName: nameOf(d), scratch: !!d.scratch };
     o.designs[d.dial] = Ee.canonDesign(JSON.parse(JSON.stringify(d.design)));
-    ['cfg', 'seeds', 'hands', 'handFinish', 'caseStyle', 'caseMetal', 'glassStyle', 'train', 'caseOpen'].forEach(function (k) { if (d[k] != null) o[k] = d[k]; });
+    ['cfg', 'seeds', 'caseStyle', 'caseMetal', 'glassStyle', 'train', 'caseOpen'].forEach(function (k) { if (d[k] != null) o[k] = d[k]; });
     if (d.sounds) {
       var held = ((ctl.state.sounds || {})[d.dial] || {}).up || {};
       o.sounds = Object.assign({}, ctl.state.sounds); o.sounds[d.dial] = Object.assign({}, d.sounds, { up: (d.sounds.upRef && ups[d.sounds.upRef]) || held });
@@ -157,15 +157,16 @@
   }
   // a template, as designed (the clock's pick after From scratch: no author's light rides over)
   function templateSnap(id) {
-    var P = E().template(id);
-    return { name: P.name, dial: id, design: E().canonDesign(JSON.parse(JSON.stringify(P.design))), cfg: Object.assign({}, P.cfg || {}),
-      seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, hands: 'auto', handFinish: 'auto', caseStyle: P.caseStyle || 'polished',
+    // E1/E2: the template through the 3 → 4 step, as the class reads it (its preset())
+    var P = E().template(id), D4 = Base.migrateHandsOwn({ dial: id, design: P.design, cfg: {}, hands: P.hands, handFinish: P.handFinish }).design;
+    return { name: P.name, dial: id, design: E().canonDesign(D4), cfg: Object.assign({}, P.cfg || {}),
+      seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, caseStyle: P.caseStyle || 'polished',
       caseMetal: P.caseMetal || 'auto', glassStyle: P.glassStyle || 'domed', train: P.train || 'classic', caseOpen: 221.5, themeName: '', scratch: false, sounds: null };
   }
   function scratchSnap() {
     var P = E().SCRATCH;
     return { name: 'Untitled', dial: 'scratch', design: E().canonDesign(JSON.parse(JSON.stringify(P.design || { comps: [], noDial: true }))), cfg: Object.assign({}, P.cfg),
-      seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, hands: 'auto', handFinish: 'auto', caseStyle: P.caseStyle, caseMetal: P.caseMetal,
+      seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, caseStyle: P.caseStyle, caseMetal: P.caseMetal,
       glassStyle: P.glassStyle, train: P.train, caseOpen: 221.5, themeName: '', scratch: true, sounds: null };
   }
   // the watch a snapshot draws, small: the class's thumbnail walk on the snapshot's state
@@ -187,6 +188,7 @@
     if (ctl) return ctl;
     host = c;
     ctl = new Hosted({});
+    ctl.hostSay = hostSay;   // E3: what the class tells the author lands on the host's status line
     // the composer's mount, less what the host owns (the session's boot and the Edit door, the
     // calibration, the history's keys)
     ctl.__mount = (async function () {
@@ -364,10 +366,6 @@
         // E5: Case and Glass are panes of their own, each with its own tiles
         Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112)) : null,
         Rv.isGlass ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
-        Rv.handGrid ? h(R.Fragment, null,
-          h('div', { className: 'wc-sec first', style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, CW('clock.default-style'),
-            h('button', { className: 'ui-ghost wc-sm', onClick: Rv.resetHands, title: CW('clock.every-hand-back-to-the-default-style') }, CW('clock.reset'))),
-          tiles(Rv.handOpts, 104)) : null,
         h(S.Fields, F)),
       Rv.hasDel ? h('div', { className: 'wc-ifoot' }, h('button', { className: 'ui-danger', onClick: Rv.delSel }, CW('clock.remove-dellabel', { dellabel: Rv.delLabel }))) : null);
   }
@@ -375,11 +373,11 @@
   /* ---- Your colours (clock-yes-items-design §5): every colour row the clock offers has an
    * address over the host's snapshot, read and written here, so a slot's change reaches a field
    * whose pane is closed. comp:<id>/<field> (a part's or a hand's own colour; outline, glow and
-   * scale/<field> inside it), dial/<field> (the design's), cfg/shColor (the shadows'). An address
+   * scale/<field> inside it; a hand's lume and shadow, E1), dial/<field> (the design's). An address
    * whose part is gone answers undefined, and its link is dropped. ---- */
   var ART = ['wd', 'sf', 'mk', 'bg'];
-  var COMP_F = /^comp:([A-Za-z0-9_-]{1,32})\/(color|outline|glow|wbg|wink|accent|moonColor|moonColor2|moonBg|bg|discColor|textColor|scale\/(?:color|rim|color12|colorQ|glow))$/;
-  var DIAL_F = /^dial\/(color|overlay|bezelInk|handLume|(?:wd|sf|mk|bg)(?:Key|FinishColor|FinishKey))$/;
+  var COMP_F = /^comp:([A-Za-z0-9_-]{1,32})\/(color|outline|lume|shadow|glow|wbg|wink|accent|moonColor|moonColor2|moonBg|bg|discColor|textColor|scale\/(?:color|rim|color12|colorQ|glow))$/;
+  var DIAL_F = /^dial\/(color|overlay|bezelInk|(?:wd|sf|mk|bg)(?:Key|FinishColor|FinishKey))$/;
   // a picture's adjustments (Y3): its colourise colour and its wash's two ends, inside <p>Adj
   var ADJ_F = /^dial\/(wd|sf|mk|bg)Adj(Tint|From|To)$/;
   var str = function (v) { return v == null ? '' : String(v); };
@@ -389,6 +387,8 @@
       var c = de && list(de.comps).filter(function (q) { return String(q.id) === m[1]; })[0];
       if (!c) return undefined;
       if (m[2] === 'outline') return c.outline ? str(c.outline.color) : undefined;
+      if (m[2] === 'shadow') return c.type === 'hand' ? str((c.shadow || {}).color) : undefined;
+      if (m[2] === 'lume') return c.type === 'hand' ? str(c.lume || 'none') : undefined;
       if (m[2] === 'glow') return c.glow ? str(c.glow.color) : 'none';
       if (m[2] === 'scale/glow') return c.scale ? (c.scale.glow ? str(c.scale.glow.color) : 'none') : undefined;
       if (m[2].indexOf('scale/') === 0) return c.scale ? str(c.scale[m[2].slice(6)]) : undefined;
@@ -404,7 +404,6 @@
     }
     m = DIAL_F.exec(String(addr || ''));
     if (m) return !de ? undefined : m[1] === 'overlay' ? E().overlayOf(de) : str(de[m[1]]);
-    if (addr === 'cfg/shColor') return d ? str((d.cfg || {}).shColor) : undefined;
     return undefined;
   }
   function setColour(d, addr, hex) {
@@ -413,6 +412,7 @@
     if (m) {
       var c = n.design.comps.filter(function (q) { return String(q.id) === m[1]; })[0];
       if (m[2] === 'outline') c.outline = Object.assign({}, c.outline, { color: hex });
+      else if (m[2] === 'shadow') c.shadow = Object.assign({ dist: 1, blur: 1, op: 1 }, c.shadow, { color: hex });
       else if (m[2] === 'glow') c.glow = Object.assign({ color: hex, blur: 3 }, c.glow || {}, { color: hex });
       else if (m[2] === 'scale/glow') c.scale.glow = Object.assign({ color: hex, blur: 3, opacity: 0.8 }, c.scale.glow || {}, { color: hex });
       else if (m[2].indexOf('scale/') === 0) c.scale[m[2].slice(6)] = hex;
@@ -428,8 +428,7 @@
       return n;
     }
     m = DIAL_F.exec(addr);
-    if (m) { n.design[m[1]] = hex; return n; }
-    n.cfg = Object.assign({}, n.cfg, { shColor: hex });
+    if (m) n.design[m[1]] = hex;
     return n;
   }
   /* the six roles (owner, 2026-11-22; Zion may rename them in the words), over every colour
@@ -449,6 +448,9 @@
       if (c.type === 'hand') {
         add(at + 'color', c.shows === 'second' ? 'accent' : 'hands', lab('clock.colour'));
         if (c.outline) add(at + 'outline', 'hands', lab('clock.outline-colour'));
+        // E1: the hand's own lume and shadow colour (the lume once it has one)
+        if (/^#[0-9a-f]{6}$/i.test(String(c.lume || ''))) add(at + 'lume', 'lume', lab('clock.lume'));
+        if (!(c.shadow && c.shadow.off)) add(at + 'shadow', 'hands', lab('clock.shadow-tint'));
         if (c.scale && c.scale.style && c.scale.style !== 'none') SCALE_F.forEach(function (f) {
           var plots = /^(plots|framed|noir)$/.test(c.scale.style);
           if (f[0] === 'rim' && !plots) return;
@@ -476,8 +478,6 @@
     });
     add('dial/overlay', 'accent', CW('clock.the-os-s-overlay'));
     if (de.bezelInk != null || (d && E().BEZEL && E().BEZEL[d.caseStyle]) || (d && d.caseStyle === 'insert')) add('dial/bezelInk', 'case', CW('clock.insert-colour'));
-    add('dial/handLume', 'lume', CW('clock.part-field', { part: CW('clock.hand-set'), field: CW('clock.lume') }));
-    add('cfg/shColor', 'hands', CW('clock.shadow-colour'));
     return out;
   }
   // the seed (§5): the dial colour, the print colour, the hand colour, the accent, the lume
@@ -491,18 +491,21 @@
     hands.forEach(function (c) { if (!print && c.scale) print = hex(c.scale.color); if (!hand && c.shows !== 'second') hand = hex(c.color); });
     return [{ name: CW('clock.role-dial'), hex: dial, role: 'dial' }, { name: CW('clock.role-print'), hex: print || dc('black'), role: 'print' },
       { name: CW('clock.role-hands'), hex: hand || dc('charcoal'), role: 'hands' }, { name: CW('clock.role-accent'), hex: Ee.overlayOf(de), role: 'accent' },
-      { name: CW('clock.role-lume'), hex: hex(de.handLume) || dc('mint'), role: 'lume' }];
+      { name: CW('clock.role-lume'), hex: hands.map(function (c) { return hex(c.lume); }).filter(Boolean)[0] || dc('mint'), role: 'lume' }];
   }
 
   /* ---- what the host asks of the clock ---- */
   var presets = function () { return root.WatchEngine ? Object.keys(root.WatchEngine.PRESETS) : []; };
+  // the host's status line (setup's say): the class's own status is not drawn by the hosted page
+  var hostSay = null;
   var app = {
-    slug: 'clock', title: CW('clock.clock'), schema: 3,
+    setup: function (o) { hostSay = o && typeof o.say === 'function' ? o.say : null; if (ctl) ctl.hostSay = hostSay; },
+    slug: 'clock', title: CW('clock.clock'), schema: 4,
     // the very functions the class's own session walks (clock-logic.js): the hub's editor and an
     // .orbdesign opened in the clock agree on what each step means (L0's sound files; hand-gen's
-    // identity step, schema 3 holding the hands' own colour, outline and shape; schema 3 stays
-    // open until this round is in, see clock-logic.js above DESIGN_MIGRATE)
-    migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen },
+    // identity step, schema 3 holding the hands' own colour, outline and shape; v1.9.4's step,
+    // schema 4: every hand its own look and shadow, every sub-dial its own drop)
+    migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen, 3: Base.migrateHandsOwn },
     check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : CW('clock.that-design-has-no-watch-in-it'); },
     blank: { note: CW('clock.nothing-yet-no-dial-hands-case-or'), make: scratchSnap },
     // the template table (spec §4.4): names, notes and the recommended start, Zion's words
@@ -536,7 +539,7 @@
       if (Ee && doc.assets) Ee.assetRestore(doc.assets);
       var up = doc.sounds && doc.sounds.up && upsOf(doc.sounds.up), ref = null;
       if (up && Object.keys(up).length) { ref = 'up' + (++upN); ups[ref] = up; }
-      return { name: doc.themeName || (T0 ? T0.name : 'Untitled'), dial: doc.dial, design: doc.design, cfg: doc.cfg || {}, seeds: doc.seeds, hands: doc.hands, handFinish: doc.handFinish,
+      return { name: doc.themeName || (T0 ? T0.name : 'Untitled'), dial: doc.dial, design: doc.design, cfg: doc.cfg || {}, seeds: doc.seeds,
         caseStyle: doc.caseStyle, caseMetal: doc.caseMetal, glassStyle: doc.glassStyle, train: doc.train, caseOpen: doc.caseOpen, themeName: doc.themeName || '',
         scratch: doc.dial === 'scratch', sounds: doc.sounds ? Object.assign({}, doc.sounds, { up: {}, upSig: upSig(up) }, ref ? { upRef: ref } : {}) : null, base: doc.dial };
     },

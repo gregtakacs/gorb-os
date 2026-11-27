@@ -40,9 +40,10 @@ const ej = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'editor.json'),
 async function docOf(key, edit, name, st, press) {
   const P = E.PRESETS[key], it = new Comp({});
   it.ready = true; it.rendering = false;
-  Object.assign(it.state, { dial: key, playing: false, hidden: {}, hands: 'auto', handFinish: 'auto', cfg: { ...(P.cfg || {}) }, train: P.train || 'classic',
+  Object.assign(it.state, { dial: key, playing: false, hidden: {}, cfg: { ...(P.cfg || {}) }, train: P.train || 'classic',
     caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', caseOpen: 221.5, glassStyle: P.glassStyle || 'domed', themeName: name }, st || {});
-  const d = JSON.parse(JSON.stringify(P.design)); if (edit) edit(d);
+  // the template as schema 4 reads it (E1/E2: every hand its own look, every sub-dial its own drop)
+  const d = JSON.parse(JSON.stringify(it.preset(key).design)); if (edit) edit(d);
   it.state.designs = { [key]: E.canonDesign(d) };
   // `press` is the editor's own write rather than a field this file typed: it runs the part's patch
   // through setComp, exactly as the panel's row does, so a design that claims a control's value is

@@ -62,7 +62,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
   {
     const d = JSON.parse(JSON.stringify(d0));
     hour.outline = { width: 2, color: '#101010' };
-    Object.assign(d.design.comps.find((q) => q.id === hour.id), { outline: { width: 2, color: '#101010' }, scale: { style: 'plots', color: '#e0e0e0', rim: '#c0c0c0', color12: '#ff0000', colorQ: '#00ff00', glow: { color: '#fff6c8', blur: 3, opacity: 0.8 } } });
+    Object.assign(d.design.comps.find((q) => q.id === hour.id), { lume: '#cfe8b0', shadow: { dist: 1, blur: 1, op: 1, color: '#203040' }, outline: { width: 2, color: '#101010' }, scale: { style: 'plots', color: '#e0e0e0', rim: '#c0c0c0', color12: '#ff0000', colorQ: '#00ff00', glow: { color: '#fff6c8', blur: 3, opacity: 0.8 } } });
     d.design.comps.push({ id: 'x1', type: 'index', host: 'dial' }, { id: 'x2', type: 'subdial', host: 'dial', angle: 90, dist: 80, size: 40, color: '#334455' },
       { id: 'x3', type: 'wheel', host: 'dial', wbg: '#111111', wink: '#eeeeee', accent: '#ff8800' }, { id: 'x4', type: 'moon', host: 'dial', style: 'graphic', moonColor: '#dddddd', moonColor2: '#aaaaaa', moonBg: '#000022' },
       { id: 'x5', type: 'window', host: 'dial', discColor: '#ffffff', textColor: '#000000' }, { id: 'x6', type: 'flare', host: 'dial', icon: 'datetext', color: '#ffffff', bg: '#203050', glow: { color: '#fff6c8', blur: 3 } });
@@ -70,7 +70,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
     const roles = app.colourRoles(d);
     const fields = new Set(roles.map((r) => r.addr.replace(/^comp:[^/]+\//, '').replace(/^dial\/(wd|sf|mk|bg)/, 'dial/')));
     const want = ['color', 'outline', 'scale/color', 'scale/rim', 'scale/color12', 'scale/colorQ', 'wbg', 'wink', 'accent', 'moonColor', 'moonColor2', 'moonBg', 'discColor', 'textColor', 'bg', 'glow',
-      'dial/color', 'dial/overlay', 'dial/bezelInk', 'dial/FinishColor', 'dial/handLume', 'cfg/shColor', 'scale/glow', 'dial/AdjTint', 'dial/AdjFrom', 'dial/AdjTo'];
+      'dial/color', 'dial/overlay', 'dial/bezelInk', 'dial/FinishColor', 'lume', 'shadow', 'scale/glow', 'dial/AdjTint', 'dial/AdjFrom', 'dial/AdjTo'];
     ok(want.every((w) => fields.has(w)), 'every colour address the rows name has a role but the pictures’ see-through and key colours', want.filter((w) => !fields.has(w)).join(','));
     ok(roles.every((r) => ROLES.includes(r.role) && r.label && !/Key$/.test(r.addr)), 'each of the six roles, with a label, and never a see-through or key colour', roles.filter((r) => !ROLES.includes(r.role)).map((r) => r.addr).join(','));
     const unresolved = roles.filter((r) => app.colourAt(d, r.addr) === undefined);

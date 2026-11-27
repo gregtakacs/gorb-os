@@ -81,23 +81,25 @@ setTimeout(async () => {
   // reference really is missing once this block finishes
   it.state.designs.calendar.bgArt = 'nowhere';
 
-  // ---- the hands tab: sprite slot, pivot fields, hub snap --------------------------
-  const hands = labels('hands');
-  ok(hands.length > 0, 'hands tab renders');
-  // Two shadow switches, because they buy different things: the twin that turns
-  // with the hand costs a re-blit, the relief baked in the art costs nothing.
-  const shCh = byLabel(hands, 'clock.cast-shadows'), rlCh = byLabel(hands, 'clock.plate-relief');
-  ok(!!shCh && !!shCh.isChips && !!rlCh && !!rlCh.isChips, 'the panel offers the moving and the static gate as two separate switches');
+  // ---- E1: no Hand set; a hand's own pane carries its shadow and its motion --------------
+  const paneF = (id) => { Object.assign(it.state, { sel: id, selKind: 'hand', step: 'parts', tab: 'hands' }); return it.renderVals().fields; };
+  ok(!it.TABS.some(([t]) => t === 'hands') && !['dial', 'timing', 'light'].some((t) => labels(t).some((f) => f.key === 'clock.cast-shadows' || f.key === 'clock.plate-relief')),
+    'there is no Hand set tab, and no shared shadow switch on any tab');
+  const secId = (it.beatHand() || {}).id, hf = paneF(secId);
+  ok(hf.length > 0, 'a seconds hand\u2019s pane renders');
+  const shCh = byLabel(hf, 'clock.casts-a-shadow');
+  ok(!!shCh && !!shCh.isChips && ['clock.shadow-distance', 'clock.shadow-softness', 'clock.shadow-opacity', 'clock.shadow-tint'].every((k) => !!byLabel(hf, k)),
+    'its pane carries its own shadow: casts or not, distance, softness, opacity and colour');
   shCh.opts.find((o) => o.label === 'Off').pick();
-  ok(it.cfg().shMove === 0 && it.cfg().shOp === 1, 'Cast shadows off writes the moving gate and leaves the art strength alone', JSON.stringify([it.cfg().shMove, it.cfg().shOp]));
-  shCh.opts.find((o) => o.label === 'On').pick();
-  ok(it.cfg().shMove === 1, 'and the twins come back');
-  ok(hands.some((f) => f.isNote && /repaints them every tick/.test(f.note || '')), 'the panel says in one line why the two are not the same choice');
-  // ---- the Motion menu gates the 8 / s tick rung on the measured tier ----------------
+  ok(it.handComp(secId).shadow.off === true && !byLabel(paneF(secId), 'clock.shadow-distance'), 'Casts a shadow off writes this hand\u2019s own gate and folds its sliders away', JSON.stringify(it.handComp(secId).shadow));
+  byLabel(paneF(secId), 'clock.casts-a-shadow').opts.find((o) => o.label === 'On').pick();
+  ok(!it.handComp(secId).shadow.off, 'and its twin comes back');
+  ok(hf.some((f) => f.isNote && /watch\u2019s one light/.test(f.note || '')), 'the pane says in one line that the direction is the watch\u2019s light');
+  // ---- its Moves row gates the 8 / s tick rung on the measured tier ----------------
   // A ticked second hand steps a whole beat and ships on a hard rung. The 8 / s option is
   // offered only when budget() can pay the 8 rung; the budget stub here carries fps 8, so
   // the rung is present, and a 4-fps stub must hide it while 1/2/4/sweep stay offered.
-  const mot = (b) => { const save = it.budget; it.budget = () => ({ fps: b, dev: { pace: b, cross: 0, cov: 0, why: '' } }); const r = byLabel(labels('timing'), 'clock.motion'); it.budget = save; return r; };
+  const mot = (b) => { const save = it.budget; it.budget = () => ({ fps: b, dev: { pace: b, cross: 0, cov: 0, why: '' } }); const r = byLabel(paneF(secId), 'clock.moves'); it.budget = save; return r; };
   const mOptLabels = (r) => r.opts.map((o) => o.label);
   ok(mOptLabels(mot(8)).includes('8 / s'), 'an 8-fps dial is offered the 8 / s tick rung');
   ok(!mOptLabels(mot(4)).includes('8 / s'), 'a 4-fps dial is not offered 8 / s it cannot drive');
@@ -120,7 +122,7 @@ setTimeout(async () => {
   it._est3 = { carrier: 'still', est_fps: 10, rung: 15 };
   ok(lastSend() && /about 10 fps on the orb/.test(lastSend().valText), 'after a bake it reads what the orb will hold, in plain words', lastSend() && lastSend().valText);
   delete it._est3;
-  ok(JSON.stringify(mOptLabels(mot(4)).slice(0, 3)) === JSON.stringify(['1 tick / s', '2 / s', '4 / s']), 'the calm rungs and the free sweep are always offered', JSON.stringify(mOptLabels(mot(4))));
+  ok(JSON.stringify(mOptLabels(mot(4)).slice(1, 4)) === JSON.stringify(['1 tick / s', '2 / s', '4 / s']), 'the calm rungs and the free sweep are always offered', JSON.stringify(mOptLabels(mot(4))));
   ok(mOptLabels(mot(4)).includes('Sweep'), 'sweep stays selectable at the floor rate (it is a look, the dial sets the rate)');
   const rows = it.design().comps.filter((c) => c.type === 'hand').map((c) => panel(c.id));
   ok(rows.length >= 3 && rows.every(Boolean), 'every hand has a panel when selected: ' + rows.length);
@@ -149,8 +151,8 @@ setTimeout(async () => {
   ok(hourRow.isSec === false && hourRow.notSec === true, 'every other row keeps its style list', JSON.stringify([hourRow.isSec, hourRow.notSec]));
   // owner, 2026-11-06: an indicator (dot, jewel, star, flare) is a style, offered after the seconds shapes
   const nSec = Object.keys(E.SEC_STYLES).length, nMk = Object.keys(E.MARKERS).length - 1;
-  ok(secRow.secOpts.length === nSec + 2 + nMk && secRow.secOpts.slice(1, nSec + 1).every((o) => E.SEC_STYLES[o.v] === o.label) && secRow.secOpts[nSec + 1].v === 'gen' && secRow.secOpts.slice(nSec + 2).every((o) => E.MARKERS[o.v]), 'that slot is filled from the seconds list, Generated (hand-gen), then the indicators, not the hand-style list', JSON.stringify(secRow.secOpts.map((o) => o.v).slice(0, 5)));
-  ok(secRow.secOpts.filter((o) => o.sel).length === 1 && secRow.secOpts.find((o) => o.sel).v === 'auto', 'with the preset/default entry selected to begin with', JSON.stringify(secRow.secOpts.filter((o) => o.sel).map((o) => o.v)));
+  ok(secRow.secOpts.length === nSec + 1 + nMk && secRow.secOpts.slice(0, nSec).every((o) => E.SEC_STYLES[o.v] === o.label) && secRow.secOpts[nSec].v === 'gen' && secRow.secOpts.slice(nSec + 1).every((o) => E.MARKERS[o.v]), 'that slot is filled from the seconds list, Generated (hand-gen), then the indicators, not the hand-style list', JSON.stringify(secRow.secOpts.map((o) => o.v).slice(0, 5)));
+  ok(secRow.secOpts.filter((o) => o.sel).length === 1 && secRow.secOpts.find((o) => o.sel).v === it.lookOf(it.handComp('centre-second')).sec && !secRow.secOpts.some((o) => o.v === 'auto'), 'with the hand\u2019s own seconds shape selected (E1: no hand-set entry)', JSON.stringify(secRow.secOpts.filter((o) => o.sel).map((o) => o.v)));
   ok(typeof secRow.onSec === 'function' && typeof secRow.onStyle === 'function', 'both handlers are still on the row, so either branch of the template has something to call');
   secRow.onSec({ target: { value: 'lollipop' } });
   ok(hand3(it.design(), 'centre-second').sec === 'lollipop', 'choosing a seconds style writes what the engine reads', JSON.stringify(hand3(it.design(), 'centre-second')));
@@ -209,13 +211,13 @@ setTimeout(async () => {
   it.onUp();
   Object.assign(hand3(it.state.designs.calendar, top.id), { art: 'ui-big', pivotX: 150, pivotY: 150 });
   const fcA = it.face(), topA = fcA.hands[fcA.hands.length - 1];
-  it.state.tab = 'comps'; it._clickAt = null; it.onDown(Object.assign(ev(topA.x, topA.y), { altKey: true }));
-  ok(it.drag && it.drag.kind === 'hand' && it.drag.id === topA.id, 'an Alt-drag on an image-backed hand arms the pivot drag', JSON.stringify(it.drag && [it.drag.kind, it.drag.id, topA.id]));
+  it.state.tab = 'comps'; it._clickAt = null; it.onDown(Object.assign(ev(topA.x, topA.y), { altKey: true, shiftKey: true }));
+  ok(it.drag && it.drag.kind === 'hand' && it.drag.id === topA.id, 'a Shift+Alt-drag on an image-backed hand arms the pivot drag (E3: Alt alone places a hand freely)', JSON.stringify(it.drag && [it.drag.kind, it.drag.id, topA.id]));
   ok(isFinite(it.drag.k) && it.drag.k > 0 && isFinite(it.drag.ang), 'the drag carries the sprite scale and the held angle, so the cursor maps into the frame of the art', JSON.stringify(it.drag && [it.drag.k, it.drag.ang]));
   const p0 = hand3(it.design(), topA.id).pivotX;
   it.onMove(ev(topA.x + 20, topA.y));
   it.flushDrag();
-  ok(+hand3(it.design(), topA.id).pivotX !== p0 && !+hand3(it.design(), topA.id).dist, 'Alt-dragging the hand across the face moves its arbour within the art, not the hand', JSON.stringify([p0, hand3(it.design(), topA.id).pivotX]));
+  ok(+hand3(it.design(), topA.id).pivotX !== p0 && !+hand3(it.design(), topA.id).dist, 'Shift+Alt-dragging the hand across the face moves its arbour within the art, not the hand', JSON.stringify([p0, hand3(it.design(), topA.id).pivotX]));
   it.onUp();
   it.setHand(topA.id, { pivotX: -40, pivotY: -12 });
   const neg = hand3(it.design(), topA.id);
@@ -769,8 +771,8 @@ setTimeout(async () => {
     const v = paneOf(id), st = v.fields.find((f) => f.key === 'clock.style');
     ok(!!st && st.isSelect && st.pics === true, 'a hand\u2019s Style is a choice with pictures, so the kit draws it as tiles', st && st.opts.length + ' options');
     const drawn = st.opts.filter((o) => typeof o.draw === 'function').map((o) => o.v);
-    ok(drawn.includes('auto') && Object.keys(E.HAND_STYLES).every((k) => drawn.includes(k)) && st.opts.filter((o) => !o.draw).every((o) => o.v !== 'auto' && !E.HAND_STYLES[o.v]),
-      'every hand style and the hand set carry a thumbnail; an indicator or a generated hand has none (a letter tile)', drawn.length + ' drawn of ' + st.opts.length);
+    ok(!st.opts.some((o) => o.v === 'auto') && Object.keys(E.HAND_STYLES).every((k) => drawn.includes(k)) && st.opts.filter((o) => !o.draw).every((o) => !E.HAND_STYLES[o.v]),
+      'every hand style carries a thumbnail (E1: no hand-set entry); an indicator has none (a letter tile)', drawn.length + ' drawn of ' + st.opts.length);
     ok(v.pane === 'hand' && v.depth && v.depth.look.includes('clock.style'), 'and the style sits in the hand\u2019s Look');
     const want = Object.keys(E.HAND_STYLES).find((k) => k !== (it.handComp(id) || {}).style);
     st.on({ target: { value: want } });

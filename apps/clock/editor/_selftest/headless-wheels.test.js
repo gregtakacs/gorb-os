@@ -265,7 +265,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   const w = it.design().comps.find((c) => c.id === 'c2');
   ok(pl.ok && w.host === 'c3' && w.dist === pl.comps.find((c) => c.id === 'c2').dist, 'a wheel dragged onto a sub-dial lands under it, at the place Layers worked out', JSON.stringify([pl.ok, w.host, w.angle, w.dist]));
 }
-// ---- P5d.3l: each seconds hand its own rhythm, set where the dial's is; Reset <preset> in the title ----
+// ---- E1 (was P5d.3l): each seconds hand its own rhythm, on its own pane; Reset <preset> in the title ----
 {
   const DCLogic = function () { };
   DCLogic.prototype.setState = function (p) { Object.assign(this.state, typeof p === 'function' ? p(this.state) : p); };
@@ -275,15 +275,23 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   it.setState({ sel: null, selKind: null, step: 'dial', tab: 'timing' });
   const v0 = it.renderVals();
   ok(!v0.isEdited, 'a design that still matches its template is not an edited one');
-  const fl = () => it.renderVals().fields, row = (re) => fl().find((f) => re.test(f.label || ''));
-  const cen = row(/· centre/), sub = row(/ on /);
-  ok(!!row(/^Each seconds hand$/) && cen && sub, 'with two seconds hands, each gets its own rhythm under the dial\u2019s', fl().map((f) => f.label).join('|'));
-  cen.opts.find((o) => o.label === 'Sweep').pick(); row(/ on /).opts.find((o) => o.label === '1/s').pick();
+  ok(!v0.fields.some((f) => /^Each seconds hand$|^Second hand$/.test(f.label || '') || f.key === 'clock.motion'), 'Timing carries no hand\u2019s motion any more', v0.fields.map((f) => f.label).join('|'));
+  const moves = (id) => { it.setState({ sel: id, selKind: 'hand', step: 'parts', tab: 'hands' }); return it.renderVals().fields.find((f) => f.key === 'clock.moves'); };
+  ok(it.beatHand().id === 'h4' && moves('h4') && moves('h1'), 'with two seconds hands, each has its own Moves row; the centre one carries the beat');
+  moves('h4').opts.find((o) => o.label === 'Sweep').pick(); moves('h1').opts.find((o) => o.label === '1 tick / s').pick();
   const h = (id) => it.design().comps.find((c) => c.id === id).motion || {};
-  ok(h('h4').cadence === 'sweep' && h('h1').cadence === 'jump', 'one sweeps while the other ticks', JSON.stringify([h('h4'), h('h1')]));
+  ok(it.cfg().tick === 'sweep' && !h('h4').cadence && h('h1').cadence === 'jump', 'one sweeps (the dial\u2019s beat) while the other ticks', JSON.stringify([it.cfg().tick, h('h4'), h('h1')]));
   const pr = it.pointerRows3(it.design(), B.compPlan3(it.design().comps)).rows.find((r) => r.id === 'h1');
   ok(pr && pr.cadence === 3, 'and the sub-dial\u2019s hand ships ticking (a jump row) beside the sweeping centre hand', JSON.stringify(pr && pr.cadence));
   ok(it.renderVals().isEdited, 'which makes it an edited Modern');
+  // the beat moves; a hand that followed it is pinned first, so it does not move with it
+  const it2 = new (global.ClockLogic(DCLogic))({});
+  it2.ready = true; it2.rendering = false; it2.budget = it.budget;
+  it2.state.dial = 'modern'; it2.state.playing = false; it2.state.hidden = {};
+  const before = it2.secMotionOf(it2.handComp('h1'));
+  it2.setSecMotion('h4', '4');
+  ok(it2.cfg().tick === '4' && it2.secMotionOf(it2.handComp('h4')) === '4' && it2.secMotionOf(it2.handComp('h1')) === before,
+    'the beat hand\u2019s 4 / s sets the dial\u2019s beat, and the other seconds hand keeps what it showed', JSON.stringify([it2.cfg().tick, it2.handComp('h1').motion, before]));
 }
 // ---- P5d.3m: exposed rings, the wheel's look, the cutout pane, sliders ------------------------------------
 {

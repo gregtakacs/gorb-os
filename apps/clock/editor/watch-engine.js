@@ -1458,7 +1458,12 @@
         /* CE4 (v1.9.2-ED): the drop lifts this face's own cast shadow off the shared light
          * distance — the shadow falls further (or nearer, below 0) without the plate moving.
          * Missing and 0 are the same drawing: the factor is exactly 1. */
-        drop: Math.max(-1, Math.min(3, +c.drop || 0)) };
+        drop: Math.max(-1, Math.min(3, +c.drop || 0)),
+        /* E2 (owner, 2026-11-26; schema 4): the face's OWN drop -- its distance (absolute: no
+         * shared slider scales it), softness and opacity. null when the face names none, and
+         * then it casts the dial's as schema 3 did. Its direction is the watch's one light. */
+        dropDist: numOk(c.dropDist) ? Math.max(0, +c.dropDist) : null, dropBlur: numOk(c.dropBlur) ? Math.max(0, +c.dropBlur) : null,
+        dropOp: numOk(c.dropOp) ? Math.max(0, +c.dropOp) : null };
       /* D43 P5d.2: a face's form. A slider is a plate along a track `slideLen` px long at
        * `slideAngle` degrees (0 = the lowest value at the left), with a slot cut through it a
        * hand may ride in (faceFit sets the hand's slide to the slot). */
@@ -3220,8 +3225,12 @@
         const m = cx.getTransform(); cx.translate(x, y); cx.rotate(sl.ang); cx.roundRect(-sl.hl - g, -sl.hh - g, 2 * (sl.hl + g), 2 * (sl.hh + g), sl.rad + g); cx.setTransform(m);
       };
       const band = (cx) => { cx.beginPath(); outline(cx, 2.5); if (s.open) { cx.moveTo(x + s.open - 2.5, y); cx.arc(x, y, s.open - 2.5, 0, TAU, true); } };
-      // the drop is plate relief: the static gate (shRelief) and the shared opacity, never the moving gate
-      const ht = s.height, dir = SH ? SH.dir : away(1), dm = (SH ? SH.dist : 1) * (1 + (ht > 0 ? +s.drop || 0 : 0)), bm = SH ? SH.blur : 1, om = SH ? SH.op * (SH.rel == null ? 1 : SH.rel) : 1;
+      // the drop is plate relief, never the moving gate. E2: a face with its own drop casts exactly
+      // that (one shadow stack, in this canvas only); one without casts the dial's shared one, the
+      // static gate (shRelief) and the shared opacity, as schema 3 drew it
+      const own = s.dropDist != null || s.dropBlur != null || s.dropOp != null, ht = s.height, dir = SH ? SH.dir : away(1);
+      const dm = own ? (s.dropDist == null ? 1 : s.dropDist) : (SH ? SH.dist : 1) * (1 + (ht > 0 ? +s.drop || 0 : 0));
+      const bm = own ? (s.dropBlur == null ? 1 : s.dropBlur) : SH ? SH.blur : 1, om = own ? (s.dropOp == null ? 1 : s.dropOp) : SH ? SH.op * (SH.rel == null ? 1 : SH.rel) : 1;
       if (ht > 0) [[2, 3, 4, 0.8], [8, 13, 20, 0.7], [14, 22, 34, 0.5]].forEach(([ox, oy, b, a]) => {
         const d = Math.hypot(ox, oy) * k * ht * dm;
         ctx.save(); ctx.shadowColor = 'rgba(0,0,0,' + Math.min(1, a * om * Math.min(1, 0.4 + ht * 0.6)) + ')'; ctx.shadowBlur = b * k * Math.max(0.3, ht) * bm; ctx.shadowOffsetX = dir[0] * d; ctx.shadowOffsetY = dir[1] * d;
@@ -4582,7 +4591,7 @@
         hc.outline || hc.color === 'none' || style === 'gen' ? { outline: hc.outline || null, hollow: hc.color === 'none', gen: style === 'gen' ? hc.gen || {} : null } : undefined));
       const base = baseTurn(k, hc);
       all[id] = { id, kind: k, host: s ? s.id : 'dial', x: g.x, y: g.y, rot: 0, sp, flat: pickFlat(hc), turn: base,
-        capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, trim: !art && !marker && (style === 'gen' || !!hc.outline || hc.color === 'none'), artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
+        capR: art || marker ? 0 : num(hc.cap) ? Math.max(0, +hc.cap) : dc, fin, art: art || null, shc: hc.shadow && typeof hc.shadow === 'object' ? hc.shadow : null, trim: !art && !marker && (style === 'gen' || !!hc.outline || hc.color === 'none'), artRot: art ? rad(+hc.rot0 || 0) : 0, len, wpx: w, sub: !!s, marker: marker || undefined,
         scale: hc.scale && hc.scale.style && hc.scale.style !== 'none' ? hc.scale : null };
       // the hand's own direction (else the dial's) and its own zero; its path is its motion's
       const hd = all[id];
@@ -4651,6 +4660,16 @@
     const auto = !(+o.shAngle >= 0), a = auto ? Lt.outer + Math.PI : rad(+o.shAngle - 90);
     return { col: shadowRgb(o.shColor), dir: [Math.cos(a), Math.sin(a)], deg: Math.round((((a * 180) / Math.PI + 90) % 360 + 360) % 360), auto, dist: o.shDist == null ? 1 : +o.shDist, blur: o.shBlur == null ? 1 : +o.shBlur, op: o.shOp == null ? 1 : +o.shOp, rel: o.shRelief == null ? 1 : +o.shRelief, mv: o.shMove == null ? 1 : +o.shMove, kk: Math.min(1.5, Lt.outerK) };
   }
+  /* E1 (owner, 2026-11-26): every hand casts its OWN shadow -- its distance, softness, opacity,
+   * colour and whether it casts at all (schema 4's hand.shadow). The direction and the outer
+   * light's strength (dir, kk) stay the watch's: one light. A hand that names no shadow casts the
+   * dial's (a schema-3 design held in memory, or the defaults), and the bake's no-shadow pass
+   * (zero) silences every hand alike. */
+  function handSh(hd, SH) {
+    const o = hd && hd.shc;
+    if (!o || SH.zero) return SH;
+    return { dir: SH.dir, kk: SH.kk, col: shadowRgb(o.color), dist: o.dist == null ? 1 : +o.dist, blur: o.blur == null ? 1 : +o.blur, op: o.op == null ? 1 : +o.op, mv: o.off === true ? 0 : 1 };
+  }
   /* Canvas casts shadows in DEVICE space: shadowOffsetX/Y and shadowBlur ignore the CTM.
    * compose eases the "no case" opening through one scale about the centre and the chapter
    * pull-in pushes another, so every live cast here pre-multiplies its distances by the
@@ -4661,20 +4680,21 @@
   const devS = (x) => { const m = x.getTransform && x.getTransform(); if (!m) return 1; const s = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)); return s > 1e-6 ? s : 1; };
   function drawHands(ctx, hands, date, Lt, SH) {
     SH = SH || shadowCfg({}, Lt);
-    const [ax, ay] = SH.dir, kk = SH.kk, dm = SH.dist, bm = SH.blur, om = SH.op, sk = devS(ctx);
-    // The moving gate only: every cast here belongs to a hand, so it turns with
-    // the hand and the device repaints it every tick. SH.op 0 already zeroes the
-    // alpha; mv 0 skips the passes outright, which is the point of the switch.
-    const mv = SH.mv == null ? 1 : SH.mv;
+    const [ax, ay] = SH.dir, kk = SH.kk, sk = devS(ctx);
     if (!HT.c) HT.c = cv(S);
     const t = HT.c.getContext('2d');
     hands.forEach((hd) => {
+      // The moving gate only: every cast here belongs to a hand, so it turns with
+      // the hand and the device repaints it every tick. op 0 already zeroes the
+      // alpha; mv 0 skips the passes outright, which is the point of the switch.
+      // Each hand's own (E1): its distance, softness, opacity, colour and gate.
+      const HS = handSh(hd, SH), dm = HS.dist, bm = HS.blur, om = HS.op, mv = HS.mv == null ? 1 : HS.mv;
       t.setTransform(1, 0, 0, 1, 0, 0); t.clearRect(0, 0, S, S);
       const [hx, hy] = handXY(hd, date);
       t.translate(hx, hy); t.rotate(handAngle(hd, date)); t.drawImage(hd.sp.c, -hd.sp.px, -hd.sp.py);
       const h = hd.h;
       if (mv > 0.01 && !hd.noShadow) [[ax * 1.6 * h * dm, ay * 1.6 * h * dm, 1.4 * h * bm, Math.min(1, 0.5 * kk * om)], [ax * 0.4 * h * dm, (ay * 0.4 * h + 0.3 * h) * dm, 0.6 * h * bm, Math.min(1, 0.35 * om)]].forEach(([ox, oy, b, a]) => {
-        ctx.save(); ctx.shadowColor = `rgba(${SH.col || '0,0,0'},${a})`; ctx.shadowBlur = b * sk; ctx.shadowOffsetX = (OFF + ox) * sk; ctx.shadowOffsetY = oy * sk;
+        ctx.save(); ctx.shadowColor = `rgba(${HS.col || '0,0,0'},${a})`; ctx.shadowBlur = b * sk; ctx.shadowOffsetX = (OFF + ox) * sk; ctx.shadowOffsetY = oy * sk;
         ctx.drawImage(HT.c, -OFF, 0); ctx.restore();
       });
       ctx.drawImage(HT.c, 0, 0);
@@ -4749,10 +4769,11 @@
    * which keeps the rows above it on top AND ships the hub on the wire, so no seat here
    * is preview-only any more. buildHands decides the split. */
   function drawCaps(ctx, hands, SH) {
-    const [ax, ay, dm, bm, om] = [SH.dir[0], SH.dir[1], SH.dist, SH.blur, SH.op];
-    const mv = SH.mv == null ? 1 : SH.mv;
     const hd = topCap(hands);
     if (!hd) return;
+    // the crown is the top hand's own hub, so it casts with that hand's own shadow (E1)
+    const HS = handSh(hd, SH), [ax, ay, dm, bm, om] = [SH.dir[0], SH.dir[1], HS.dist, HS.blur, HS.op];
+    const mv = HS.mv == null ? 1 : HS.mv;
     const r = hd.cap, f = hd.fin, sk = devS(ctx);
     ctx.save();
     ctx.shadowColor = mv > 0.01 ? 'rgba(0,0,0,' + Math.min(1, 0.55 * om) + ')' : 'rgba(0,0,0,0)';
@@ -5457,11 +5478,11 @@
     // noSh renders the hands with every cast shadow alpha-zeroed and nothing else
     // changed: the bake's pointer diff needs the ink alone, because the twin row —
     // not the hand plate — carries the shadow (§25.2, and orb_clock3.c's AUX_F_SHADOW).
-    F.drawHands = (ctx, date, only, noH, noSh) => { let hs = only ? F.hands.filter((h) => only.indexOf(h.id) >= 0) : F.hands; if (noH) hs = hs.filter((h) => noH.indexOf(h.id) < 0); drawHands(ctx, hs, date, F.light, noSh ? { dir: [0, 0], kk: 0, dist: 0, blur: 0, op: 0, mv: 0 } : SH); };
+    F.drawHands = (ctx, date, only, noH, noSh) => { let hs = only ? F.hands.filter((h) => only.indexOf(h.id) >= 0) : F.hands; if (noH) hs = hs.filter((h) => noH.indexOf(h.id) < 0); drawHands(ctx, hs, date, F.light, noSh ? { dir: [0, 0], kk: 0, dist: 0, blur: 0, op: 0, mv: 0, zero: true } : SH); };
     // The twin's own strength. The moving gate reads through it, so a bake asked
     // for no moving shadows ships no twin row at all: the FORMAT 2 kit export, the
     // FORMAT 3 aux twin and the in-browser bake all gate on this alpha alone.
-    F.handShadow = (hd) => ({ color: 'rgb(' + (SH.col || '0,0,0') + ')', dx: SH.dir[0] * 1.6 * hd.h * SH.dist, dy: SH.dir[1] * 1.6 * hd.h * SH.dist, blur: 1.4 * hd.h * SH.blur, alpha: (SH.mv == null ? 1 : SH.mv) > 0.01 ? Math.min(1, 0.5 * SH.kk * SH.op) : 0 });
+    F.handShadow = (hd) => { const HS = handSh(hd, SH); return { color: 'rgb(' + (HS.col || '0,0,0') + ')', dx: SH.dir[0] * 1.6 * hd.h * HS.dist, dy: SH.dir[1] * 1.6 * hd.h * HS.dist, blur: 1.4 * hd.h * HS.blur, alpha: (HS.mv == null ? 1 : HS.mv) > 0.01 ? Math.min(1, 0.5 * SH.kk * HS.op) : 0 }; };
     F.hit = (x, y) => { for (let i = lay.hits.length - 1; i >= 0; i--) { const h = lay.hits[i]; if (Math.hypot(x - h.x, y - h.y) <= h.r) return h.id; } return null; };
     /* What sits under this pixel, top of the stack first -- the drawing order read
      * backwards: the hand sprites are the last thing before the glass, so a hand is
@@ -5991,6 +6012,17 @@
         // (owner, 2026-11-21: Orb Studio's hands); absent, the finish and no outline as before
         if (!isHex(c.color) && c.color !== 'none') delete c.color;
         if (c.style !== 'gen' || !c.gen || typeof c.gen !== 'object') delete c.gen; else c.gen = canonGen(c.gen);
+        // E1 (schema 4): the hand's own shadow -- distance, softness, opacity, colour, and off
+        if (c.shadow && typeof c.shadow === 'object') {
+          const o = c.shadow, n = {};
+          ['dist', 'blur', 'op'].forEach((q) => { if (numOk(o[q])) n[q] = Math.max(0, +o[q]); });
+          if (isHex(o.color)) n.color = o.color;
+          if (o.off === true) n.off = true;
+          c.shadow = n;
+        } else delete c.shadow;
+        if (c.shade !== 'flat' && c.shade !== '3d') delete c.shade;
+        if (c.sec === 'auto' || c.sec === '') delete c.sec;
+        if (c.lume === 'auto' || c.lume === '') delete c.lume;
         if (!c.outline || typeof c.outline !== 'object' || !numOk(c.outline.width) || +c.outline.width <= 0) delete c.outline;
         else c.outline = Object.assign({ width: Math.min(HAND_OUTLINE_MAX, Math.round(+c.outline.width * 10) / 10), color: isHex(c.outline.color) ? c.outline.color : '#000000' },
           c.outline.at === 'out' ? { at: 'out' } : {});   // centred is no field (owner, 2026-11-21: as Orb Studio draws its edge)
@@ -6096,6 +6128,8 @@
         if (c.form !== 'slider') ['slideLen', 'slideAngle', 'slotW', 'slotStyle', 'slotFloor'].forEach((k) => delete c[k]);
         else { if (!c.slotStyle || c.slotStyle === 'bevel') delete c.slotStyle; if (c.slotFloor !== 'movement') delete c.slotFloor; }
         if (c.height != null && +c.height === 1) delete c.height;
+        // E2 (schema 4): the face's own drop, kept as the numbers it was given
+        ['dropDist', 'dropBlur', 'dropOp'].forEach((q) => { if (!numOk(c[q])) delete c[q]; else c[q] = Math.max(0, +c[q]); });
         if (c.style !== 'carbon') delete c.weaveAngle; if (c.style !== 'carbon' && c.style !== 'forged') delete c.weaveScale;
         if (c.tex != null && (c.style === 'enamel' || !c.style)) delete c.tex;
         if (!(+c.open > 0)) c.open = 0;
@@ -6131,6 +6165,8 @@
       if (c && c.type === 'wheel' && c.exposed === true && c.shows !== 'moon' && isHex(c.accent)) return c.accent;
     }
     if (d && isHex(d.handLume)) return d.handLume;
+    // schema 4 (E1): the lume is each hand's own, so the first lumed hand's
+    for (let i = 0; i < comps.length; i++) { const c = comps[i]; if (c && c.type === 'hand' && isHex(c.lume)) return c.lume; }
     return '#ff2d55';
   }
   function overlayWord(d) { return (0x01000000 | (parseInt(overlayOf(d).slice(1), 16) & 0xFFFFFF)) >>> 0; }

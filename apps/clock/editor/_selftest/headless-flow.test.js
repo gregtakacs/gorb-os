@@ -157,7 +157,7 @@ const stepOf = (it) => it.stepNow()[0];
   // owner, 2026-11-05: a hand's pane is the kit's rows, like every part's: its Name, then what it
   // shows, where it stands, how it moves, how it looks, and its artwork, each section folding
   const heads = () => V().fields.filter((f) => f.isHead).map((f) => f.label).join();
-  ok(!V().handGrid && V().inspKind === 'Hand' && V().fields[0].label === 'Name' && heads() === 'Reading,Placement,Motion,Scale,Look,Artwork', 'a selected hand shows its own pane in the kit\u2019s rows: Name, Reading, Placement, Motion, Scale, Look, Artwork', heads());
+  ok(!V().handGrid && V().inspKind === 'Hand' && V().fields[0].label === 'Name' && heads() === 'Reading,Placement,Motion,Scale,Look,Shadow,Copy this look to\u2026,Artwork', 'a selected hand shows its own pane in the kit\u2019s rows: Name, Reading, Placement, Motion, Scale, Look, Shadow, Copy this look to\u2026, Artwork', heads());
   // change 6: the depths fold a hand's pane (its entry in clock-depth.js), so its sections do not
   ok(V().pane === 'hand' && V().depth && V().fields.filter((f) => f.isHead).every((f) => !f.fold), 'with the depth table its sections stand open: the depths do the folding');
   ok(!V().depthFold.fine && !V().depthFold.wm, 'Fine-tune and Watchmaker start closed');
@@ -174,10 +174,10 @@ const stepOf = (it) => it.stepNow()[0];
   it.setState({ sel: ids[1] || ids[0] });
   ok(V().fields.find((f) => f.isHead && f.label === 'Look').fold.open, 'and the next hand opens where the last was left');
   window.OrbData['depth:clock'] = T; }
-  // the style every hand starts from is the dial's: the Dial step's Hand style view
-  it.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' });
-  ok(V().handGrid && !V().handRows.length && V().fields.some((f) => f.label === 'Cast shadows'), 'the Dial step\u2019s Hand style shows the default-style grid and the shared settings, and no hand panels');
-  ok(V().subOpts.map((t) => t.label).join() === 'Dial,Hand set,Timing', 'the Dial step offers Dial, Hand set and Timing', V().subOpts.map((t) => t.label).join());
+  // E1 (owner, 2026-11-26): every hand is just a hand -- there is no Hand set view on the Dial step
+  it.setState({ sel: null, selKind: null, step: 'dial', tab: 'dial' });
+  ok(V().handGrid === undefined && V().handOpts === undefined && V().resetHands === undefined && !it.TABS.some(([t]) => t === 'hands'), 'there is no Hand set: no default-style grid, no shared settings, no tab');
+  ok(V().subOpts.map((t) => t.label).join() === 'Dial,Timing', 'the Dial step offers Dial and Timing', V().subOpts.map((t) => t.label).join());
   it.setState({ sel: null, selKind: null });
   // E7 Stage 2: the panes are clock-host.js's React
   const panes = fs.readFileSync(path.join(__dirname, '..', 'clock-host.js'), 'utf8');
@@ -192,7 +192,7 @@ const stepOf = (it) => it.stepNow()[0];
   const reached = new Set(), seen = () => { const v = V(); if (v.addOpen) reached.add('catalogue'); else reached.add(v.pane || '?'); return v; };
   for (const r of V().stackRows.filter((x) => x.isRow)) { r.pick(); seen(); }
   const whole = V().wholeOpts;
-  ok(whole.map((w) => w.label).join() === 'Hand set,Timing,Light,Case,Outer shine,Glass,Sound', 'For the whole watch: Hand set, Timing, Light, Case, Outer shine, Glass and Sound (E5)', whole.map((w) => w.label).join());
+  ok(whole.map((w) => w.label).join() === 'Timing,Light,Case,Outer shine,Glass,Sound', 'For the whole watch: Timing, Light, Case, Outer shine, Glass and Sound (E1: no Hand set; E5)', whole.map((w) => w.label).join());
   ok(whole.every((w) => w.note && w.icon), 'each with a line on what it holds');
   for (const w of whole) {
     w.pick(); const v = seen();
@@ -211,7 +211,7 @@ const stepOf = (it) => it.stepNow()[0];
   // a cutout and an index are read off a wheel: Add a part with the wheel selected
   const wh = it.design().comps.find((c) => c.type === 'wheel');
   for (const kind of [/Cutout/, /Index/]) { it.setState({ sel: wh.id, selKind: 'comp', step: 'parts', tab: 'comps' }); V().catOpts.find((x) => kind.test(x.label) || kind.test(x.tag || '')).go(); seen(); }   // the card's grey tag is the engine's name (P1-5)
-  const want = ['dial', 'handset', 'timing', 'geartrain', 'movement', 'light', 'case', 'outer', 'glass', 'sound', 'hand', 'catalogue'].concat(Object.keys(E.COMP_TYPES));
+  const want = ['dial', 'timing', 'geartrain', 'movement', 'light', 'case', 'outer', 'glass', 'sound', 'hand', 'catalogue'].concat(Object.keys(E.COMP_TYPES));
   ok(want.every((p) => reached.has(p)) && !reached.has('?'), 'every pane is reachable from the list, Add a part or For the whole watch alone (' + reached.size + ')', want.filter((p) => !reached.has(p)).join(',') + ' | ' + [...reached].join(','));
   ok(/^\d+ of 24 moving$/.test(V().stackMoving) && V().studioLayers.cap.text === V().stackMoving && /shadow/.test(V().studioLayers.cap.tip), 'the moving counter tops the list, "{rows} of {cap} moving", the shadow note in its tip', V().stackMoving);
 }
@@ -260,7 +260,9 @@ const stepOf = (it) => it.stepNow()[0];
   const RETIRED = new Set(['bundleNote', 'copyId', 'dateKitNote', 'designId', 'exportBundle', 'exportFrames', 'exportKit', 'idInput', 'kitNote', 'loadBundle', 'loadDesign', 'onIdInput', 'selectAll', 'zipNote',
     // N2/N3 (owner, 2026-11-26): the catalogue is the left pane's, under Add a part (addOpen), and
     // the right always shows a selected element, so the right's "Parts, nothing selected" view went
-    'isComps', 'noSel']);
+    'isComps', 'noSel',
+    // E1 (owner, 2026-11-26): the hand set's style grid and its reset went with the hand set
+    'handOpts', 'resetHands']);
   const RENAMED = { tabs: 'stepOpts', isDial: 'isStart',
     // P5b (§4.2): the layers panel arranges and the inspector removes, so the old
     // complication list (and its hidden add row) went; the stage box became the pane

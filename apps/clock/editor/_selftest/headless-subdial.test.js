@@ -436,6 +436,26 @@ const WHEEL_ROW = B.wheelPlan3([{ id: 'w', type: 'wheel', shows: 'date', cadence
     ok(twin0 === twin1 && twin1 === twin3, 'CE4: F.handShadow answers identically at drop absent, 1 and 3 — no hand twin reads it', twin0);
     ok(faceOf({ drop: '9' }).lay.subs[0].drop === 3 && faceOf({ drop: -7 }).lay.subs[0].drop === -1,
        'CE4: the field clamps to its slider band (-1..3) and reads a string as the slider sends it');
+    // ---- E2 (owner, 2026-11-26): the face's OWN drop, absolute, no shared slider in it ----
+    const faceSh = (o, sh) => E.face(Object.assign({ design: E.canonDesign(global.legacy3({ print: 'roman', centre: { hour: 1, minute: 1 }, comps: [C(o)] })), finish: 'brass', train: 'classic', frames: 16, tick: 'sweep', beats: 1 }, sh || {}));
+    const logOf = (f) => f.subLayers[0].canvas.getContext('2d').shLog;
+    const own = { dropDist: 1.6 * 1.5, dropBlur: 0.7, dropOp: 0.8 };
+    const Lold = logOf(faceSh({ drop: 0.5 }, { shDist: 1.6, shBlur: 0.7, shOp: 0.8 })), Lown = logOf(faceSh(own));
+    ok(Lold.length >= 6 && JSON.stringify(Lown) === JSON.stringify(Lold), 'E2: a face\u2019s own drop (what the 3 \u2192 4 step writes) draws exactly the writes schema 3 drew from the shared light and its drop', String(Lown.length));
+    ok(JSON.stringify(logOf(faceSh(own, { shDist: 3, shBlur: 2, shOp: 0.2, shRelief: 0 }))) === JSON.stringify(Lown), 'E2: no shared setting moves a face that owns its drop (distance, softness, opacity, relief)');
+    const L2 = logOf(faceSh(Object.assign({}, own, { dropDist: 4.8 })));
+    ok(L2.every((w, i) => Math.abs(dist(w) - 2 * dist(Lown[i])) < 1e-9 && w[2] === Lown[i][2] && w[3] === Lown[i][3]), 'E2: its distance is absolute: twice the distance, twice every offset, the blur and colour held');
+    ok(logOf(faceSh(Object.assign({}, own, { dropOp: 0 }))).filter((w) => /rgba\(0,0,0,0\)/.test(String(w[3]).replace(/ /g, ''))).length >= 3, 'E2: opacity 0 casts nothing (every pass at alpha 0)');
+    ok(Math.abs(faceSh(own).lay.subs[0].dropDist - 2.4) < 1e-9 && faceSh({}).lay.subs[0].dropDist === null, 'E2: the layout carries the face\u2019s own drop, null when it names none');
+    // exactly one shadow: the face's own canvas is the only thing that draws it, once
+    const F = faceSh(own), cvs = F.subLayers[0].canvas, ctx = new stub.FakeCanvas(466, 466).getContext('2d');
+    cvs._src = 'E2-face';                                                  // the stub logs a drawImage by its source's name
+    E.compose(ctx, null, null, F, new Date(2026, 10, 26, 10, 9, 36), {});
+    const into = [ctx].concat(F._in ? [F._in.getContext('2d')] : []);
+    const n1 = into.reduce((n, c) => n + (c.draws || []).filter((d) => d.src === 'E2-face').length, 0);
+    ok(n1 === 1, 'E2: compose draws the face (its one drop with it) exactly once', String(n1));
+    const dialLog = F.dial.getContext('2d').shLog || [];
+    ok(!dialLog.some((w) => dist(w) > 0 && !/,0\)$/.test(String(w[3]).replace(/ /g, ''))), 'E2: the dial plate under it casts no second drop for it', JSON.stringify(dialLog.slice(0, 3)));
   } finally {
     stub.FakeCanvas.prototype.getContext = origGC;
   }

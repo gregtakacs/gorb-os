@@ -404,6 +404,17 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(rows[0].tag === 'theme · unsent changes' && rows[0].changed && rows[1].tag === 'theme · needs a rebake' && /^Brass · /.test(rows[0].meta), 'each entry says what it is');
   rows[0].load(); rows[0].discard(); rows[0].del(); rows[1].del();
   ok(picked.join() === 'Night' && forgot.join() === 'Night:draft,Day:all' && armed === null && rows[1].delLabel === 'Press again', 'Open, Discard changes, and Delete asked twice');
+  // v1.9.7: a row's picture is the saved file's thumbnail, else the site's picture of the design (one
+  // exact same-origin shape), else none; nothing else in those fields becomes an image source
+  {
+    const DATA = 'data:image/png;base64,iVBORw0KGgo=', PV = '/studio-api/library/preview?design=m2wU3bvRP1FcPd8QWuLRQg&v=0123456789abcdef';
+    const pic = (m) => S.libraryRows([Object.assign({ name: 'X', state: 'draft', at: 0 }, m)], { version: '1.2.0', open() {}, forget() {}, arm() {} })[0].thumb;
+    ok(pic({ thumb: DATA, preview: PV }) === DATA, 'the saved thumbnail first');
+    ok(pic({ preview: PV }) === PV, 'else the site’s picture of the design');
+    const bad = ['https://evil.com/x.png', '//evil.com/x', '/studio-api/library/preview?design=x&v=0123456789abcdef', PV + '&x=1', 'javascript:alert(1)', PV.replace('/studio-api', '/api'), 7, null]
+      .filter((p) => pic({ preview: p }) !== null);
+    ok(!bad.length && pic({}) === null, 'any other value is no picture', JSON.stringify(bad));
+  }
   // the start (§8.10): four ways, each saying what it holds; one panel at a time
   let picked2 = null, freshed = 0;
   const imp = fn, go = fn, base = { title: 'Start a tint theme', setPick: (p) => { picked2 = p; }, fresh: { note: 'Plain greys', on: () => { freshed++; } },

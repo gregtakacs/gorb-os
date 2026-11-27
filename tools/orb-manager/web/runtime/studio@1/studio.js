@@ -465,7 +465,10 @@
       var th = m.theme || {}, armed = o.armed === m.name, v = o.version || 'dev';
       var older = th.made_with && v !== 'dev' && th.made_with.split('+')[0] !== v.split('+')[0] ? th.made_with : '';
       var tag = th.stale ? W('studio.theme-needs-a-rebake') : m.state === 'changed' ? W('studio.theme-unsent-changes') : m.state === 'theme' ? 'theme' : 'draft';
-      var tb = typeof m.thumb === 'string' && /^data:image\/(jpeg|png);base64,/.test(m.thumb) ? m.thumb : null;
+      // the saved file's own thumbnail; else (v1.9.7) the site's picture of the design, which a design
+      // saved before thumbnails or moved from Orb Studio has: same origin, one shape only
+      var tb = typeof m.thumb === 'string' && /^data:image\/(jpeg|png);base64,/.test(m.thumb) ? m.thumb
+        : typeof m.preview === 'string' && /^\/studio-api\/library\/preview\?design=[A-Za-z0-9_-]{22}&v=[0-9a-f]{16}$/.test(m.preview) ? m.preview : null;
       return { name: m.name, thumb: tb, tag: (older ? W('studio.tag-made-with-older', { tag: tag, older: older }) : W('studio.tag', { tag: tag })),
         tagTip: th.stale ? W('studio.an-orb-on-the-current-firmware-would', { stale: th.stale })
           : m.state === 'draft' ? W('studio.saved-never-baked-send-to-orb-makes')

@@ -1391,6 +1391,24 @@ const last = () => draws[draws.length - 1];
     bakeWhy = null;
     E7.unmount();
 
+    // v1.9.5 (owner, Honest readout): gears stepping at another rate than the hands are named, in the
+    // bar and in the panel's Frame rate row; an app that names no gear rate reads as before
+    // an app with its own pace model and no frame clock of the host's (the clock's shape)
+    const geared = Object.assign({}, app, { play: undefined, fit: () => ({ rows: 3, cap: 64, want: 15, pace: 15, gears: 5 }) });
+    const GR = mount(HOST.Editor, { app: geared });
+    await GR.settle(20); await wait(HOST.SIZE_PAUSE_MS + 400); await GR.settle(20);
+    const gfit = global.__lastFit, grate = (gfit.panel || []).filter((r) => r.label === 'Frame rate')[0];
+    ok(/^Fits · 15 fps · gears 5 · /.test(gfit.text), 'the readout says the hands’ rate and the gears’ (Fits · 15 fps · gears 5 · size)', gfit.text);
+    ok(grate && /about 15 of 15 frames a second, the gears 5 a second/.test(grate.text), 'and its Frame rate row says both', grate && grate.text);
+    GR.unmount();
+    const same = Object.assign({}, app, { play: undefined, fit: () => ({ rows: 3, cap: 64, want: 15, pace: 15, gears: 15 }) });
+    const SM = mount(HOST.Editor, { app: same });
+    await SM.settle(20); await wait(HOST.SIZE_PAUSE_MS + 400); await SM.settle(20);
+    ok(/^Fits · 15 fps · /.test(global.__lastFit.text) && !/gears/.test(global.__lastFit.text), 'gears at the hands’ own rate: the readout as before', global.__lastFit.text);
+    SM.unmount();
+    ok(HOST.gearsOf({ pace: 15, gears: 5 }) === 5 && HOST.gearsOf({ pace: 15, gears: 15 }) === 0 && HOST.gearsOf({ pace: 15 }) === 0 && HOST.gearsOf({ pace: 15, gears: 'x' }) === 0 && HOST.gearsOf(null) === 0,
+      'gearsOf: a gear rate only when it is a number that differs from the hands’');
+
     location.search = '';
     T.saveFile = realSave;
     delete location.assign;

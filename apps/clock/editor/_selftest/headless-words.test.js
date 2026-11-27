@@ -71,10 +71,23 @@ function depthWalk() {
     if (dial === 'skeleton') for (const t of Object.keys(E.COMP_TYPES)) if (t !== 'cutout') it.addComp(t);
     const comps = it.design().comps || [];
     const views = PANE_VIEWS.map(([step, tab, x]) => Object.assign({ sel: null, selKind: null, step, tab }, x || {}))
-      .concat(comps.map((c) => (c.type === 'hand' ? { sel: c.id, selKind: 'hand', step: 'parts', tab: 'hands' } : { sel: c.id, selKind: 'comp', step: 'parts', tab: 'comps' })));
-    for (const x of views) {
+      .concat(comps.map((c) => (c.type === 'hand' ? { sel: c.id, selKind: 'hand', step: 'parts', tab: 'hands' } : { sel: c.id, selKind: 'comp', step: 'parts', tab: 'comps' })))
+      // v1.9.5: Timing once more with its plans priced (Sector's: hands 15 over gears 5, or the whole watch at 12)
+      .concat(dial === 'sector' ? [{ sel: null, selKind: null, step: 'dial', tab: 'timing', plans: true }] : []);
+    for (const x0 of views) {
+      const { plans: priced, ...x } = x0;
+      // the baker's plan helpers, for this one pass only (the rest of the walk runs without a baker)
+      const gb0 = window.GorbBake;
+      if (priced) {
+        const BK = require(require('./runtime-paths.js').BAKER);
+        window.GorbBake = { isEven4: BK.isEven4, planKey4: BK.planKey4, bestPlan4: BK.bestPlan4, pickPlan4: BK.pickPlan4 };
+        const pl = [{ fps: 15, gears: 5, prepaint: true }, { fps: 12, gears: 12 }];
+        it.budget = () => ({ fps: 5, want: 5, plan: pl[0], plans: pl, measured: true, dev: { pace: 15, need: 15, gears: 5, prepaint: true, planned: true, why: '' } });
+        it._plan4 = { ak: 'x', tick: 'sweep', shs: 0, live: true, explore: false, key: '5/15', est: { plans: pl, even: pl[1] } };
+      }
       Object.assign(it.state, x);
       const v = it.renderVals(), pane = v.pane;
+      if (priced) window.GorbBake = gb0;
       if (!pane) { out.nopane.push(dial + ' ' + x.tab + (x.sel ? ' ' + x.sel : '')); continue; }
       out.views++;
       const rows = v.fields.filter((f) => f && f.isRow), g = OrbStudio.depthGroups(v.fields, v.depth);

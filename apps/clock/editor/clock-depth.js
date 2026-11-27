@@ -10,7 +10,7 @@
   "dial": { "look": ["clock.classic", "clock.vivid", "clock.custom", "clock.finish", "clock.scales"],
             "fine": ["clock.texture", "clock.direction", "clock.skeleton", "clock.quick-set"] },
   "timing": { "look": ["clock.frame-rate"],
-              "fine": ["clock.plan", "clock.balance-beats"] },
+              "fine": ["clock.pace", "clock.plan", "clock.balance-beats"] },
   "geartrain": { "look": ["clock.metal"],
                  "fine": ["clock.rear-wheels", "clock.spokes", "clock.train-angle"] },
   "movement": { "look": ["clock.plate"],

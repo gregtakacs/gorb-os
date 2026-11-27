@@ -3479,7 +3479,8 @@ class Component extends DCLogic {
   live4Key() {
     const c = this.cfg();
     // the Favour and the Plan are in it too: a new one may want a tempo not yet priced
-    return this.artKey(this.mvKey(1)) + '|' + this.F + '@' + this.B + '|' + c.tick + '|' + (+c.shSmooth === 1 ? 1 : 0) + '|' + (c.favour || 'sweep') + '|' + (c.plan || '');
+    // v1.9.5: and whether the Timing pane is open, where the one-rate plan is priced at its own tempo
+    return this.artKey(this.mvKey(1)) + '|' + this.F + '@' + this.B + '|' + c.tick + '|' + (+c.shSmooth === 1 ? 1 : 0) + '|' + (c.favour || 'sweep') + '|' + (c.plan || '') + (this.state.tab === 'timing' ? '|T' : '');
   }
   /* Re-price once the dial settles after an edit: a quarter second of quiet first, so a slider
    * drag prices once at the end, not on every step. One walk at a time. */
@@ -3530,10 +3531,24 @@ class Component extends DCLogic {
         if (!best.gears || fitsAt(tt, best)) { key = K(best); break; }                  // verified
         left = left.filter((x) => K(x) !== K(best));                                    // fails at its own tempo
       }
+      /* v1.9.5 (owner): the whole watch at one rate (gears on every frame of the hands' grid) is
+       * offered whenever it fits. The frontier below drops it whenever the same gears fit under
+       * faster hands (5/5 under 5/15), and a one-rate plan at a faster tempo (12/12) was never
+       * priced at its own tempo, because the favour's pick stopped the search. The fastest one-rate
+       * candidate is verified at its own tempo: explored while the Timing pane is open or while the
+       * author favours it, one tempo at a time, the slower ones kept as they verify. */
+      const evenC = cand.filter((x) => G4.isEven4 && G4.isEven4(x)).sort((p, q) => q.fps - p.fps);
+      let even = null;
+      for (const x of evenC) {
+        const tt = T(x.gears);
+        if (!at[tt]) { if (!explore && (this.state.tab === 'timing' || c.favour === 'even')) { key = K(x); explore = true; } else continue; break; }
+        if (fitsAt(tt, x)) { even = x; break; }
+      }
       if (!explore) {
         const vf = verified.filter((x) => !verified.some((y) => y !== x && y.fps >= x.fps && y.gears >= x.gears && (y.fps > x.fps || y.gears > x.gears)));
+        if (even && !vf.some((x) => K(x) === K(even))) vf.push(even);
         const chosen = vf.find((x) => K(x) === key) || verified.find((x) => K(x) === key);
-        est = Object.assign({}, chosen && chosen.gears ? at[T(chosen.gears)] : e, { plans: vf.sort((p, q) => q.fps - p.fps || q.gears - p.gears) });
+        est = Object.assign({}, chosen && chosen.gears ? at[T(chosen.gears)] : e, { plans: vf.sort((p, q) => q.fps - p.fps || q.gears - p.gears), even });
       }
       (this._liveHist = this._liveHist || []).push(this.F + ':' + key);
       if (this._liveDebug) console.log('LIVE ' + this._liveHist.slice(-1)[0] + ' plans ' + e.plans.map(G4.planKey4).join(' ') + ' B ' + this.B);
@@ -5217,11 +5232,27 @@ class Component extends DCLogic {
           const P = HB.plans, G4 = window.GorbBake, nm = (x) => (x.gears ? (x.prepaint ? CW('clock.gears-fps-gears-fps-fps-hands-pre', { gears: x.gears, fps: x.fps }) : CW('clock.gears-fps-gears-fps-fps-hands', { gears: x.gears, fps: x.fps })) : (x.prepaint ? CW('clock.fps-fps-hands-pre-painted', { fps: x.fps }) : CW('clock.fps-fps-hands', { fps: x.fps })));
           if (c0.tick !== 'sweep' || !G4 || !G4.planKey4) return [];
           if (!P) return [K.Rd(CW.label('clock.plan'), CW('clock.pricing-every-gears-and-sweep-plan'))];
-          if (P.length < 2) return [K.Rd(CW.label('clock.plan'), CW('clock.nm-the-only-plan-this-dial-fits-so', { nm: nm(P[0] || HB.plan) }))];
-          const auto = this.planOf4(this._plan4, Object.assign({}, c0, { plan: '' }));
-          return [Ch(CW.label('clock.favour'), c0.favour || 'sweep', [{ v: 'sweep', label: CW('clock.smooth-sweep') }, { v: 'balanced', label: CW('clock.balanced') }, { v: 'gears', label: CW('clock.smooth-gears') }], cf('favour')),
-            Sl(CW.label('clock.plan'), c0.plan && P.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: CW('clock.by-favour-nm', { nm: nm(auto) }) }].concat(P.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')),
-            Nt('', CW('clock.every-plan-here-fits-the-orb-smooth'))];
+          /* v1.9.5 (owner): the author's choice between the whole watch at one rate and faster hands
+           * over slower gears, whenever both fit, each named by its rates. The default favours the
+           * hands as before; the favour and the exact plan then choose among the split plans. */
+          const isEven = (x) => !!(G4.isEven4 && G4.isEven4(x)), split = P.filter((x) => !isEven(x));
+          const even = (this._plan4 && this._plan4.est && this._plan4.est.even) || P.find(isEven) || null;
+          const fav = c0.favour === 'even' ? 'even' : (c0.favour || 'sweep'), favSplit = fav === 'even' ? 'sweep' : fav;
+          const splitPick = split.length ? G4.bestPlan4(split, favSplit) : null;
+          const out = [];
+          if (even && splitPick && G4.planKey4(even) !== G4.planKey4(splitPick)) {
+            out.push(Ch(CW.label('clock.pace'), fav === 'even' ? 'even' : 'split', [
+              { v: 'even', label: CW('clock.pace-one-rate', { fps: even.fps }) },
+              { v: 'split', label: CW('clock.pace-split', { fps: splitPick.fps, gears: splitPick.gears }) }],
+              (v) => { this.setCfg('plan', ''); this.setCfg('favour', v === 'even' ? 'even' : favSplit); }));
+          }
+          if (fav !== 'even' && split.length >= 2) {
+            const auto = this.planOf4(this._plan4, Object.assign({}, c0, { plan: '' }));
+            out.push(Ch(CW.label('clock.favour'), fav, [{ v: 'sweep', label: CW('clock.smooth-sweep') }, { v: 'balanced', label: CW('clock.balanced') }, { v: 'gears', label: CW('clock.smooth-gears') }], cf('favour')),
+              Sl(CW.label('clock.plan'), c0.plan && split.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: CW('clock.by-favour-nm', { nm: nm(auto || split[0]) }) }].concat(split.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')));
+          }
+          if (out.length) return out.concat([Nt('', CW('clock.every-plan-here-fits-the-orb-smooth'))]);
+          return [K.Rd(CW.label('clock.plan'), CW('clock.nm-the-only-plan-this-dial-fits-so', { nm: nm(P[0] || HB.plan) }))];
         })(),
         /* E1 (owner, 2026-11-26): the seconds hands' motion (the dial's beat included) moved onto
          * each hand's own pane; Timing keeps what is the watch's: the rate, the plan, the balance. */

@@ -602,7 +602,10 @@
       // words, composed once through clock.not-baked-sentence's {sentence} at the refusal —
       // so the fit panel's row needs no new global and the Send button never moves.
       var why = root.OrbStudio && root.OrbStudio.fitReason ? root.OrbStudio.fitReason() : null;
-      return { rows: rc.rows, cap: rc.cap, want: want, pace: pace, why: why || null };
+      // v1.9.5 (owner, Honest readout): the plan's gear rate rides beside the hands' rate; the host
+      // names it only where it differs from the hands' (Timing's "15 fps · gears 5")
+      var gears = b && b.dev && b.dev.planned && b.dev.gears ? b.dev.gears : 0;
+      return { rows: rc.rows, cap: rc.cap, want: want, pace: pace, gears: gears, why: why || null };
     },
     panes: {
       left: function (c) { return h(Left, c); },

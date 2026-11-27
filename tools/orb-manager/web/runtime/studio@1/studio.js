@@ -1362,7 +1362,8 @@
     // a canvas the app draws into (a ref callback): a thumbnail to click or drag on
     var Cv = function (label, ref, size, css, onDown, onMove, tip) { return mk({ label: label, isCanvas: true, ref: ref, w: size, h: size, css: css || size, onDown: onDown, onMove: onMove, tip: tip || '' }); };
     // a reading: a value the author watches (a rate, a fit, a cost), always printed; its why rides as the hover
-    var Rd = function (label, value, why) { return mk({ label: label, valText: value == null ? '' : String(value), tip: why || '' }); };
+    // isRead (v1.9.5): a reading, not a control: a depth's count leaves it out
+    var Rd = function (label, value, why) { return mk({ label: label, valText: value == null ? '' : String(value), tip: why || '', isRead: true }); };
     // a run of rows folded to its first `keep`, with a More / Less chip; open and toggle are the app's
     var fold = function (rows, keep, open, toggle) {
       if (rows.length <= keep) return rows;
@@ -1483,13 +1484,19 @@
      * shallowest group is drawn with no header (below), so an app's `look` title is words the kit
      * does not read yet — it rides in the app's own table for the day a header wants it. */
     var g = S.depthGroups(out, p.depth), fold = p.fold || {}, dt = p.depthTitles || {};
+    /* v1.9.5 (owner): a depth counts the controls the author can set. A reading (Rd: "Last send:
+     * about 5 fps") or a note is not one; a depth of readings alone says so instead of "1 control". */
+    var depthCount = function (rows) {
+      var n = rows.filter(S.isControl).length;
+      return n ? W('studio.depth-count', { n: n }) : W('studio.depth-count-none');
+    };
     var group = function (which, title, tip, cls) {
       var rows = g[which], open = !!fold[which];
       if (!rows.length) return null;
       return h('section', { key: which, className: cx('st-depth', cls, open ? 'open' : '') },
         h('button', { className: 'st-dhead', 'aria-expanded': open ? 'true' : 'false', title: tip,
           onClick: function () { if (fold.toggle) fold.toggle(which); } },
-          h('span', null, title), h('small', null, W('studio.depth-count', { n: rows.filter(function (f) { return f.isRow; }).length })), h('i', { 'aria-hidden': 'true' }, open ? '▾' : '▸')),
+          h('span', null, title), h('small', null, depthCount(rows)), h('i', { 'aria-hidden': 'true' }, open ? '▾' : '▸')),
         open ? h('div', { className: 'st-fields' }, rows.map(draw(which))) : null);
     };
     return h('div', { className: 'st-fields st-depths' },
@@ -1644,14 +1651,18 @@
   S.verdictWords = function (V) {
     V = V || {};
     if (V.rows == null) return { text: V.text, note: V.note, short: V.short };
-    var n = { rows: V.rows, cap: V.cap, pace: V.pace, want: V.want };
+    var n = { rows: V.rows, cap: V.cap, pace: V.pace, want: V.want, gears: V.gears };
+    // v1.9.5: gears that step at another rate than the hands are named beside the rate
+    var g = V.known && V.gears ? '-gears' : '';
     return {
       text: !V.fits ? W('fit.over') : V.full ? W('fit.full') : V.near ? W('fit.near') : W('fit.slow'),
-      note: V.known ? W('fit.note-paced', n) : W('fit.note', n),
+      note: V.known ? W('fit.note-paced' + g, n) : W('fit.note', n),
       // E7 (v1.9.4): the reason never takes the frame rate's place: over the cap the rate stays
-      short: !V.fits ? (V.known ? W('fit.short-over-paced', n) : W('fit.short-over', n)) : V.full ? (V.known ? W('fit.short-full-paced', n) : W('fit.short-full')) : (V.known ? W('fit.short-slow-paced', n) : W('fit.short-slow')),
+      short: !V.fits ? (V.known ? W('fit.short-over-paced' + g, n) : W('fit.short-over', n)) : V.full ? (V.known ? W('fit.short-full-paced' + g, n) : W('fit.short-full')) : (V.known ? W('fit.short-slow-paced' + g, n) : W('fit.short-slow')),
     };
   };
+  // v1.9.5: a field the author can set (a reading, a note or a heading is not)
+  S.isControl = function (f) { return !!(f && f.isRow && !f.isNote && !f.isRead && !f.isHead); };
   S.fitProps = function (V, tip) { return { dot: V.color, text: S.verdictWords(V).short, tip: tip || '' }; };
   S.badgeProps = function (V, tip) { var w = S.verdictWords(V); return { text: w.text, note: w.note, tip: tip || '', color: V.color, border: V.border, background: V.background }; };
   /* pomodoro-editor §64.8: the kit's sound pane, offered to any app's editor the way the

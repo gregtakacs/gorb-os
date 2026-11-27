@@ -360,7 +360,7 @@
         return { ok: true, order: live, comps: comps, host: into };
       }
       if (tg.kind === 'disc' || (onDial(tg) && !(tg.kind === 'dial' && above)))
-        return { ok: false, reason: (onDial(tg) ? CW('clock.r3-a-hand-turns-above-the-dial-never') : CW('clock.r3-a-hand-turns-above-its-face-never')) };
+        return Object.assign({ ok: false }, why(onDial(tg) ? 'clock.r3-a-hand-turns-above-the-dial-never' : 'clock.r3-a-hand-turns-above-its-face-never'));
       rehost(hc, 'dial');
       if (tLive) {
         var anchor = tg.kind === 'subdial' || tg.kind === 'hand' ? tg : items[find(items, 'comp:' + face)];

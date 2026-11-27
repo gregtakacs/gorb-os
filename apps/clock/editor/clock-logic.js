@@ -4452,8 +4452,9 @@ class Component extends DCLogic {
         // the card is the owner's word, the grey tag the engine's own (§3.4); a row R6 refuses says so in the tag
         const own = OWN[t] ? CW(OWN[t]) : CW('comp.' + t);
         const name = (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: own }) : CW('clock.label', { label: own }));
-        // the card's grey tag: the engine's own name, and the rule's id where the cap refuses (§3.4)
-        const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
+        // the card's grey tag: the engine's own name, and where the cap refuses a word that says so
+        // (v1.9.5 D1: never the bare rule id)
+        const tg = [OrbStudio.tagShown(engine, own), why ? CW('clock.cap-full-tag') : ''].filter(Boolean).join(' \u00b7 ');
         const from = t === 'hand' && !why ? this.newHandLook(onSub ? sel.id : 'dial', 0, 0).from : null, fromHc = from != null ? (d.comps || []).find((q) => String(q.id) === String(from)) : null;
         const blurb = why || (fromHc ? (BLURB[t] || '') + ' \u00b7 ' + CW('clock.hand-look-from', { hand: this.partLabel3(fromHc, d.comps) }) : BLURB[t] || '');
         return { label: name, tag: tg, blurb, tip: blurb,

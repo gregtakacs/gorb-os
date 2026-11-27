@@ -147,10 +147,10 @@ ok(etags.length > 0 && etags.every((t) => Object.values(E.COMP_TYPES).includes(t
   it.state.tab = 'hands'; it.state.step = 'parts'; it.state.sel = sec && sec.id; it.state.selKind = 'hand';
   if (sec) it.setMotion(sec.id, { cadence: 'stop-to-go' });
   note(it.renderVals(), 8);
-  // R6: fill the live rows to the cap so a refused card wears the rule's id in its grey tag
+  // R6: fill the live rows to the cap so a refused card says so in its grey tag (in words: v1.9.5 D1)
   it.setState({ step: 'parts', tab: 'comps', sel: null, selKind: null });
   let guard = 0;
-  while (!it.renderVals().catOpts.some((c) => /\bR6\b/.test(c.tag || '')) && guard++ < 40) it.addComp('hand');
+  while (!it.renderVals().catOpts.some((c) => (c.tag || '').includes(W('clock.cap-full-tag'))) && guard++ < 40) it.addComp('hand');
   note(it.renderVals(), 8);
   // a see-through colour in the dial's art, and a keyed blend on the plate's
   const d = it.state.designs.calendar;
@@ -162,13 +162,14 @@ ok(etags.length > 0 && etags.every((t) => Object.values(E.COMP_TYPES).includes(t
   const mv = it.renderVals();
   ok(mv.mechTag === W('clock.mechanical-note') && !/\bR\d\b/.test(mv.mechTag) ,
     'E8: the Mechanical check row says it warns and never blocks, with no bare R8', mv.mechTag);
-  const wantTags = ['R6', 'Flare', 'Opening', 'Subdial', 'Wheel', 'Cutout', 'Index', 'Rendered display', 'Stop-to-go', 'Clear within', 'Solid beyond', 'Key tolerance'];
+  const wantTags = [W('clock.cap-full-tag'), 'Flare', 'Opening', 'Subdial', 'Wheel', 'Cutout', 'Index', 'Rendered display', 'Stop-to-go', 'Clear within', 'Solid beyond', 'Key tolerance'];
   const missing = wantTags.filter((t) => ![...seen].some((s) => new RegExp('\\b' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(s)));
   ok(!missing.length, 'the owner’s words leave the engine’s and rules’ tags drawn: ' + wantTags.join(', '), missing.join(', '));
   // and the refused row tells the cap and the next row's number, in the owner's words
   const rc = window.OrbStack.rowCount(it.stackInput());
-  const card = it.renderVals().catOpts.find((c) => /\bR6\b/.test(c.tag || '') && c.label === '+ Hand');
-  ok(!!card && rc.rows >= rc.cap, 'R6: the row the cap refuses carries the rule in its tag', JSON.stringify(rc));
+  const card = it.renderVals().catOpts.find((c) => (c.tag || '').includes(W('clock.cap-full-tag')) && c.label === '+ Hand');
+  ok(!!card && rc.rows >= rc.cap && !/\bR\d+\b/.test(card.tag), 'R6: the row the cap refuses says so in its tag, in words, never the bare rule id (v1.9.5 D1)', JSON.stringify(rc) + ' ' + (card && card.tag));
+  ok(![...seen].some((s) => /\bR\d+\b/.test(s)), 'v1.9.5 D1: no text the editor draws carries a rule code (R1-R8)', [...seen].filter((s) => /\bR\d+\b/.test(s)).join(' | '));
   ok(!!card && card.blurb === W('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 })
     && !/\{/.test(card.blurb), 'R6: and it says the cap and the next row, filled', card && card.blurb);
 }
@@ -193,6 +194,9 @@ ok(!unkeyed.length, 'every field the clock draws has a words key', unkeyed.lengt
   }
   ok(!bare.length, 'the clock builds no Error but as a coded refusal', bare.join(', '));
   ok(codes.length >= 8 && codes.every((k) => W.has(k)), 'every clock refusal’s code is in clock-words.en.js (' + codes.length + ')', codes.filter((k) => !W.has(k)).join(', '));
+  // v1.9.5 D1 (owner): no rule code reaches the author: every clock word, text and hint, is free of R1-R9
+  const coded = fs.readFileSync(path.join(ED, 'clock-words.en.js'), 'utf8').split('\n').filter((l) => /^\s*"clock\./.test(l) && /\bR\d+\b/.test(l));
+  ok(!coded.length, 'v1.9.5 D1: no clock word carries a rule code', coded.map((l) => l.trim().slice(0, 60)).join(' | '));
   // and every key the clock's code names is held (a dynamic family key is checked as a family)
   const asked = new Set();
   for (const f of files) for (const m of fs.readFileSync(path.join(ED, f), 'utf8').matchAll(/\bCW(?:\.label|\.hint)?\('([a-z0-9]+(?:\.[a-z0-9-]+)+)'/g)) if (!/[-.]$/.test(m[1])) asked.add(m[1]);   // 'clock.slot-' + k: a family

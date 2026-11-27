@@ -537,6 +537,8 @@
       if (!doc || !doc.design || !Array.isArray(doc.design.comps)) return null;
       var Ee = root.WatchEngine, T0 = Ee && Ee.template(doc.dial);
       if (Ee && doc.assets) Ee.assetRestore(doc.assets);
+      // v1.9.5: the author's own fonts, before the design is read (its serializer keeps only faces it knows)
+      if (Ee && doc.fonts && Ee.ownFontRestore) Ee.ownFontRestore(doc.fonts);
       var up = doc.sounds && doc.sounds.up && upsOf(doc.sounds.up), ref = null;
       if (up && Object.keys(up).length) { ref = 'up' + (++upN); ups[ref] = up; }
       return { name: doc.themeName || (T0 ? T0.name : 'Untitled'), dial: doc.dial, design: doc.design, cfg: doc.cfg || {}, seeds: doc.seeds,

@@ -922,6 +922,175 @@
   function assetDrop(id) { ASSETS.delete(id); delete IMAGES[id]; }
   function assetClear() { ASSETS.clear(); for (const k in IMAGES) delete IMAGES[k]; }
 
+  // ---------------------------------------------------------------------------
+  // The author's own fonts (v1.9.5, owner: "Can user supplied font be supported? We need that
+  // feature."). A font file is UNTRUSTED: it is held to a size (OWN_FONT_MAX_BYTES), its magic bytes
+  // must name a WOFF2, WOFF, TrueType or OpenType font (the declared type is never believed: the
+  // data URL is rebuilt from the sniffed one), and it reaches the page only as bytes through
+  // FontFace -- never as CSS text, never as a URL. The name a menu shows is the font's own family
+  // name (its `name` table, where the browser can read it) or the file's, with control and bidi
+  // characters stripped and the length capped. A design carries at most OWN_FONTS_MAX of them, as
+  // `fonts` beside its `assets`: the bytes travel with it (a library entry, a theme, the site), the
+  // bake draws with them offline, and the orb never needs them (the words are baked into images).
+  // A key is 'own' + the bytes' 8-hex FNV identity: the same file is the same font everywhere.
+  // ---------------------------------------------------------------------------
+  const OWN_FONT_MAX_BYTES = 2 * 1024 * 1024, OWN_FONTS_MAX = 4, OWN_NAME_MAX = 40;
+  const OWN = new Map();                     // key -> { key, name, mime, dataUrl, family, ready, failed }
+  const OWN_KEY = /^own[0-9a-f]{8}$/;
+  const isOwnFont = (k) => typeof k === 'string' && OWN_KEY.test(k);
+  function fontSniff(u8) {
+    if (!u8 || u8.length < 12) return null;
+    const t = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
+    if (t === 'wOF2') return 'font/woff2';
+    if (t === 'wOFF') return 'font/woff';
+    if (t === 'OTTO') return 'font/otf';
+    if ((u8[0] === 0 && u8[1] === 1 && u8[2] === 0 && u8[3] === 0) || t === 'true') return 'font/ttf';
+    return null;                              // a collection (ttcf), a picture, a page, anything else
+  }
+  // a name a menu may show: no control, format (bidi, zero-width) or separator characters, one line, capped
+  function fontNameClean(s) {
+    const t = Array.from(String(s == null ? '' : s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, '').replace(/\s+/g, ' ').trim());
+    return (t.length > OWN_NAME_MAX ? t.slice(0, OWN_NAME_MAX).join('').trim() + '…' : t.join(''));
+  }
+  // the family name in an sfnt's `name` table: the typographic family (16), else the family (1);
+  // Windows (UTF-16BE) or Mac Roman records. Every read is bounds-checked; a malformed table is no name.
+  function sfntFamily(u8) {
+    try {
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), n = dv.getUint16(4);
+      if (n > 512) return '';
+      let off = -1, len = 0;
+      for (let i = 0; i < n; i++) { const r = 12 + i * 16; if (r + 16 > u8.length) return ''; if (dv.getUint32(r) === 0x6e616d65) { off = dv.getUint32(r + 8); len = dv.getUint32(r + 12); } }
+      return off < 0 ? '' : nameTableFamily(u8.subarray(off, Math.min(u8.length, off + len)));
+    } catch (e) { return ''; }
+  }
+  function nameTableFamily(t) {
+    try {
+      const dv = new DataView(t.buffer, t.byteOffset, t.byteLength), count = dv.getUint16(2), store = dv.getUint16(4);
+      const pick = {};
+      for (let i = 0; i < count && 6 + i * 12 + 12 <= t.length; i++) {
+        const r = 6 + i * 12, plat = dv.getUint16(r), enc = dv.getUint16(r + 2), id = dv.getUint16(r + 6), ln = dv.getUint16(r + 8), o = store + dv.getUint16(r + 10);
+        if ((id !== 16 && id !== 1) || o + ln > t.length || ln > 512) continue;
+        let s = '';
+        if (plat === 3 || plat === 0) { for (let j = 0; j + 1 < ln; j += 2) s += String.fromCharCode((t[o + j] << 8) | t[o + j + 1]); }
+        else if (plat === 1 && enc === 0) { for (let j = 0; j < ln; j++) s += t[o + j] < 128 ? String.fromCharCode(t[o + j]) : ''; }
+        else continue;
+        if (s && !pick[id]) pick[id] = s;
+      }
+      return pick[16] || pick[1] || '';
+    } catch (e) { return ''; }
+  }
+  // a WOFF's `name` table is zlib-compressed: inflated where the browser can (DecompressionStream)
+  async function woffFamily(u8) {
+    try {
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), n = dv.getUint16(12);
+      if (n > 512) return '';
+      for (let i = 0; i < n; i++) {
+        const r = 44 + i * 20; if (r + 20 > u8.length) return '';
+        if (dv.getUint32(r) !== 0x6e616d65) continue;
+        const off = dv.getUint32(r + 4), comp = dv.getUint32(r + 8), orig = dv.getUint32(r + 12);
+        if (off + comp > u8.length || orig > 1 << 20) return '';
+        const raw = u8.subarray(off, off + comp);
+        if (comp === orig) return nameTableFamily(raw);
+        if (typeof DecompressionStream !== 'function') return '';
+        const out = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+        return out.length === orig ? nameTableFamily(out) : '';
+      }
+    } catch (e) { /* no readable name: the file's stands */ }
+    return '';
+  }
+  const fileStem = (s) => String(s || '').replace(/\.(woff2?|ttf|otf)$/i, '');
+  const b64Of = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); };
+  const ownMenuLabel = (name) => CW('clock.own-font-label', { name });
+  function ownRegister(a) {
+    FONTS[a.key] = [ownMenuLabel(a.name), '"' + a.family + '", ' + SANS0];
+    TYPEFACES[a.key] = FONTS[a.key][0];
+  }
+  function ownUnregister(key) { delete FONTS[key]; delete TYPEFACES[key]; }
+  /* The one front door: bytes (from a file or a data URL) in, { key, name } or { error } out, never
+   * an exception. `name` is the file's name (or the library's); the font's own wins where it reads. */
+  async function ownFontAdd(src) {
+    let u8 = null;
+    try {
+      if (src && src.file) {
+        if (src.file.size > OWN_FONT_MAX_BYTES) return { error: CW('clock.own-font-too-big', { name: fontNameClean(src.file.name), kb: Math.round(src.file.size / 1024), max: OWN_FONT_MAX_BYTES / 1048576 }) };
+        u8 = new Uint8Array(await src.file.arrayBuffer());
+      } else if (src && typeof src.dataUrl === 'string' && src.dataUrl.slice(0, 5) === 'data:' && src.dataUrl.indexOf(';base64,') > 0) {
+        if (src.dataUrl.length > OWN_FONT_MAX_BYTES * 1.4 + 64) return { error: CW('clock.own-font-too-big', { name: fontNameClean(src.name), kb: Math.round(src.dataUrl.length * 3 / 4 / 1024), max: OWN_FONT_MAX_BYTES / 1048576 }) };
+        u8 = bytesOf(src.dataUrl);
+      }
+    } catch (e) { u8 = null; }
+    const fname = fontNameClean(fileStem(src && (src.file ? src.file.name : src.name)));
+    if (!u8) return { error: CW('clock.own-font-unreadable', { name: fname || '?' }) };
+    if (u8.length > OWN_FONT_MAX_BYTES) return { error: CW('clock.own-font-too-big', { name: fname || '?', kb: Math.round(u8.length / 1024), max: OWN_FONT_MAX_BYTES / 1048576 }) };
+    const mime = fontSniff(u8);
+    if (!mime) return { error: CW('clock.own-font-not-a-font', { name: fname || '?' }) };
+    const key = 'own' + sha32(u8), have = OWN.get(key), used = src && Array.isArray(src.used) ? src.used.filter(isOwnFont) : [];
+    // a design carries at most OWN_FONTS_MAX: a new one past that is refused before it is held
+    if (used.indexOf(key) < 0 && used.length >= OWN_FONTS_MAX) return { error: CW('clock.own-fonts-cap', { max: OWN_FONTS_MAX }) };
+    if (have && have.ready) return { key, name: have.name, mime: have.mime, added: false };
+    const own = fontNameClean(mime === 'font/woff2' ? '' : mime === 'font/woff' ? await woffFamily(u8) : sfntFamily(u8));
+    const name = own || fname || CW('clock.own-font');
+    const a = { key, name, mime, dataUrl: 'data:' + mime + ';base64,' + b64Of(u8), family: 'OrbOwn-' + key.slice(3), ready: false, failed: false };
+    const r = await ownLoad(a, u8);
+    if (!r) return { error: CW('clock.own-font-browser-refused', { name: fname || name }) };
+    OWN.set(key, a); ownRegister(a);
+    return { key, name, mime, added: true };
+  }
+  // the bytes through FontFace and into document.fonts; false when the browser will not read them
+  async function ownLoad(a, u8) {
+    if (typeof FontFace !== 'function' || typeof document === 'undefined' || !document.fonts) return false;
+    try {
+      const ff = new FontFace(a.family, u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength));
+      await ff.load();
+      document.fonts.add(ff);
+      a.ready = true; a.face = ff;
+      return true;
+    } catch (e) { a.failed = true; return false; }
+  }
+  let ownPending = [];
+  /* A design's `fonts` back into the registry, synchronously named (so the serializer keeps the
+   * keys that point at them) and loaded in the background; a record that is not a font this
+   * editor takes -- too big, a lying type, a key that does not match its bytes, past the cap --
+   * is skipped and counted, and the rest stand. A font the browser will not load is taken back
+   * out when that is known, and the face is redrawn through __assetDirty either way. */
+  function ownFontRestore(list) {
+    let added = 0, refused = 0, taken = 0;
+    (Array.isArray(list) ? list : []).forEach((r) => {
+      if (!r || typeof r !== 'object' || !isOwnFont(r.id) || typeof r.dataUrl !== 'string') { refused++; return; }
+      if (taken >= OWN_FONTS_MAX) { refused++; return; }
+      if (OWN.has(r.id) && !OWN.get(r.id).failed) { taken++; return; }
+      let u8 = null;
+      try { u8 = r.dataUrl.length <= OWN_FONT_MAX_BYTES * 1.4 + 64 && r.dataUrl.slice(0, 5) === 'data:' ? bytesOf(r.dataUrl) : null; } catch (e) { u8 = null; }
+      const mime = u8 && u8.length <= OWN_FONT_MAX_BYTES ? fontSniff(u8) : null;
+      if (!mime || 'own' + sha32(u8) !== r.id) { refused++; return; }
+      const a = { key: r.id, name: fontNameClean(r.name) || CW('clock.own-font'), mime, dataUrl: 'data:' + mime + ';base64,' + b64Of(u8), family: 'OrbOwn-' + r.id.slice(3), ready: false, failed: false };
+      OWN.set(a.key, a); ownRegister(a); taken++; added++;
+      const p = ownLoad(a, u8).then((ok) => { if (!ok) ownUnregister(a.key); if (typeof window.__assetDirty === 'function') window.__assetDirty(); return ok; });
+      ownPending.push(p);
+    });
+    return { added, refused };
+  }
+  // every font a restore started, settled: the bake waits on this before it draws a word
+  function ownFontsReady() { const p = ownPending; ownPending = []; return Promise.all(p).then((r) => r.every(Boolean)); }
+  // the own fonts a design names (its words, windows, wheels and scales), in first-use order
+  function ownFontsOf(D) {
+    const out = [];
+    const see = (k) => { if (isOwnFont(k) && out.indexOf(k) < 0) out.push(k); };
+    (D && Array.isArray(D.comps) ? D.comps : []).forEach((c) => {
+      if (!c) return;
+      see(c.font); see(c.wfont);
+      if (c.scale) { see(c.scale.font); see(c.scale.font12); see(c.scale.fontQ); }
+    });
+    see(D && D.font); see(D && D.n12Font); see(D && D.nQFont);
+    return out;
+  }
+  // what a design file carries for those keys: the bytes as one canonical data URL each
+  function ownFontDump(keys) {
+    return (keys || []).slice(0, OWN_FONTS_MAX).map((k) => OWN.get(k)).filter((a) => a && a.ready).map((a) => ({ id: a.key, name: a.name, mime: a.mime, dataUrl: a.dataUrl }));
+  }
+  const ownFontGet = (k) => { const a = OWN.get(k); return a ? { key: a.key, name: a.name, mime: a.mime, ready: a.ready, failed: a.failed } : null; };
+  function ownFontClear() { OWN.forEach((a) => { ownUnregister(a.key); try { if (a.face && document.fonts) document.fonts.delete(a.face); } catch (e) { } }); OWN.clear(); ownPending = []; }
+
   const COMP_STYLES = {
     opening: { bevel: 'Bevelled', lip: 'Lit lip (centred)', frame: 'Gilt frame', plain: 'Plain cut' },
     subdial: { enamel: 'Enamel', guilloche: 'Sunburst', azure: 'Azurage', matte: 'Grained', metal: 'Silvered metal', carbon: 'Carbon · woven', forged: 'Carbon · forged', transparent: 'Transparent · no plate (art lives in the dial)' },
@@ -6203,6 +6372,7 @@
     bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
+    ownFontAdd, ownFontRestore, ownFontsReady, ownFontsOf, ownFontDump, ownFontGet, ownFontClear, isOwnFont, fontSniff, fontNameClean, OWN_FONT_MAX_BYTES, OWN_FONTS_MAX,
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,
     drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
 })();

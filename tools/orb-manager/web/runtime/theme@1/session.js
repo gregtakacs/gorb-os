@@ -110,7 +110,7 @@
   // the host's words: an editor passes the hub's sentence and the site's, and never reads kind
   OrbTheme.hostText = OrbTheme.hostText || function (hub, web) { return OrbTheme.hostInfo().kind === 'web' ? web : hub; };
 
-  /* ---- the owner's asset library (l1-design §4.2, ruling 42): the pictures and sounds their
+  /* ---- the owner's asset library (l1-design §4.2, ruling 42): the pictures, sounds and (v1.9.5) fonts their
    * own designs already hold, listed by the host and fetched one at a time. A picker that takes
    * one stores nothing new: the bytes come back as the same data URL a design already carries,
    * checked against the hash the listing named. Both calls answer {ok:true,…} or
@@ -141,7 +141,7 @@
     // the one shape a listing answers with; anything else is the same nothing
     var held = function (a) {
       return !!a && typeof a === 'object' && typeof a.sha256 === 'string' && SHA.test(a.sha256) &&
-        (a.kind === 'picture' || a.kind === 'sound') && typeof a.prefix === 'string' && a.prefix.slice(0, 5) === 'data:';
+        (a.kind === 'picture' || a.kind === 'sound' || a.kind === 'font') && typeof a.prefix === 'string' && a.prefix.slice(0, 5) === 'data:';
     };
     return {
       /* the host's listing: GET /assets. The site's studio door answers {ok:true, data:{assets}}

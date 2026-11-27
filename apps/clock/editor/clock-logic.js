@@ -44,6 +44,8 @@ const optFamOf = (table) => {
   return optFams.get(table) || '';
 };
 const optName = (table, k, fallback) => {
+  // the author's own font (v1.9.5): its menu name is the file's, cleaned by the engine, never a word
+  if (window.WatchEngine && window.WatchEngine.isOwnFont && window.WatchEngine.isOwnFont(k) && table && Object.prototype.hasOwnProperty.call(table, k)) return table[k];
   const fam = table ? optFamOf(table) : '';
   if (fam && table && Object.prototype.hasOwnProperty.call(table, k)) return CW('clock.opt.' + fam + '.' + optSlug(k));
   if (fallback != null) return fallback;
@@ -981,6 +983,26 @@ class Component extends DCLogic {
       apply(a.id);
       this.setState({ status: CW('clock.name-slot-kind-value-kb-this-session', { name: a.name, slot: slot, kind: a.kind, value: (a.dataUrl.length / 1024).toFixed(0) }) });
     });
+  }
+  /* v1.9.5: the author's own font, from this computer (a file row, where the host lets the editor take
+   * one: Orb Manager) or from their library (the site's Assets page, through "Your library…"). The
+   * engine checks the bytes and loads them through FontFace; this holds the design to OWN_FONTS_MAX
+   * of them and then puts the new key where the row's typeface goes. */
+  FONT_ACCEPT = '.woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf';
+  async addOwnFont(src, apply) {
+    const E = window.WatchEngine;
+    if (!src) return;
+    const r = await E.ownFontAdd(Object.assign({ used: E.ownFontsOf(this.design()) }, src));
+    // tell(): the hosted editor shows the class's line on the host's status line (E3)
+    if (!r || r.error) { this.tell((r && r.error) || CW('clock.own-font-unreadable', { name: '?' })); return; }
+    apply(r.key);
+    this.faces = {}; this._fk = null; this._tk = null;
+    this.tell(CW('clock.own-font-added', { name: r.name }));
+  }
+  // the row under a Typeface menu that adds one: a file where the host takes files, "Your library…" where it offers it
+  ownFontRow(Fi, apply) {
+    return Fi(CW.label('clock.own-font-row'), (e) => { const f = e && e.target && e.target.files && e.target.files[0]; if (e && e.target) e.target.value = ''; if (f) this.addOwnFont({ file: f }, apply); },
+      '', this.FONT_ACCEPT, (pk) => this.addOwnFont(pk && pk.ok !== false && pk.url ? { dataUrl: pk.url, name: pk.name } : null, apply));
   }
   resetTab(tab) {
     const drop = (keys) => this.setState((st) => { const c = { ...st.cfg }; keys.forEach((k) => delete c[k]); return { cfg: c }; });
@@ -2644,6 +2666,14 @@ class Component extends DCLogic {
     opts = opts || {};
     const G = window.GorbBake;
     if (!G || !G.bakeClock3) { this.setState({ status: CW('clock.the-theme-baker-orbtheme-baker-js') }); return; }
+    // v1.9.5: the author's own fonts are drawn from their bytes (FontFace), so a bake waits until each has
+    // loaded and the face is rebuilt with it, and refuses, by name, one this browser could not load
+    {
+      const E0 = window.WatchEngine;
+      await E0.ownFontsReady();
+      const bad = E0.ownFontsOf(this.design()).filter((k) => { const a = E0.ownFontGet(k); return !a || !a.ready; });
+      if (bad.length) { this.setState({ status: CW('clock.not-baked-refuse', { refuse: CW('clock.own-font-not-loaded', { name: bad.map((k) => (E0.ownFontGet(k) || { name: k }).name).join(', ') }) }) }); return; }
+    }
     const D = this.design();
     // §31's comp table: the baker's own plan says which comps become window rows
     // and which the element row cannot carry. The button note quotes this same
@@ -3009,7 +3039,7 @@ class Component extends DCLogic {
     this.setHand(id, { scale: sc.style && sc.style !== 'none' ? sc : null });
   }
   scaleFields(hc, K) {
-    const E = WatchEngine, { H, Rg, Sl, Ch, Nt, Co } = K, id = hc.id, sc = hc.scale || {}, st = sc.style || 'none', put = (k) => (v) => this.setScale(id, { [k]: v });
+    const E = WatchEngine, { H, Rg, Sl, Ch, Nt, Co, Fi } = K, id = hc.id, sc = hc.scale || {}, st = sc.style || 'none', put = (k) => (v) => this.setScale(id, { [k]: v });
     const opt = (o) => Object.entries(o).map(([v, label]) => ({ v, label: optName(o, v, label) })), fam = E.scaleFamily(st), m = hc.motion || {};
     const track = m.path === 'retrograde' || m.path === 'slide';
     // a new look keeps the size, typeface, colour and figure size; the fields only one family reads go
@@ -3036,7 +3066,7 @@ class Component extends DCLogic {
     if (fam === 'chapter') {
       F.push(Sl(CW.label('clock.figures'), sc.figures || 'all', opt(E.FIGURES), put('figures')));
       if (figs && sc.figures !== 'none') F.push(Ch(CW.label('clock.orientation'), sc.orient || (st === 'roman' ? 'radial' : 'upright'), [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
-        Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')));
+        Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')), this.ownFontRow(Fi, put('font')));
       if (sc.figures !== 'none') {
         const plots = st === 'plots' || st === 'framed' || st === 'noir';
         if (st !== 'batons') F.push(Co((plots ? CW.label('clock.plot-colour') : CW.label('clock.scale-colour')), sc.color, put('color'), (plots ? CW('clock.lume') : CW('clock.ink')), null, { addr: 'comp:' + id + '/scale/color' }));
@@ -3049,12 +3079,12 @@ class Component extends DCLogic {
         F.push(Rg(CW.label('clock.12-size'), sz('size12'), 0.5, 2, 0.05, put('size12'), sz('size12').toFixed(2) + '×'), Rg(CW.label('clock.quarters-size'), sz('sizeQ'), 0.5, 2, 0.05, put('sizeQ'), sz('sizeQ').toFixed(2) + '×'));
       }
     } else if (fam === 'face') {
-      if (!ticksOnly) F.push(Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')), Ch(CW.label('clock.weight'), sc.weight || 'bold', [{ v: 'bold', label: CW('clock.bold') }, { v: 'regular', label: CW('clock.regular') }, { v: 'italic', label: CW('clock.italic') }], (v) => this.setScale(id, { weight: v === 'bold' ? null : v })),
+      if (!ticksOnly) F.push(Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')), this.ownFontRow(Fi, put('font')), Ch(CW.label('clock.weight'), sc.weight || 'bold', [{ v: 'bold', label: CW('clock.bold') }, { v: 'regular', label: CW('clock.regular') }, { v: 'italic', label: CW('clock.italic') }], (v) => this.setScale(id, { weight: v === 'bold' ? null : v })),
         Ch(CW.label('clock.orientation'), sc.orient || 'upright', [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
         Rg(CW.label('clock.figure-size'), sz('size'), 0.6, 1.6, 0.05, put('size'), Math.round(sz('size') * 100) + '%'));
       F.push(Co(CW.label('clock.scale-colour'), sc.color, put('color'), CW('clock.ink'), null, { addr: 'comp:' + id + '/scale/color' }));
     } else {
-      F.push(Co(CW.label('clock.scale-colour'), sc.color, put('color'), CW('clock.ink'), null, { addr: 'comp:' + id + '/scale/color' }), Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')),
+      F.push(Co(CW.label('clock.scale-colour'), sc.color, put('color'), CW('clock.ink'), null, { addr: 'comp:' + id + '/scale/color' }), Sl(CW.label('clock.typeface'), sc.font || '', faces, put('font')), this.ownFontRow(Fi, put('font')),
         Ch(CW.label('clock.orientation'), sc.orient || 'upright', [{ v: 'upright', label: CW('clock.upright') }, { v: 'radial', label: CW('clock.radial') }], put('orient')),
         Rg(CW.label('clock.label-size'), sz('size'), 0.6, 2.6, 0.05, put('size'), sz('size').toFixed(2) + '×'),
         Ch(CW.label('clock.labels'), sc.between ? 'between' : 'ontick', [{ v: 'ontick', label: CW('clock.on-the-lines') }, { v: 'between', label: CW('clock.between-the-lines') }], (v) => this.setScale(id, { between: v === 'between' ? true : null })));
@@ -3593,7 +3623,10 @@ class Component extends DCLogic {
     // D43 P5d.2: a dial whose every hand rides a fan, a slider or a sub-dial ships them all as
     // pointer rows; it is only a dial with no hand at all that has nothing to show the time
     // (an exposed ring read at its index tells the time without a hand: Orbit)
-    if (!hands.length && !auxRows.length && !(wheelRows && wheelRows.length)) { this.setState({ status: CW('clock.not-baked-this-dial-has-no-hand-at') }); return; }
+    // v1.9.5 (orchestrator ruling): a digital watch tells the time with a live line instead -- a shown
+    // words line or Date window naming the hour and the minute (Component.timeLines) -- so only a dial
+    // with neither a hand nor such a line is refused, and its words say both ways to fix it
+    { const no = Component.noTimeRefusal(Dm, hands.length + auxRows.length + ((wheelRows && wheelRows.length) || 0)); if (no) { this.setState({ status: no }); return; } }
     /* The crystal comes home as a row. The FORMAT 3 element table never carried
      * the case or the glass, so every baked dial lost the bezel ring and the
      * reflections the preview draws above the hands. One masked plate, the engine's
@@ -4215,6 +4248,25 @@ class Component extends DCLogic {
   DESIGN_SCHEMA = 4;
   DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen, 3: Component.migrateHandsOwn };
   static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
+  /* The parts that tell the time as words (v1.9.5, the old Orb Studio's digital themes): a "Logo or
+   * words" Date (custom format) line or a custom Date window whose format names the hour (%H %I,
+   * dashed or not) and the minute (%M, dashed or not), shown on a face (not the movement plate), in a
+   * colour that draws (not None, not fully faded). Their ids. */
+  // the bake's one refusal for a dial that tells no time: no turning row (hand, pointer, wheel) and no time line
+  static noTimeRefusal(D, turning) { return turning > 0 || Component.timeLines(D).length ? null : CW('clock.not-baked-this-dial-tells-no-time'); }
+  static timeLines(D) {
+    const dt = window.WatchEngine && window.WatchEngine.dt, out = [];
+    if (!dt || !D || !Array.isArray(D.comps)) return out;
+    D.comps.forEach((c) => {
+      if (!c) return;
+      const words = c.type === 'flare' && c.icon === 'datetext', win = c.type === 'window' && c.shows === 'custom';
+      if (!words && !win) return;
+      if (c.host === 'plate' || (words && c.color === 'none') || (c.opacity != null && !(+c.opacity > 0))) return;
+      const ops = dt.compile(c.fmt == null ? undefined : c.fmt, 'upper').filter((b) => b >= 0x80).map((b) => b & 0x3F);
+      if ((ops.indexOf(0x15) >= 0 || ops.indexOf(0x16) >= 0) && ops.indexOf(0x17) >= 0) out.push(String(c.id));
+    });
+    return out;
+  }
   /* The ONE 3 → 4 step (FROZEN with v1.9.4: never edit it, add a 4 → 5 step instead). Schema 3
    * drew a hand from a set: the design's hand style and finish (`hands`, `handFinish`; 'auto' =
    * the template's), the dial's seconds style, lume and shading (`design.secStyle`, `handLume`,
@@ -4342,12 +4394,15 @@ class Component extends DCLogic {
   designDoc(withArt) { return this.session.doc(withArt); }
   // the watch's part of the document; the session puts the envelope round it
   async designContent(withArt) {
-    const D = this.design(), s = this.state;
+    const D = this.design(), s = this.state, E = window.WatchEngine;
     const assets = withArt ? (await this.kitAssets(D)).filter((a) => !a.missing) : [];
     const snd = this.sndDesign();
     return { dial: s.dial, design: D, cfg: this.cfg(), seeds: s.seeds, caseStyle: s.caseStyle, caseMetal: s.caseMetal,
       glassStyle: s.glassStyle, train: s.train, caseOpen: s.caseOpen, themeName: s.themeName,
-      sounds: withArt ? Object.assign({}, snd, { up: Component.soundUp(snd.up) }) : Object.assign({}, snd, { up: {} }), art: withArt, assets };
+      sounds: withArt ? Object.assign({}, snd, { up: Component.soundUp(snd.up) }) : Object.assign({}, snd, { up: {} }), art: withArt, assets,
+      // v1.9.5: the author's own fonts the design names travel as its pictures do (with the art), and
+      // only when there are any, so a design that never took one keeps its bytes
+      ...(withArt && E.ownFontsOf(D).length ? { fonts: E.ownFontDump(E.ownFontsOf(D)) } : {}) };
   }
   // Open a file: a baked .orbtheme (its design is read out of it) or a design file
   openFile(file) { return this.session.openFile(file); }
@@ -4364,6 +4419,7 @@ class Component extends DCLogic {
     const E = window.WatchEngine;
     if (!o.design || !Array.isArray(o.design.comps) || !E.template(o.dial)) return CW('clock.that-design-has-no-watch-in-it');
     const r = E.assetRestore(o.assets || []);
+    const fr = E.ownFontRestore(o.fonts || []), fmiss = E.ownFontsOf(o.design).filter((k) => !E.ownFontGet(k));
     const refs = this.artRefs(o.design), miss = refs.filter((x) => !E.assetKnown(x.id));
     this.setState((st) => ({
       dial: o.dial, designs: { ...st.designs, [o.dial]: E.canonDesign(JSON.parse(JSON.stringify(o.design))) },
@@ -4374,6 +4430,8 @@ class Component extends DCLogic {
       sel: null, selKind: null, step: 'parts', tab: 'comps',
       status: (o.art === false ? (refs.length ? (from ? CW('clock.reopened-themename-from-from-it-was', { themename: o.themeName || E.template(o.dial).name, from: from, n: refs.length }) : CW('clock.reopened-themename-it-was-saved', { themename: o.themeName || E.template(o.dial).name, n: refs.length })) : (from ? CW('clock.reopened-themename-from-from-it-was-2', { themename: o.themeName || E.template(o.dial).name, from: from }) : CW('clock.reopened-themename-it-was-saved-2', { themename: o.themeName || E.template(o.dial).name }))) : (r.added ? ((miss.length && o.art !== false ? miss.length : 0) ? (from ? CW('clock.reopened-themename-from-from-with-missing', { themename: o.themeName || E.template(o.dial).name, from: from, n: r.added, miss: (miss.length && o.art !== false ? miss.length : 0) }) : CW('clock.reopened-themename-with-added-art-missing', { themename: o.themeName || E.template(o.dial).name, n: r.added, miss: (miss.length && o.art !== false ? miss.length : 0) })) : (from ? CW('clock.reopened-themename-from-from-with', { themename: o.themeName || E.template(o.dial).name, from: from, n: r.added }) : CW('clock.reopened-themename-with-added-art', { themename: o.themeName || E.template(o.dial).name, n: r.added }))) : ((miss.length && o.art !== false ? miss.length : 0) ? (from ? CW('clock.reopened-themename-from-from-missing', { themename: o.themeName || E.template(o.dial).name, from: from, miss: (miss.length && o.art !== false ? miss.length : 0) }) : CW('clock.reopened-themename-missing-send', { themename: o.themeName || E.template(o.dial).name, miss: (miss.length && o.art !== false ? miss.length : 0) })) : (from ? CW('clock.reopened-themename-from-from-send', { themename: o.themeName || E.template(o.dial).name, from: from }) : CW('clock.reopened-themename-send', { themename: o.themeName || E.template(o.dial).name }))))),
     }));
+    // a font record the editor would not take, or a font the design names with no bytes here: said, and drawn in the default face
+    if (fr.refused || fmiss.length) this.setState((st) => ({ status: (st.status ? st.status + ' ' : '') + CW('clock.own-fonts-not-opened', { n: Math.max(fr.refused, fmiss.length) }) }));
     this.faces = {}; if (this.buildMovement) this.buildMovement();
     return null;
   }
@@ -4765,11 +4823,13 @@ class Component extends DCLogic {
             const cadence = P.secs ? 'clock.baked-as-n-small-images-one-per-3' : P.time ? 'clock.baked-as-n-small-images-one-per-2' : 'clock.baked-as-n-small-images-one-per';
             selFields.push(Nt('', (P.mode === 'fixed' ? CW(cadence, { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
           }
-          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
+          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'), Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')),
+            Nt(CW.label('clock.time-tokens'), CW('clock.time-tokens-help')));
         }
         if (sel.icon === 'text' || sel.icon === 'arctext' || sel.icon === 'datetext') {
           if (sel.icon !== 'datetext') selFields.push(Tx(CW.label('clock.text'), sel.text, set('text')));
-          selFields.push(Sl(CW.label('clock.typeface'), sel.font || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], (v) => this.setComp(sel.id, { font: v === 'dial' ? undefined : v })));
+          selFields.push(Sl(CW.label('clock.typeface'), sel.font || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], (v) => this.setComp(sel.id, { font: v === 'dial' ? undefined : v })),
+            this.ownFontRow(Fi, (k) => this.setComp(sel.id, { font: k })));
           Cx(CW.label('clock.weight'), 'weight', [{ v: 'bold', label: CW('clock.bold') }, { v: 'regular', label: CW('clock.regular') }, { v: 'italic', label: CW('clock.italic') }], 'bold');
           R(CW.label('clock.letter-spacing'), 'spacing', 0, 1, 0.02, (v) => v.toFixed(2), 0);
         }
@@ -4827,7 +4887,8 @@ class Component extends DCLogic {
           R(CW.label('clock.edge-curvature'), 'edge', 0, 1, 0.05, (v) => ((v ? CW('clock.v', { v: Math.round(v * 100) }) : CW('clock.flat-cut'))), 0.15);
           selFields.push(Object.assign(Nt('', ''), { key: 'clock.figures', label: CW('clock.figures'), isHead: true, isNote: false, isRow: false }));
           R(CW.label('clock.figure-size'), 'fpx', E.LEGIBLE_PX, 72, 0.5, (v) => CW('clock.v-px-value-mm-tall', { v: v, value: E.pxMm(v * E.LEGIBLE.capEm).toFixed(2) }), fw ? fw.fs : E.LEGIBLE_PX);
-          selFields.push(Sl(CW.label('clock.typeface'), sel.wfont || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], set('wfont')));
+          selFields.push(Sl(CW.label('clock.typeface'), sel.wfont || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], set('wfont')),
+            this.ownFontRow(Fi, (k) => this.setComp(sel.id, { wfont: k })));
           Cx(CW.label('clock.style'), 'fstyle', opt(E.WHEEL_STYLES), 'bold');
           if (form !== 'barrel') {
             /* P5d.3g: one angle to the ring, any value, snapping (within 4 deg) to level where the wheel
@@ -4985,7 +5046,14 @@ class Component extends DCLogic {
       if (sel.type === 'window') {
         // D43 P5d.3d: a rendered display of text -- the date, day and month read on wheels now
         {
-          selFields.push(Tx(CW.label('clock.format'), sel.fmt == null ? 'ddd DD MMM' : sel.fmt, set('fmt')));
+          const wfmt = sel.fmt == null ? 'ddd DD MMM' : String(sel.fmt);
+          selFields.push(Tx(CW.label('clock.format'), wfmt, set('fmt')));
+          // D3 (v1.9.5): a window that names the time is written live, and its time can be digit images
+          // (the words' Z1-F1 choice); `undefined` writes the flag off, so a date-only window keeps its bytes
+          if (/%-?[HIMS]/.test(wfmt))
+            selFields.push(Ch(CW.label('clock.time-as-digits'), sel.timeDigits === true ? 'digits' : 'words',
+              [{ v: 'words', label: CW('clock.as-words') }, { v: 'digits', label: CW('clock.as-digits') }],
+              (v) => this.setComp(sel.id, { timeDigits: v === 'digits' ? true : undefined })));
           Cx(CW.label('clock.case'), 'fcase', [{ v: 'upper', label: CW('clock.upper') }, { v: 'asis', label: CW('clock.as-written') }, { v: 'lower', label: 'lower' }], 'upper');
           // clock-text: along a line or round the dial, and how the orb gets the words
           selFields.push(Ch(CW.label('clock.line'), sel.arc ? 'arc' : 'straight', [{ v: 'straight', label: CW('clock.straight') }, { v: 'arc', label: CW('clock.round-the-dial') }], (v) => this.setComp(sel.id, { arc: v === 'arc' ? true : undefined })));
@@ -4998,12 +5066,16 @@ class Component extends DCLogic {
               Nt('', CW('clock.baked-into-the-words-images-the-orb')));
           }
           {
-            const P = E.dt.plan(Object.assign({}, sel));
+            const P = E.dt.plan({ fmt: wfmt, fcase: sel.fcase, timeDigits: sel.timeDigits === true });
             const n = P.mode === 'fixed' ? P.parts.filter((p) => p.cell).reduce((a, p) => a + p.cell.texts.length, 0) : 0;
-            selFields.push(Nt('', (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : (P.time ? CW('clock.written-by-the-orb-from-its-own-2') : CW('clock.written-by-the-orb-from-its-own-3'))))));
+            // a window that names the time: its digits or its line as the words rows the orb drives, at their
+            // cadence; a date-only window is plate paint, as it always was
+            const cadence = P.secs ? 'clock.baked-as-n-small-images-one-per-3' : P.time ? 'clock.baked-as-n-small-images-one-per-2' : 'clock.baked-as-n-small-images-one-per';
+            selFields.push(Nt('', (P.time ? (P.mode === 'fixed' ? CW(cadence, { n: n }) + ' ' + CW('clock.window-time-rows', { rows: P.parts.filter((p) => p.cell).length }) : (P.secs ? CW('clock.written-by-the-orb-from-its-own') : CW('clock.written-by-the-orb-from-its-own-2')) + ' ' + CW('clock.window-time-rows', { rows: 1 }))
+              : (P.mode === 'fixed' ? CW('clock.baked-as-n-small-images-one-per', { n: n }) : CW('clock.written-by-the-orb-from-its-own-3')))));
           }
-          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(sel.fmt == null ? 'ddd DD MMM' : sel.fmt, this.now(), sel.fcase) || '—'));
-          selFields.push(Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')));
+          selFields.push(K.Rd(CW.label('clock.preview'), E.fmtDate(wfmt, this.now(), sel.fcase) || '—'));
+          selFields.push(Nt(CW.label('clock.tokens'), CW('clock.yyyy-yy-mmmm-mmm-mm-m-dd-d-do-dddd')), Nt(CW.label('clock.time-tokens'), CW('clock.time-tokens-help')));
         }
         /* The aperture is the author's, not a consequence of the data: a cyclops over a
          * domed crystal and a single numeral punched through an enamel dial are both
@@ -5013,7 +5085,8 @@ class Component extends DCLogic {
         Sx(CW.label('clock.aperture'), 'wshape', [{ v: 'rect', label: CW('clock.square-aperture') }, { v: 'circle', label: CW('clock.round-aperture') }]);
         Sx(CW.label('clock.disc'), 'disc', [{ v: 'auto', k: 'match', label: CW('clock.match-dial') }, { v: 'light', label: CW('clock.light') }, { v: 'dark', label: CW('clock.dark') }]);
         selFields.push(Co(CW.label('clock.background'), sel.discColor, set('discColor'), CW('clock.disc'), null, { addr: 'comp:' + sel.id + '/discColor' }), Co(CW.label('clock.text-colour'), sel.textColor, set('textColor'), CW('clock.auto'), null, { addr: 'comp:' + sel.id + '/textColor' }));
-        selFields.push(Sl(CW.label('clock.typeface'), sel.wfont || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], set('wfont')));
+        selFields.push(Sl(CW.label('clock.typeface'), sel.wfont || 'dial', [{ v: 'dial', k: 'default', label: CW('clock.default') }, ...opt(E.TYPEFACES)], set('wfont')),
+          this.ownFontRow(Fi, (k) => this.setComp(sel.id, { wfont: k })));
       }
       if (sel.type === 'opening') {
         Sx(CW.label('clock.through-it'), 'show', [{ v: 'free', label: CW('clock.whatever-is-there') }, { v: 'balance', label: CW('clock.follow-the-balance-escapement') }, ...feats.filter((f) => f.id !== 'balance').map((f) => ({ v: f.id, label: CW('clock.aim-train-at-name', { name: f.name.toLowerCase() }) }))]);

@@ -160,6 +160,11 @@ type manifestEntry struct {
 	// a file taken out of a release archive: URL is the archive's, Member the path inside it
 	Member        string `json:"member,omitempty"`
 	ArchiveSHA256 string `json:"archiveSha256,omitempty"`
+	// v1.9.5's clock typefaces were vendored by hand (the page links this tool read are gone,
+	// v1.9.2-ed step 5): each row names its family and its licence (SPDX) and where that text is
+	Family     string `json:"family,omitempty"`
+	License    string `json:"license,omitempty"`
+	LicenseURL string `json:"licenseUrl,omitempty"`
 }
 
 // uiFontSources are the UI faces (Clock Bench phase 1, §3.5, owner ruling Q6): Inter and

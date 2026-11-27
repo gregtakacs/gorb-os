@@ -584,7 +584,7 @@
    * and picking one hands the row those bytes exactly as the library holds them: nothing drawn
    * smaller, nothing re-encoded, nothing stored again (§4.4). A picture's thumbnail is that same
    * fetch, so what the row shows is what picking it gives.
-   * p: { open, kind: 'picture'|'sound', accept, onPick(pick), onClose(), play(pcm, name) }
+   * p: { open, kind: 'picture'|'sound'|'font', accept, onPick(pick), onClose(), play(pcm, name) }
    * The three words a row prints, as one place so every picker prints them alike: */
   var libSize = function (a) {
     var n = Number(a && a.size);
@@ -616,7 +616,7 @@
     if (!p.open) return null;
     var LB = root.OrbTheme && root.OrbTheme.library;
     var unreached = W('studio.your-library-could-not-be-reached');
-    var kind = p.kind === 'sound' ? 'sound' : 'picture';
+    var kind = p.kind === 'sound' ? 'sound' : p.kind === 'font' ? 'font' : 'picture';
     var want = String(p.accept || '').split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(Boolean);
 
     /* the listing, once per opening. The kit answers {ok:false, message} for every failure, so
@@ -708,7 +708,7 @@
         h('div', { className: 'st-mtitle' }, W('studio.your-library')),
         !st ? h('div', { className: 'st-mbody' }, W('studio.opening-your-library'))
           : st.error ? h('div', { className: 'st-mbody' }, st.error)
-            : !shown.length ? h('div', { className: 'st-mbody' }, (kind === 'sound' ? W('studio.no-sounds-in-your-library-yet') : W('studio.no-pictures-in-your-library-yet')))
+            : !shown.length ? h('div', { className: 'st-mbody' }, (kind === 'sound' ? W('studio.no-sounds-in-your-library-yet') : kind === 'font' ? W('studio.no-fonts-in-your-library-yet') : W('studio.no-pictures-in-your-library-yet')))
               : h('div', { className: 'st-mbody st-lib-list' }, shown.map(row)),
         st && !st.error && !shown.length ? h('div', { className: 'st-hint' }, W('studio.add-them-on-orb-studio-net-under')) : null,
         msg ? h('div', { className: 'st-hint st-warn' }, msg) : null,
@@ -1357,7 +1357,7 @@
     var Fi = function (label, onv, valText, accept, lib) {
       var ac = accept || 'image/png,image/svg+xml,image/jpeg,image/webp';
       return mk({ label: label, isFile: true, on: onv, valText: valText || '', accept: ac, lib: lib || null,
-        kind: String(ac).indexOf('audio/') >= 0 ? 'sound' : 'picture' });
+        kind: String(ac).indexOf('audio/') >= 0 ? 'sound' : String(ac).indexOf('font/') >= 0 ? 'font' : 'picture' });
     };
     // a canvas the app draws into (a ref callback): a thumbnail to click or drag on
     var Cv = function (label, ref, size, css, onDown, onMove, tip) { return mk({ label: label, isCanvas: true, ref: ref, w: size, h: size, css: css || size, onDown: onDown, onMove: onMove, tip: tip || '' }); };
@@ -1435,7 +1435,7 @@
           var kids = [];
           if (hostFiles()) kids.push(h('input', { type: 'file', accept: f.accept, onChange: f.on }));
           if (showLib) kids.push(h('button', { className: 'ui-ghost st-sm', onClick: function () { libS[1](true); },
-            title: (f.kind === 'sound' ? W('studio.pick-a-sound-from-your-orb-studio') : W('studio.pick-a-picture-from-your-orb-studio')) }, W('studio.your-library-2')));
+            title: (f.kind === 'sound' ? W('studio.pick-a-sound-from-your-orb-studio') : f.kind === 'font' ? W('studio.pick-a-font-from-your-orb-studio') : W('studio.pick-a-picture-from-your-orb-studio')) }, W('studio.your-library-2')));
           return kids.length ? h.apply(null, [root.React.Fragment, null].concat(kids)) : null;
         })()
       : f.isCanvas ? h('canvas', { ref: f.ref, width: f.w, height: f.h, onMouseDown: f.onDown, onMouseMove: f.onMove, title: f.tip, className: 'st-cv', style: { width: f.css + 'px', height: f.css + 'px' } })

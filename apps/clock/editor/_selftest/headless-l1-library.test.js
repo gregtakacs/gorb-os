@@ -181,10 +181,13 @@ const flush = () => new Promise((r) => setTimeout(r, 25));
       || (comps.push({ id: 'l1-flare', type: 'flare', icon: 'text', x: 0, y: 150 }), comps.slice(-1)[0]);
     flare.icon = 'image';
     collect('comp', selTab('comp', flare.id, 'comps'));
-    const pic = [], snd = [];
-    files.forEach(([w, f]) => ((f.accept === 'audio/*' ? snd : pic).push([w, f])));
+    const pic = [], snd = [], fnt = [];
+    // v1.9.5: a Typeface menu's own-font row is a file row of its own kind (fonts), not a picture row
+    files.forEach(([w, f]) => ((f.accept === 'audio/*' ? snd : f.kind === 'font' ? fnt : pic).push([w, f])));
     ok(pic.length >= 4 && snd.length >= 5 && pic.every(([w, f]) => f.accept === 'image/png,image/svg+xml'),
       'the clock\'s picture rows offer only png and svg', pic.length + ' picture rows, ' + snd.length + ' sound rows');
+    ok(fnt.every(([w, f]) => f.accept === '.woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf'),
+      'and its font rows only the four font files', fnt.length + ' font rows');
     ok(files.every(([w, f]) => f.lib && typeof (f.lib.pick || f.lib) === 'function')
       && snd.every(([w, f]) => typeof f.lib.play === 'function'),
       'every clock file row has a library pick', files.length + ' file rows: ' + files.map(([w]) => w).join(', '));

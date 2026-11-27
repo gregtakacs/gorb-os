@@ -520,14 +520,35 @@
   }
 
   /* R6: the live rows the bake will ship — hands with their shadow twins, the discs'
-   * value rows, the carriage — against the dial's cap. */
+   * value rows, the carriage, the time's words rows — against the dial's cap. */
   // E1 (owner, 2026-11-26): a hand casts its own twin; `shadows` is that per hand ({id: bool}), or one
   // flag for every hand from an older caller
   function casts(input, id) { var s = input.shadows; return s && typeof s === 'object' ? !!s[id] : !!s; }
+  /* D3 (v1.9.5): a custom window that names the time ships its words as the clock's own rows --
+   * one per digit with Time as digits, one line the orb writes otherwise -- and its frame and disc
+   * as plate paint; every other disc is the one value row it always was */
+  function windowRows(c) {
+    var E = root.WatchEngine, dt = E && E.dt;
+    if (c.type !== 'window' || c.shows !== 'custom' || !dt || typeof dt.plan !== 'function') return 1;
+    var P = dt.plan({ fmt: c.fmt, fcase: c.fcase, timeDigits: c.timeDigits === true });   // no format: the engine's own default
+    if (!P.time) return 1;
+    return P.mode === 'fixed' ? P.parts.filter(function (p) { return p.cell; }).length : 1;
+  }
+  /* E7's honest count (v1.9.5): a "Logo or words" Date (custom format) line whose format names the
+   * time changes on the orb, so it ships as the clock's words rows the way a time window does (one
+   * line as words, one row per digit as digits); a date-only line keeps its count (none), and so do
+   * a line on the plate or one drawn in no colour, which the bake does not ship as words */
+  function wordRows(c) {
+    var E = root.WatchEngine, dt = E && E.dt;
+    if (c.type !== 'flare' || c.icon !== 'datetext' || c.host === 'plate' || c.color === 'none' || !dt || typeof dt.plan !== 'function') return 0;
+    var P = dt.plan({ fmt: c.fmt, fcase: c.fcase, arc: c.arc === true, timeDigits: c.timeDigits === true });
+    if (!P.time) return 0;
+    return P.mode === 'fixed' ? P.parts.filter(function (p) { return p.cell; }).length : 1;
+  }
   function rowCount(input) {
     var n = 0;
     (input.hands || []).forEach(function (h) { n += casts(input, h.id) ? 2 : 1; });
-    (input.comps || []).forEach(function (c) { if (c.type === 'window' || c.type === 'moon' || c.type === 'wheel') n += 1; });
+    (input.comps || []).forEach(function (c) { if (c.type === 'window' || c.type === 'moon' || c.type === 'wheel') n += windowRows(c); else n += wordRows(c); });
     if (input.carriage) n += 1;
     // a lifted sub-dial face ships as one still row (D43 P4b); a folded one ships with the
     // plate and costs nothing (D43 P5e)

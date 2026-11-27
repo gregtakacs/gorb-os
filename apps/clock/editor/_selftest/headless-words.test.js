@@ -69,6 +69,13 @@ function depthWalk() {
   for (const dial of Object.keys(E.PRESETS)) {
     const it = mount(dial);
     if (dial === 'skeleton') for (const t of Object.keys(E.COMP_TYPES)) if (t !== 'cutout') it.addComp(t);
+    // v1.9.5: and the two text panes in the states that draw their time rows -- a window and the
+    // words' Date (custom format) naming the time
+    if (dial === 'skeleton') {
+      it.addComp('window'); it.addComp('flare');
+      const cs = it.state.designs[dial].comps, w = cs.filter((c) => c.type === 'window').pop(), f = cs.filter((c) => c.type === 'flare').pop();
+      w.fmt = '%H:%M:%S'; Object.assign(f, { icon: 'datetext', fmt: '%H:%M' });
+    }
     const comps = it.design().comps || [];
     const views = PANE_VIEWS.map(([step, tab, x]) => Object.assign({ sel: null, selKind: null, step, tab }, x || {}))
       .concat(comps.map((c) => (c.type === 'hand' ? { sel: c.id, selKind: 'hand', step: 'parts', tab: 'hands' } : { sel: c.id, selKind: 'comp', step: 'parts', tab: 'comps' })))

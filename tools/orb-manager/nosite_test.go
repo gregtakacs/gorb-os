@@ -1,7 +1,7 @@
 package main
 
 // SA1b (orb-os-net design ruling 58, as the owner clarified it): Orb Manager is a
-// standalone product and it never talks to orb-studio.net. It is not cut off from the
+// standalone product and it never talks to the design site, under any host it has had. It is not cut off from the
 // internet — the map tool fetches OpenFreeMap's planet, the home card's map draws
 // OpenStreetMap tiles, a source may name any host the owner types — and none of that is
 // this file's business. What is this file's business is the site: its hosts, its API
@@ -43,15 +43,49 @@ type siteText struct {
 	rule   string
 }
 
-// siteTexts is the whole list. There is no exemption in it: the site's doors are gone, so
-// nothing kept needs to name them, and a kept comment that wanted to says "the design
-// site" instead.
-var siteTexts = []siteText{
-	{"orb-studio.net", "the design site's host: Orb Manager has no door onto it"},
+// siteHosts is every host the design site has had or has, in one list: it started on the
+// family host (orb.takacsfamily.com, with its orb-studio-*.takacsfamily.com editors), was
+// named orb-os.net, then orb-studio.net, and is theorb.studio now (beta test.theorb.studio).
+// A needle is the registered domain, so every subdomain of it (test., www., orbs., an
+// editor's studio host) is caught by the same entry. A move to another domain adds a line
+// here and nowhere else.
+var siteHosts = []string{
+	"takacsfamily.com",
+	"orb-os.net",
+	"orb-studio.net",
+	"theorb.studio",
+}
+
+// siteHostRule is what a host fault says: the rule's own words, whichever host it was.
+const siteHostRule = "the design site's host: Orb Manager has no door onto it"
+
+// siteTexts is the whole list: every site host above, and the names and paths below. There
+// is no exemption in it: the site's doors are gone, so nothing kept needs to name them, and
+// a kept comment that wanted to says "the design site" instead.
+var siteTexts = append(siteHostTexts(), []siteText{
 	{"orb-studio-", "a name built on the design site: same rule"},
-	{"takacsfamily.com", "the family host the design site runs on: same rule"},
 	{"/api/hub/", "a design-site API path: the hub's doors are the ones its routes() mount"},
 	{"/api/dev/", "a design-site API path: same rule"},
+}...)
+
+func siteHostTexts() []siteText {
+	out := make([]siteText, 0, len(siteHosts))
+	for _, h := range siteHosts {
+		out = append(out, siteText{h, siteHostRule})
+	}
+	return out
+}
+
+// asciiLower lowers A-Z only, so a byte offset in the result is the same offset in the
+// line it came from: a host is the same host in capitals, and the report still points at it.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // siteFlag is the one flag name that may not come back. It is checked as a string literal
@@ -72,7 +106,7 @@ func (f siteFault) String() string { return f.pos + ": " + f.rule }
 // from a sentence.
 func siteFaultsIn(path string, src []byte) []siteFault {
 	var out []siteFault
-	for i, line := range strings.Split(string(src), "\n") {
+	for i, line := range strings.Split(asciiLower(string(src)), "\n") {
 		for _, t := range siteTexts {
 			for at := 0; ; {
 				j := strings.Index(line[at:], t.needle)
@@ -204,7 +238,17 @@ func TestTheSiteCheckCatchesAPlantedSiteRef(t *testing.T) {
 		{"a name built on the site", "planted.js",
 			"const u = \"https://cdn.orb-studio-assets/x.js\";\n", "a name built on the design site"},
 		{"the family host", "planted.css",
-			"/* from takacsfamily.com */\n", "the family host"},
+			"/* from takacsfamily.com */\n", "no door onto it"},
+		{"the family host's site, as it was", "planted.go",
+			"package p\n\nconst u = \"https://orb.takacsfamily.com/t/1\"\n", "no door onto it"},
+		{"the site's first name", "planted.js",
+			"fetch(\"https://orb-os.net/api/x\");\n", "no door onto it"},
+		{"the site's host today", "planted.go",
+			"package p\n\nconst u = \"https://theorb.studio/t/1\"\n", "no door onto it"},
+		{"its beta, a subdomain", "planted.html",
+			"<a href=\"https://test.theorb.studio/me/designs\">mine</a>\n", "no door onto it"},
+		{"and its www, in capitals", "planted.js",
+			"const u = \"HTTPS://WWW.TheOrb.Studio/\";\n", "no door onto it"},
 		{"one of the site's API paths", "planted.go",
 			"package p\n\nconst p = \"/api/hub/status\"\n", "a design-site API path"},
 		{"the other one, in the page's JS", "planted.js",
@@ -297,6 +341,28 @@ func TestTheSiteWalkIsTheHub(t *testing.T) {
 			if strings.HasPrefix(filepath.ToSlash(f), skip) {
 				t.Errorf("the walk read %s, under %s, which this rule does not speak for", f, skip)
 			}
+		}
+	}
+}
+
+// The host list, pinned from the outside: every host the design site has had or has, and the
+// subdomains it serves today, is a fault as a URL. A list that lost one (a rename that edited
+// the newest host in and the old one out) fails here by name.
+func TestTheSiteHostListIsWhole(t *testing.T) {
+	for _, h := range []string{
+		"orb.takacsfamily.com", "orb-studio-big-clock.takacsfamily.com", "orb-os.net", "www.orb-os.net",
+		"orb-studio.net", "www.orb-studio.net", "orbs.orb-studio.net",
+		"theorb.studio", "test.theorb.studio", "www.theorb.studio", "orb-studio-clock.test.theorb.studio",
+	} {
+		got := siteFaultsIn("planted.js", []byte("const u = \"https://"+h+"/t/1\";\n"))
+		found := false
+		for _, f := range got {
+			if f.rule == siteHostRule {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("https://%s/t/1 is not a fault, so Orb Manager could name it: %v", h, got)
 		}
 	}
 }

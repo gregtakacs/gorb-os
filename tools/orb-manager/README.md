@@ -303,10 +303,12 @@ Offsets are still never hardcoded: the manifest travels inside the bundle beside
 the exact bytes it describes, so a plan cannot mix one build's offsets with
 another build's images.
 
-### No orb-studio.net
+### No Orb Studio site
 
-Orb Manager has no account, no sign-in and no door onto the design site: it never contacts
-orb-studio.net for themes, apps, firmware or anything else, and it checks nothing against it.
+Orb Manager has no account, no sign-in and no door onto the design site, Orb Studio: it never
+contacts the site, under any host it has had, for themes, apps, firmware or anything else, and
+it checks nothing against it (`nosite_test.go` fails on any of those hosts in the hub's own
+source).
 Ruling 58 took that machinery out of the binary rather than defaulting it off, the `-site`
 switch with it — that flag is unknown now, and the doors it opened answer 404.
 

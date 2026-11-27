@@ -66,7 +66,7 @@
     // site's own rule checked again here; a hub never has one (Orb Manager names no site)
     var siteRaw = kind === 'web' && typeof raw.site === 'string' ? raw.site.trim() : '';
     var site = siteRaw.length <= 64 && !/[\u0000-\u001f\u007f<>\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(siteRaw) ? siteRaw : '';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from, site: site });
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', versions: typeof raw.versions === 'boolean' ? raw.versions : kind === 'hub', back: back, from: from, site: site });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };

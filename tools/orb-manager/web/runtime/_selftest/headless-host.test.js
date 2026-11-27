@@ -1033,7 +1033,7 @@ const last = () => draws[draws.length - 1];
       return P;
     };
     let P = await panel(fake([], { versionsHere: () => false }));
-    ok(/kept on orb-studio\.net’s design page/.test(text(P.tree)) && !button(P, 'Save this version'), 'on a site: where its versions are kept, and nothing offered', text(P.tree));
+    ok(/kept on the design’s page in Orb Studio/.test(text(P.tree)) && !button(P, 'Save this version'), 'on a site: where its versions are kept, and nothing offered', text(P.tree));
     P = await panel(fake([], { versionsHere: () => false, hubOrb: () => null }));
     ok(/open this editor from Orb Manager/.test(text(P.tree)) && !button(P, 'Save this version'), 'off the hub: said, nothing offered', text(P.tree));
     P = await panel(fake([]));

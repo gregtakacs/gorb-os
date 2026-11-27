@@ -404,7 +404,7 @@ const face = (comps) => E.face(Object.assign({ design: E.canonDesign({ print: 'r
   const iw = st.findIndex((x) => x.id === 'comp:w'), ik = st.findIndex((x) => x.id === 'comp:k');
   ok(iw >= 0 && st[iw].kind === 'disc' && st[ik].parent === 'comp:w' && st[ik + 1].parent === 'comp:w', 'a wheel is a disc under the dial, its cutouts nested under it');
   const r = S.move({ comps, hands: [], order: [], E }, 'comp:k', -1);
-  ok(!r.ok && /R4.*wheel/.test(r.reason), 'a cutout does not move on its own: it belongs to its wheel', r.reason);
+  ok(!r.ok && /cutout reveals its wheel/.test(r.reason) && !/\bR\d/.test(r.reason), 'a cutout does not move on its own: it belongs to its wheel', r.reason);
   ok(S.rowCount({ comps, hands: [], order: [] }).rows === 1, 'R6: a wheel is one live row, its cutouts none');
 }
 // ---- the bake: a turning row per wheel, one cover over them -----------------------------------

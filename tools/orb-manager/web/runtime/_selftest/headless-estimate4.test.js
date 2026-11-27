@@ -97,6 +97,17 @@ const small = (() => {
 })();
 const es = G.estimate4(small);
 ok(es.picks && G.planKey4(es.picks.sweep) === '20/20', 'a small cutout runs its gears at 20 with the sweep at 20', P(es));
+// v1.9.5 (owner): the whole watch at one rate rides beside the frontier: the fastest plan that fits
+// with the gears on every frame, kept even where faster hands over the same gears beat it
+{
+  const evenOf = (x) => x.policy.filter((y) => y.ok && G.isEven4(y)).sort((p, q) => q.fps - p.fps)[0] || null;
+  [['the small cutout', es], ['the 6/6 dial', e]].forEach(([nm, x]) => {
+    const want = evenOf(x);
+    ok(x.even && want && G.planKey4(x.even) === G.planKey4(want) && x.picks.even === x.even, nm + ': est.even is the fastest one-rate plan that fits, and the even favour picks it', x.even && G.planKey4(x.even));
+  });
+  const fake = { plans: [{ fps: 15, gears: 5 }], picks: { sweep: { fps: 15, gears: 5 }, even: { fps: 5, gears: 5 } }, even: { fps: 5, gears: 5 } };
+  ok(G.planKey4(G.pickPlan4(fake, 'even', '')) === '5/5' && G.planKey4(G.pickPlan4(fake, 'sweep', '')) === '5/15', 'pickPlan4 hands the bake the one-rate plan under the even favour, the hands’ plan by default');
+}
 ok(es.frames_at(20) === 20 && es.policy.find((x) => x.fps === 20 && x.gears === 20).ok, 'its 20-frame bank fits the device (CLK_BG_MAX 20)');
 ok(mutate('BANK_MAX', 16, () => /device holds 16/.test(G.estimate4(small).policy.find((x) => x.fps === 20 && x.gears === 20).why)),
    'mutant: the old 16-frame cap refuses the 20 fps bank');

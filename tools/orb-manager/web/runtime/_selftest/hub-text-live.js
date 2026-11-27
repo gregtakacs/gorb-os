@@ -192,7 +192,24 @@ async function tour(bin, ports, dirs, n) {
     await step('add-by-ip', () => click('#ad-open'));
     await step('add-by-ip-cancel', () => click('#ad-cancel'), 500);
     await step('open-orb', () => ev('(function(){var li=document.querySelector("#mn-find li");if(!li||!li._open)return false;li._open();return true;})()'), 3000);
-    for (const tab of ['orb', 'wifi', 'fw', 'apps', 'themes', 'pair']) await step('tab-' + tab, () => click('#orb-tabs [data-tab="' + tab + '"]'), 4000);
+    // v1.9.5 H1: on the Apps face every press holds its words, at the hub's wide and narrow widths
+    // (Remove from hub library had run out of its 10.5em column)
+    const fit = { pressed: 0, over: [] };
+    const pressesFit = async () => {
+      for (const [w, h] of [[1600, 1000], [1280, 900], [900, 900]]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }, s);
+        await sleep(400);
+        const r = await ev('(function(){var bs=[].filter.call(document.querySelectorAll("#mn-appscard .acts>button"),function(b){return !!b.offsetParent});'
+          + 'return {n:bs.length,over:bs.filter(function(b){return b.scrollWidth>b.clientWidth+1||b.scrollHeight>b.clientHeight+1}).map(function(b){return ' + w + '+"px: "+b.textContent+" ("+b.scrollWidth+" in "+b.clientWidth+")"})};})()');
+        fit.pressed += r.n; fit.over.push.apply(fit.over, r.over);
+      }
+      await cdp.send('Emulation.clearDeviceMetricsOverride', {}, s);
+      return fit.pressed;
+    };
+    for (const tab of ['orb', 'wifi', 'fw', 'apps', 'themes', 'pair']) {
+      await step('tab-' + tab, () => click('#orb-tabs [data-tab="' + tab + '"]'), 4000);
+      if (tab === 'apps' && n === 1) await pressesFit();
+    }
     await step('pair-newkey', () => click('#pr-newkey'));
     await step('pair-newkey-cancel', () => click('#pk-cancel'), 500);
     await step('fw-tab', () => click('#orb-tabs [data-tab="fw"]'), 2000);
@@ -205,7 +222,7 @@ async function tour(bin, ports, dirs, n) {
     const text = await ev('Object.keys(window.__HUBTEXT)');
     const norm = (x) => x.split(String(ports.ctl)).join('<ctl>').split(String(ports.ed)).join('<ed>').split(String(ports.orb)).join('<orb>')
       .replace(/(v\d+\.\d+\.\d+)\+[0-9a-f]{7,}/g, '$1+<build>').replace(/(^|[\s·(])\d+s\b/g, '$1<n>s');
-    return { text: new Set(text.map(norm)), steps };
+    return { text: new Set(text.map(norm)), steps, fit };
   } finally {
     if (cdp) cdp.close();
     kids.reverse().forEach((k) => k.kill());
@@ -225,6 +242,7 @@ async function capture() {
       if (r.status !== 0) throw new Error('go build ' + pkg + ': ' + String(r.stderr || r.error).slice(0, 400));
     }
     const runs = [];
+    let fit = null;
     for (const n of [1, 2]) {
       fs.mkdirSync(dirs.apps + n); fs.mkdirSync(dirs.themes + n);
       fs.copyFileSync(path.join(GO_ROOT, 'apps', 'clock.orbapp'), path.join(dirs.apps + n, 'clock.orbapp'));
@@ -233,10 +251,11 @@ async function capture() {
       const r = await tour(bin, ports, dirs, n);
       say('tour ' + n + ': ' + r.text.size + ' texts; ' + r.steps.join(' '));
       runs.push(r.text);
+      if (n === 1) fit = r.fit;
     }
     const stable = [...runs[0]].filter((t) => runs[1].has(t)).sort();
     const dropped = runs[0].size + runs[1].size - 2 * stable.length;
-    return { stable, dropped };
+    return { stable, dropped, fit };
   } catch (e) {
     say('logs kept in ' + dirs.logs);
     throw e;
@@ -258,7 +277,12 @@ async function capture() {
   const lost = [...before].filter((t) => !after.has(t)), added = [...after].filter((t) => !before.has(t));
   lost.slice(0, 40).forEach((t) => console.log('LOST ' + JSON.stringify(t)));
   added.slice(0, 40).forEach((t) => console.log('NEW  ' + JSON.stringify(t)));
-  const ok = !lost.length && !added.length;
-  console.log((ok ? 'PASS' : 'FAIL') + ' Orb Manager words snapshot: ' + before.size + ' texts before, ' + after.size + ' now; ' + lost.length + ' lost, ' + added.length + ' new');
+  // v1.9.5 H1: and every press on the Apps face held its words at 1600, 1280 and 900 px
+  const fit = r.fit || { pressed: 0, over: [] };
+  fit.over.forEach((t) => console.log('OVER ' + t));
+  const fits = fit.pressed > 0 && !fit.over.length;
+  console.log((fits ? 'PASS' : 'FAIL') + ' the Apps face\u2019s presses hold their words: ' + fit.pressed + ' presses checked at three widths, ' + fit.over.length + ' overflowing');
+  const ok = !lost.length && !added.length && fits;
+  console.log((!lost.length && !added.length ? 'PASS' : 'FAIL') + ' Orb Manager words snapshot: ' + before.size + ' texts before, ' + after.size + ' now; ' + lost.length + ' lost, ' + added.length + ' new');
   process.exit(ok ? 0 : 1);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

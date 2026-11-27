@@ -360,7 +360,7 @@
         return { ok: true, order: live, comps: comps, host: into };
       }
       if (tg.kind === 'disc' || (onDial(tg) && !(tg.kind === 'dial' && above)))
-        return { ok: false, reason: (onDial(tg) ? CW('clock.r3-a-hand-turns-above-the-dial-never') : CW('clock.r3-a-hand-turns-above-its-face-never')) };
+        return Object.assign({ ok: false }, why(onDial(tg) ? 'clock.r3-a-hand-turns-above-the-dial-never' : 'clock.r3-a-hand-turns-above-its-face-never'));
       rehost(hc, 'dial');
       if (tLive) {
         var anchor = tg.kind === 'subdial' || tg.kind === 'hand' ? tg : items[find(items, 'comp:' + face)];
@@ -427,10 +427,85 @@
     return place(input, id, targetId, to < from ? 'above' : 'below');
   }
 
+  /* v1.9.5 (owner): the turning wheels as the mechanical check reads them, from the engine's
+   * laid-out wheels (fc.lay.wheels) and the design's cutouts. Each is its footprint in its plane:
+   * a disc or a ring is the annulus ri..r about its arbour; a barrel (a drum seen side on) is the
+   * L x 2r rectangle about its centre, turned by trot. `plane` is the face it turns under (the dial,
+   * or a sub-dial): wheels under different faces stand at different heights and never meet. `reads`
+   * are the points its cutouts read it at; `z` is its depth among its plane's discs (design.comps
+   * order, later above). */
+  function wheelsOf(lay, comps) {
+    var order = {}; (comps || []).forEach(function (c, i) { order[c.id] = i; });
+    return ((lay && lay.wheels) || []).map(function (w) {
+      var reads = (comps || []).filter(function (c) { return c.type === 'cutout' && c.host === w.id; }).map(function (c) {
+        var at = c.at != null ? +c.at * Math.PI / 180 : w.read;
+        return w.form === 'barrel' ? { x: w.x + (+c.dx || 0), y: w.y + (+c.dy || 0) }
+          : { x: w.x + Math.sin(at) * w.lr + (+c.dx || 0), y: w.y - Math.cos(at) * w.lr + (+c.dy || 0) };
+      });
+      return { id: w.id, plane: w.host || 'dial', x: w.x, y: w.y, r: w.r, ri: w.ri || 0, form: w.form, len: w.len || 0, trot: w.trot || 0, reads: reads, z: order[w.id] || 0 };
+    });
+  }
+  var CLEAR = 0.5;   // px two footprints may share before they are said to collide (touching is not)
+  // the distances from (px, py) that a footprint covers, as [lo, hi] (a footprint is connected)
+  function reach(w, px, py) {
+    var d = Math.hypot(w.x - px, w.y - py);
+    if (w.form !== 'barrel') return [d <= w.r ? 0 : d - w.r, d + w.r];
+    var c = Math.cos(-w.trot), sn = Math.sin(-w.trot), dx = px - w.x, dy = py - w.y, lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+    var hx = w.len / 2, hy = w.r, ex = Math.max(0, Math.abs(lx) - hx), ey = Math.max(0, Math.abs(ly) - hy);
+    return [Math.hypot(ex, ey), Math.hypot(Math.abs(lx) + hx, Math.abs(ly) + hy)];
+  }
+  // does a ring/disc (annulus ri..r about its arbour) meet the footprint b?
+  function annulusMeets(a, b) {
+    var lo, hi;
+    if (b.form === 'barrel') { var rr = reach(b, a.x, a.y); lo = rr[0]; hi = rr[1]; }
+    else {
+      var d = Math.hypot(a.x - b.x, a.y - b.y);
+      hi = d + b.r; lo = d <= b.ri ? b.ri - d : d <= b.r ? 0 : d - b.r;
+    }
+    return lo < a.r - CLEAR && hi > a.ri + CLEAR;
+  }
+  // two rectangles (barrels) by their separating axes
+  function rectsMeet(a, b) {
+    var corners = function (w) { var c = Math.cos(w.trot), s = Math.sin(w.trot), hx = w.len / 2, hy = w.r;
+      return [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(function (p) { return [w.x + p[0] * c - p[1] * s, w.y + p[0] * s + p[1] * c]; }); };
+    var A = corners(a), B = corners(b), axes = [a.trot, a.trot + Math.PI / 2, b.trot, b.trot + Math.PI / 2];
+    return axes.every(function (t) {
+      var ax = Math.cos(t), ay = Math.sin(t), pa = A.map(function (p) { return p[0] * ax + p[1] * ay; }), pb = B.map(function (p) { return p[0] * ax + p[1] * ay; });
+      return Math.min(Math.max.apply(null, pa), Math.max.apply(null, pb)) - Math.max(Math.min.apply(null, pa), Math.min.apply(null, pb)) > CLEAR;
+    });
+  }
+  function footMeets(a, b) {
+    if (a.form !== 'barrel') return annulusMeets(a, b);
+    if (b.form !== 'barrel') return annulusMeets(b, a);
+    return rectsMeet(a, b);
+  }
+  // is the point inside the footprint?
+  function covers(w, p) { var r = reach(w, p.x, p.y); return w.form === 'barrel' ? r[0] === 0 : r[0] === 0 && Math.hypot(p.x - w.x, p.y - w.y) >= w.ri - CLEAR; }
+  /* The collision rule. Two turning wheels in one plane (under the same face) collide when their
+   * footprints overlap by more than CLEAR. The one exception is a stacked arbour: two wheels on one
+   * arbour (centres within 1 px) stand at two heights, so they pass, provided the upper one leaves
+   * every point the lower one is read at uncovered (else the lower could never be seen there). */
+  function wheelClashes(wheels) {
+    var out = [];
+    for (var i = 0; i < wheels.length; i++) for (var j = i + 1; j < wheels.length; j++) {
+      var a = wheels[i], b = wheels[j];
+      if (a.plane !== b.plane || !footMeets(a, b)) continue;
+      var lo = a.z <= b.z ? a : b, hi = lo === a ? b : a;
+      if (Math.hypot(a.x - b.x, a.y - b.y) < 1 && !lo.reads.some(function (p) { return covers(hi, p); })) continue;
+      out.push([lo.id, hi.id]);
+    }
+    return out;
+  }
+
   /* R8: the mechanical warnings, only for a design with the Mechanical switch on. A
-   * warning never blocks a move or a bake (D43 ruling 1). */
+   * warning never blocks a move or a bake (D43 ruling 1). v1.9.5: and two turning wheels that
+   * would collide (wheelClashes). */
   function warnings(input) {
     var hands = input.hands || [], out = [];
+    var byId = {}; (input.comps || []).forEach(function (c) { byId[c.id] = c; });
+    wheelClashes(input.wheels || []).forEach(function (p) {
+      out.push({ rule: 'R8', id: 'comp:' + p[1], text: CW('clock.wheels-collide', { a: partName(byId[p[0]] || { id: p[0], type: 'wheel' }, input.comps || [], input.E), b: partName(byId[p[1]] || { id: p[1], type: 'wheel' }, input.comps || [], input.E) }) });
+    });
     for (var lo = 0; lo < hands.length; lo++) {
       for (var hi = lo + 1; hi < hands.length; hi++) {
         var a = hands[lo], b = hands[hi];          // a is drawn below b
@@ -461,7 +536,7 @@
     return { rows: n, cap: ROW_CAP, over: n > ROW_CAP };
   }
 
-  var api = { FAMILIES: FAMILIES, compTitle: compTitle, partName: partName, build: build, move: move, moveTo: moveTo, place: place, liveKeys: liveKeys, warnings: warnings, rowCount: rowCount, ROW_CAP: ROW_CAP };
+  var api = { FAMILIES: FAMILIES, compTitle: compTitle, partName: partName, build: build, move: move, moveTo: moveTo, place: place, liveKeys: liveKeys, warnings: warnings, wheelsOf: wheelsOf, wheelClashes: wheelClashes, rowCount: rowCount, ROW_CAP: ROW_CAP };
   root.OrbStack = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -266,7 +266,8 @@ setTimeout(async () => {
     it.state.artSlot = null; it.drag = null; it._clickAt = null; it.state.sel = null; it.state.selKind = null;
     // at 2:09:07 every hand points up and right, clear of the day cutout at 9
     const now0 = it.now; it.now = () => new Date(2026, 2, 7, 2, 9, 7);
-    const fw = it.face(), cut = fw.lay.hits.find((h) => h.of === 'c2');   // Calendar's day ring, read through c2k at 9
+    const fw = it.face(), cut = fw.lay.hits.find((h) => h.of === 'c2');   // Calendar's day disc, read through c2k at 9
+    const g0 = { x: fw.lay.G.c2.x, y: fw.lay.G.c2.y };
     ok(!!cut && cut.id === 'c2k', 'the day cutout knows the wheel that shows through it', cut && cut.id);
     const st = fw.pickAll(cut.x, cut.y, it.now()).filter((q) => q.kind === 'comp').map((q) => q.id);
     ok(st[0] === 'c2' && st[1] === 'c2k', 'a click there reaches the wheel first, its cutout next', st.join(','));
@@ -274,7 +275,7 @@ setTimeout(async () => {
     ok(it.state.sel === 'c2' && it.drag && it.drag.id === 'c2', 'clicking the cutout selects the wheel and arms its drag', it.state.sel + ' ' + JSON.stringify(it.drag));
     it.onMove(ev(cut.x + 20, cut.y)); it.flushDrag(); it.onUp();
     const w2 = it.design().comps.find((c) => c.id === 'c2'), g2 = it.face().lay.G.c2;
-    ok(Math.abs(g2.x - 253) < 1 && Math.abs(g2.y - 233) < 1, 'dragging moves the wheel by the cursor move, its cutout with it', JSON.stringify([w2.angle, w2.dist, g2.x, g2.y]));
+    ok(Math.abs(g2.x - (g0.x + 20)) < 1 && Math.abs(g2.y - g0.y) < 1, 'dragging moves the wheel by the cursor move, its cutout with it', JSON.stringify([w2.angle, w2.dist, g2.x, g2.y, g0]));
     const cut2 = it.face().lay.hits.find((h) => h.id === 'c2k');
     it._clickAt = null; it.onDown(ev(cut2.x, cut2.y)); it.onUp(); it.onDown(ev(cut2.x, cut2.y)); it.onUp();
     ok(it.state.sel === 'c2k', 'a second click on the same spot steps down to the cutout', String(it.state.sel));
@@ -325,12 +326,14 @@ setTimeout(async () => {
    * Selected on the Complications tab, reached for on the dial: the author means that
    * item, and a hand painted across it must not steal the grab. The same-spot cycle
    * still walks the stack, so the hand over it remains reachable too. */
+  // the face as it stands now (the wheel drag above moved the day disc: v1.9.5 put it off the centre)
   let overPt = null, overId = null;
-  for (const hh of fcS.lay.hits) {
-    const q = fcS.pickAll(hh.x, hh.y, dS);
+  const fcO = it.face();
+  for (const hh of fcO.lay.hits) {
+    const q = fcO.pickAll(hh.x, hh.y, it.stageNow());
     if (q.length > 1 && q[0].kind === 'hand' && q.some((r) => r.kind === 'comp' && String(r.id) === String(hh.id))) { overPt = [hh.x, hh.y]; overId = hh.id; break; }
   }
-  ok(!!overPt, 'the calendar dial really has a hand lying over a complication to test on', JSON.stringify(overPt));
+  ok(!!overPt, 'the calendar dial really has a hand lying over a complication to test on', JSON.stringify(overPt) + ' ' + overId);
   it.state.tab = 'comps'; it._clickAt = null; it.drag = null;
   it.state.sel = overId; it.state.selKind = 'comp';
   it.onDown(ev(overPt[0], overPt[1]));

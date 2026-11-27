@@ -774,7 +774,9 @@ class Component extends DCLogic {
              folded, liftedBy, E: window.WatchEngine,
              hands: (fc.hands || []).map((h) => ({ id: h.id, kind: h.kind, sub: !!h.sub, host: h.host, x: h.x, y: h.y, len: h.len })),
              // E1: each hand's own twin, by id (stack.js counts a twin row per casting hand)
-             shadows: (d.comps || []).filter((q) => q.type === 'hand').reduce((m, q) => { m[q.id] = this.handCasts(q); return m; }, {}), carriage: !!(this.base && this.base.cageAt) };
+             shadows: (d.comps || []).filter((q) => q.type === 'hand').reduce((m, q) => { m[q.id] = this.handCasts(q); return m; }, {}), carriage: !!(this.base && this.base.cageAt),
+             // v1.9.5: the turning wheels' footprints, for the mechanical check's collisions
+             wheels: window.OrbStack && window.OrbStack.wheelsOf ? window.OrbStack.wheelsOf(fc.lay, d.comps || []) : [] };
   }
   stackApply(r) {
     if (!r || !r.ok) { this.setState({ status: (r && r.reason) || CW('clock.that-layer-does-not-move') }); return false; }
@@ -1716,10 +1718,24 @@ class Component extends DCLogic {
       return true;
     } catch (e) { return false; }
   }
+  /* v1.9.5 (owner): "when the geartrain is selected the dial and wheel layers fade to a 50% or
+   * less opacity so we can see through it to see the gear train selection behind them". While the
+   * geartrain, or the clock insides (the same plate under it), is the selection, the stage draws
+   * every part above the plate at SEE_TRAIN; the design, the bake, the Panel view and undo never
+   * see it, and the next selection draws at full strength again. The Panel and Compare views show
+   * the baked look, so they are left as they are. */
+  SEE_TRAIN = 0.45;
+  seeTrain() {
+    const s = this.state;
+    if (s.selKind !== 'move' || (s.sel !== 'geartrain' && s.sel !== 'movement')) return 0;
+    if (s.render === 'panel' || s.render === 'compare') return 0;
+    return this.SEE_TRAIN;
+  }
   drawMain() {
     const c = this.mainRef.current, fc = this.viewFace(); if (!c || !fc) return;
     const f = this.state.frame, gt = this.gt[f] || this.gt.find(Boolean), d = this.stageNow(), x = c.getContext('2d');
-    WatchEngine.compose(x, this.base, gt, fc, d, this.state.hidden);
+    const see = this.seeTrain();
+    WatchEngine.compose(x, this.base, gt, fc, d, see ? { ...this.state.hidden, seeTrain: see } : this.state.hidden);
     if (+this.cfg().wb !== 6500) WatchEngine.wb(c, +this.cfg().wb);
     if (this.state.render === 'panel' || this.state.render === 'compare') this.drawPanel(c, x, gt, fc, d);
     const o = this.state.sel && this.state.tab === 'comps' && fc.outline(this.state.sel), k = ((fc.inset || 1) * (fc.dynK || 1));
@@ -3151,6 +3167,20 @@ class Component extends DCLogic {
     });
     return seat;
   }
+  /* v1.9.5 D4: the pointer rows a design ships (pointerRows3's count: every drawn hand without one
+   * of the centre's three slots), and the count once a part of `type` is added on `host` the way
+   * addComp adds it: a hand that cannot take a free slot is one more, and a sub-dial comes with its
+   * own small seconds hand, always a pointer. The Add a part card refuses before the cap is passed. */
+  pointerCount3(D) {
+    const seat = this.handSeats3(D), drawn = {}; (((this.face() || {}).hands) || []).forEach((h) => { drawn[h.id] = 1; });
+    return (D.comps || []).filter((c) => c.type === 'hand' && seat[c.id] === undefined && (drawn[c.id] || c.id === '\u0000new')).length;
+  }
+  pointersAfter3(type, host, D) {
+    if (type === 'subdial') return this.pointerCount3(D) + 1;
+    if (type !== 'hand') return this.pointerCount3(D);
+    const h0 = Object.assign({ id: '\u0000new', type: 'hand', host }, this.compDefault('hand', host, D));
+    return this.pointerCount3(Object.assign({}, D, { comps: (D.comps || []).concat([h0]) }));
+  }
   // a pointer row's source and value range: the dial poses it at zero + span x (units - vmin) /
   // (vmax - vmin), so a date hand runs 1..32 to land each day where the preview draws it
   POINTER3 = { hour: ['hour12', 0, 12], minute: ['minute', 0, 60], second: ['second', 0, 60], hours24: ['hour24', 0, 24], gmt: ['hour24', 0, 24], day: ['weekday', 0, 7], date: ['date', 1, 32], month: ['month', 0, 12] };
@@ -3449,7 +3479,8 @@ class Component extends DCLogic {
   live4Key() {
     const c = this.cfg();
     // the Favour and the Plan are in it too: a new one may want a tempo not yet priced
-    return this.artKey(this.mvKey(1)) + '|' + this.F + '@' + this.B + '|' + c.tick + '|' + (+c.shSmooth === 1 ? 1 : 0) + '|' + (c.favour || 'sweep') + '|' + (c.plan || '');
+    // v1.9.5: and whether the Timing pane is open, where the one-rate plan is priced at its own tempo
+    return this.artKey(this.mvKey(1)) + '|' + this.F + '@' + this.B + '|' + c.tick + '|' + (+c.shSmooth === 1 ? 1 : 0) + '|' + (c.favour || 'sweep') + '|' + (c.plan || '') + (this.state.tab === 'timing' ? '|T' : '');
   }
   /* Re-price once the dial settles after an edit: a quarter second of quiet first, so a slider
    * drag prices once at the end, not on every step. One walk at a time. */
@@ -3500,10 +3531,24 @@ class Component extends DCLogic {
         if (!best.gears || fitsAt(tt, best)) { key = K(best); break; }                  // verified
         left = left.filter((x) => K(x) !== K(best));                                    // fails at its own tempo
       }
+      /* v1.9.5 (owner): the whole watch at one rate (gears on every frame of the hands' grid) is
+       * offered whenever it fits. The frontier below drops it whenever the same gears fit under
+       * faster hands (5/5 under 5/15), and a one-rate plan at a faster tempo (12/12) was never
+       * priced at its own tempo, because the favour's pick stopped the search. The fastest one-rate
+       * candidate is verified at its own tempo: explored while the Timing pane is open or while the
+       * author favours it, one tempo at a time, the slower ones kept as they verify. */
+      const evenC = cand.filter((x) => G4.isEven4 && G4.isEven4(x)).sort((p, q) => q.fps - p.fps);
+      let even = null;
+      for (const x of evenC) {
+        const tt = T(x.gears);
+        if (!at[tt]) { if (!explore && (this.state.tab === 'timing' || c.favour === 'even')) { key = K(x); explore = true; } else continue; break; }
+        if (fitsAt(tt, x)) { even = x; break; }
+      }
       if (!explore) {
         const vf = verified.filter((x) => !verified.some((y) => y !== x && y.fps >= x.fps && y.gears >= x.gears && (y.fps > x.fps || y.gears > x.gears)));
+        if (even && !vf.some((x) => K(x) === K(even))) vf.push(even);
         const chosen = vf.find((x) => K(x) === key) || verified.find((x) => K(x) === key);
-        est = Object.assign({}, chosen && chosen.gears ? at[T(chosen.gears)] : e, { plans: vf.sort((p, q) => q.fps - p.fps || q.gears - p.gears) });
+        est = Object.assign({}, chosen && chosen.gears ? at[T(chosen.gears)] : e, { plans: vf.sort((p, q) => q.fps - p.fps || q.gears - p.gears), even });
       }
       (this._liveHist = this._liveHist || []).push(this.F + ':' + key);
       if (this._liveDebug) console.log('LIVE ' + this._liveHist.slice(-1)[0] + ' plans ' + e.plans.map(G4.planKey4).join(' ') + ' B ' + this.B);
@@ -4439,6 +4484,8 @@ class Component extends DCLogic {
     // Parts: the add catalogue, with what the dial can and cannot take, and why
     if (ready) {
       const inp = this.stackInput(), rc = inp && window.OrbStack ? window.OrbStack.rowCount(inp) : { rows: 0, cap: 24 };
+      // v1.9.5 D4: the dial's pointer slots (the bake's CLK_AUX_MAX), refused on the card before they run out
+      const ptrCap = window.GorbBake && window.GorbBake.caps ? window.GorbBake.caps.aux : 0;
       const sel0 = (d.comps || []).find((c) => c.id === s.sel), sel = sel0 && sel0.type === 'hand' && sel0.host !== 'dial' ? (d.comps || []).find((c) => c.id === sel0.host) : sel0, onSub = sel && sel.type === 'subdial';
       const BLURB = { wheel: CW('clock.a-printed-disc-under-the-dial-or-a'), cutout: CW('clock.another-window-onto-the-selected'), index: CW('clock.a-reading-line-on-the-glass-at-the'), hand: CW('clock.a-pointer-on-the-dial-or-a-sub-dial'), subdial: CW('clock.a-small-dial-of-its-own-seconds'), window: CW('clock.a-line-of-text-redrawn-for-each'),
         moon: CW('clock.the-moon-redrawn-for-each-phase-a'), flare: CW('clock.printed-or-applied-text-a-logo-or-a'), opening: CW('clock.a-cut-through-the-dial-that-shows') };
@@ -4448,12 +4495,15 @@ class Component extends DCLogic {
       const WM = { wheel: 1, cutout: 1, index: 1, opening: 1 }, kinds = [['hand', '']].concat(Object.entries(E.COMP_TYPES));
       const OWN = { hand: 'clock.hand' };   // the catalogue's first row is a hand, which the engine's table does not name: no grey tag
       out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat(kinds.filter(([t]) => !WM[t]).concat(kinds.filter(([t]) => WM[t])).map(([t, engine], i, all) => {
-        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 }) : '');
+        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 })
+          : (t === 'hand' || t === 'subdial') && ptrCap && this.pointersAfter3(t, t !== 'subdial' && onSub ? sel.id : 'dial', d) > ptrCap
+            ? (t === 'hand' ? CW('clock.pointer-slots-full-hand', { cap: ptrCap }) : CW('clock.pointer-slots-full-subdial', { cap: ptrCap })) : '');
         // the card is the owner's word, the grey tag the engine's own (§3.4); a row R6 refuses says so in the tag
         const own = OWN[t] ? CW(OWN[t]) : CW('comp.' + t);
         const name = (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: own }) : CW('clock.label', { label: own }));
-        // the card's grey tag: the engine's own name, and the rule's id where the cap refuses (§3.4)
-        const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
+        // the card's grey tag: the engine's own name, and where the cap refuses a word that says so
+        // (v1.9.5 D1: never the bare rule id)
+        const tg = [OrbStudio.tagShown(engine, own), why ? CW('clock.cap-full-tag') : ''].filter(Boolean).join(' \u00b7 ');
         const from = t === 'hand' && !why ? this.newHandLook(onSub ? sel.id : 'dial', 0, 0).from : null, fromHc = from != null ? (d.comps || []).find((q) => String(q.id) === String(from)) : null;
         const blurb = why || (fromHc ? (BLURB[t] || '') + ' \u00b7 ' + CW('clock.hand-look-from', { hand: this.partLabel3(fromHc, d.comps) }) : BLURB[t] || '');
         return { label: name, tag: tg, blurb, tip: blurb,
@@ -5182,11 +5232,27 @@ class Component extends DCLogic {
           const P = HB.plans, G4 = window.GorbBake, nm = (x) => (x.gears ? (x.prepaint ? CW('clock.gears-fps-gears-fps-fps-hands-pre', { gears: x.gears, fps: x.fps }) : CW('clock.gears-fps-gears-fps-fps-hands', { gears: x.gears, fps: x.fps })) : (x.prepaint ? CW('clock.fps-fps-hands-pre-painted', { fps: x.fps }) : CW('clock.fps-fps-hands', { fps: x.fps })));
           if (c0.tick !== 'sweep' || !G4 || !G4.planKey4) return [];
           if (!P) return [K.Rd(CW.label('clock.plan'), CW('clock.pricing-every-gears-and-sweep-plan'))];
-          if (P.length < 2) return [K.Rd(CW.label('clock.plan'), CW('clock.nm-the-only-plan-this-dial-fits-so', { nm: nm(P[0] || HB.plan) }))];
-          const auto = this.planOf4(this._plan4, Object.assign({}, c0, { plan: '' }));
-          return [Ch(CW.label('clock.favour'), c0.favour || 'sweep', [{ v: 'sweep', label: CW('clock.smooth-sweep') }, { v: 'balanced', label: CW('clock.balanced') }, { v: 'gears', label: CW('clock.smooth-gears') }], cf('favour')),
-            Sl(CW.label('clock.plan'), c0.plan && P.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: CW('clock.by-favour-nm', { nm: nm(auto) }) }].concat(P.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')),
-            Nt('', CW('clock.every-plan-here-fits-the-orb-smooth'))];
+          /* v1.9.5 (owner): the author's choice between the whole watch at one rate and faster hands
+           * over slower gears, whenever both fit, each named by its rates. The default favours the
+           * hands as before; the favour and the exact plan then choose among the split plans. */
+          const isEven = (x) => !!(G4.isEven4 && G4.isEven4(x)), split = P.filter((x) => !isEven(x));
+          const even = (this._plan4 && this._plan4.est && this._plan4.est.even) || P.find(isEven) || null;
+          const fav = c0.favour === 'even' ? 'even' : (c0.favour || 'sweep'), favSplit = fav === 'even' ? 'sweep' : fav;
+          const splitPick = split.length ? G4.bestPlan4(split, favSplit) : null;
+          const out = [];
+          if (even && splitPick && G4.planKey4(even) !== G4.planKey4(splitPick)) {
+            out.push(Ch(CW.label('clock.pace'), fav === 'even' ? 'even' : 'split', [
+              { v: 'even', label: CW('clock.pace-one-rate', { fps: even.fps }) },
+              { v: 'split', label: CW('clock.pace-split', { fps: splitPick.fps, gears: splitPick.gears }) }],
+              (v) => { this.setCfg('plan', ''); this.setCfg('favour', v === 'even' ? 'even' : favSplit); }));
+          }
+          if (fav !== 'even' && split.length >= 2) {
+            const auto = this.planOf4(this._plan4, Object.assign({}, c0, { plan: '' }));
+            out.push(Ch(CW.label('clock.favour'), fav, [{ v: 'sweep', label: CW('clock.smooth-sweep') }, { v: 'balanced', label: CW('clock.balanced') }, { v: 'gears', label: CW('clock.smooth-gears') }], cf('favour')),
+              Sl(CW.label('clock.plan'), c0.plan && split.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: CW('clock.by-favour-nm', { nm: nm(auto || split[0]) }) }].concat(split.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')));
+          }
+          if (out.length) return out.concat([Nt('', CW('clock.every-plan-here-fits-the-orb-smooth'))]);
+          return [K.Rd(CW.label('clock.plan'), CW('clock.nm-the-only-plan-this-dial-fits-so', { nm: nm(P[0] || HB.plan) }))];
         })(),
         /* E1 (owner, 2026-11-26): the seconds hands' motion (the dial's beat included) moved onto
          * each hand's own pane; Timing keeps what is the watch's: the rate, the plan, the balance. */

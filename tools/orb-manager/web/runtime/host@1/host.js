@@ -110,8 +110,16 @@
     if (!p || p.pending) return W('host.measuring');
     if (p.still) return W('host.still-nothing-moves');
     if (p.why) return W('host.not-measured-why', { why: p.why });
-    return W('host.est-of-want-fps', { est: p.est, want: p.want });
+    // v1.9.5: an app whose gears step slower than its hands says both
+    return p.gears ? W('host.est-of-want-fps-gears', { est: p.est, want: p.want, gears: p.gears }) : W('host.est-of-want-fps', { est: p.est, want: p.want });
   };
+  /* v1.9.5: the gear rate an app's fit names ({gears}), when it differs from the hands' rate; else 0.
+   * An app that names none keeps the readout it has. */
+  function gearsOf(f, pace) {
+    var g = f && +f.gears, p = pace != null ? +pace : f && +f.pace;
+    return g > 0 && isFinite(g) && Math.abs(g - p) > 1e-6 ? g : 0;
+  }
+  H.gearsOf = gearsOf;
   // the live size, said (studio@1's, one wording for every editor)
   H.sizeWords = function (z, max) { return S.sizeWords(z, max); };
   function q(name) { try { return new URLSearchParams(root.location.search).get(name); } catch (e) { return null; } }
@@ -128,15 +136,26 @@
   function baseOf(A, d) { return made(A, tmpl(A, d.base) ? d.base : 'blank'); }
   /* The start sheet's gallery (spec §3.2.4, for an app registered with `recommend`): every current
    * preset but the recommended one, shuffled, first START_GALLERY shown (the prototype's grid holds
-   * about six to a row). The shuffle is the host's, on Math.random, and is not stored: a fresh
-   * handful each time the sheet opens, and a suite can seed it. */
-  var START_GALLERY = 6;
+   * about six to a row). The shuffle is the host's, on Math.random (a suite can seed it).
+   * v1.9.5 (owner): ONE shuffle per editor load. It had run inside the render, so every render of
+   * the sheet dealt a new handful: Start over showed the sheet and then shuffled it again as it
+   * re-rendered. The handful is kept by the app's slug for the page's life (a reload is a new
+   * load); the templates it names are read fresh, so a renamed one shows its new name. */
+  var START_GALLERY = 6, galleryMemo = {};
   H.START_GALLERY = START_GALLERY;
-  function galleryOf(A) {
+  H.shuffleGallery = function (A) {
     var ts = list(A.templates).filter(function (t) { return t.key !== A.recommend; });
     for (var i = ts.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), x = ts[i]; ts[i] = ts[j]; ts[j] = x; }
     return ts.slice(0, START_GALLERY);
+  };
+  function galleryOf(A) {
+    var k = (A && A.slug) || '', keys = galleryMemo[k];
+    var ts = keys ? keys.map(function (key) { return tmpl(A, key); }).filter(Boolean) : null;
+    // a template gone since the shuffle (none in a page's life today) deals the handful again
+    if (!ts || ts.length !== keys.length) { ts = H.shuffleGallery(A); galleryMemo[k] = ts.map(function (t) { return t.key; }); }
+    return ts;
   }
+  H.galleryOf = galleryOf;
   // a view's options, fixed or of the design and what setup loaded
   var optsOf = function (w, d, env, geo) {
     if (w.kind === 'place') {
@@ -847,7 +866,7 @@
         // an app with a pace model of its own (the clock's _devPace) and no frame clock of the
         // host's says its rate itself
         var own = !A.play ? A.fit(dd, v) : null;
-        if (own && typeof own.pace === 'number' && own.want) r = { est: own.pace, want: own.want };
+        if (own && typeof own.pace === 'number' && own.want) r = Object.assign({ est: own.pace, want: own.want }, gearsOf(own) ? { gears: gearsOf(own) } : {});
         else if (!A.play || (A.play.on && !A.play.on(v, dd))) r = { still: true };
         else { try { r = T.pace(await sampleView(dd, v), { base: H.PACE_BASE, want: wantOf(dd) }); } catch (e) { r = { why: err(e) }; } }
         paces[pk] = Object.assign({ done: true }, r);
@@ -969,22 +988,27 @@
       h('h2', null, W('host.title-theme-editor', { title: A.title })), h('div', { className: 'ui-mut' }, W('host.open-this-editor-from-orb-manager'))));
 
     var paceNow = size.state === 'done' && size.key === keyOf(d) ? paces[paceKey(size.key, view)] : null;
-    var verdict = T.fit(Object.assign({}, A.fit(d, view), paceNow && paceNow.done && paceNow.est ? { pace: paceNow.est, want: paceNow.want } : {}));
+    var fitAsk = A.fit(d, view);
+    var verdict = T.fit(Object.assign({}, fitAsk, paceNow && paceNow.done && paceNow.est ? { pace: paceNow.est, want: paceNow.want } : {}));
+    // v1.9.5 (owner, "Honest readout"): an app whose gears step at another rate than its hands
+    // (the clock's plan: 15 fps hands, gears 5) says both, here and in the panel's Frame rate row
+    var gearsNow = verdict.known ? gearsOf(fitAsk, verdict.pace) : 0;
+    if (gearsNow) verdict.gears = gearsNow;
     var vw0 = S.verdictWords(verdict), sz = H.sizeWords(size, root.GorbBake && root.GorbBake.THEME_UPLOAD_MAX), fit = S.fitProps(verdict, W('host.fit-tip', { note: vw0.note, size: sz.line }));
     // the fit's click shows its three readings: the moving layers, the frame rate, the size
     // N1/E7 (v1.9.4): the readout's first word is honest about a red dot: a refused bake says Not
     // baked and a bake an orb would refuse says Too big (over the layer cap it already says Over),
     // and the frame rate stays beside it either way
     var fitText = !verdict.fits ? W('host.fit-and-size', { fit: fit.text, size: sz.short })
-      : size.state === 'error' ? (verdict.known ? W('host.fit-refused-paced', { pace: verdict.pace }) : W('host.fit-refused'))
-      : sz.over ? (verdict.known ? W('host.fit-too-big-paced', { pace: verdict.pace, size: sz.short }) : W('host.fit-too-big', { size: sz.short }))
+      : size.state === 'error' ? (verdict.known ? (gearsNow ? W('host.fit-refused-paced-gears', { pace: verdict.pace, gears: gearsNow }) : W('host.fit-refused-paced', { pace: verdict.pace })) : W('host.fit-refused'))
+      : sz.over ? (verdict.known ? (gearsNow ? W('host.fit-too-big-paced-gears', { pace: verdict.pace, gears: gearsNow, size: sz.short }) : W('host.fit-too-big-paced', { pace: verdict.pace, size: sz.short })) : W('host.fit-too-big', { size: sz.short }))
       : W('host.fit-and-size', { fit: fit.text, size: sz.short });
     fit = Object.assign({}, fit, { text: fitText,
       panel: [{ label: W('host.live-rows'), text: W('fit.note', { rows: verdict.rows, cap: verdict.cap }) },
         // E7 (v1.9.4): the rate stays when the bake is refused or not yet measured: the app's own
         // pace model answers it then, so the red dot's reason (the row above) never stands in for it
         { label: W('host.frame-rate'), text: size.state === 'done' ? H.paceWords(paceNow)
-          : verdict.known ? W('host.est-of-want-fps', { est: verdict.pace, want: verdict.want }) : W('host.when-the-size-is-measured') },
+          : verdict.known ? H.paceWords({ est: verdict.pace, want: verdict.want, gears: gearsNow }) : W('host.when-the-size-is-measured') },
         { label: W('host.size'), text: sz.line }] }, sz.over ? { dot: 'var(--danger)' } : {});
 
     /* ---- the right pane: the step's fields, the start's hint, or Render ---- */
@@ -1012,7 +1036,8 @@
         ],
       }));
     else if (step === 'start') right = h('div', { className: 'hs-list' }, h('div', { className: 'ui-mut' },
-      (A.startNote ? W('host.start-new-from-one-of-the-app-s', { map: list(A.steps).map(function (s) { return s[1]; }).join(', '), startnote: A.startNote }) : W('host.start-new-from-one-of-the-app-s-2', { map: list(A.steps).map(function (s) { return s[1]; }).join(', ') }))));
+      // v1.9.5 D2: what the editor is now (N1: no steps to go to, the list and three depths), not a list of steps
+      (A.startNote ? W('host.start-new-from-one-of-the-app-s', { startnote: A.startNote }) : W('host.start-new-from-one-of-the-app-s-2'))));
     else {
       var fields = [];
       if (PN.right) right = PN.right(paneCtx());

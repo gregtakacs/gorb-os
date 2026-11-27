@@ -1104,10 +1104,14 @@
     calendar: { name: 'Triple calendar', blurb: 'Open heart · day & month wheels · pointer date + moon disc', hands: 'leaf', handFinish: 'gilt', design: {
       comps: [
         { id: 'c1', type: 'opening', host: 'dial', angle: 349, dist: 138, rot: 0, size: 41, style: 'bevel', show: 'balance', hour: 12 },
-        { id: 'c2', type: 'wheel', host: 'dial', angle: 0, dist: 0, rot: 0, size: 117, form: 'ring', inner: 66, trad: 91, read: 270, shows: 'day', fpx: 18 },
-        { id: 'c2k', type: 'cutout', host: 'c2', at: 270 },
-        { id: 'c3', type: 'wheel', host: 'dial', angle: 0, dist: 0, rot: 0, size: 117, form: 'ring', inner: 66, trad: 91, read: 90, shows: 'month', fpx: 18 },
-        { id: 'c3k', type: 'cutout', host: 'c3', at: 90 },
+        // v1.9.5 (owner): the day and the month rings had shared one band about the centre (66..117),
+        // which only a virtual watch can do. Each is now a disc on its own arbour below its window,
+        // read at its top, so the two windows stand where they stood (91 px out at 9 and at 3) and
+        // read the day and the month as before; the discs clear each other by 2 px.
+        { id: 'c2', type: 'wheel', host: 'dial', angle: 230.5, dist: 118, rot: 0, size: 90, form: 'disc', trad: 75, read: 0, shows: 'day', fpx: 18 },
+        { id: 'c2k', type: 'cutout', host: 'c2', at: 0 },
+        { id: 'c3', type: 'wheel', host: 'dial', angle: 129.5, dist: 118, rot: 0, size: 90, form: 'disc', trad: 75, read: 0, shows: 'month', fpx: 18 },
+        { id: 'c3k', type: 'cutout', host: 'c3', at: 0 },
         { id: 'c4', type: 'subdial', host: 'dial', angle: 180, dist: 102, rot: 0, size: 62, style: 'guilloche', open: 0 },
         { id: 'c5', type: 'wheel', host: 'c4', angle: 0, dist: 2, rot: 0, size: 29, shows: 'moon' },
         { id: 'c5k', type: 'cutout', host: 'c5', at: 0, shape: 'moon' },
@@ -5739,6 +5743,14 @@
     // noCage copy); FORMAT 3 needs the flag because its walk composes the plate for real.
     if (!hidden.geartrain && gt) dz(() => { ctx.drawImage(gt, 0, 0); if (!hidden.cage) drawCage(ctx, base, gt, date); });
     if (base && !(hidden.movement && hidden.geartrain)) dz(() => { ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(base.haze, 0, 0); ctx.globalCompositeOperation = 'source-over'; });
+    /* v1.9.5 (owner): hidden.seeTrain (0..1) is the editor stage's see-through while the
+     * geartrain or the clock insides is selected: everything that sits above the plate (the
+     * discs, the dial, the sub-dials and what they frame, the hands) is drawn on a layer of its
+     * own and laid over the train at that opacity, so the train shows through. The glass and the
+     * case keep their full strength. Only the editor's stage asks for it: a bake, the Panel view
+     * and every thumbnail compose without it, so the design and the shipped look never change. */
+    const st = +hidden.seeTrain > 0 && +hidden.seeTrain < 1 ? +hidden.seeTrain : 0, under = st ? ctx : null;
+    if (st) { if (!F._see) F._see = cv(S); ctx = F._see.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1; ctx.clearRect(0, 0, S, S); }
     // the stage's eye, part by part (hidden.ids), and a hidden face shows its wheels whole
     const ids = hidden.ids || {};
     if (Object.keys(ids).length) noHands = (noHands || []).concat(Object.keys(ids));
@@ -5782,6 +5794,7 @@
         flush();
       }
     }
+    if (st) { under.save(); under.setTransform(1, 0, 0, 1, 0, 0); under.globalCompositeOperation = 'source-over'; under.globalAlpha = st; under.drawImage(F._see, 0, 0); under.globalAlpha = 1; under.restore(); ctx = under; }
     if (!hidden.glass) dz(() => ctx.drawImage(F.glass, 0, 0));
     if (k < 1) { out.save(); out.translate(C, C); out.scale(k, k); out.translate(-C, -C); out.drawImage(F._in, 0, 0); out.restore(); }
     if (!hidden.outer) out.drawImage(F.outer, 0, 0);

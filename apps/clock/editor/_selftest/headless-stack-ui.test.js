@@ -31,18 +31,18 @@ const fc = it.face(), order = window.OrbStack.liveKeys(it.stackInput()), drawn =
 const topId = drawn[drawn.length - 1], nextId = drawn[drawn.length - 2];
 const want = order.slice(); want[order.indexOf(topId)] = nextId; want[order.indexOf(nextId)] = topId;
 const topRow = V().stackRows.find((r) => r.isRow && r.upOp === 0.35 && r.arrows === 'visible');
-ok(!!topRow && /R1/.test(topRow.upTip), 'the top layer’s up arrow is dim and names R1', topRow && topRow.upTip);
+ok(!!topRow && /glass and the case/.test(topRow.upTip) && !/\bR\d/.test(topRow.upTip), 'the top layer’s up arrow is dim and says nothing goes above the glass, in words (no rule code: v1.9.5 D1)', topRow && topRow.upTip);
 topRow.down(ev);
 ok((it.design().order || []).join() === want.join(), 'the down arrow trades the top two hands in design.order', (it.design().order || []).join());
 // a refusal leaves the design alone and says why
 const before = JSON.stringify(it.design());
 const top2 = V().stackRows.find((r) => r.isRow && r.arrows === 'visible');
 top2.up(ev);
-ok(JSON.stringify(it.design()) === before && /^R1/.test(it.state.status || ''), 'a refused move changes nothing and the status names the rule', it.state.status);
+ok(JSON.stringify(it.design()) === before && /^Nothing goes above the glass/.test(it.state.status || ''), 'a refused move changes nothing and the status names the rule', it.state.status);
 
 // the dial does not move, and says so
 const dialRow = row(/^Dial$/);
-ok(dialRow && dialRow.arrows === 'hidden' && /R7/.test(dialRow.tip), 'the dial shows no arrows and its tip names R7', dialRow && dialRow.tip);
+ok(dialRow && dialRow.arrows === 'hidden' && /dial is the face every other layer/.test(dialRow.tip) && !/\bR\d/.test(dialRow.tip), 'the dial shows no arrows and its tip says why in words, no rule code', dialRow && dialRow.tip);
 
 // picking a row selects the layer and opens its tab
 const sub = V().stackRows.find((r) => r.isRow && /^Sub-dial/.test(r.label));
@@ -130,7 +130,7 @@ ok(it.state.hidden.glass === true, 'the eye hides the glass on the stage');
   const dialRow = rowsD().find((r) => r.isRow && r.label === 'Dial');
   dialRow.dragOver(Object.assign({}, ev, { where: 'below' }));
   const g2 = rowsD().find((r) => r.isGap);
-  ok(g2 && g2.cls === 'no' && /R3/.test(g2.label), 'hovering under the dial shows the refusal where the gap would be', g2 && g2.label);
+  ok(g2 && g2.cls === 'no' && /turns above the dial/.test(g2.label) && !/\bR\d/.test(g2.label), 'hovering under the dial shows the refusal where the gap would be', g2 && g2.label);
   sub.dragOver(Object.assign({}, ev, { where: 'below' }));
   rowsD().find((r) => r.isGap).drop(ev);
   const moved = it.design().comps.find((c) => c.id === dHand.id.slice(5));

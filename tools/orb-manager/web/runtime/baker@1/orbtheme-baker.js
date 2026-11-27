@@ -5304,12 +5304,20 @@
   var GEARS4 = [20, 15, 12, 10, 7.5, 6, 5, 4];
   /* A plan's name in the editor's words: gears on hands ("4/20"). */
   function planKey4(x) { return (x.gears || 0) + '/' + x.fps; }
+  /* v1.9.5: a plan that runs the whole watch at one rate: gears on every frame of its grid */
+  function isEven4(x) { return !!(x && x.gears && Math.abs(x.gears - x.fps) < 1e-6); }
   /* The favour's plan among any set of plans (the frontier of one estimate, or the editor's
    * plans each priced on a bank drawn at its own tempo): 'sweep' the fastest grid, then the
    * fastest gears on it; 'gears' the fastest gears, then the grid; 'balanced' the largest smaller
    * share of the set's best grid and best gears, then the evener of the two shares. */
   function bestPlan4(plans, favour) {
     if (!plans || !plans.length) return null;
+    /* v1.9.5 (owner): 'even' is the whole watch at one rate, gears and hands alike: the fastest
+     * plan whose gears run at its hand grid. With none in the set, the favour is the default's. */
+    if (favour === 'even') {
+      var ev = plans.filter(isEven4).sort(function (p, q) { return q.fps - p.fps; });
+      return ev[0] || bestPlan4(plans, 'sweep');
+    }
     var hMax = Math.max.apply(null, plans.map(function (x) { return x.fps; }));
     var gMax = Math.max.apply(null, plans.map(function (x) { return x.gears; })) || 1;
     var share = function (x) { return Math.min(x.fps / hMax, (x.gears || gMax) / gMax); };
@@ -5651,8 +5659,12 @@
         return !fit4.some(function (y) { return y !== x && y.fps >= x.fps && y.gears >= x.gears && (y.fps > x.fps || y.gears > x.gears); });
       }).sort(function (p, q) { return q.fps - p.fps || q.gears - p.gears; });
     }
+    /* v1.9.5 (owner): the frontier drops a one-rate plan whenever the same gears fit under faster
+     * hands (5/5 under 5/15), so the whole watch at one rate was never offered. It is kept beside
+     * the frontier: the fastest plan that fits with the gears on every frame (sweeping only). */
+    var even = sweepMode ? fit4.filter(isEven4).sort(function (p, q) { return q.fps - p.fps; })[0] || null : null;
     if (plans.length) {
-      picks = { sweep: bestPlan4(plans, 'sweep'), gears: bestPlan4(plans, 'gears'), balanced: bestPlan4(plans, 'balanced') };
+      picks = { sweep: bestPlan4(plans, 'sweep'), gears: bestPlan4(plans, 'gears'), balanced: bestPlan4(plans, 'balanced'), even: even || bestPlan4(plans, 'sweep') };
       pick = picks[o.favour] || picks.sweep;
     }
     var s = 'est ' + plan.fps + ' fps on the 60 Hz grid (' + plan.scans + ' scans a frame' +
@@ -5662,7 +5674,7 @@
             (pick ? '; plan: gears ' + pick.gears + ' on ' + pick.fps + (pick.prepaint ? ' (pre-painted)' : '') +
                     (plans.length > 1 ? ' of ' + plans.map(planKey4).join(', ') : '') : '');
     return { est_fps: plan.fps, gears_fps: G, prepaint: plan.prepaint, scans: plan.scans, want_fps: want,
-             max_fps: best.fps, max_prepaint: best.prepaint, policy: policy, policy_pick: pick, plans: plans, picks: picks,
+             max_fps: best.fps, max_prepaint: best.prepaint, policy: policy, policy_pick: pick, plans: plans, picks: picks, even: even,
              hand_mode: sweepMode ? 'sweep' : String(hb || 1),
              bank_fps: +(bankFps || 0).toFixed(2), carriage: carriage, rect_kpx: +(rectPx / 1000).toFixed(1),
              slot_free: slotFree, bank_bytes: bankBytes, bytes_at: bytesAt, frames_at: framesAt,
@@ -6068,7 +6080,7 @@
     // estimate4's row geometry, for an app that prices a turning row of its own the same way
     // (the flights arm, f1-arms-design §6): ink strips, a row's spans at a pose, a screen row's set
     geom4: { inkStrips4: inkStrips4, spans4: spans4, segNew4: segNew4, segAdd4: segAdd4, segPieces4: segPieces4 },
-    pickPlan4: pickPlan4, planKey4: planKey4, bestPlan4: bestPlan4,
+    pickPlan4: pickPlan4, planKey4: planKey4, bestPlan4: bestPlan4, isEven4: isEven4,
     carriageRect3: carriageRect3, carriageStart3: carriageStart3,
     liveComps3: liveComps3, compPlan3: compPlan3, wheelPlan3: wheelPlan3, wheelDither3: wheelDither3, readDesign3: readDesign3, THEME_UPLOAD_MAX: THEME_UPLOAD_MAX, wheelTurns3: wheelTurns3,
     // D39: the sound vocabulary and the mirror of the dial's sound refusals.

@@ -181,6 +181,15 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   const send = fn, dl = fn;
   const r = render(S.RenderPanel, { badge: S.badgeProps(V, 'tip'), send: { note: 'pushes to 192.0.2.7', on: send }, downloads: [{ label: 'Download .orbtheme', note: 'FORMAT 3', on: dl }], note: '1/1 art asset held' });
   const vw = S.verdictWords(V);   // §3.4: the badge says the verdict in the kit’s own words, not measure.js’s English
+  // v1.9.5 (owner, Honest readout): gears that step at another rate than the hands are named beside it
+  {
+    const V15 = T.fit({ rows: 3, cap: 24, want: 15, pace: 15 });
+    ok(S.verdictWords(V15).short === 'Fits · 15 fps', 'one rate: the readout as before', S.verdictWords(V15).short);
+    ok(S.verdictWords(Object.assign({}, V15, { gears: 5 })).short === 'Fits · 15 fps · gears 5', 'gears at 5 under 15 fps hands: both named', S.verdictWords(Object.assign({}, V15, { gears: 5 })).short);
+    const Vs = T.fit({ rows: 3, cap: 24, want: 15, pace: 9 });
+    ok(S.verdictWords(Object.assign({}, Vs, { gears: 4 })).short === 'Fits, slower · 9 fps · gears 4' && /the gears 4/.test(S.verdictWords(Object.assign({}, Vs, { gears: 4 })).note), 'and slower, and in the badge’s note', S.verdictWords(Object.assign({}, Vs, { gears: 4 })).note);
+    ok(!/\u2014/.test(S.verdictWords(Object.assign({}, V15, { gears: 5 })).short), 'no em dash in the readout');
+  }
   ok(text(by(r, 'div', 'st-badge')[0]).includes(vw.text) && text(by(r, 'div', 'st-badge')[0]).includes(vw.note) && by(r, 'div', 'st-badge')[0].props.style.borderColor === V.border, 'the badge is the verdict');
   const big = by(r, 'button', 'st-big');
   ok(big.length === 2 && big[0].props.onClick === send && /Send to orb/.test(text(big[0])) && big[1].props.onClick === dl, 'Send first, then the downloads');
@@ -336,6 +345,16 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(by(shut2, 'div', 'st-row').length === 3 && by(shut2, 'select').length === 1, 'closed, only Look’s rows are drawn', by(shut2, 'div', 'st-row').length);
   dh[0].props.onClick(); dh[1].props.onClick();
   ok(toggled.join() === 'fine,wm', 'each head asks the app to open it (the fold is the app’s view state)', toggled.join());
+  // v1.9.5 (owner): a depth counts only what the author can set: a reading (Rd) and a note are not controls
+  {
+    const rdOnly = render(S.Fields, { fields: [K.Rg(L('t.style', 'Style'), 1, 0, 2, 1, set, '1'), K.Rd(L('t.last', 'Last send'), 'about 5 fps on the orb')], depth: { look: ['t.style'] }, fold: { fine: false, wm: false, toggle: () => {} } });
+    const h1 = by(rdOnly, 'button', 'st-dhead');
+    ok(h1.length === 1 && /^Watchmaker/.test(text(h1[0])) && !/control/.test(text(h1[0])) && text(h1[0]).includes(S.words('studio')('studio.depth-count-none')),
+      'a depth holding one reading says it holds readings, never “1 control”', h1.map(text).join(' | '));
+    const mixed = render(S.Fields, { fields: [K.Rg(L('t.style', 'Style'), 1, 0, 2, 1, set, '1'), K.Rd(L('t.last', 'Last send'), 'x'), K.Nt('', 'a note'), K.Ch(L('t.pace', 'Pace'), 'a', [{ v: 'a', label: 'A' }, { v: 'b', label: 'B' }], set)], depth: { look: ['t.style'] }, fold: { fine: false, wm: false, toggle: () => {} } });
+    ok(/1 control$/.test(text(by(mixed, 'button', 'st-dhead')[0]).replace(/[▸▾]/g, '')), 'beside a reading and a note, the one choice is counted as one control', text(by(mixed, 'button', 'st-dhead')[0]));
+    ok(S.isControl(K.Rg(L('t.a', 'A'), 1, 0, 2, 1, set, '1')) && !S.isControl(K.Rd(L('t.b', 'B'), 'x')) && !S.isControl(K.Nt('', 'n')) && !S.isControl(K.H(L('t.c', 'C'))), 'isControl: a slider is one; a reading, a note, a head are not');
+  }
   const open2 = render(S.Fields, { fields: dfs, depth: dep, fold: { fine: true, wm: true, toggle: () => {} } });
   ok(by(open2, 'div', 'st-row').length === 7 && by(open2, 'section', 'st-drawer')[0].props.className.indexOf('open') >= 0 && by(open2, 'button', 'st-dhead').every((b) => b.props['aria-expanded'] === 'true'),
     'opened, every row is there, one press away at most', by(open2, 'div', 'st-row').length);

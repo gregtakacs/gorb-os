@@ -3772,33 +3772,65 @@
   const GLASS_STYLES = { domed: 'Domed', flat: 'Flat sapphire', box: 'Box acrylic', none: 'No glass' };
 
   // all glass and case art is authored for light from the upper left, then turned to the outer-light direction
-  /* Bench prototypes 2 and 3 (docs/specs/clock-bench-prototypes.md): what lies in the glass,
-   * the layer the orb already draws over everything. CRT screen lines (design.crt: strength
-   * 0-1, spacing 2-8 px, line weight 0.5-3 px), dark lines across the dial; and glare from a
-   * photo (design.glare: art, mode 'light' -- the photo's brightness as light, white with its
-   * luminance for alpha -- or 'asis', the photo itself; opacity), the picture cover-fitted to the
-   * dial. Both are pixels of the glass plane: a dial with a glass or case pays nothing more per
-   * frame; one with neither gains the glass row. */
+  /* What lies in the glass, the layer the orb already draws over everything (schema 5, v1.9.5;
+   * docs/specs/clock-bench-prototypes.md 2 and 3). Both are pixels of the glass plane: a dial with
+   * a glass or case pays nothing more per frame; one with neither gains the glass row.
+   *  - CRT screen lines, design.crt { strength 0-1, spacing 2-8 px, weight 0.5-3 px }: dark rows
+   *    across the dial at y = phase + k * spacing, clipped to a circle of radius `edge` about the
+   *    centre (default 233, the whole round glass), under the overlay unless `over`.
+   *  - The glass overlay, design.glare { art, mode, opacity, scale, rotate, x, y, edge }: a
+   *    picture, Orb Studio's glass photo semantics (theme-forge.ts drawOverlay): cover-fitted to
+   *    the 466 px screen times `scale`, turned `rotate` degrees and moved x/y px from the centre,
+   *    clipped to `edge`, laid at `opacity`. mode 'light' is Orb Studio's Light only (lightOnly:
+   *    each texel's brightest channel becomes its alpha and the colour is pushed to full, so it can
+   *    only brighten); 'asis' is the picture with its own alpha; 'luma' is schema 4's light (white,
+   *    alpha from luminance x opacity), which the 4 -> 5 step keeps for designs made with it.
+   * The 4 -> 5 step writes edge 222, phase and scale so a schema-4 design draws its old pixels. */
+  const GLASS_EDGE = C, GLASS_MOVE = 200, GLARE_SCALE = [0.1, 2.5];
+  function lightOnly(d) {
+    for (let i = 0; i < d.length; i += 4) {
+      const m = Math.max(d[i], d[i + 1], d[i + 2]);
+      if (m === 0) { d[i + 3] = 0; continue; }
+      const k = 255 / m;
+      d[i] = Math.min(255, Math.round(d[i] * k)); d[i + 1] = Math.min(255, Math.round(d[i + 1] * k)); d[i + 2] = Math.min(255, Math.round(d[i + 2] * k));
+      d[i + 3] = Math.round((d[i + 3] * m) / 255);
+    }
+  }
+  const edgeOf = (v) => (v == null || !isFinite(+v) ? GLASS_EDGE : Math.max(1, Math.min(GLASS_EDGE, +v)));
+  function glareLayer(gl) {
+    const a = assetGet(gl.art), w = a.w, h = a.h, op = gl.opacity == null ? 0.5 : +gl.opacity;
+    // the cover box: S x scale, an exact whole number kept whole so the 4 -> 5 step's 442 is 442
+    const sc = gl.scale == null ? 1 : Math.max(GLARE_SCALE[0], Math.min(GLARE_SCALE[1], +gl.scale || 1)), raw = S * sc, cov = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : raw;
+    const k = Math.max(cov / w, cov / h), dw = w * k, dh = h * k, rot = +gl.rotate || 0, gx = +gl.x || 0, gy = +gl.y || 0;
+    const t = cv(S), tx = t.getContext('2d'); tx.imageSmoothingQuality = 'high';
+    if (!rot && !gx && !gy) tx.drawImage(a.el, C - dw / 2, C - dh / 2, dw, dh);
+    else { tx.translate(C + gx, C + gy); tx.rotate(rot * Math.PI / 180); tx.drawImage(a.el, -dw / 2, -dh / 2, dw, dh); tx.setTransform(1, 0, 0, 1, 0, 0); }
+    if (gl.mode === 'asis') return { canvas: t, alpha: op };
+    let id = null; try { id = tx.getImageData(0, 0, S, S); } catch (e) { id = null; }
+    if (!id) return null;
+    const d = id.data;
+    if (gl.mode === 'luma') { for (let i = 0; i < d.length; i += 4) { const l = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.round(d[i + 3] * l * op); } tx.putImageData(id, 0, 0); return { canvas: t, alpha: 1 }; }
+    lightOnly(d); tx.putImageData(id, 0, 0);
+    return { canvas: t, alpha: op };
+  }
+  function crtLines(x, crt) {
+    const sp = Math.max(2, Math.min(8, +crt.spacing || 3)), lw = Math.max(0.5, Math.min(3, +crt.weight || 1)), st = Math.max(0, Math.min(1, crt.strength == null ? 0.35 : +crt.strength));
+    const e = edgeOf(crt.edge), ph = ((Math.round(+crt.phase || 0) % sp) + sp) % sp, top = C - e - 1;
+    x.save(); x.beginPath(); x.arc(C, C, e + (e < GLASS_EDGE ? 1 : 0), 0, TAU); x.clip();
+    x.fillStyle = 'rgba(0,0,0,' + st + ')';
+    for (let y = top + ((((ph - top) % sp) + sp) % sp); y < C + e + 1; y += sp) x.fillRect(top, y, 2 * e + 2, lw);
+    x.restore();
+  }
   function glassExtras(g, D) {
     const crt = D.crt, gl = D.glare;
     if (!crt && !(gl && gl.art)) return;
     const x = g.getContext('2d');
-    x.save(); x.beginPath(); x.arc(C, C, DR + 1, 0, TAU); x.clip();
+    if (crt && !crt.over) crtLines(x, crt);
     if (gl && gl.art && assetReady(gl.art)) {
-      const a = assetGet(gl.art), w = a.w, h = a.h, k = Math.max((2 * DR) / w, (2 * DR) / h), dw = w * k, dh = h * k, op = gl.opacity == null ? 0.5 : +gl.opacity;
-      const t = cv(S), tx = t.getContext('2d'); tx.imageSmoothingQuality = 'high'; tx.drawImage(a.el, C - dw / 2, C - dh / 2, dw, dh);
-      if (gl.mode === 'asis') { x.globalAlpha = op; x.drawImage(t, 0, 0); x.globalAlpha = 1; }
-      else {
-        let id = null; try { id = tx.getImageData(0, 0, S, S); } catch (e) { id = null; }
-        if (id) { const d = id.data; for (let i = 0; i < d.length; i += 4) { const l = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.round(d[i + 3] * l * op); } tx.putImageData(id, 0, 0); x.drawImage(t, 0, 0); }
-      }
+      const L = glareLayer(gl), e = edgeOf(gl.edge);
+      if (L) { x.save(); x.beginPath(); x.arc(C, C, e + (e < GLASS_EDGE ? 1 : 0), 0, TAU); x.clip(); x.globalAlpha = L.alpha; x.drawImage(L.canvas, 0, 0); x.globalAlpha = 1; x.restore(); }
     }
-    if (crt) {
-      const sp = Math.max(2, Math.min(8, +crt.spacing || 3)), lw = Math.max(0.5, Math.min(3, +crt.weight || 1)), st = Math.max(0, Math.min(1, crt.strength == null ? 0.35 : +crt.strength));
-      x.fillStyle = 'rgba(0,0,0,' + st + ')';
-      for (let y = C - DR - 1; y < C + DR + 1; y += sp) x.fillRect(C - DR - 1, y, 2 * DR + 2, lw);
-    }
-    x.restore();
+    if (crt && crt.over) crtLines(x, crt);
   }
   function buildGlass(k, style) {
     const c = cv(S), ctx = c.getContext('2d');
@@ -6101,6 +6133,28 @@
     }
     c.scale = out;
   }
+  const num01 = (v, lo, hi, dflt, q) => { const n = v == null || v === '' || !isFinite(+v) ? dflt : +v; return Math.round(Math.max(lo, Math.min(hi, n)) * q) / q; };
+  function canonCrt(c0) {
+    const c = { strength: num01(c0.strength, 0, 1, 0.35, 100), spacing: Math.max(2, Math.min(8, Math.round(isFinite(+c0.spacing) && +c0.spacing ? +c0.spacing : 3))), weight: num01(+c0.weight || 1, 0.5, 3, 1, 10) };
+    const ph = Math.round(isFinite(+c0.phase) ? +c0.phase : 0), p = ((ph % c.spacing) + c.spacing) % c.spacing;
+    if (p) c.phase = p;
+    const e = c0.edge == null || !isFinite(+c0.edge) ? GLASS_EDGE : Math.round(Math.max(1, Math.min(GLASS_EDGE, +c0.edge)));
+    if (e !== GLASS_EDGE) c.edge = e;
+    if (c0.over === true) c.over = true;
+    return c;
+  }
+  function canonGlare(g0) {
+    const g = { art: g0.art, mode: g0.mode === 'asis' || g0.mode === 'luma' ? g0.mode : 'light' };
+    if (g0.opacity != null) g.opacity = num01(g0.opacity, 0.05, 1, 0.5, 100);
+    const sc = g0.scale == null || !isFinite(+g0.scale) ? 1 : Math.max(GLARE_SCALE[0], Math.min(GLARE_SCALE[1], +g0.scale));
+    if (sc !== 1) g.scale = Math.abs(sc * S - Math.round(sc * S)) < 1e-6 ? sc : Math.round(sc * 1e4) / 1e4;
+    const r = isFinite(+g0.rotate) ? ((Math.round(+g0.rotate) % 360) + 360) % 360 : 0;
+    if (r) g.rotate = r;
+    ['x', 'y'].forEach((k) => { const v = isFinite(+g0[k]) ? Math.round(Math.max(-GLASS_MOVE, Math.min(GLASS_MOVE, +g0[k]))) : 0; if (v) g[k] = v; });
+    const e = g0.edge == null || !isFinite(+g0.edge) ? GLASS_EDGE : Math.round(Math.max(1, Math.min(GLASS_EDGE, +g0.edge)));
+    if (e !== GLASS_EDGE) g.edge = e;
+    return g;
+  }
   function canonDesign(d) {
     if (!d.surface || d.surface === 'enamel') { delete d.surface; delete d.texture; }
     if (d.texture != null && +d.texture === 1) delete d.texture;
@@ -6115,9 +6169,10 @@
     if (!d.secStyle || d.secStyle === 'classic') delete d.secStyle;
     if (d.noDial !== true) delete d.noDial;   // the dial removed (a part like any other); kept only when true
     if (d.dir !== 'ccw') delete d.dir;   // the dial's direction: clockwise is no field at all
-    // bench prototypes (docs/specs/clock-bench-prototypes.md): CRT lines and photo glare in the glass
-    if (d.crt && typeof d.crt === 'object') { const c0 = d.crt; d.crt = { strength: Math.round(Math.max(0, Math.min(1, c0.strength == null ? 0.35 : +c0.strength || 0)) * 100) / 100, spacing: Math.max(2, Math.min(8, Math.round(+c0.spacing || 3))), weight: Math.round(Math.max(0.5, Math.min(3, +c0.weight || 1)) * 10) / 10 }; } else delete d.crt;
-    if (d.glare && typeof d.glare === 'object' && typeof d.glare.art === 'string' && d.glare.art) d.glare = Object.assign({ art: d.glare.art, mode: d.glare.mode === 'asis' ? 'asis' : 'light' }, d.glare.opacity != null ? { opacity: Math.round(Math.max(0.05, Math.min(1, +d.glare.opacity || 0.5)) * 100) / 100 } : {}); else delete d.glare;
+    // what lies in the glass (schema 5; glassExtras): CRT lines and the glass overlay, every number
+    // held to its control's range and every default left out, so an untouched part writes nothing
+    if (d.crt && typeof d.crt === 'object') { const c0 = d.crt, c = canonCrt(c0); d.crt = c; } else delete d.crt;
+    if (d.glare && typeof d.glare === 'object' && typeof d.glare.art === 'string' && d.glare.art) d.glare = canonGlare(d.glare); else delete d.glare;
     /* Uploaded art is REFERENCED here, never embedded: a design carries the asset id
      * (and the placed geometry), the bytes live in the browser's asset store, and the
      * design document (in a theme or a design file) carries them. Every default is

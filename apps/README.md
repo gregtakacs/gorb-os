@@ -212,6 +212,13 @@ names the oldest release in `app.json`: `"os_min": "v1.2.8"`. The SDK writes it 
 stamp in the app's editor region, so it needs an `"editor"` or a `"page"`, and Orb Manager refuses to
 install the app on older firmware, saying to update the firmware first.
 
+An app can say in one line what it does, for its page on the site: `"blurb": "Counts down 25
+minutes of work, then a break."` in `app.json`. It is plain text of at most 280 characters, one
+line, with no control or text-direction characters (the SDK refuses anything else at build time,
+with the reason). Like `os_min` it rides the stamp in the editor region, so it needs an
+`"editor"` or a `"page"`; Orb Manager's `extract-editors` reports it as the row's `blurb`, and the
+site shows it on the app's page when a version is published.
+
 ## Folding an app into gorb-os
 
 An app moves into this repo unchanged:

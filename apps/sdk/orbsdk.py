@@ -120,7 +120,7 @@ orbapp = _orbapp()
 # ---- the app directory ------------------------------------------------------------
 
 MANIFEST_KEYS = {"slug", "title", "caps", "period_ms", "settings", "memory_kb",
-                 "editor", "shelf", "os_min", "icon", "page"}
+                 "editor", "shelf", "os_min", "icon", "page", "blurb"}
 
 
 def manifest(appdir):
@@ -159,6 +159,16 @@ def manifest(appdir):
             fail("%s: os_min is a release like v1.2.8, not %r" % (path, m["os_min"]))
         if not m.get("editor") and not m.get("page"):
             fail("%s: os_min rides the editor region, and this app ships neither an editor nor a page" % path)
+    # blurb (v1.9.5, owner request A7): one short line of what the app does, which the site shows
+    # on the app's page. Like os_min it rides the region's stamp, so it needs an editor or a
+    # page. Checked here so a developer learns at build time what the site would drop: plain
+    # text of 1..BLURB_MAX characters, no control or bidi characters, no surrounding spaces.
+    if "blurb" in m:
+        why = blurb_problem(m["blurb"])
+        if why:
+            fail("%s: blurb %s" % (path, why))
+        if not m.get("editor") and not m.get("page"):
+            fail("%s: blurb rides the editor region, and this app ships neither an editor nor a page" % path)
     # §57: the settings are the app's own schema, which the dial and the hub both draw, so
     # each one names what they call it; orbapp.normalize_settings checks the rest
     for st in m["settings"]:
@@ -176,6 +186,30 @@ def manifest(appdir):
         fail("%s: memory_kb must be 64 or 128 (wasm pages are 64 KB; the OS caps an app "
              "at %d KB)" % (path, WASM_MEM_MAX // 1024))
     return m
+
+
+# The site's own rule for a blurb (orb-os-net src/lib/app-blurb.ts): at most this many characters
+# (code points), and none of these: C0/C1 controls and DEL, and the bidi controls (ALM, LRM, RLM,
+# the embeddings and overrides U+202A-202E, the isolates U+2066-2069). Newlines and tabs are
+# controls too: a blurb is one line.
+BLURB_MAX = 280
+BLURB_BAD = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")
+
+
+def blurb_problem(b):
+    """Why app.json's blurb would not ride, or None when it is fine."""
+    if not isinstance(b, str):
+        return "is a sentence of text, not %r" % (b,)
+    if not b.strip():
+        return "is empty; leave the key out instead"
+    m = BLURB_BAD.search(b)
+    if m:
+        return "carries U+%04X, a control or text-direction character the site strips" % ord(m.group(0))
+    if b != b.strip():
+        return "starts or ends with spaces"
+    if len(b) > BLURB_MAX:
+        return "is %d characters; the site shows at most %d" % (len(b), BLURB_MAX)
+    return None
 
 
 def caps_word(m):
@@ -775,7 +809,17 @@ def stamp_text(m, release, schema=None, min_schema=None):
         st["minSchema"] = min_schema
     if m.get("os_min"):
         st["os_min"] = m["os_min"]
-    return ("window.__ORB_APP = %s;\n" % json.dumps(st, sort_keys=True)).encode()
+    body = json.dumps(st, sort_keys=True)
+    if m.get("blurb"):
+        # The one free-text member, first (it sorts first). Escaped past JSON's own rules so the
+        # stamp stays one statement whatever the developer wrote: readers find the object with
+        # `{...};` patterns (the runtime's migrate.js stops at the first `};`), and the file is a
+        # script, so `<`, `>` and `&` are escaped too. Every escape is still plain JSON.
+        text = json.dumps(m["blurb"], ensure_ascii=True)
+        for ch in "{};<>&":
+            text = text.replace(ch, "\\u%04x" % ord(ch))
+        body = '{"blurb": %s, %s' % (text, body[1:]) if body != "{}" else '{"blurb": %s}' % text
+    return ("window.__ORB_APP = %s;\n" % body).encode()
 
 
 def editor_members(appdir, m, d, release):

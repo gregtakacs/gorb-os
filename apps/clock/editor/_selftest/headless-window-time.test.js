@@ -102,7 +102,7 @@ const faceOf = (c) => E.face(Object.assign({}, O, { design: E.canonDesign({ prin
     const lines = [0, 1, 2, 3].map((i) => ({ id: 'tl' + i, type: 'flare', host: 'dial', angle: 90 * i, dist: 60, size: 9, icon: 'datetext', fmt: '%H:%M:%S', timeDigits: true }));
     D.comps.push(...lines);
     const full = winRow();
-    ok(free && free.op === 1 && full && full.op < 1 && /R6/.test(full.tag), 'four %H:%M:%S lines as digits (24 rows) grey the Date window out of Add a part, by R6', (free && free.op) + ' -> ' + (full && full.op + ' ' + full.tag));
+    ok(free && free.op === 1 && full && full.op < 1 && full.tag.indexOf(W('clock.cap-full-tag')) >= 0 && !/\bR\d\b/.test(full.tag), 'four %H:%M:%S lines as digits (24 rows) grey the Date window out of Add a part, tagged in words (no rule code)', (free && free.op) + ' -> ' + (full && full.op + ' ' + full.tag));
     D.comps.splice(D.comps.length - 4, 4);
   }
   D.comps.find((c) => c.id === 'tw').fmt = 'ddd DD';

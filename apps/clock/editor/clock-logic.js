@@ -1716,10 +1716,24 @@ class Component extends DCLogic {
       return true;
     } catch (e) { return false; }
   }
+  /* v1.9.5 (owner): "when the geartrain is selected the dial and wheel layers fade to a 50% or
+   * less opacity so we can see through it to see the gear train selection behind them". While the
+   * geartrain, or the clock insides (the same plate under it), is the selection, the stage draws
+   * every part above the plate at SEE_TRAIN; the design, the bake, the Panel view and undo never
+   * see it, and the next selection draws at full strength again. The Panel and Compare views show
+   * the baked look, so they are left as they are. */
+  SEE_TRAIN = 0.45;
+  seeTrain() {
+    const s = this.state;
+    if (s.selKind !== 'move' || (s.sel !== 'geartrain' && s.sel !== 'movement')) return 0;
+    if (s.render === 'panel' || s.render === 'compare') return 0;
+    return this.SEE_TRAIN;
+  }
   drawMain() {
     const c = this.mainRef.current, fc = this.viewFace(); if (!c || !fc) return;
     const f = this.state.frame, gt = this.gt[f] || this.gt.find(Boolean), d = this.stageNow(), x = c.getContext('2d');
-    WatchEngine.compose(x, this.base, gt, fc, d, this.state.hidden);
+    const see = this.seeTrain();
+    WatchEngine.compose(x, this.base, gt, fc, d, see ? { ...this.state.hidden, seeTrain: see } : this.state.hidden);
     if (+this.cfg().wb !== 6500) WatchEngine.wb(c, +this.cfg().wb);
     if (this.state.render === 'panel' || this.state.render === 'compare') this.drawPanel(c, x, gt, fc, d);
     const o = this.state.sel && this.state.tab === 'comps' && fc.outline(this.state.sel), k = ((fc.inset || 1) * (fc.dynK || 1));

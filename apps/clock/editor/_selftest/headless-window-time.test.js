@@ -57,6 +57,20 @@ const faceOf = (c) => E.face(Object.assign({}, O, { design: E.canonDesign({ prin
   ok(rc(win({ fmt: 'ddd DD' })) === 1 && rc(win({ shows: 'date' })) === 1, 'a date window counts as it did (1)');
   ok(rc(win({ fmt: '%H:%M:%S' })) === 1, 'a time window as words: one line', rc(win({ fmt: '%H:%M:%S' })));
   ok(rc(win({ fmt: '%H:%M:%S', timeDigits: true })) === 6, 'a time window as digits: one row per digit (%H:%M:%S: 6)', rc(win({ fmt: '%H:%M:%S', timeDigits: true })));
+  // E7 (v1.9.5): a "Logo or words" Date (custom format) line naming the time is counted the same way
+  const line = (x) => Object.assign({ id: 'f1', type: 'flare', host: 'dial', angle: 0, dist: 90, size: 9, icon: 'datetext' }, x);
+  ok(rc(line({ fmt: '%H:%M:%S' })) === 1, 'a words line naming the time, as words: one row', rc(line({ fmt: '%H:%M:%S' })));
+  ok(rc(line({ fmt: '%H:%M:%S', timeDigits: true })) === 6, 'and as digits: one row per digit (6)', rc(line({ fmt: '%H:%M:%S', timeDigits: true })));
+  ok(rc(line({ fmt: '%-I:%M %p', arc: true, timeDigits: true })) === 1, 'round the dial it is one written line whatever the flag', rc(line({ fmt: '%-I:%M %p', arc: true, timeDigits: true })));
+  ok(rc(line({ fmt: 'ddd DD MMM' })) === 0 && rc(line({ fmt: undefined })) === 0 && rc({ id: 'f2', type: 'flare', icon: 'star' }) === 0,
+    'a date-only line, the default format and a logo keep their count (none)');
+  ok(rc(line({ fmt: '%H:%M', host: 'plate' })) === 0 && rc(line({ fmt: '%H:%M', color: 'none' })) === 0, 'a line on the plate or in no colour ships no words rows and counts none');
+  {
+    const D2 = E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.modern.design)));
+    const hands = D2.comps.filter((c) => c.type === 'hand').map((c) => ({ id: c.id }));
+    const base = S.rowCount({ comps: D2.comps, hands }).rows, plus = S.rowCount({ comps: D2.comps.concat([line({ fmt: '%H:%M:%S' })]), hands }).rows;
+    ok(plus === base + 1, 'adding a %H:%M:%S line to a dial moves its count by one', base + ' -> ' + plus);
+  }
 }
 // ---- the pane: the choice, its count, the tokens help -----------------------------------------
 {
@@ -80,6 +94,17 @@ const faceOf = (c) => E.face(Object.assign({}, O, { design: E.canonDesign({ prin
   ok(tw.indexOf(help) >= 0, 'the window’s pane shows the time tokens');
   const tf = text(pane('tf'));
   ok(tf.indexOf(help) >= 0, 'the words’ Date (custom format) pane shows them too');
+  // E7: the Add-a-part catalogue greys the live parts once the time's words rows fill the cap
+  {
+    const cat = () => { Object.assign(it.state, { sel: null, selKind: null, step: 'parts', tab: 'comps' }); return it.renderVals().catOpts || []; };
+    const winRow = () => cat().find((o) => o.label.indexOf(W('comp.window')) >= 0);
+    const free = winRow();
+    const lines = [0, 1, 2, 3].map((i) => ({ id: 'tl' + i, type: 'flare', host: 'dial', angle: 90 * i, dist: 60, size: 9, icon: 'datetext', fmt: '%H:%M:%S', timeDigits: true }));
+    D.comps.push(...lines);
+    const full = winRow();
+    ok(free && free.op === 1 && full && full.op < 1 && /R6/.test(full.tag), 'four %H:%M:%S lines as digits (24 rows) grey the Date window out of Add a part, by R6', (free && free.op) + ' -> ' + (full && full.op + ' ' + full.tag));
+    D.comps.splice(D.comps.length - 4, 4);
+  }
   D.comps.find((c) => c.id === 'tw').fmt = 'ddd DD';
   const td = text(pane('tw'));
   ok(td.indexOf(W('clock.time-as-digits')) < 0, 'a date-only window is not offered the time choice');

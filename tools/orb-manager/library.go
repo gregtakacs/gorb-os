@@ -231,6 +231,68 @@ func appBlurb(body []byte) string {
 	return ""
 }
 
+// iconMember is the region member the SDK writes app.json's icon PNG into (apps/sdk/orbsdk.py
+// ICON_MEMBER), and iconMaxBytes the SDK's own cap on it (ICON_PNG_MAX).
+const (
+	iconMember   = "orb-app-icon.png"
+	iconMaxBytes = 64 * 1024
+)
+
+// pngMagic is the eight bytes every PNG starts with.
+var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+// appIcon reads the app's icon PNG out of its editor region (v1.9.5); nil when the app has no
+// region, carries no icon member, or carries one that is empty, over the cap or not a PNG by
+// its magic. The site checks it again (dimensions included) before it stores or serves it.
+func appIcon(body []byte) []byte {
+	region, err := orbnet.AppEditorRegion(body)
+	if err != nil || len(region) == 0 {
+		return nil
+	}
+	zr, err := zip.NewReader(bytes.NewReader(region), int64(len(region)))
+	if err != nil {
+		return nil
+	}
+	for _, f := range zr.File {
+		if f.Name != iconMember {
+			continue
+		}
+		if f.UncompressedSize64 == 0 || f.UncompressedSize64 > iconMaxBytes {
+			return nil
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil
+		}
+		b, rerr := io.ReadAll(io.LimitReader(rc, iconMaxBytes+1))
+		rc.Close()
+		if rerr != nil || len(b) == 0 || len(b) > iconMaxBytes || !bytes.HasPrefix(b, pngMagic) {
+			return nil
+		}
+		return b
+	}
+	return nil
+}
+
+// appHasPage reports whether the app's region holds a page (page/index.html), the member the orb
+// itself serves a page from (main/page/orb_page.c).
+func appHasPage(body []byte) bool {
+	region, err := orbnet.AppEditorRegion(body)
+	if err != nil || len(region) == 0 {
+		return false
+	}
+	zr, err := zip.NewReader(bytes.NewReader(region), int64(len(region)))
+	if err != nil {
+		return false
+	}
+	for _, f := range zr.File {
+		if f.Name == "page/index.html" {
+			return true
+		}
+	}
+	return false
+}
+
 // stampBlurb is appBlurb's reading of one orb-app.js: the stamp's `blurb` when the file is the
 // SDK's one statement and the member is a JSON string of a plausible size, else "".
 func stampBlurb(b []byte) string {

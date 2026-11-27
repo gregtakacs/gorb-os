@@ -91,6 +91,7 @@ type extractRow struct {
 	Caps    []string       `json:"caps,omitempty"`   // the container's own disclosure list
 	OSMin   string         `json:"os_min,omitempty"` // the floor the editor's orb-app.js stamps
 	Blurb   string         `json:"blurb,omitempty"`  // v1.9.5: app.json's blurb, as the stamp carries it
+	Icon    *extractFile   `json:"icon,omitempty"`   // v1.9.5: the icon PNG, written to iconsDir/<slug>.png
 	Editor  *extractEditor `json:"editor,omitempty"` // only when status is "ok"
 }
 
@@ -270,6 +271,17 @@ func extractOneApp(root *os.Root, file string, seen map[string]string) (extractR
 	row.Slug, row.Title, row.Version = c.Slug, c.Title, c.Version
 	row.Caps, row.OSMin = c.CapNames(), appOSMin(body)
 	row.Blurb = appBlurb(body)
+	// v1.9.5: the icon PNG the region carries, written beside the editors under a folder no slug
+	// can be (a hyphen is outside the slug charset), and named by the report like an editor file.
+	if icon := appIcon(body); icon != nil {
+		if _, dup := seen[c.Slug]; !dup {
+			name := iconsDir + "/" + c.Slug + ".png"
+			if err := writeRootFile(root, name, icon); err != nil {
+				return row, err
+			}
+			row.Icon = &extractFile{Name: name, Bytes: len(icon), SHA256: hexSha(icon)}
+		}
+	}
 	// One app, one editor: two files carrying the same slug are the same app twice, and
 	// the folder under <out> is named for the slug, so the second one cannot be written.
 	if _, dup := seen[c.Slug]; dup {
@@ -288,7 +300,12 @@ func extractOneApp(root *os.Root, file string, seen map[string]string) (extractR
 		return row, nil
 	}
 	if !c.HasEditor() {
+		// v1.9.5: every app ships a region now, so a region that holds no page either is the
+		// plain "no editor" (its stamp and icon only), not a page passed over.
 		row.Status, row.Reason = "no-editor", "this app ships a page, not an editor"
+		if !appHasPage(body) {
+			row.Reason = "this app ships no editor"
+		}
 		return row, nil
 	}
 	region, err := orbnet.AppEditorRegion(body)
@@ -307,6 +324,9 @@ func extractOneApp(root *os.Root, file string, seen map[string]string) (extractR
 	row.Status, row.Editor = "ok", res.editor
 	return row, nil
 }
+
+// iconsDir is the folder under <out> that holds each app's icon PNG (v1.9.5).
+const iconsDir = "app-icons"
 
 // orbnetRefusal is the container reader's sentence without the package prefix the dial's
 // console already carries: the reason an operator reads, not the Go package that found it.

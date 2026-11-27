@@ -69,6 +69,8 @@ function depthWalk() {
   for (const dial of Object.keys(E.PRESETS)) {
     const it = mount(dial);
     if (dial === 'skeleton') for (const t of Object.keys(E.COMP_TYPES)) if (t !== 'cutout') it.addComp(t);
+    // v1.9.5: the Glass pane with all it can hold -- CRT lines and an overlay -- so its Fine-tune rows are walked too
+    if (dial === 'skeleton') it.upd((d) => { d.crt = { strength: 0.35, spacing: 3, weight: 1 }; d.glare = { art: 'walk-glass', mode: 'light', opacity: 0.74, scale: 1.14 }; });
     const comps = it.design().comps || [];
     const views = PANE_VIEWS.map(([step, tab, x]) => Object.assign({ sel: null, selKind: null, step, tab }, x || {}))
       .concat(comps.map((c) => (c.type === 'hand' ? { sel: c.id, selKind: 'hand', step: 'parts', tab: 'hands' } : { sel: c.id, selKind: 'comp', step: 'parts', tab: 'comps' })));

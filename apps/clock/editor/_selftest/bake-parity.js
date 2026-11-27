@@ -270,6 +270,29 @@ function makeCases(dir) {
       d.bgAdj = { grad: { from: '#203040', to: '#f0e0c0', angle: 35, amount: 0.55 } };
     }, 'Parity art adjust backdrop', null, capBGA);
     put('art-adjust-bg', Object.assign(adjBDoc, { art: true, assets: ASSETS }), { sameRowsAs: 'plate-bg', pace: capBGA.pace, adjusted: true });
+    /* v1.9.5 (owner, 2026-11-27): what lies in the glass, baked. `crt`: Sectional's drawn dial with
+     * CRT lines at 0.5, every 4 px, 1 px; the bake's glass plane must carry them (a dark band every
+     * 4 rows down the centre). `glass-overlay`: the same dial wearing a light-on-black photo as its
+     * glass overlay (Light only, 0.8, size 1.3, turned 30 degrees, moved 24 px right and 18 up),
+     * under the hands and over them as the orb lays its glass; and `glass-overlay-asis`, a picture
+     * with its own alpha laid as it is. Each is held to the editor's own picture like every case. */
+    put('crt', await docOf('sectional', (d) => { d.crt = { strength: 0.5, spacing: 4, weight: 1 }; }, 'Parity CRT'), { crt: { spacing: 4 } });
+    const GLASS_ASSETS = [
+      { id: 'pd-glare', name: 'glare.png', mime: 'image/png', kind: 'png', dataUrl: png(400, 300, (x, y) => {
+        // two window panes and a lamp on black: a reflection photographed the way Orb Studio asked for one
+        const pane = (x > 60 && x < 150 && y > 40 && y < 200) || (x > 170 && x < 260 && y > 40 && y < 200), lamp = Math.hypot(x - 320, y - 230) < 34;
+        const v = pane ? 170 + (grain(x, y) & 7) : lamp ? 235 : 0;
+        return [v, v, Math.max(0, v - 20), 255];
+      }) },
+      { id: 'pd-crack', name: 'crack.png', mime: 'image/png', kind: 'png', dataUrl: png(256, 256, (x, y) => {
+        const on = Math.abs((x - 40) - (y - 20) * 0.8) < 2 || Math.abs((y - 128) + (x - 128) * 0.3) < 1.5;
+        return on ? [240, 240, 250, 220] : [0, 0, 0, 0];
+      }) },
+    ];
+    put('glass-overlay', Object.assign(await docOf('sectional', (d) => { d.glare = { art: 'pd-glare', mode: 'light', opacity: 0.8, scale: 1.3, rotate: 30, x: 24, y: -18 }; }, 'Parity glass overlay'),
+      { art: true, assets: GLASS_ASSETS }), { overlay: true });
+    put('glass-overlay-asis', Object.assign(await docOf('sectional', (d) => { d.glare = { art: 'pd-crack', mode: 'asis', opacity: 1 }; }, 'Parity glass overlay as it is'),
+      { art: true, assets: GLASS_ASSETS }), { overlay: true });
     // its own id: the engine's picture store keeps an id it has met, so pd-dial would be the good one
     const lost = JSON.parse(JSON.stringify(pic));
     lost.design.wdArt = 'pd-dial-lost';
@@ -497,6 +520,24 @@ function compare(cases) {
           s.probe ? 'inside ' + s.probe.inN + ', outside ' + s.probe.outN + ' (strongest outside ' + s.probe.outMax + ')' : 'the page probed nothing');
         ok(!!s.probe && s.probe.inN > 0 && Math.abs(g) < s.artSize * (c.adjusted ? 0.25 : 0.15), s.name + ': ' + (c.adjusted ? 'they move the plate they stand on, and the bank moves by that plate\u2019s pixels only' : 'it lights the plate, and the bank grows by that plate\u2019s pixels only'),
           s.probe ? (g >= 0 ? '+' : '') + g + ' B (' + (100 * g / o.artSize).toFixed(1) + '%)' : 'no probe');
+      }
+      if (c && (c.crt || c.overlay)) {
+        // the glass plane as baked, against the same dial without (drawn): CRT lines are dark bands
+        // at the spacing down the dial's centre; an overlay is texels the plain glass did not carry
+        const o = shown.find((x) => x.name === 'drawn'), g = s.glass, g0 = o && o.glass;
+        ok(!!g && g.w === 466 && g.h === 466, s.name + ': the bake carries the glass plane (466 px, the OS\u2019s slot 1)', g ? g.w + 'x' + g.h + ', ' + g.bytes + ' B' : 'no glass plane');
+        if (g && g0 && c.crt) {
+          const sp = c.crt.spacing, band = g.prof.map((v, y) => v - g0.prof[y]), inside = band.slice(40, 426);
+          let best = -1, bestPh = 0;
+          for (let ph = 0; ph < sp; ph++) { let t = 0, n = 0; inside.forEach((v, i) => { if ((i + 40) % sp === ph) { t += v; n++; } }); if (t / n > best) { best = t / n; bestPh = ph; } }
+          const off = inside.filter((v, i) => (i + 40) % sp !== bestPh), offMean = off.reduce((p, q) => p + q, 0) / off.length;
+          console.log('       glass plane: lines every ' + sp + ' px from y ' + bestPh + ', alpha ' + best.toFixed(1) + ' on a line vs ' + offMean.toFixed(1) + ' between, ' + g.inked + ' inked texels (' + (g0 ? g0.inked : '?') + ' without)');
+          ok(best > 100 && best - offMean > 80 && bestPh === 0, s.name + ': the baked glass carries the lines, one every ' + sp + ' px from the top of the screen', 'line ' + best.toFixed(1) + ' vs between ' + offMean.toFixed(1) + ', phase ' + bestPh);
+        }
+        if (g && g0 && c.overlay) {
+          console.log('       glass plane: ' + g.inked + ' inked texels vs ' + g0.inked + ' without the overlay');
+          ok(g.inked > g0.inked + 2000, s.name + ': the baked glass carries the overlay', g.inked + ' vs ' + g0.inked);
+        }
       }
       if (c && c.under) {
         // the small dial's hand under the centre's: below them in the engine's order and in the bake's rungs

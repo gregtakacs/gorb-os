@@ -70,6 +70,16 @@ glass (beat against the panel's own rows, moiré near the rim).
 
 ## 3. Glare from a photo
 
+> **v1.9.5 (owner, 2026-11-27): built.** The prototype is the clock's **Glass overlay** (Layers ->
+> Glass: None, the stock overlays, your own picture; its numbers in Fine-tune), design schema 5:
+> `design.glare { art, mode light | asis, opacity, scale, rotate, x, y }` draws Orb Studio's own
+> overlay (theme-forge.ts drawOverlay): cover-fitted to the 466 px screen times `scale`, turned and
+> moved, `light` being Orb Studio's Light only. The CRT lines run from the top of the screen to its
+> edge, under the overlay. The 4 -> 5 step keeps a schema-4 design's pixels (white light as `luma`,
+> the 442 px cover, the 221 px edge, the lines' phase). The stock overlays (Orb Studio's glare and
+> two cracked-glass photos) ship as the runtime `stock@1` (tools/make_stock_glass.py). What follows
+> is the prototype as the v1.9.2 bench measured it.
+
 `design.glare { art, mode light | asis, opacity }` cover-fits a photo to the dial in the
 **glass layer**:
 - 'light' uses only the photo's brightness, as white light (alpha from its luminance);

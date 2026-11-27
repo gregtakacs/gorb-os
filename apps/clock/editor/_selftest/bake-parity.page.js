@@ -277,8 +277,20 @@
       picks: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 1).map((e) => e.n_frames + 'x' + e.w + 'x' + e.h + ': ' + Array.from({ length: e.n_frames }, (_, k) => b.spr[e.frame0 + k].size).reduce((p, q) => p + q, 0) + ' B'),
       labels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => e.w + 'x' + e.h + (e.span ? ' arc' : '') + ': panel ' + b.spr[e.frame0].size + ' B + plane ' + e.w * e.h * 3 + ' B'),
       panels: b.els.filter((e) => CLS(e) === 8 && b.texts[e.slot] && b.texts[e.slot].kind === 2).map((e) => b.spr[e.frame0].size) };
+    /* v1.9.5: the glass plane as it was baked (slot 1, the OS's glass): its mean alpha down the
+     * column band x 213..253 row by row, and how many of its texels carry any alpha at all, so
+     * the suite can see CRT lines and an overlay IN the bake rather than trust the editor */
+    const glassEl = b.els.find((e) => CLS(e) === 3 && (e.slot & 0xffff) === 1);
+    let glass = null;
+    if (glassEl) {
+      const g = b.sprite(glassEl.frame0), prof = [];
+      let inked = 0;
+      for (let i = 0; i < g.alpha.length; i++) if (g.alpha[i] > 2) inked++;
+      for (let y = 0; y < g.h; y++) { let t = 0; for (let x = 213; x < 253; x++) t += g.alpha[y * g.w + x]; prof.push(Math.round(t / 40)); }
+      glass = { w: g.w, h: g.h, inked, prof, bytes: b.spr[glassEl.frame0].size };
+    }
     return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
-             probe, rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
+             probe, glass, rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 
   (async () => {

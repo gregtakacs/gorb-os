@@ -377,8 +377,11 @@ body:has(.mask:not([hidden])){overflow:hidden}
 .tinfo{min-width:0;display:flex;flex-direction:column;gap:4px}
 .tinfo>b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ttags{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.acts{display:grid;grid-template-columns:repeat(4,10.5em);gap:6px;justify-content:end}
-.acts>button{width:100%;padding:7px 8px;font-size:13px;white-space:nowrap}
+/* v1.9.5 H1: a column holds its longest verb (Remove from hub library) on one line at the hub's
+   own face; were a wider face or a longer word ever to outgrow it, the words wrap inside the press
+   instead of running out of it */
+.acts{display:grid;grid-template-columns:repeat(4,11.75em);gap:6px;justify-content:end}
+.acts>button{width:100%;min-width:0;padding:7px 8px;font-size:13px;line-height:1.25;white-space:normal;overflow-wrap:break-word;text-wrap:balance}
 .acts>.slot{display:block}
 .arow{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:center;
   padding:9px 12px;border:1px solid var(--line);border-radius:var(--r);margin:6px 0}
@@ -397,7 +400,7 @@ button.upd:hover{border-color:var(--fg)}
   .arow{grid-template-columns:minmax(0,1fr)}
   .themelist li.trow>.acts{grid-column:1/-1;grid-row:2;margin-top:8px}
   .arow>.acts{margin-top:8px}
-  .acts{grid-template-columns:repeat(auto-fill,minmax(10em,1fr));justify-content:stretch}
+  .acts{grid-template-columns:repeat(auto-fill,minmax(11.75em,1fr));justify-content:stretch}
   .acts>.slot{display:none}
 }
 /* The home view's library rows have no plane and no press, so the theme row's three

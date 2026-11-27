@@ -120,7 +120,7 @@ orbapp = _orbapp()
 # ---- the app directory ------------------------------------------------------------
 
 MANIFEST_KEYS = {"slug", "title", "caps", "period_ms", "settings", "memory_kb",
-                 "editor", "shelf", "os_min", "icon", "page"}
+                 "editor", "shelf", "os_min", "icon", "page", "blurb"}
 
 
 def manifest(appdir):
@@ -154,11 +154,18 @@ def manifest(appdir):
     # install on older firmware; the container has no field for it, and older readers
     # check the header's spare word zero. Since gal5-4 a page carries a stamp too, so the
     # release rides an editor or a page — either region is the one the orb reads it out of.
+    # v1.9.5: every app ships a region now (the stamp at least), so os_min rides any app.
     if "os_min" in m:
         if not isinstance(m["os_min"], str) or not re.match(r"^v\d{1,2}\.\d{1,2}\.\d{1,2}$", m["os_min"]):
             fail("%s: os_min is a release like v1.2.8, not %r" % (path, m["os_min"]))
-        if not m.get("editor") and not m.get("page"):
-            fail("%s: os_min rides the editor region, and this app ships neither an editor nor a page" % path)
+    # blurb (v1.9.5, owner request A7): one short line of what the app does, which the site shows
+    # on the app's page. It rides the region's stamp, which every app ships. Checked here so a
+    # developer learns at build time what the site would drop: plain text of 1..BLURB_MAX
+    # characters, no control or bidi characters, no surrounding spaces.
+    if "blurb" in m:
+        why = blurb_problem(m["blurb"])
+        if why:
+            fail("%s: blurb %s" % (path, why))
     # §57: the settings are the app's own schema, which the dial and the hub both draw, so
     # each one names what they call it; orbapp.normalize_settings checks the rest
     for st in m["settings"]:
@@ -176,6 +183,30 @@ def manifest(appdir):
         fail("%s: memory_kb must be 64 or 128 (wasm pages are 64 KB; the OS caps an app "
              "at %d KB)" % (path, WASM_MEM_MAX // 1024))
     return m
+
+
+# The site's own rule for a blurb (orb-os-net src/lib/app-blurb.ts): at most this many characters
+# (code points), and none of these: C0/C1 controls and DEL, and the bidi controls (ALM, LRM, RLM,
+# the embeddings and overrides U+202A-202E, the isolates U+2066-2069). Newlines and tabs are
+# controls too: a blurb is one line.
+BLURB_MAX = 280
+BLURB_BAD = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]")
+
+
+def blurb_problem(b):
+    """Why app.json's blurb would not ride, or None when it is fine."""
+    if not isinstance(b, str):
+        return "is a sentence of text, not %r" % (b,)
+    if not b.strip():
+        return "is empty; leave the key out instead"
+    m = BLURB_BAD.search(b)
+    if m:
+        return "carries U+%04X, a control or text-direction character the site strips" % ord(m.group(0))
+    if b != b.strip():
+        return "starts or ends with spaces"
+    if len(b) > BLURB_MAX:
+        return "is %d characters; the site shows at most %d" % (len(b), BLURB_MAX)
+    return None
 
 
 def caps_word(m):
@@ -262,6 +293,33 @@ def _disc_span(y, side):
     while x < side // 2 and (2 * x + 1 - side) ** 2 > room:
         x += 1
     return x, side - 1 - x
+
+
+# v1.9.5 (owner request A7): the icon's own PNG also rides the region, as this member, so the
+# site and Orb Manager can show it without reading the module (the wasm keeps the 565 disc the
+# orb draws). The member is the file app.json names, already held to icon_source's checks, and
+# capped here at what the site accepts (orb-os-net src/lib/app-icon.ts).
+ICON_MEMBER = "orb-app-icon.png"
+ICON_PNG_MAX = 64 * 1024
+
+
+def icon_png(appdir, m):
+    """The bytes of app.json's icon for the region, checked, or None when it names none."""
+    name = m.get("icon")
+    if name is None:
+        return None
+    if not isinstance(name, str) or "/" in name or not name.endswith(".png"):
+        fail("%s: icon names a .png in the app's own directory, not %r" % (appdir, name))
+    path = os.path.join(appdir, name)
+    w, h, _bpp, _px = _png_rgb(path)
+    if w != ICON_SIDE or h != ICON_SIDE:
+        fail("%s: the icon is %dx%d; it must be %d px square" % (name, w, h, ICON_SIDE))
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) > ICON_PNG_MAX:
+        fail("%s: the icon is %d B; the region carries at most %d (save it with more compression)"
+             % (name, len(data), ICON_PNG_MAX))
+    return data
 
 
 def icon_source(appdir, m, out_dir):
@@ -722,11 +780,15 @@ def editor_region(appdir, m, release):
     if d is None:
         if m.get("editor"):
             fail("%s names editor %r, which is no directory of the app" % (m["slug"], m.get("editor")))
-        if not pages:
-            fail("%s ships neither an editor directory nor a page, so it has no region" % m["slug"])
+        # v1.9.5: an app with neither an editor nor a page still ships the stamp (its blurb and
+        # os_min) and its icon; the orb never installs a region and serves a page only from
+        # page/index.html, so a stamp-only region changes nothing on the device.
         members = [("orb-app.js", stamp_text(m, release))]
     else:
         members = editor_members(appdir, m, d, release)
+    icon = icon_png(appdir, m)
+    if icon is not None:
+        members.append((ICON_MEMBER, icon))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, data in members:
@@ -775,7 +837,17 @@ def stamp_text(m, release, schema=None, min_schema=None):
         st["minSchema"] = min_schema
     if m.get("os_min"):
         st["os_min"] = m["os_min"]
-    return ("window.__ORB_APP = %s;\n" % json.dumps(st, sort_keys=True)).encode()
+    body = json.dumps(st, sort_keys=True)
+    if m.get("blurb"):
+        # The one free-text member, first (it sorts first). Escaped past JSON's own rules so the
+        # stamp stays one statement whatever the developer wrote: readers find the object with
+        # `{...};` patterns (the runtime's migrate.js stops at the first `};`), and the file is a
+        # script, so `<`, `>` and `&` are escaped too. Every escape is still plain JSON.
+        text = json.dumps(m["blurb"], ensure_ascii=True)
+        for ch in "{};<>&":
+            text = text.replace(ch, "\\u%04x" % ord(ch))
+        body = '{"blurb": %s, %s' % (text, body[1:]) if body != "{}" else '{"blurb": %s}' % text
+    return ("window.__ORB_APP = %s;\n" % body).encode()
 
 
 def editor_members(appdir, m, d, release):
@@ -825,6 +897,8 @@ def editor_members(appdir, m, d, release):
             fail("editor.json's entry %s is not in %s" % (entry, d))
     if "orb-app.js" in files:
         fail("%s's editor carries orb-app.js, which the SDK writes" % m["slug"])
+    if ICON_MEMBER in files:
+        fail("%s's editor carries %s, which the SDK writes from app.json's icon" % (m["slug"], ICON_MEMBER))
     # ruling 36: the fixtures ride too, keyed as `_fixtures/schema-<n>.orbdesign`. They join
     # the one sorted list below, where `_` (0x5F) sorts before the top-level files' letters.
     fixtures = fixture_members(m["slug"], schema, fixtures_dir(appdir, m), min_schema)
@@ -847,8 +921,9 @@ def container(appdir, editor=b""):
         # a region only as its builder packs it, so the pair is refused, not quietly dropped
         fail("a page rides an editor directory's region, and %s's is built by the tree" % m["slug"])
     # one region for both halves of it: an editor directory packs itself, and a page has to
-    # ride somewhere, which is the same region (§3.8)
-    if not editor and (editor_dir(appdir, m) or page_dir(appdir, m)):
+    # ride somewhere, which is the same region (§3.8). v1.9.5: every app ships one, since the
+    # stamp (blurb, os_min) and the icon ride it whether or not there is an editor or a page.
+    if not editor and not (m.get("editor") and editor_dir(appdir, m) is None):
         editor = editor_region(appdir, m, version(appdir))
     if m.get("editor") and not editor:
         fail("%s declares an editor, which only tools/make_factory_apps.py builds "
@@ -1125,9 +1200,7 @@ def cmd_build(a):
         m = manifest(d)
         # the region first: a schema/fixture refusal needs no clang, and the editor
         # checks outrank the compile (container keeps the same order for pack and install)
-        if editor_dir(d, m):
-            editor_region(d, m, version(d))
-        elif page_dir(d, m):
+        if editor_dir(d, m) or page_dir(d, m) or not m.get("editor"):
             editor_region(d, m, version(d))
         wasm, imp, mem = build(d)
         print("%-14s %7d B code, %3d KB memory, %2d imports: %s"

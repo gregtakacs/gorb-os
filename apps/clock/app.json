@@ -2,6 +2,7 @@
   "slug": "clock",
   "icon": "icon.png",
   "title": "Clock",
+  "blurb": "A watch face for your orb: hands, dates and complications drawn by the theme you pick, with ticking, quarter chimes, hour strikes and a minute repeater on a press of the knob.",
   "caps": ["sound"],
   "period_ms": 1000,
   "settings": [

@@ -2,6 +2,7 @@
   "slug": "flights",
   "icon": "icon.png",
   "title": "Flights",
+  "blurb": "A radar of the aircraft flying near you, from adsb.fi or adsb.lol. Turn the knob to step through the planes and read each one's card; press and turn to change the range.",
   "caps": ["net", "location"],
   "period_ms": 1000,
   "settings": [

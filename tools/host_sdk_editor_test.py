@@ -502,7 +502,7 @@ MUTANTS = (
     ("a stray fixture passes", '        if not found:\n            fail("%s: %s in _fixtures is not named schema-<n>.orbdesign" % (slug, n))',
      '        if not found:\n            continue'),
     ("a fixture rides flat", 'return "%s/%s" % (FIXTURES, fixture_name(n))', "return fixture_name(n)"),
-    ("build compiles first", "if editor_dir(d, m):\n            editor_region(d, m, version(d))",
+    ("build compiles first", 'if editor_dir(d, m) or page_dir(d, m) or not m.get("editor"):\n            editor_region(d, m, version(d))',
      "if 0:\n            editor_region(d, m, version(d))"),
     ("the SDK is not skipped", "if os.path.realpath(d) == os.path.realpath(SDK):", "if 0:"),
     ("minSchema is no editor key", 'EDITOR_KEYS = {"baker", "editor", "entry", "host", "minSchema", "module", "runtime", "schema"}',

@@ -62,6 +62,24 @@ bool orb_studio_version_ok(const char *s)
     return *p == '\0';
 }
 
+/* v1.9.5 (A5): version_ok's grammar plus the build tail an installed app's header carries. */
+bool orb_studio_app_stamp_ok(const char *s)
+{
+    if (!s || strlen(s) > ORB_STUDIO_STAMP_MAX) return false;
+    const char *plus = strchr(s, '+');
+    if (!plus) return orb_studio_version_ok(s);
+    const size_t vn = (size_t)(plus - s);
+    char ver[ORB_STUDIO_VER_MAX + 1];
+    if (vn == 0 || vn > ORB_STUDIO_VER_MAX) return false;
+    memcpy(ver, s, vn);
+    ver[vn] = '\0';
+    if (!orb_studio_version_ok(ver)) return false;
+    const char *h = plus + 1;
+    for (int i = 0; i < 7; i++)
+        if (!((h[i] >= '0' && h[i] <= '9') || (h[i] >= 'a' && h[i] <= 'f'))) return false;
+    return h[7] == '\0' || !strcmp(h + 7, "-dirty");
+}
+
 /* The O2 stamp grammar (orb-os-net src/lib/orbs.ts FIRMWARE_RE): v<1-2>.<1-2>.<1-2> digits,
  * an optional -prerelease of dot-separated [0-9A-Za-z-]+ parts, an optional +<7 hex>
  * with an optional -dirty; at most 31 bytes. */
@@ -1028,7 +1046,10 @@ static void put_apps(wr_t *w, const orb_studio_app_t *apps, int n)
     put(w, "[");
     int sent = 0;
     for (int i = 0; i < n && sent < ORB_STUDIO_APPS_MAX; i++) {
-        if (!orb_studio_slug_ok(apps[i].slug) || !orb_studio_version_ok(apps[i].version)) continue;
+        /* v1.9.5 (A5): the stamp, not the bare version. Every shelf app's header carries its
+         * build tail (v1.9.0+6eda042), and version_ok here dropped every one of them: the
+         * site was told "apps": [] by every orb holding the shelf. */
+        if (!orb_studio_slug_ok(apps[i].slug) || !orb_studio_app_stamp_ok(apps[i].version)) continue;
         bool dup = false;                        /* §3: no slug twice */
         for (int k = 0; k < i; k++)
             if (apps[k].slug && !strcmp(apps[k].slug, apps[i].slug)) dup = true;

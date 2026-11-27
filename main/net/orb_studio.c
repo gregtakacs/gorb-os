@@ -164,7 +164,7 @@ static volatile uint8_t   s_new_owed;      /* BF §12: the marks the handover ow
 EXT_RAM_BSS_ATTR static mbedtls_sha256_context s_sha;
 /* what the orb holds, gathered for a body */
 EXT_RAM_BSS_ATTR static char     s_app_slug[ORB_STUDIO_APPS_MAX][ORB_STUDIO_SLUG_MAX + 1];
-EXT_RAM_BSS_ATTR static char     s_app_ver[ORB_STUDIO_APPS_MAX][ORB_STUDIO_VER_MAX + 1];
+EXT_RAM_BSS_ATTR static char     s_app_ver[ORB_STUDIO_APPS_MAX][ORB_STUDIO_STAMP_MAX + 1];  /* A5: the stamp */
 EXT_RAM_BSS_ATTR static orb_studio_app_t   s_apps[ORB_STUDIO_APPS_MAX];
 EXT_RAM_BSS_ATTR static char     s_theme_id[ORB_STUDIO_THEMES_MAX][ORB_THEME_HANDLE_MAX + 1];
 EXT_RAM_BSS_ATTR static orb_studio_theme_t s_themes[ORB_STUDIO_THEMES_MAX];
@@ -261,6 +261,9 @@ static int gather_apps(void)
     for (size_t i = 0; i < orb_app_rows() && n < ORB_STUDIO_APPS_MAX; i++) {
         const orb_app_t *a = orb_app_row(i);
         if (!a || !a->installed || !orb_app_is_card(a) || !a->slug || !a->version) continue;
+        /* v1.9.5 (A5): a stamp the buffer would cut is left out whole, never sent cut: a cut
+         * one could pass the grammar as some other build's. */
+        if (strlen(a->version) > ORB_STUDIO_STAMP_MAX) continue;
         snprintf(s_app_slug[n], sizeof s_app_slug[n], "%s", a->slug);
         snprintf(s_app_ver[n], sizeof s_app_ver[n], "%s", a->version);
         s_apps[n].slug = s_app_slug[n];
@@ -1798,12 +1801,12 @@ static void run_order(void)
 
 static void session_close(void)
 {
-    orb_link_badge_studio_close();      /* BF37 (v192 §7): the pill's close hook. Said on every
+    orb_link_badge_studio_close();      /* BF37 (v192 §7): the window's close hook. Said on every
                                          * idle poll of the task loop and it is a cheap look at
-                                         * an empty flag when no pill stood: the drop rides the
-                                         * session's own ending, idle timer included, and a
-                                         * relink's handover that re-opens a moment later simply
-                                         * asks the pill back up — one pill, never two. */
+                                         * an empty flag when no window stood: a sentence still
+                                         * on the card when the window ends comes down with it,
+                                         * and a relink's handover that re-opens a moment later
+                                         * says it once more for the new window. */
     if (s_cli) {
         orb_https_free(s_cli);
         s_cli = NULL;
@@ -1852,17 +1855,17 @@ static void session_open(void)
     orb_studio_sm_opened(&s_sm, now_us(), esp_random());
     unlock();
     ESP_LOGI(TAG, "studio mode: in session");
-    orb_link_badge_studio_open(ORB_STUDIO_LINK_NOTE);   /* BF37 (v192 §7): the pill's open hook,
+    orb_link_badge_studio_open(ORB_STUDIO_LINK_NOTE);   /* BF37 (v192 §7): the window's open hook,
                                                          * said once a session, on the answer that
-                                                         * opened it — never on the ask. The word
-                                                         * is ruling 5's sentence, the same bytes
-                                                         * the link's own note says (orb.link.
-                                                         * studio-on-15): one session, one pill,
-                                                         * and the note path's own budget paints
-                                                         * it. A window opened from the top row,
-                                                         * the service page, the cable claim or a
-                                                         * handover's re-open all raise the one
-                                                         * pill through this one line. */
+                                                         * opened it - never on the ask. The word
+                                                         * is ruling 5's sentence (orb.link.
+                                                         * studio-on-15), shown for the note
+                                                         * family's 8 s (v1.9.5, bench A3: it no
+                                                         * longer stands for the window; the
+                                                         * STUDIO pill does). A window opened from
+                                                         * the top row, the service page, the cable
+                                                         * claim or a handover's re-open all say it
+                                                         * through this one line. */
     if (s_forget_after) { forget_now(); return; }    /* B12: forgetWifi, once the site heard the token */
     if (a == ORB_STUDIO_A_BAD) {
         ESP_LOGW(TAG, "studio mode: the session answer broke a rule; no prompt this session");

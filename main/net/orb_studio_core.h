@@ -32,6 +32,7 @@
 #define ORB_STUDIO_ID_MAX       64      /* a delivery or release id [A-Za-z0-9_-]          */
 #define ORB_STUDIO_SLUG_MAX     32      /* an app slug [a-z0-9_-]                          */
 #define ORB_STUDIO_VER_MAX      16      /* "v" + three numbers of up to 4 digits           */
+#define ORB_STUDIO_STAMP_MAX    29      /* an installed app's stamp: VER_MAX's + "+<7 hex>-dirty" */
 #define ORB_STUDIO_FW_MAX       31      /* the O2 stamp grammar's bound                    */
 #define ORB_STUDIO_KIND_MAX     16
 #define ORB_STUDIO_SENTENCE_MAX 120
@@ -534,6 +535,12 @@ void orb_studio_core_notice(const orb_studio_updates_t *u, char *out, size_t cap
 bool orb_studio_id_ok(const char *s);         /* [A-Za-z0-9_-]{1,64}                        */
 bool orb_studio_slug_ok(const char *s);       /* [a-z0-9_-]{1,32}                           */
 bool orb_studio_version_ok(const char *s);    /* v?<maj>.<min>.<patch>, at most 16 bytes     */
+/** v1.9.5 (A5): an installed app's stamp as its container header carries it, the version plus
+ *  the build tail orbsdk stamps (v1.9.0+6eda042, -dirty on a dirty tree): version_ok's grammar
+ *  with an optional +<7 lower hex>[-dirty], at most ORB_STUDIO_STAMP_MAX bytes. It is what the
+ *  holds' apps[] carry, and exactly the site's APP_VERSION_RE (orb-os-net src/lib/orb-delivery.ts)
+ *  narrowed to 1-4 digit parts: the site refuses the WHOLE body over one app it cannot read. */
+bool orb_studio_app_stamp_ok(const char *s);
 bool orb_studio_theme_id_ok(const char *s);   /* [a-z0-9_-]{1,64}                           */
 
 /** OM F1 (§3.1, F-D6): RFC1918 or link-local 169.254/16 in four decimal octets 0..255

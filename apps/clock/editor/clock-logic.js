@@ -3165,6 +3165,20 @@ class Component extends DCLogic {
     });
     return seat;
   }
+  /* v1.9.5 D4: the pointer rows a design ships (pointerRows3's count: every drawn hand without one
+   * of the centre's three slots), and the count once a part of `type` is added on `host` the way
+   * addComp adds it: a hand that cannot take a free slot is one more, and a sub-dial comes with its
+   * own small seconds hand, always a pointer. The Add a part card refuses before the cap is passed. */
+  pointerCount3(D) {
+    const seat = this.handSeats3(D), drawn = {}; (((this.face() || {}).hands) || []).forEach((h) => { drawn[h.id] = 1; });
+    return (D.comps || []).filter((c) => c.type === 'hand' && seat[c.id] === undefined && (drawn[c.id] || c.id === '\u0000new')).length;
+  }
+  pointersAfter3(type, host, D) {
+    if (type === 'subdial') return this.pointerCount3(D) + 1;
+    if (type !== 'hand') return this.pointerCount3(D);
+    const h0 = Object.assign({ id: '\u0000new', type: 'hand', host }, this.compDefault('hand', host, D));
+    return this.pointerCount3(Object.assign({}, D, { comps: (D.comps || []).concat([h0]) }));
+  }
   // a pointer row's source and value range: the dial poses it at zero + span x (units - vmin) /
   // (vmax - vmin), so a date hand runs 1..32 to land each day where the preview draws it
   POINTER3 = { hour: ['hour12', 0, 12], minute: ['minute', 0, 60], second: ['second', 0, 60], hours24: ['hour24', 0, 24], gmt: ['hour24', 0, 24], day: ['weekday', 0, 7], date: ['date', 1, 32], month: ['month', 0, 12] };
@@ -4453,6 +4467,8 @@ class Component extends DCLogic {
     // Parts: the add catalogue, with what the dial can and cannot take, and why
     if (ready) {
       const inp = this.stackInput(), rc = inp && window.OrbStack ? window.OrbStack.rowCount(inp) : { rows: 0, cap: 24 };
+      // v1.9.5 D4: the dial's pointer slots (the bake's CLK_AUX_MAX), refused on the card before they run out
+      const ptrCap = window.GorbBake && window.GorbBake.caps ? window.GorbBake.caps.aux : 0;
       const sel0 = (d.comps || []).find((c) => c.id === s.sel), sel = sel0 && sel0.type === 'hand' && sel0.host !== 'dial' ? (d.comps || []).find((c) => c.id === sel0.host) : sel0, onSub = sel && sel.type === 'subdial';
       const BLURB = { wheel: CW('clock.a-printed-disc-under-the-dial-or-a'), cutout: CW('clock.another-window-onto-the-selected'), index: CW('clock.a-reading-line-on-the-glass-at-the'), hand: CW('clock.a-pointer-on-the-dial-or-a-sub-dial'), subdial: CW('clock.a-small-dial-of-its-own-seconds'), window: CW('clock.a-line-of-text-redrawn-for-each'),
         moon: CW('clock.the-moon-redrawn-for-each-phase-a'), flare: CW('clock.printed-or-applied-text-a-logo-or-a'), opening: CW('clock.a-cut-through-the-dial-that-shows') };
@@ -4462,7 +4478,9 @@ class Component extends DCLogic {
       const WM = { wheel: 1, cutout: 1, index: 1, opening: 1 }, kinds = [['hand', '']].concat(Object.entries(E.COMP_TYPES));
       const OWN = { hand: 'clock.hand' };   // the catalogue's first row is a hand, which the engine's table does not name: no grey tag
       out.catOpts = (d.noDial ? [{ label: CW('clock.dial-2'), blurb: CW('clock.the-dial-itself-its-surface-colour'), tip: CW('clock.put-the-dial-back'), op: 1, cursor: 'pointer', go: () => this.setDial(true) }] : []).concat(kinds.filter(([t]) => !WM[t]).concat(kinds.filter(([t]) => WM[t])).map(([t, engine], i, all) => {
-        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 }) : '');
+        const why = (LIVE[t] && rc.rows + 1 > rc.cap ? CW('clock.r6-one-more-live-row-would-pass-the', { cap: rc.cap, next: rc.rows + 1 })
+          : (t === 'hand' || t === 'subdial') && ptrCap && this.pointersAfter3(t, t !== 'subdial' && onSub ? sel.id : 'dial', d) > ptrCap
+            ? (t === 'hand' ? CW('clock.pointer-slots-full-hand', { cap: ptrCap }) : CW('clock.pointer-slots-full-subdial', { cap: ptrCap })) : '');
         // the card is the owner's word, the grey tag the engine's own (§3.4); a row R6 refuses says so in the tag
         const own = OWN[t] ? CW(OWN[t]) : CW('comp.' + t);
         const name = (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: own }) : CW('clock.label', { label: own }));

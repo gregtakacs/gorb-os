@@ -720,8 +720,13 @@ func TestExtractEditorsRows(t *testing.T) {
 			dirs = append(dirs, e.Name())
 		}
 	}
-	if strings.Join(dirs, ",") != "flights" {
-		t.Errorf("folders = %v, want only the one editor that unpacked (flights)", dirs)
+	// v1.9.5: an app whose region carries its icon also has it written to app-icons/<slug>.png
+	// (extract.go iconsDir); flights ships one since its v1.9.5 container
+	if strings.Join(dirs, ",") != iconsDir+",flights" {
+		t.Errorf("folders = %v, want the one editor that unpacked (flights) and %s", dirs, iconsDir)
+	}
+	if icons, err := os.ReadDir(filepath.Join(out, iconsDir)); err != nil || len(icons) != 1 || icons[0].Name() != "flights.png" {
+		t.Errorf("%s holds %v (err %v), want only flights.png", iconsDir, icons, err)
 	}
 }
 
@@ -750,7 +755,8 @@ func TestExtractEditorsExitCodes(t *testing.T) {
 		if want := "orb-manager: " + out + " is not empty: extract-editors writes into a fresh directory\n"; stderr != want {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
-		if entries, err := os.ReadDir(out); err != nil || len(entries) != 2 {
+		// the first run wrote editors.json, flights/ and app-icons/ (flights ships its icon since v1.9.5)
+		if entries, err := os.ReadDir(out); err != nil || len(entries) != 3 {
 			t.Errorf("a refused run changed the tree: %v entries, err %v", len(entries), err)
 		}
 	})

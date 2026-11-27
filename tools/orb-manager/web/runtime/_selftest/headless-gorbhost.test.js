@@ -139,7 +139,9 @@ async function scenario(host, pathname, themeQuery, map) {
     ok(JSON.stringify(w.calls) === JSON.stringify(want), 'the web recording is the hub’s moved under /studio-api, minus editor/source, the journal and the versions, theme opened by id', JSON.stringify(w.calls) + ' vs ' + JSON.stringify(want));
     ok(w.hubOrb && w.hubOrb.slug === 'tint' && w.hubOrb.ip === null, 'hubOrb is truthy under web, so the library UI works unchanged', JSON.stringify(w.hubOrb));
     ok(w.sawOne && w.applied[0] === 'the library', 'the draft round-trips on the site’s library');
-    ok(w.status === 'Opening the design…', 'the web open’s status line is verbatim Opening the design…', w.status);
+    // v1.9.4: the open ends its own "Opening the design…" line, as every other open does (on the site
+    // it stayed up for good, a busy line no one cleared)
+    ok(w.status === 'Opened the design', 'the web open ends with Opened the design, not the busy line', w.status);
     ok(w.applied[w.applied.length - 1] === 'the design', 'a web theme open applies the design from “the design”', w.applied.join(','));
   }
   // ---- 5. sender with send: false: a download, never a request
@@ -728,6 +730,57 @@ async function scenario(host, pathname, themeQuery, map) {
     location.search = ''; location.pathname = '/';
     global.parent = lastParent;
     delete global.GorbBake; delete global.GorbHost;
+  }
+
+  // ---- K1 (v1.9.4): the back address a web host names, checked again here
+  {
+    const H = (g) => { global.GorbHost = g; return OrbTheme.hostInfo(); };
+    const site = 'https://test.theorb.studio';
+    const good = H({ kind: 'web', back: site + '/t/m2wU3bvRP1FcPd8QWuLRQg', from: 'theme' });
+    ok(good.back === site + '/t/m2wU3bvRP1FcPd8QWuLRQg' && good.from === 'theme', 'a web host’s absolute site address and its word are taken', JSON.stringify(good));
+    ok(H({ kind: 'web', back: 'http://127.0.0.1:9470/me/designs', from: 'design' }).back === 'http://127.0.0.1:9470/me/designs', 'a port is fine');
+    const bad = ['//evil.com', '/me/designs', 'javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:text/html,x', 'https://evil.com', 'https://a.b/x?y=1', 'https://a.b/x#y',
+      'https://a.b/\\evil', 'https://user@a.b/x', 'https://a.b/x y', 'https://a.b/' + 'x'.repeat(600), 'ftp://a.b/x', ' https://a.b/x', 42, null, {}];
+    const kept = bad.filter((b) => H({ kind: 'web', back: b, from: 'design' }).back !== '');
+    ok(!kept.length, 'every address of no shape is no address', JSON.stringify(kept));
+    ok(H({ kind: 'hub', back: site + '/me', from: 'me' }).back === '' && H({ kind: 'hub', back: site + '/me', from: 'me' }).from === '', 'a hub carries none: its launcher routes the arrow');
+    const words = ['Design', '1x', 'a'.repeat(25), 'x y', '', 7].filter((w) => H({ kind: 'web', back: site + '/me', from: w }).from !== '');
+    ok(!words.length, 'a word of no token shape is no word', JSON.stringify(words));
+    ok(H({ kind: 'web' }).back === '' && H({ kind: 'web' }).from === '', 'no back at all is none');
+    delete global.GorbHost;
+  }
+
+  // ---- K3 (v1.9.4): the owner's orbs, through the web host's three doors
+  {
+    global.GorbHost = { kind: 'web', send: true };
+    const seen = [];
+    const ans = (status, j) => ({ ok: status < 300, status, json: async () => j });
+    const orbs = [{ id: 'o1', name: 'Bronze', inSession: false, chosen: true, delivery: null, step: null },
+      { id: 'o2', name: 'Kitchen', inSession: true, chosen: false, delivery: { state: 'installed', words: 'Installed', sentence: null }, step: { x: 2, n: 5 } },
+      { name: 'no id' }];
+    fetchHandler = async (url, o) => {
+      seen.push([(o && o.method) || 'GET', url, o && o.body ? JSON.parse(o.body) : null]);
+      if (url === '/studio-api/orbs') return ans(200, { ok: true, data: { orbs, all: false } });
+      if (url === '/studio-api/orbs/target') return ans(200, { ok: true, data: { orbs, all: true } });
+      if (url === '/studio-api/orbs/end') return ans(404, { ok: false, error: 'No such orb.' });
+      return ans(404, { ok: false });
+    };
+    const l = await OrbTheme.orbs.list();
+    ok(l.ok && l.orbs.length === 2 && l.orbs[1].inSession && l.orbs[1].step.n === 5 && l.orbs[1].delivery.words === 'Installed' && l.all === false,
+      'list reads the site’s orbs, dropping a row with no id', JSON.stringify(l));
+    await OrbTheme.orbs.target(['o1', 'o2'], 2);
+    await OrbTheme.orbs.target(['o2'], 2);
+    ok(JSON.stringify(seen.slice(1).map((c) => c[2])) === JSON.stringify([{ all: true }, { orbIds: ['o2'] }]) && seen.slice(1).every((c) => c[0] === 'POST' && c[1] === '/studio-api/orbs/target'),
+      'target names every orb as all, and a subset by id', JSON.stringify(seen));
+    const e = await OrbTheme.orbs.end('zz');
+    ok(!e.ok && e.message === 'No such orb.', 'a refusal carries the site’s own sentence', JSON.stringify(e));
+    fetchHandler = async () => { throw new Error('offline'); };
+    const off = await OrbTheme.orbs.list();
+    ok(!off.ok && /did not answer/.test(off.message), 'no answer is said, never thrown', JSON.stringify(off));
+    fetchHandler = async () => ({ ok: false, status: 500, json: async () => { throw new Error('html'); } });
+    const junk = await OrbTheme.orbs.list();
+    ok(!junk.ok && /did not answer/.test(junk.message), 'a body that is not the site’s JSON is the same');
+    delete global.GorbHost;
   }
 
   delete global.GorbHost;

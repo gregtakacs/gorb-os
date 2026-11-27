@@ -394,7 +394,11 @@ ok(JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8')).schema === 
   }
   ok(app.templates.filter((t) => t.key === app.recommend)[0].make(), 'the recommended preset builds');
   // FE3: the clock's navigation, and labels that come from the words file
-  ok(app.nav === 'list', 'the app registers nav: list, so the bar shows Go to');
+  ok(app.nav === 'list', 'the app registers nav: list, so its list (not step tabs) navigates');
+  // N1 (v1.9.4): no Go to menu, so every step is a row of the list: a part, or a step a part names
+  // in its `also` (Frames, under Words); Start and Render have their own doors in the kit
+  const reach = new Set(app.parts.map((p) => p.id).concat(...app.parts.map((p) => p.also || [])));
+  ok(app.steps.every((st) => reach.has(st[0])), 'every flights step is reachable from the list', app.steps.map((st) => st[0]).filter((id) => !reach.has(id)).join());
   const src = fs.readFileSync(path.join(ED, 'flights-editor.js'), 'utf8');
   ok(/steps: \[\['scope', FW\('flights\.step\.scope'\)/.test(src) && !/steps: \[\['scope', 'Scope'/.test(src),
     'the steps declare their labels through the words file, not as literals');

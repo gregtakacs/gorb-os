@@ -223,6 +223,41 @@ require('../clock-host.js');
   const fp = app.fit();
   ok(fp.rows > 0 && fp.cap >= fp.rows && fp.pace > 0, 'and the plain clock fits with a verdict of its own', JSON.stringify(fp));
 
+  // K2 (v1.9.4): the host's Start over… door at the head of the clock's own layers list, the
+  // pane the clock draws in place of the host's (so the kit's own head row never reached it)
+  {
+    let pressed = 0;
+    const so = { label: 'Start over…', title: 'Open the start screen again over this design', on: () => { pressed++; } };
+    const layers = (cc) => { const el = app.panes.left(cc); return el.type(el.props); };
+    const flat = (n, out) => { out = out || []; if (Array.isArray(n)) n.forEach((k) => flat(k, out)); else if (n && typeof n === 'object') { out.push(n); flat(n.kids, out); } return out; };
+    const quiet = Object.assign({}, c, { push() {} });
+    const withDoor = layers(Object.assign({}, quiet, { startOver: so })), without = layers(quiet);
+    ok(withDoor.type === window.OrbStudio.Layers && withDoor.props.start === so, 'K2: the clock hands the host’s Start over… to its layers list');
+    ok(without.props.start === null, 'K2: and none when the host offers none (on the start step itself)');
+    const btn = flat(withDoor.type(withDoor.props)).filter((n) => n.type === 'button' && flat(n.kids).length === 0 && (n.kids || []).join('') === 'Start over…')[0];
+    ok(!!btn && btn.props.title === so.title, 'K2: the list’s head row draws it with the host’s words');
+    btn.props.onClick();
+    ok(pressed === 1, 'K2: and pressing it is the host’s Start over…');
+  }
+
+  // N1 (v1.9.4): no Go to menu leads out of Render, and the Right pane (with its step sync) is not
+  // drawn there: a pick in the clock's list (the host counts it, c.leftPick) leaves Render for the
+  // step the class is on, and nothing moves without a pick
+  {
+    const went = [];
+    const atR = (pick) => { const cc = Object.assign({}, c, { push() {}, step: 'render', leftPick: pick, goStep: (s) => went.push(s) }); const el = app.panes.left(cc); el.type(el.props); };
+    ctl.goStep('dial');
+    atR(0);
+    ok(went.length === 0, 'N1: on Render with no pick the clock leaves the host where it is', went.join());
+    atR(1);
+    ok(went.join() === 'dial', 'N1: a pick in the list takes the host to the clock’s step', went.join());
+    atR(1);
+    ok(went.length === 1, 'N1: once per pick', went.join());
+    const so = Object.assign({}, c, { push() {}, render: { label: 'Render', note: 'n', on() {} } });
+    const lay = app.panes.left(so); const L2 = lay.type(lay.props);
+    ok(L2.props.render === so.render, 'N1: the clock hands the host’s Render row to its list');
+  }
+
   ctl.stopTimer && ctl.stopTimer();
   console.log((fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'RESULT: PASS — ' + checked + ' checks'));
   process.exit(fails ? 1 : 0);

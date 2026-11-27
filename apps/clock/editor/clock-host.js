@@ -269,12 +269,23 @@
   }
 
   /* ---- the panes ---- */
+  /* N1 (v1.9.4): Render has no Go to menu to leave it by. The Right pane (and its step sync) is
+   * not drawn while Render is open, so the list carries the way out: a pick in it (the host counts
+   * them, c.leftPick) takes the host to the step the class is on after that pick. */
+  function useLeaveRender(c) {
+    R.useEffect(function () {
+      if (!ctl || !ctl.ready || c.step !== 'render' || !c.leftPick || c.leftPick === ctl.__leftPick) return;
+      ctl.__leftPick = c.leftPick; var to = ctl.stepNow()[0]; ctl.__hostStep = to; c.goStep(to);
+    });
+  }
   function Left(c) {
-    var Rv = useCtl(c); R.useEffect(afterDraw);
+    var Rv = useCtl(c); R.useEffect(afterDraw); useLeaveRender(c);
     var L = ctl.studioVals(Rv).studioLayers || {};
     // change 7 (clock-bench-phase1 §5.2): under the list, For the whole watch, the settings that
     // are no layer; then the Mechanical switch
-    return h(S.Layers, L,
+    // K2 (v1.9.4): the host's Start over… door at the head of the list, as every app's has; N1:
+    // and its Render row at the foot, now that no Go to menu reaches the Render pane
+    return h(S.Layers, Object.assign({}, L, { start: c.startOver || null, render: c.render || null }),
       h('div', { className: 'wc-foot' },
         list(Rv.wholeOpts).length ? h('section', { className: 'wc-whole', 'aria-label': CW('clock.whole-watch') },
           h('div', { className: 'ui-label' }, CW('clock.whole-watch')),

@@ -87,7 +87,7 @@
   /* back: fn or null · crumb · name: {value, placeholder, title, onChange} · steps: [{label, tip,
    * cls, pick}] · undo / redo: {on, tip, op} · extra: [{label, title, on}] · saved: {text, tip, warn, on}
    * (the journal's slot) · fit: {dot, text, tip}
-   * · primary: {label, title, on} */
+   * · secondary: {label, title, on} · primary: {label, title, on, popup, open} */
   /* the fit (§3.4): a button whose click shows its readings ({label, text} each: the moving
    * layers, the frame rate, the size); a fit with no readings is the dot and its words alone */
   /* CE7b (v1.9.2-ED): the app's last refusal sentence, kept here because the app surface has
@@ -116,10 +116,9 @@
         p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
         h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
         nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange }) : null),
-      p.goTo ? h('nav', { className: 'st-steps st-gonav' }, h('label', { className: 'st-goto', title: p.goTo.tip || '' }, h('span', null, p.goTo.label),
-        h('select', { value: String(p.goTo.value), 'aria-label': p.goTo.label, onChange: function (e) { p.goTo.pick(e.target.value); } },
-          list(p.goTo.opts).map(function (o) { return h('option', { key: o.v, value: o.v }, o.label); }))))
-      : h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
+      // N1 (v1.9.4, owner): no Go to menu of the steps any more: parts are added in the left pane
+      // and edited in the right one. An app with no list of its own keeps its step tabs here.
+      h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
         return h('button', { key: i, className: t.cls || '', onClick: t.pick, title: t.tip || '' }, t.label);
       })),
       p.undo ? h('button', { className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null,
@@ -130,10 +129,12 @@
         style: { color: p.saved.warn ? 'var(--warn)' : 'var(--mut)', maxWidth: '24em', overflow: 'hidden', textOverflow: 'ellipsis' } }, p.saved.text) : null,
       fit ? h(FitButton, { fit: fit }) : null,
       h(S.ThemeSwitch),
-      pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '' }, pr.label) : null);
+      // K3 (v1.9.4): the main act's secondary (the hub's Download beside its Send)
+      p.secondary ? h('button', { className: 'ui-ghost st-alt', onClick: p.secondary.on, title: p.secondary.title || '' }, p.secondary.label) : null,
+      pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null);
   };
 
-  S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left') }, p.children); };
+  S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left'), onClickCapture: p.onClickCapture }, p.children); };
   S.Stage = function (p) { return h('main', { className: 'st-stage' }, p.children); };
 
   /* the round glass the app's canvas sits in: size (css px), round (border-radius), scrollRef
@@ -501,6 +502,46 @@
         h('div', { className: 'st-mbody' }, p.line),
         p.hint ? h('div', { className: 'st-hint' }, p.hint) : null,
         h('div', { className: 'st-mfoot' }, h('button', { className: p.primary ? 'primary' : '', onClick: p.onCancel, disabled: !!p.noCancel }, p.cancelLabel || W('studio.cancel')))));
+  };
+  /* K3 (v1.9.4): the top bar's Send, on a host that sends to the owner's orbs (the site's studio).
+   * It lists the orbs: with one, that orb alone (nothing to pick); with more, a checkbox each.
+   * Each row says the orb's Studio Mode (where that state lives now that the site's floating chip
+   * is gone), an update in progress, the newest send's state on it, and offers End session while
+   * one runs. Send is the panel's primary act, Download the secondary one. Pure props:
+   *   open, loading, error, orbs: [{id, name, inSession, picked, delivery: {state, words}, step: {x, n}}],
+   *   toggle(id), end(id), busy, onSend, onDownload, onClose, note (why Send is off, or '') */
+  S.SendPanel = function (p) {
+    if (!p.open) return null;
+    var orbs = list(p.orbs), multi = orbs.length > 1;
+    var picked = orbs.filter(function (o) { return o.picked; }).length;
+    var canSend = !p.busy && !p.loading && orbs.length > 0 && (!multi || picked > 0);
+    var row = function (o) {
+      var state = o.step ? W('send.panel.updating', { x: o.step.x, n: o.step.n })
+        : o.inSession ? W('send.panel.in-studio-mode') : W('send.panel.not-in-studio-mode');
+      var nm = o.name || W('send.panel.unnamed-orb');
+      return h('div', { key: o.id, className: 'st-sp-row' },
+        multi ? h('input', { type: 'checkbox', id: 'st-sp-' + o.id, checked: !!o.picked, disabled: !!p.busy, onChange: function () { p.toggle(o.id); } }) : h('span', { className: 'st-sp-one', 'aria-hidden': 'true' }),
+        h('label', { className: 'st-sp-nm', htmlFor: multi ? 'st-sp-' + o.id : undefined }, nm),
+        o.inSession ? h('button', { type: 'button', className: 'ui-ghost st-sm st-sp-end', disabled: !!p.busy, title: W('send.panel.end-session-on', { name: nm }), onClick: function () { p.end(o.id); } }, W('send.panel.end-session')) : h('span'),
+        h('span', { className: cx('st-sp-st', o.inSession || o.step ? 'on' : '') }, h('i', { className: 'st-sp-dot', 'aria-hidden': 'true' }), state),
+        o.delivery && o.delivery.words ? h('span', { className: cx('st-sp-dl', o.delivery.state) }, o.delivery.words) : null);
+    };
+    return h(root.React.Fragment, null,
+      h('div', { className: 'st-sp-scrim', onClick: p.onClose }),
+      h('div', { className: 'st-sp', role: 'dialog', 'aria-label': W('send.panel.title'),
+        onKeyDown: function (e) { if (e.key === 'Escape') p.onClose(); } },
+        h('div', { className: 'st-sp-head' }, h('span', null, multi ? W('send.panel.title-many') : W('send.panel.title')),
+          h('button', { type: 'button', className: 'st-x', title: W('send.panel.close'), 'aria-label': W('send.panel.close'), onClick: p.onClose }, '\u00d7')),
+        h('div', { className: 'st-sp-list' },
+          p.loading && !orbs.length ? h('div', { className: 'st-sp-msg ui-mut' }, W('send.panel.reading-your-orbs')) : null,
+          !p.loading && !orbs.length && !p.error ? h('div', { className: 'st-sp-msg ui-mut' }, W('send.panel.no-orbs')) : null,
+          orbs.map(row)),
+        p.error ? h('div', { className: 'st-sp-err', role: 'alert' }, p.error) : null,
+        h('div', { className: 'st-sp-foot ui-mut' }, (p.note || (multi && !picked ? W('send.panel.pick-one') : W('send.panel.foot')))),
+        h('div', { className: 'st-sp-acts' },
+          h('button', { type: 'button', className: 'ui-ghost', onClick: p.onDownload, disabled: !!p.busy, title: W('send.panel.download-tip') }, W('send.panel.download')),
+          h('button', { type: 'button', className: 'ui-primary', onClick: p.onSend, disabled: !canSend,
+            title: multi ? W('send.panel.send-tip-many', { n: picked }) : W('send.panel.send-tip') }, W('send.panel.send')))));
   };
   /* the live size (theme-editor-kit-plan §8.8), said for every editor: a short form for the top
    * bar and a line for Render. z: {state 'waiting'|'baking'|'done'|'error', bytes, ms, why} */
@@ -1525,7 +1566,9 @@
         pick: function () { o.pick(it); },
         eye: hidden ? 'hidden' : 'shown', eyeIcon: hidden ? '○' : '◉', eyeFg: hidden ? 'var(--dim)' : 'var(--mut)',
         eyeTip: call(o.eyeTip, it, ''),
-        eyeToggle: function (e) { e.stopPropagation(); o.toggleEye(it); } });
+        // N1: a row that is a pane of its part (its `also`) and no layer has nothing to hide
+        eyeVis: it.noEye ? 'hidden' : 'visible',
+        eyeToggle: function (e) { e.stopPropagation(); if (!it.noEye) o.toggleEye(it); } });
     });
     // the row's explanation (its note, what it costs, why it cannot move) is its tooltip
     rows.forEach(function (r) { if (r.isRow) r.title = [r.label, r.note, r.tip].filter(Boolean).join(' · '); });
@@ -1538,7 +1581,8 @@
   };
   /* title, cap: {text, color, tip}, start: {label, title, on} (the head row's one control, at the
    * top of the list), rows (layerRows, with any gap), warnings: [{text}], add:
-   * {label, tip, on}, children: the footer (the app's switches) */
+   * {label, tip, on}, render: {label, note, title, on, active} (the Render pane's row, last),
+   * children: the footer (the app's switches) */
   S.Layers = function (p) {
     var cap = p.cap || {};
     return h(root.React.Fragment, null,
@@ -1559,10 +1603,14 @@
             h('span', { className: 'st-acts' },
               h('button', { className: 'st-mini', onClick: r.up, title: r.upTip, style: { opacity: r.upOp, visibility: r.arrows } }, '↑'),
               h('button', { className: 'st-mini', onClick: r.down, title: r.downTip, style: { opacity: r.downOp, visibility: r.arrows } }, '↓'),
-              h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg } }, r.eyeIcon)));
+              h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg, visibility: r.eyeVis } }, r.eyeIcon)));
         }),
         list(p.warnings).map(function (w, i) { return h('div', { key: 'w' + i, className: 'st-warnrow' }, '⚠ ' + w.text); }),
-        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '' }, p.add.label) : null),
+        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '' }, p.add.label) : null,
+        // N1 (v1.9.4): the way into the Render pane (save, size, each view's frame rate, export) now
+        // that no Go to menu lists it: the last row of every app's list, the kit's and the clock's
+        p.render ? h('button', { type: 'button', className: cx('st-lrender', p.render.active ? 'on' : ''), onClick: p.render.on, title: p.render.title || '',
+          'aria-pressed': p.render.active ? 'true' : 'false' }, h('b', null, p.render.label), h('small', null, p.render.note)) : null),
       p.children ? h('div', { className: 'st-foot' }, p.children) : null);
   };
 
@@ -1597,7 +1645,8 @@
     return {
       text: !V.fits ? W('fit.over') : V.full ? W('fit.full') : V.near ? W('fit.near') : W('fit.slow'),
       note: V.known ? W('fit.note-paced', n) : W('fit.note', n),
-      short: !V.fits ? W('fit.short-over', n) : V.full ? (V.known ? W('fit.short-full-paced', n) : W('fit.short-full')) : (V.known ? W('fit.short-slow-paced', n) : W('fit.short-slow')),
+      // E7 (v1.9.4): the reason never takes the frame rate's place: over the cap the rate stays
+      short: !V.fits ? (V.known ? W('fit.short-over-paced', n) : W('fit.short-over', n)) : V.full ? (V.known ? W('fit.short-full-paced', n) : W('fit.short-full')) : (V.known ? W('fit.short-slow-paced', n) : W('fit.short-slow')),
     };
   };
   S.fitProps = function (V, tip) { return { dot: V.color, text: S.verdictWords(V).short, tip: tip || '' }; };

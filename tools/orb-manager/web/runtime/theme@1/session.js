@@ -96,7 +96,13 @@
       ? raw.api : (kind === 'web' ? '/studio-api' : '/api');
     var send = typeof raw.send === 'boolean' ? raw.send : kind === 'hub';
     var files = typeof raw.files === 'boolean' ? raw.files : kind === 'hub';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub' });
+    // K1 (v1.9.4): where the editor's back arrow goes on a web host that is the top window: the
+    // site's absolute page address and the words' token naming it, both checked again here; a
+    // value of no shape is none (the arrow then keeps the framed hub's message)
+    var back = kind === 'web' && typeof raw.back === 'string' && raw.back.length <= 512 &&
+      /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*$/.test(raw.back) ? raw.back : '';
+    var from = kind === 'web' && typeof raw.from === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.from) ? raw.from : '';
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
@@ -2006,6 +2012,8 @@
         if (why) { say(W('session.could-not-open-that-design-why', { why: why })); return false; }
       } catch (e) { say(W('session.could-not-open-that-design-message', { message: e && e.message ? e.message : String(e) })); return false; }
       api.restart();
+      // v1.9.4: a plain open ends its "Opening…" line; a Download goes straight on to its own lines
+      if (!api.lastMade && q.get('download') !== '1') say(W('session.opened-the-shared-design'));
       api.sayOpened(W('session.the-shared-design'));
       if (q.get('download') !== '1') return true;
       var want = api.bakeName(String((sd && (sd.themeName || sd.name || (sd.design && sd.design.name))) || 'design'));
@@ -2082,6 +2090,9 @@
             api.opened = ent ? { id: id, name: ent.name } : null;
           }
           jOpenedTheme = api.opened ? { entry: api.opened.name, hash: owh } : {};
+          // v1.9.4: the "Opening the design…" line ends with the open, as every other open's does
+          // (it stayed up on the site, whose opens all come this way)
+          if (!api.lastMade) say(api.opened ? W('session.opened-name', { name: api.opened.name }) : W('session.opened-the-design'));
           api.sayOpened(W('session.the-design'));
           return true;
         } catch (e) { say(W('session.could-not-open-that-design-message', { message: e && e.message ? e.message : String(e) })); return false; }

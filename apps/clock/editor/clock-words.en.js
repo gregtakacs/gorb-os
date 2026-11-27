@@ -1139,6 +1139,7 @@
   "clock.r3-a-hand-turns-above-its-face-never": { "text": "A hand turns above its face, never under what the face frames" },
   "clock.r3-a-hand-aligned-to-a-sub-dial-sits": { "text": "A hand aligned to a sub-dial sits in that face’s layer — drag it onto another face, or among the dial’s hands, to align it there" },
   "clock.through-an-arbor-the-handname-sweeps": { "text": "Through an arbor: the {handname} sweeps through the arbor of the {handnamex} stacked above it" },
+  "clock.wheels-collide": { "text": "Wheels collide: {a} and {b} turn in the same place, and real wheels there would run into each other. Move or resize one, or put both on one arbour with the upper one clear of the lower one's window.", "hint": "v1.9.5 (owner): the Mechanical check's warning for two turning wheels whose discs overlap under one face." },
   "clock.coaxial-order-the-handname-sits": { "text": "Coaxial order: the {handname} sits above the faster {handnamex} on one arbor; a tube-in-tube movement stacks the slower hand lower" },
   "clock.chime-q1": { "text": ":15" },
   "clock.chime-half": { "text": ":30" },

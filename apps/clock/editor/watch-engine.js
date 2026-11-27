@@ -1104,10 +1104,14 @@
     calendar: { name: 'Triple calendar', blurb: 'Open heart · day & month wheels · pointer date + moon disc', hands: 'leaf', handFinish: 'gilt', design: {
       comps: [
         { id: 'c1', type: 'opening', host: 'dial', angle: 349, dist: 138, rot: 0, size: 41, style: 'bevel', show: 'balance', hour: 12 },
-        { id: 'c2', type: 'wheel', host: 'dial', angle: 0, dist: 0, rot: 0, size: 117, form: 'ring', inner: 66, trad: 91, read: 270, shows: 'day', fpx: 18 },
-        { id: 'c2k', type: 'cutout', host: 'c2', at: 270 },
-        { id: 'c3', type: 'wheel', host: 'dial', angle: 0, dist: 0, rot: 0, size: 117, form: 'ring', inner: 66, trad: 91, read: 90, shows: 'month', fpx: 18 },
-        { id: 'c3k', type: 'cutout', host: 'c3', at: 90 },
+        // v1.9.5 (owner): the day and the month rings had shared one band about the centre (66..117),
+        // which only a virtual watch can do. Each is now a disc on its own arbour below its window,
+        // read at its top, so the two windows stand where they stood (91 px out at 9 and at 3) and
+        // read the day and the month as before; the discs clear each other by 2 px.
+        { id: 'c2', type: 'wheel', host: 'dial', angle: 230.5, dist: 118, rot: 0, size: 90, form: 'disc', trad: 75, read: 0, shows: 'day', fpx: 18 },
+        { id: 'c2k', type: 'cutout', host: 'c2', at: 0 },
+        { id: 'c3', type: 'wheel', host: 'dial', angle: 129.5, dist: 118, rot: 0, size: 90, form: 'disc', trad: 75, read: 0, shows: 'month', fpx: 18 },
+        { id: 'c3k', type: 'cutout', host: 'c3', at: 0 },
         { id: 'c4', type: 'subdial', host: 'dial', angle: 180, dist: 102, rot: 0, size: 62, style: 'guilloche', open: 0 },
         { id: 'c5', type: 'wheel', host: 'c4', angle: 0, dist: 2, rot: 0, size: 29, shows: 'moon' },
         { id: 'c5k', type: 'cutout', host: 'c5', at: 0, shape: 'moon' },

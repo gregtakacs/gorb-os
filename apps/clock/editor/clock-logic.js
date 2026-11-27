@@ -774,7 +774,9 @@ class Component extends DCLogic {
              folded, liftedBy, E: window.WatchEngine,
              hands: (fc.hands || []).map((h) => ({ id: h.id, kind: h.kind, sub: !!h.sub, host: h.host, x: h.x, y: h.y, len: h.len })),
              // E1: each hand's own twin, by id (stack.js counts a twin row per casting hand)
-             shadows: (d.comps || []).filter((q) => q.type === 'hand').reduce((m, q) => { m[q.id] = this.handCasts(q); return m; }, {}), carriage: !!(this.base && this.base.cageAt) };
+             shadows: (d.comps || []).filter((q) => q.type === 'hand').reduce((m, q) => { m[q.id] = this.handCasts(q); return m; }, {}), carriage: !!(this.base && this.base.cageAt),
+             // v1.9.5: the turning wheels' footprints, for the mechanical check's collisions
+             wheels: window.OrbStack && window.OrbStack.wheelsOf ? window.OrbStack.wheelsOf(fc.lay, d.comps || []) : [] };
   }
   stackApply(r) {
     if (!r || !r.ok) { this.setState({ status: (r && r.reason) || CW('clock.that-layer-does-not-move') }); return false; }

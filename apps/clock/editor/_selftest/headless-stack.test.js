@@ -48,7 +48,7 @@ let fails = 0, checked = 0;
 const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
 const OPTS = { finish: 'train', plate: 'train', tick: 'sweep', glow: 1, beats: 1, spokes: 'train', etching: 'none', pinion: 'on', center: 'jewel', temp: 2200, innerAngle: 90, outerLight: 1, outerAngle: 315, outerTemp: 2200, trainAngle: 0, plateAngle: 0, plateScale: 1, hue: 30, hueSat: 0, outerHue: 210, outerSat: 0, orbD: 128, orbTip: 194, cageD: 107, rearFinish: 'train', shAngle: -1, shDist: 1, shBlur: 1, shOp: 1, frames: 8 };
 const input = (d, fc, extra) => Object.assign({ comps: d.comps || [], hands: fc.hands.map((h) => ({ id: h.id, kind: h.kind, sub: !!h.sub, host: h.host, x: h.x, y: h.y, len: h.len })),
-  order: fc.handOrder.slice(), shadows: true, carriage: false, E }, extra || {});
+  order: fc.handOrder.slice(), shadows: true, carriage: false, E, wheels: S.wheelsOf(fc.lay, d.comps || []) }, extra || {});
 // a move's comps answer, the hands left out: their depth is the live band's, not the comps order
 const noH = (cs) => cs.filter((c) => c.type !== 'hand').map((c) => c.id).join();
 const drawn = (fc) => fc.handOrder.filter((id) => fc.hands.some((h) => h.id === id));
@@ -85,6 +85,8 @@ Object.keys(E.PRESETS).forEach((k) => {
   const rc = S.rowCount(inp);
   ok(!rc.over && rc.rows > 0, k + ': R6 the live rows fit the cap', rc.rows + ' of ' + rc.cap);
   ok(S.warnings(inp).filter((w) => /Coaxial/.test(w.text)).length === 0, k + ': R8 the preset’s centre hands are in coaxial order');
+  // v1.9.5 (owner): "I want every preset to pass the mechanical check" -- every warning, wheels included
+  ok(S.warnings(inp).length === 0, k + ': the preset passes the whole mechanical check', S.warnings(inp).map((w) => w.text).join(' | '));
 });
 ok(presets >= 17, 'every preset was built', presets);
 
@@ -183,6 +185,29 @@ ok(presets >= 17, 'every preset was built', presets);
   const bad = S.moveTo(inp, 'comp:w2', 'hand:' + top);
   ok(!bad.ok && /^clock\.r4-/.test(bad.code) && !/\bR\d/.test(bad.reason), 'a drop over the dial stops at R4', bad.reason);
   const withHands = (hs) => Object.assign({}, inp, { hands: hs, order: hs.map((h) => h.id) });
+  // ---- v1.9.5: turning wheels that would collide ----
+  {
+    const W = (id, o) => Object.assign({ id, plane: 'dial', x: 233, y: 233, r: 117, ri: 66, form: 'ring', len: 0, trot: 0, reads: [], z: 0 }, o);
+    const clash = (ws) => S.wheelClashes(ws).map((p) => p.join('+')).join();
+    // Triple calendar as it shipped: two identical rings on one centre, read at 9 and 3
+    ok(clash([W('day', { reads: [{ x: 142, y: 233 }] }), W('month', { reads: [{ x: 324, y: 233 }], z: 1 })]) === 'day+month', 'two rings sharing one band in one plane collide (the month ring covers the day ring’s window)');
+    ok(clash([W('day', { r: 117, ri: 93 }), W('month', { r: 90, ri: 62, z: 1 })]) === '', 'nested rings with a gap between their bands pass');
+    ok(clash([W('day', { r: 117, ri: 93 }), W('month', { r: 93.3, ri: 62, z: 1 })]) === '', 'rings that only touch pass');
+    ok(clash([W('a', { r: 117, ri: 90, reads: [{ x: 233, y: 141 }] }), W('b', { r: 95, ri: 62, z: 1 })]) === 'a+b', 'nested rings whose bands overlap by 5 px, the lower read inside the overlap, collide');
+    ok(clash([W('ring', { reads: [{ x: 233, y: 128 }] }), W('disc', { form: 'disc', r: 40, ri: 0, z: 1 })]) === '', 'a stacked arbour: a small disc above a ring on its arbour, clear of the ring’s window, passes');
+    ok(clash([W('ring', { reads: [{ x: 233, y: 140 }] }), W('disc', { form: 'disc', r: 100, ri: 0, z: 1 })]) === 'ring+disc', 'a disc stacked above a ring that covers the ring’s window collides');
+    ok(clash([W('ring'), W('disc', { form: 'disc', r: 40, ri: 0, x: 233, y: 140, z: 1 })]) === 'ring+disc', 'off its arbour, a disc over the ring’s band collides');
+    ok(clash([W('ring'), W('disc', { form: 'disc', r: 30, ri: 0, z: 1, plane: 's1' })]) === '' && clash([W('a', { form: 'disc', ri: 0, r: 30 }), W('b', { form: 'disc', ri: 0, r: 30, plane: 's1', z: 1 })]) === '', 'wheels under two different faces never meet');
+    ok(clash([W('a', { form: 'disc', ri: 0, r: 30, x: 100 }), W('b', { form: 'disc', ri: 0, r: 30, x: 161 })]) === '' && clash([W('a', { form: 'disc', ri: 0, r: 30, x: 100 }), W('b', { form: 'disc', ri: 0, r: 30, x: 150 })]) === 'a+b', 'two discs side by side pass apart and collide when they overlap');
+    const D = (id, x, o) => W(id, Object.assign({ form: 'barrel', r: 34, ri: 0, len: 26, x, y: 343 }, o));
+    ok(clash([D('d3', 218.5), D('d4', 247.5)]) === '' && clash([D('d3', 218.5), D('d4', 240)]) === 'd3+d4', 'two drums side by side pass, and collide when they overlap');
+    ok(clash([D('d', 233, { y: 180, len: 60 }), W('ring', { r: 60, ri: 40 })]) !== '', 'a drum across a ring’s band collides');
+    ok(clash([D('d', 233, { y: 233, r: 10, len: 20 }), W('ring', { r: 60, ri: 40 })]) === '', 'a drum inside a ring’s hole passes');
+    const inp2 = { comps: [{ id: 'c2', type: 'wheel', shows: 'day' }, { id: 'c3', type: 'wheel', shows: 'month' }], hands: [], order: [], E, wheels: [W('c2', { reads: [{ x: 142, y: 233 }] }), W('c3', { reads: [{ x: 324, y: 233 }], z: 1 })] };
+    const ww = S.warnings(inp2);
+    ok(ww.length === 1 && ww[0].id === 'comp:c3' && /^Wheels collide/.test(ww[0].text) && !/\bR\d/.test(ww[0].text), 'the check names the collision in words, on the upper wheel', ww.map((w) => w.text).join(' | '));
+  }
+
   // ---- R8: warnings, never refusals ----
   ok(S.warnings(inp).length === 0, 'R8: the natural stack raises no mechanical warning', S.warnings(inp).map((w) => w.text).join(' | '));
   const hourAbove = withHands(inp.hands.filter((h) => h.id !== 'centre-hour').concat(inp.hands.filter((h) => h.id === 'centre-hour')));

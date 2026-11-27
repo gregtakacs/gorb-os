@@ -103,6 +103,7 @@
   // a design's identity for the kept bake
   var keyOf = function (d) { try { return JSON.stringify(d); } catch (e) { return null; } };
   H.SIZE_PAUSE_MS = 1200;
+  H.SEND_PANEL_POLL_MS = 3000;
   H.PACE_BASE = 60; H.PACE_MS = 500; H.PACE_WARM_MS = 1000;
   /* a view's measured rate, said: '~12 of 20 fps', 'still', 'measuring…' */
   H.paceWords = function (p) {
@@ -466,7 +467,37 @@
     // router understands — for Orb Manager its view ids. Read once here, with the rest of the
     // address state, and never asked of the URL again: the arrow's message and its tooltip both
     // speak from this line. A token of no shape is no token; no token is today's behaviour.
-    var fromS = u(function () { var f = q('from'); return typeof f === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(f) ? f : ''; }), from = fromS[0];
+    // K1 (v1.9.4): a web host names the place itself (GorbHost.from, beside its back address),
+    // and its word wins over anything in the address.
+    var fromS = u(function () {
+      var hi = T.hostInfo ? T.hostInfo() : {};
+      if (hi.kind === 'web' && hi.from) return hi.from;
+      var f = q('from'); return typeof f === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(f) ? f : '';
+    }), from = fromS[0];
+    // K3 (v1.9.4): the top bar's main act. A web host with Send (the site, an orb on the account)
+    // opens the Send panel; a web host without one downloads; the hub sends as it always has,
+    // with Download beside it. The panel's state: null when shut, else {loading, error, orbs,
+    // picked: {id: ticked}, busy}; while it is open the orbs are read again every few seconds, so
+    // a Studio Mode turned on at the orb shows up without a press.
+    var hiNow = T.hostInfo ? T.hostInfo() : { kind: 'hub', send: true };
+    var sendWay = hiNow.kind === 'web' ? (hiNow.send && T.orbs ? 'panel' : 'download') : 'hub';
+    var spS = u(null), sp = spS[0], setSp = spS[1];
+    var spLoad = function () {
+      return T.orbs.list().then(function (a) {
+        setSp(function (o) {
+          if (!o) return o;
+          if (!a.ok) return Object.assign({}, o, { loading: false, error: a.message });
+          var picked = o.picked;
+          if (!picked) { picked = {}; a.orbs.forEach(function (x) { picked[x.id] = x.chosen; }); }
+          return Object.assign({}, o, { loading: false, error: '', orbs: a.orbs, picked: picked });
+        });
+      });
+    };
+    R.useEffect(function () {
+      if (!sp) return undefined;
+      var t = setInterval(spLoad, H.SEND_PANEL_POLL_MS);
+      return function () { clearInterval(t); };
+    }, [!!sp]);
     var stS = u(''), status = stS[0], setStatus = stS[1];
     var viewS = u(function () { return H.viewInit(A, d); }), view = viewS[0], setView = viewS[1];
     var hidS = u({}), hidden = hidS[0], setHidden = hidS[1];
@@ -684,7 +715,11 @@
       unlink: function (addr) { setPal(function (o) { if (!Object.prototype.hasOwnProperty.call(o.links, addr)) return o; var l = Object.assign({}, o.links); delete l[addr]; return Object.assign({}, o, { links: l }); }); },
       edit: function () { setPalSheet(true); },
     };
-    var paneCtx = function () { return Object.assign({ d: d, step: step, goStep: setStep, view: view, env: env, ui: ui, setUi: setUi, say: say, push: push, set: setD, chosen: chosen, palette: palApi }, geoOf(geo, view)); };
+    // K2 (v1.9.4): an app that draws its own left pane gets the parts list's head-row door too
+    // (S.Layers' `start`), under the same rule as the kit's own pane: only over a design being
+    // edited. The same words and the same handler as the bar's Start over… (§3.3, §ED1).
+    var paneStart = function () { return chosen && step !== 'start' ? { label: W('host.start-over'), title: W('host.open-the-start-screen-again'), on: openStartOver } : null; };
+    var paneCtx = function () { return Object.assign({ d: d, step: step, goStep: setStep, view: view, env: env, ui: ui, setUi: setUi, say: say, push: push, set: setD, chosen: chosen, palette: palApi, startOver: paneStart() }, geoOf(geo, view)); };
     // the sheet's acts: each one history step (the design and the palette change together)
     var palDo = function (r) { setD(r.d); setPal(r.pal); };
     var palSheetProps = {
@@ -857,6 +892,30 @@
       var w = await T.saveFile(new Blob([r.bytes], { type: 'application/octet-stream' }), nm);
       say((w === 'saved' ? W('host.exported-name-as-nm', { name: d.name, nm: nm }) : (w === 'downloaded' ? W('host.exported-name-as-nm-your-browser', { name: d.name, nm: nm }) : W('host.not-exported'))));
     }
+    // K3: the Send panel's acts. Send names the ticked orbs as this tab's target first (the site
+    // keeps it on the studio session, so the panel opens with it next time), then runs the one send
+    // every host has; one orb is the target by itself. Download is the Render step's export.
+    function openSendPanel() { setSp({ loading: true, error: '', orbs: [], picked: null, busy: false }); spLoad(); }
+    function spToggle(id) { setSp(function (o) { if (!o) return o; var p = Object.assign({}, o.picked); p[id] = !p[id]; return Object.assign({}, o, { picked: p }); }); }
+    async function spSend() {
+      var o = sp; if (!o || o.busy) return;
+      var ids = o.orbs.length === 1 ? [o.orbs[0].id] : o.orbs.filter(function (x) { return o.picked && o.picked[x.id]; }).map(function (x) { return x.id; });
+      if (!ids.length) return;
+      setSp(Object.assign({}, o, { busy: true, error: '' }));
+      var a = await T.orbs.target(ids, o.orbs.length);
+      if (!a.ok) { setSp(function (c) { return c && Object.assign({}, c, { busy: false, error: a.message }); }); return; }
+      setSp(null);
+      send();
+    }
+    function spDownload() { setSp(null); exportTheme(); }
+    async function spEnd(id) {
+      setSp(function (c) { return c && Object.assign({}, c, { busy: true }); });
+      var a = await T.orbs.end(id);
+      setSp(function (c) { return c && Object.assign({}, c, { busy: false, error: a.ok ? '' : a.message }); });
+      spLoad();
+    }
+    // with no orb to send to, the main act is the plain download (greg, 2026-11-26): no send dialog
+    var mainAct = sendWay === 'panel' ? function () { if (sp) setSp(null); else openSendPanel(); } : sendWay === 'download' ? exportTheme : send;
     async function saveLib() { await ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); }
     // Y1b: the Versions panel's three acts that need the editor: an explicit save kept as a named
     // version, a version opened as one undo step, and a version opened then sent
@@ -908,9 +967,12 @@
     var verdict = T.fit(Object.assign({}, A.fit(d, view), paceNow && paceNow.done && paceNow.est ? { pace: paceNow.est, want: paceNow.want } : {}));
     var vw0 = S.verdictWords(verdict), sz = H.sizeWords(size, root.GorbBake && root.GorbBake.THEME_UPLOAD_MAX), fit = S.fitProps(verdict, W('host.fit-tip', { note: vw0.note, size: sz.line }));
     // the fit's click shows its three readings: the moving layers, the frame rate, the size
-    fit = Object.assign({}, fit, { text: W('host.fit-and-size', { fit: fit.text, size: sz.short }),
+    fit = Object.assign({}, fit, { text: W('host.fit-and-size', { fit: fit.text, size: sz.over && size.state === 'done' ? W('host.size-too-big', { size: sz.short }) : sz.short }),
       panel: [{ label: W('host.live-rows'), text: W('fit.note', { rows: verdict.rows, cap: verdict.cap }) },
-        { label: W('host.frame-rate'), text: size.state === 'done' ? H.paceWords(paceNow) : W('host.when-the-size-is-measured') },
+        // E7 (v1.9.4): the rate stays when the bake is refused or not yet measured: the app's own
+        // pace model answers it then, so the red dot's reason (the row above) never stands in for it
+        { label: W('host.frame-rate'), text: size.state === 'done' ? H.paceWords(paceNow)
+          : verdict.known ? W('host.est-of-want-fps', { est: verdict.pace, want: verdict.want }) : W('host.when-the-size-is-measured') },
         { label: W('host.size'), text: sz.line }] }, sz.over ? { dot: 'var(--danger)' } : {});
 
     /* ---- the right pane: the step's fields, the start's hint, or Render ---- */
@@ -932,7 +994,7 @@
         ],
         badge: S.badgeProps(verdict, vw0.note),
         save: { on: saveLib, note: W('host.keep-name-in-the-library', { name: d.name }), tip: W('host.keep-this-design-in-the-hub-library') },
-        send: { on: send, note: W('host.save-name-bake-it-and-store-it-on', { name: d.name }), tip: W('host.save-it-to-the-hub-library-bake-it') },
+        send: { on: mainAct, note: W('host.save-name-bake-it-and-store-it-on', { name: d.name }), tip: W('host.save-it-to-the-hub-library-bake-it') },
         downloads: [
           { label: W('host.export-orbtheme'), note: W('host.bake-it-and-save-the-file-where-you'), on: exportTheme, title: W('host.the-same-orbtheme-send-to-orb-bakes') },
         ],
@@ -1100,7 +1162,14 @@
         // words for names that place; anything else — no token at all, or one the launcher
         // invented for its own routes — keeps the line the arrow has always carried, so it is
         // never left with no tooltip. What the click does with no token is unchanged.
-        back: function () { try { root.parent.postMessage({ type: 'theme.close', from: from || null }, '*'); } catch (e) { /* not framed */ } },
+        // K1 (v1.9.4): the site serves the editor as the top window (frame-ancestors 'none'), so
+        // a message to the parent reaches nobody there: unframed on a web host with a back
+        // address, the arrow goes to that page. Framed (the hub) it asks the launcher as before.
+        back: function () {
+          var hi = T.hostInfo ? T.hostInfo() : {};
+          if (root.parent === root && hi.kind === 'web' && hi.back) { root.location.assign(hi.back); return; }
+          try { root.parent.postMessage({ type: 'theme.close', from: from || null }, '*'); } catch (e) { /* not framed */ }
+        },
         backTip: from && W.has('host.back.' + from) ? W('host.back.' + from) : W('host.back-to-the-themes-page'), crumb: A.title,
         name: chosen ? { value: d.name, placeholder: W('host.theme-name'), title: W('host.the-theme-s-name-on-the-orb'), onChange: function (e) { upd('name', e.target.value); } } : null,
         // nav 'list' (clock-bench-phase1 §5.2): the app's list does the navigating, so the steps
@@ -1114,7 +1183,11 @@
         extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on },
           { label: W('host.your-colours-button'), title: W('host.your-colours-tip'), on: function () { setPalSheet(true); } }] : [],
         saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
-        fit: chosen ? (A.nav === 'list' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null, primary: chosen ? { label: W('host.send-to-orb'), on: send, title: W('host.bake-and-send-this-theme') } : null,
+        fit: chosen ? (A.nav === 'list' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null,
+        primary: !chosen ? null : sendWay === 'panel' ? { label: W('host.send'), title: W('host.send-panel-tip'), on: mainAct, popup: true, open: !!sp }
+          : sendWay === 'download' ? { label: W('host.download'), title: W('host.download-tip'), on: mainAct }
+          : { label: W('host.send'), title: W('host.bake-and-send-this-theme'), on: send },
+        secondary: chosen && sendWay === 'hub' ? { label: W('host.download'), title: W('host.download-tip'), on: exportTheme } : null,
       }),
       h(S.Pane, { side: 'left' }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
       h(S.Stage, null,
@@ -1141,6 +1214,9 @@
           saveVersion: saveVersion, openVersion: openVersion, sendVersion: sendVersion }) : null),
       h(S.Pane, { side: 'right' }, right),
       h(S.OpeningModal, { line: ses.opening }),
+      chosen && sp ? h(S.SendPanel, { open: true, loading: sp.loading, error: sp.error, busy: sp.busy,
+        orbs: sp.orbs.map(function (o) { return Object.assign({}, o, { picked: !!(sp.picked && sp.picked[o.id]) }); }),
+        toggle: spToggle, end: spEnd, onSend: spSend, onDownload: spDownload, onClose: function () { setSp(null); } }) : null,
       h(S.SendModal, S.sendProps(sending, status, function () { sender.cancel(); })),
       h(S.DupModal, S.dupProps(dup, function () { sender.replace(); }, function () { sender.dismiss(); })),
       h(S.Confirm, Object.assign({ open: !!ask }, ask || {})),

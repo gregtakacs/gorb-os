@@ -70,6 +70,7 @@ const glass = fakeCanvas();
 const expand = (n) => {
   if (n == null || typeof n !== 'object') return n;
   if (typeof n.type === 'function') {
+    if (n.type.name === 'FitButton') global.__lastFit = n.props.fit;
     const was = cur; cur = { hooks: {}, i: 0, effects: [] };
     try { return expand(n.type(Object.assign({}, n.props, n.kids.length ? { children: n.kids.length === 1 ? n.kids[0] : n.kids } : {}))); } finally { cur = was; }
   }
@@ -188,7 +189,7 @@ const last = () => draws[draws.length - 1];
     ok(unchosenBakes === 0, 'and nothing is baked to measure it', unchosenBakes);
     app.bake = realBake;
     const top = by(H.tree, 'header')[0];
-    ok(!by(top, 'nav')[0].kids.length && !by(top, 'input').length && !button(H, 'Send to orb') && !all(top, (x) => String(x.props.className || '').split(' ').includes('st-fit')).length &&
+    ok(!by(top, 'nav')[0].kids.length && !by(top, 'input').length && !button(H, 'Send') && !all(top, (x) => String(x.props.className || '').split(' ').includes('st-fit')).length &&
        !by(H.tree, 'aside')[0].kids.length, 'before a choice: no steps, no name, no Send, no readout, no layers', text(top));
     await press(H, '▶').catch(() => {});
     await wait(60);
@@ -201,7 +202,7 @@ const last = () => draws[draws.length - 1];
     ok(last().color === 'blue' && /Starting from Sea/.test(text(by(H.tree, 'div', 'st-toast')[0])), 'a tile picks its template', last().color);
     await press(H, 'Continue with Sea');
     ok(lastFields && lastFields.step === 'colour', 'Continue goes to the app’s first step', lastFields && lastFields.step);
-    ok(by(by(H.tree, 'header')[0], 'nav')[0].kids.length === 4 && button(H, 'Send to orb') && by(by(H.tree, 'header')[0], 'input').length === 1,
+    ok(by(by(H.tree, 'header')[0], 'nav')[0].kids.length === 4 && button(H, 'Send') && by(by(H.tree, 'header')[0], 'input').length === 1,
        'once chosen, the steps, the name and Send are there');
     // back to Start: the four again, whichever panel was open
     await press(H, 'Start');
@@ -308,7 +309,7 @@ const last = () => draws[draws.length - 1];
     ok(lastFields && lastFields.step === 'shape', 'and choosing in it is still a way to a step', lastFields && lastFields.step);
     sel.props.onChange({ target: { value: 'nowhere' } }); N.render(); await N.settle();
     ok(by(by(by(N.tree, 'header')[0], 'nav')[0], 'select')[0].props.value === 'shape', 'a value that is no step goes nowhere');
-    ok(button(N, 'Send to orb'), 'Send stays the primary action');
+    ok(button(N, 'Send'), 'Send stays the primary action');
     N.unmount(); location.search = '';
   }
 
@@ -557,7 +558,7 @@ const last = () => draws[draws.length - 1];
     await HD.settle(20);
     ok(!headRow(HD) && !spine(HD).length, 'a component-less app draws no head row, so it draws no control in one');
     ok(!!arrowOf(HD) && arrowOf(HD).props.title === KIT['host.back.orb'].text, 'and its bar’s arrow still says where it goes', arrowOf(HD).props.title);
-    ok(!!button(HD, 'Send to orb') && !!barStart(HD), 'the bar is usable, and Start again is in the overflow where it always was');
+    ok(!!button(HD, 'Send') && !!barStart(HD), 'the bar is usable, and Start again is in the overflow where it always was');
     posted.length = 0;
     await press(HD, '←');
     ok(posted[0].from === 'orb', 'whose token it posts is the app’s, not the parts list’s', JSON.stringify(posted[0]));
@@ -1200,6 +1201,175 @@ const last = () => draws[draws.length - 1];
     // switching on, editing a slot or seeding never ran it: those all happened above, and only the
     // confirmed recolour changed band-role fields at once (checked by the dBefore comparisons)
     E5.unmount();
+  }
+
+  // ---- v1.9.4 (owner rulings, 2026-11-26). K1: on the site the editor is the top window, so the
+  // arrow goes to the site page the host named; framed (the hub) it posts theme.close as before.
+  // K2: an app drawing its own left pane gets the Start over… door in it. K3: the main act is Send
+  // (the site's panel of orbs, or the hub's own send with Download beside it), or Download with no
+  // orb. E7: a refused bake's reason never takes the frame rate's place.
+  {
+    const KIT = global.OrbData['words:kit@en'];
+    const top = (H) => by(H.tree, 'header')[0];
+    const arrowOf = (H) => by(top(H), 'button').filter((b) => text(b).trim() === '←')[0];
+    const lastTop = (H) => { const bs = by(top(H), 'button'); return bs[bs.length - 1]; };
+    const realFetch = global.fetch, realSave = T.saveFile;
+    const seen = [], saved = [], assigned = [], posted = [];
+    let orbRows = [];
+    const json = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => JSON.stringify(j), arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(j)).buffer });
+    global.fetch = async (url, o) => {
+      const u = String(url);
+      if (!u.startsWith('/studio-api/')) return realFetch(url, o);
+      seen.push([(o && o.method) || 'GET', u, o && typeof o.body === 'string' ? JSON.parse(o.body) : null]);
+      if (u === '/studio-api/orbs') return json({ ok: true, data: { orbs: orbRows, all: false } });
+      if (u === '/studio-api/orbs/target') return json({ ok: true, data: { orbs: orbRows, all: false } });
+      if (u.startsWith('/studio-api/orb/known')) return json({ ok: true, data: { ip: 'your orbs' } });
+      return json({ ok: true, data: {} });
+    };
+    T.saveFile = async (blob, nm) => { saved.push(nm); return 'downloaded'; };
+    location.assign = (u) => assigned.push(u);
+    const site = 'https://test.theorb.studio';
+
+    // K1: unframed web, the host's page and word; an address token does not override them
+    global.GorbHost = { kind: 'web', send: true, back: site + '/a/tint', from: 'page' };
+    global.parent = globalThis;
+    location.search = '?preset=sea&step=colour&from=orb';
+    const W1 = mount(HOST.Editor, { app });
+    await W1.settle(20);
+    ok(arrowOf(W1).props.title === KIT['host.back.page'].text, 'K1: on the site the arrow’s tooltip names the page the host gave', arrowOf(W1).props.title);
+    await press(W1, '←');
+    ok(assigned.join() === site + '/a/tint', 'K1: unframed on the site the arrow goes to that page', assigned.join());
+    W1.unmount(); assigned.length = 0;
+
+    // ...and on the start screen too, before any design is chosen
+    location.search = '';
+    const W0 = mount(HOST.Editor, { app });
+    await W0.settle(20);
+    ok(by(W0.tree, 'button', 'st-choice').length === 4 && !!arrowOf(W0), 'K1: the start screen has the arrow');
+    await press(W0, '←');
+    ok(assigned.join() === site + '/a/tint', 'K1: and it goes back from the start screen as well', assigned.join());
+    W0.unmount(); assigned.length = 0;
+
+    // a hostile address from the host is no address: the arrow never navigates there
+    for (const bad of ['//evil.com', 'javascript:alert(1)', 'https://evil.com/x?y', '/me/designs']) {
+      global.GorbHost = { kind: 'web', send: true, back: bad, from: 'design' };
+      location.search = '?preset=sea&step=colour';
+      const WB = mount(HOST.Editor, { app });
+      await WB.settle(20);
+      await press(WB, '←');
+      WB.unmount();
+    }
+    ok(!assigned.length, 'K1: a back of no shape is never followed', assigned.join());
+
+    // framed (a hub, or a site page framing it one day): the message, as before, and no navigation
+    global.GorbHost = { kind: 'web', send: true, back: site + '/me', from: 'me' };
+    global.parent = { postMessage: (m) => posted.push(m) };
+    location.search = '?preset=sea&step=colour';
+    const WF = mount(HOST.Editor, { app });
+    await WF.settle(20);
+    await press(WF, '←');
+    ok(!assigned.length && posted.length === 1 && posted[0].type === 'theme.close', 'K1: framed, the arrow posts theme.close and does not navigate', JSON.stringify(posted));
+    WF.unmount(); posted.length = 0;
+    global.parent = globalThis;
+
+    // K3, site with an orb: Send opens the panel of orbs; ticks become the target; then it sends
+    global.GorbHost = { kind: 'web', send: true, back: site + '/me/designs', from: 'design' };
+    orbRows = [{ id: 'o1', name: 'Bronze', inSession: false, chosen: true, delivery: null, step: null },
+      { id: 'o2', name: 'Kitchen', inSession: true, chosen: true, delivery: null, step: null }];
+    location.search = '?preset=sea&step=colour';
+    const S1 = mount(HOST.Editor, { app });
+    await S1.settle(20);
+    ok(text(lastTop(S1)) === 'Send' && lastTop(S1).props['aria-haspopup'] === 'dialog' && !by(top(S1), 'button', 'st-alt').length,
+      'K3: on the site with an orb the main button reads Send and opens a panel', text(lastTop(S1)));
+    seen.length = 0;
+    lastTop(S1).props.onClick(); S1.render(); await S1.settle(10);
+    const panel = () => by(S1.tree, 'div', 'st-sp')[0];
+    ok(!!panel() && seen.some((c) => c[1] === '/studio-api/orbs'), 'K3: the panel reads the owner’s orbs', JSON.stringify(seen));
+    const boxes = () => by(panel(), 'input');
+    ok(boxes().length === 2 && boxes().every((b) => b.props.checked), 'K3: two orbs, a checkbox each, ticked as the site last chose');
+    ok(/In Studio Mode/.test(text(panel())) && /Not in Studio Mode/.test(text(panel())), 'K3: each orb’s Studio Mode is said in the panel');
+    boxes()[0].props.onChange(); S1.render(); await S1.settle(5);
+    ok(!boxes()[0].props.checked && boxes()[1].props.checked, 'K3: a tick turns off');
+    const sendIn = by(panel(), 'button').filter((b) => text(b) === 'Send')[0];
+    seen.length = 0;
+    sendIn.props.onClick(); S1.render(); await S1.settle(20); await wait(1500); await S1.settle(20);
+    const ti = seen.findIndex((c) => c[1] === '/studio-api/orbs/target');
+    ok(ti === 0 && JSON.stringify(seen[0][2]) === JSON.stringify({ orbIds: ['o2'] }), 'K3: Send names the ticked orbs as the target first', JSON.stringify(seen.slice(0, 3)));
+    ok(!panel() && seen.slice(ti + 1).some((c) => /^\/studio-api\/theme\/upload/.test(c[1])), 'K3: then the panel shuts and the theme goes up the site’s send door', JSON.stringify(seen.map((c) => c[1])));
+    // End session, and the panel's Download
+    lastTop(S1).props.onClick(); S1.render(); await S1.settle(10);
+    seen.length = 0;
+    by(panel(), 'button').filter((b) => text(b) === 'End session')[0].props.onClick(); S1.render(); await S1.settle(10);
+    ok(seen.some((c) => c[0] === 'POST' && c[1] === '/studio-api/orbs/end' && c[2].orbId === 'o2'), 'K3: End session asks the site to end that orb’s session', JSON.stringify(seen));
+    by(panel(), 'button').filter((b) => text(b) === 'Download')[0].props.onClick(); S1.render(); await S1.settle(20); await wait(50);
+    ok(!panel() && saved.length === 1 && /\.orbtheme$/.test(saved[0]), 'K3: Download in the panel bakes and downloads instead', saved.join());
+    S1.unmount(); saved.length = 0;
+
+    // one orb: no checkbox, and Send targets it
+    orbRows = [{ id: 'o1', name: 'Bronze', inSession: false, chosen: false, delivery: null, step: null }];
+    const S2 = mount(HOST.Editor, { app });
+    await S2.settle(20);
+    lastTop(S2).props.onClick(); S2.render(); await S2.settle(10);
+    const p2 = by(S2.tree, 'div', 'st-sp')[0];
+    ok(p2 && !by(p2, 'input').length && /Bronze/.test(text(p2)), 'K3: one orb: just that orb, nothing to tick', p2 && text(p2));
+    seen.length = 0;
+    by(p2, 'button').filter((b) => text(b) === 'Send')[0].props.onClick(); S2.render(); await S2.settle(10);
+    ok(seen[0] && seen[0][1] === '/studio-api/orbs/target' && JSON.stringify(seen[0][2]) === JSON.stringify({ all: true }), 'K3: and Send targets it', JSON.stringify(seen[0]));
+    await wait(1500); await S2.settle(20);
+    S2.unmount();
+
+    // K3, site with no orb: the main button reads Download and simply downloads
+    global.GorbHost = { kind: 'web', send: false, back: site + '/me/designs', from: 'design' };
+    const S3 = mount(HOST.Editor, { app });
+    await S3.settle(20);
+    seen.length = 0;
+    ok(text(lastTop(S3)) === 'Download' && !lastTop(S3).props['aria-haspopup'], 'K3: with no orb the main button reads Download', text(lastTop(S3)));
+    lastTop(S3).props.onClick(); S3.render(); await S3.settle(20); await wait(50);
+    ok(saved.length === 1 && !by(S3.tree, 'div', 'st-sp').length && !seen.some((c) => /orbs|upload/.test(c[1])), 'K3: and it downloads, asking no orb anything', JSON.stringify([saved, seen]));
+    S3.unmount(); saved.length = 0;
+
+    // K3, the hub: Send sends as it always has, and Download is beside it
+    delete global.GorbHost;
+    global.fetch = realFetch;
+    const S4 = mount(HOST.Editor, { app });
+    await S4.settle(20);
+    const sec = by(top(S4), 'button', 'st-alt')[0];
+    ok(text(lastTop(S4)) === 'Send' && !lastTop(S4).props['aria-haspopup'] && sec && text(sec) === 'Download', 'K3: on the hub, Send with Download beside it', by(top(S4), 'button').map(text).join('|'));
+    sec.props.onClick(); S4.render(); await S4.settle(20); await wait(50);
+    ok(saved.length === 1, 'K3: the hub’s Download downloads', saved.join());
+    S4.unmount(); saved.length = 0;
+
+    // K2: an app that draws its own left pane is handed the Start over… door, only over a design
+    let leftCtx = null;
+    const paned = Object.assign({}, app, { panes: { left: (c) => { leftCtx = c; return null; } } });
+    location.search = '?preset=sea&step=colour';
+    const P1 = mount(HOST.Editor, { app: paned });
+    await P1.settle(20);
+    ok(leftCtx && leftCtx.startOver && leftCtx.startOver.label === 'Start over…' && leftCtx.startOver.title === by(top(P1), 'button').filter((b) => text(b) === 'Start over…')[0].props.title,
+      'K2: the pane context carries Start over…, the bar’s own words', JSON.stringify(leftCtx && leftCtx.startOver));
+    leftCtx.startOver.on(); P1.render(); await P1.settle(10);
+    ok(by(P1.tree, 'div', 'st-sheet').length === 1 && !!button(P1, 'Keep what I have') && leftCtx.startOver === null,
+      'K2: it opens the start screen over the design, with the way back, and is not offered on the start itself');
+    await press(P1, 'Keep what I have');
+    ok(!by(P1.tree, 'div', 'st-sheet').length && leftCtx.startOver !== null, 'K2: Keep what I have returns to the design');
+    P1.unmount();
+
+    // E7: a refused bake's reason and the frame rate, together
+    const paced = Object.assign({}, app, { fit: () => ({ rows: 3, cap: 64, want: 15, pace: 12 }) });
+    bakeWhy = 'the moving parts need 9,100 KB';
+    const E7 = mount(HOST.Editor, { app: paced });
+    await E7.settle(20); await wait(HOST.SIZE_PAUSE_MS + 400); await E7.settle(20);
+    const fit = global.__lastFit, rate = (fit.panel || []).filter((r) => r.label === 'Frame rate')[0];
+    ok(fit.dot === 'var(--danger)' && /12 fps/.test(fit.text) && /not baked/.test(fit.text), 'E7: the readout keeps the fps beside the red dot’s word', fit.text);
+    ok(rate && /about 12 of 15/.test(rate.text), 'E7: and the panel’s frame rate row still has the rate', JSON.stringify(fit.panel));
+    bakeWhy = null;
+    E7.unmount();
+
+    location.search = '';
+    T.saveFile = realSave;
+    delete location.assign;
+    global.parent = undefined;
+    delete global.GorbHost;
   }
 
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

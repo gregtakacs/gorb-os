@@ -610,5 +610,59 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(COLOUR.test(probe) && !LINT[4][1].some((r) => r.test(probe)), 'the colour lint catches a hex literal back in a style object');
 }
 
+// ---- K3 (v1.9.4): the top bar's Send panel, and the hub's Download beside its Send
+{
+  const sec = fn, pri = fn;
+  const t = render(S.TopBar, { crumb: 'Clock', secondary: { label: 'Download', title: 'd', on: sec }, primary: { label: 'Send', on: pri, popup: true, open: false } });
+  const bs = by(t, 'button');
+  ok(text(bs[bs.length - 2]) === 'Download' && bs[bs.length - 2].props.onClick === sec && text(bs[bs.length - 1]) === 'Send' && bs[bs.length - 1].props.onClick === pri,
+    'the secondary sits just before the primary, which stays last', bs.map(text).join('|'));
+  ok(bs[bs.length - 1].props['aria-haspopup'] === 'dialog' && bs[bs.length - 1].props['aria-expanded'] === 'false', 'a primary that opens the panel says so');
+  ok(!by(render(S.TopBar, { crumb: 'Clock', primary: { label: 'Send', on: pri } }), 'button', 'st-alt').length, 'no secondary, no button');
+  ok(S.SendPanel({ open: false }) === null, 'a shut panel draws nothing');
+  const acts = { toggle: [], end: [], send: 0, dl: 0, close: 0 };
+  const P = (o) => render(S.SendPanel, Object.assign({ open: true, toggle: (id) => acts.toggle.push(id), end: (id) => acts.end.push(id),
+    onSend: () => acts.send++, onDownload: () => acts.dl++, onClose: () => acts.close++ }, o));
+  const one = P({ orbs: [{ id: 'o1', name: 'Bronze', inSession: false, picked: false, delivery: null, step: null }] });
+  const btn = (n, l) => by(n, 'button').filter((b) => text(b) === l)[0];
+  ok(!by(one, 'input').length && /Bronze/.test(text(one)) && /Not in Studio Mode/.test(text(one)), 'one orb: that orb alone, no checkbox, its Studio Mode said', text(one));
+  ok(!btn(one, 'Send').props.disabled && !btn(one, 'Download').props.disabled, 'Send and Download both on, with nothing to tick');
+  btn(one, 'Send').props.onClick(); btn(one, 'Download').props.onClick();
+  ok(acts.send === 1 && acts.dl === 1, 'Send sends, Download downloads');
+  ok(by(one, 'div', 'st-sp-scrim').length === 1 && (by(one, 'div', 'st-sp-scrim')[0].props.onClick(), acts.close === 1), 'a click beside the panel closes it');
+  const two = P({ orbs: [{ id: 'o1', name: 'Bronze', inSession: false, picked: true }, { id: 'o2', name: '', inSession: true, picked: false,
+    delivery: { state: 'installed', words: 'Installed on Kitchen' }, step: { x: 2, n: 5 } }] });
+  const boxes = by(two, 'input');
+  ok(boxes.length === 2 && boxes[0].props.checked === true && boxes[1].props.checked === false, 'two orbs: a checkbox each, as ticked');
+  boxes[1].props.onChange();
+  ok(acts.toggle.join() === 'o2', 'a tick names its orb');
+  ok(/Unnamed orb/.test(text(two)) && /Updating: step 2 of 5/.test(text(two)) && /Installed on Kitchen/.test(text(two)), 'an unnamed orb, an update and the newest send are said', text(two));
+  ok(btn(two, 'End session') && (btn(two, 'End session').props.onClick(), acts.end.join() === 'o2'), 'End session only on the orb in Studio Mode, and it names it');
+  ok(by(two, 'button').filter((b) => text(b) === 'End session').length === 1, 'and only there');
+  const none = P({ orbs: [{ id: 'o1', name: 'A', picked: false }, { id: 'o2', name: 'B', picked: false }] });
+  ok(btn(none, 'Send').props.disabled === true && /Tick at least one orb/.test(text(none)), 'nothing ticked: Send is off and says why');
+  ok(btn(P({ orbs: [{ id: 'o1', name: 'A', picked: true }], busy: true }), 'Send').props.disabled === true, 'busy: Send is off');
+  const err = P({ orbs: [], error: 'The site did not answer.' });
+  ok(/The site did not answer/.test(text(err)) && btn(err, 'Send').props.disabled === true && !btn(err, 'Download').props.disabled, 'an error is said; Download is still there');
+  ok(/Reading your orbs/.test(text(P({ orbs: [], loading: true }))) && /no orb on your account/.test(text(P({ orbs: [] }))), 'reading, and an account with no orb now');
+}
+
+// ---- E7 (v1.9.4): the reason never takes the frame rate's place
+{
+  const over = S.verdictWords(T.fit({ rows: 30, cap: 24, want: 15, pace: 12 }));
+  ok(over.short === 'Over · 30 / 24 layers · 12 fps', 'over the layer cap the readout keeps the rate', over.short);
+  ok(S.verdictWords(T.fit({ rows: 30, cap: 24 })).short === 'Over · 30 / 24 layers', 'and says none when none is known');
+  ok(S.verdictWords(T.fit({ rows: 3, cap: 24, want: 15, pace: 15 })).short === 'Fits · 15 fps', 'fitting is unchanged');
+  // the panel's reason row is added above the rows it is given, never in place of one
+  S.fitReason('the moving parts need 9,100 KB');
+  const fb = render(S.FitButton, { fit: { dot: 'var(--danger)', text: 'Fits · 4 fps · not baked', panel: [{ label: 'Frame rate', text: 'about 4 of 4 frames a second' }] } });
+  STATE.next = true;
+  const opened = render(S.FitButton, { fit: { dot: 'var(--danger)', text: 'Fits · 4 fps · not baked', panel: [{ label: 'Frame rate', text: 'about 4 of 4 frames a second' }] } });
+  STATE.next = undefined;
+  S.fitReason(null);
+  ok(/4 fps/.test(text(fb)), 'the readout keeps the fps beside the red dot', text(fb));
+  ok(/Why it is red/.test(text(opened)) && /the moving parts need/.test(text(opened)) && /about 4 of 4 frames a second/.test(text(opened)), 'the open panel shows the reason and the rate together', text(opened));
+}
+
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

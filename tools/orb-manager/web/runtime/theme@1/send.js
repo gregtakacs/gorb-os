@@ -55,11 +55,52 @@
       ? raw.api : (kind === 'web' ? '/studio-api' : '/api');
     var send = typeof raw.send === 'boolean' ? raw.send : kind === 'hub';
     var files = typeof raw.files === 'boolean' ? raw.files : kind === 'hub';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub' });
+    // K1 (v1.9.4): where the editor's back arrow goes on a web host that is the top window: the
+    // site's absolute page address and the words' token naming it, both checked again here; a
+    // value of no shape is none (the arrow then keeps the framed hub's message)
+    var back = kind === 'web' && typeof raw.back === 'string' && raw.back.length <= 512 &&
+      /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*$/.test(raw.back) ? raw.back : '';
+    var from = kind === 'web' && typeof raw.from === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.from) ? raw.from : '';
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
   // ---- end GorbHost
+
+  /* K3 (v1.9.4): the owner's orbs, for a web host with Send (the site's studio): which of them a
+   * Send reaches, each one's Studio Mode, and the newest send's state on it. The doors are the
+   * site's own (orb-os-net o3-delivery §2.4): GET /orbs, POST /orbs/target {all: true} |
+   * {orbIds}, POST /orbs/end {orbId}. Each answers {ok: true, data} or {ok: false, message}
+   * and never throws, so the panel can print the site's own sentence.
+   *
+   *   OrbTheme.orbs.list()          // → {ok, orbs: [{id, name, inSession, chosen, delivery, step}], all}
+   *   OrbTheme.orbs.target(ids, n)  // the ids a Send reaches (every orb when all n are named)
+   *   OrbTheme.orbs.end(id)         // ask that orb's Studio Mode session to end */
+  OrbTheme.orbs = OrbTheme.orbs || (function () {
+    var call = async function (path, body) {
+      try {
+        var r = await fetch(OrbTheme.hostUrl(path), body === undefined ? { cache: 'no-store', credentials: 'same-origin' }
+          : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        var j = null; try { j = await r.json(); } catch (e) { j = null; }
+        if (j && j.ok === true) return { ok: true, data: j.data || {} };
+        return { ok: false, message: (j && typeof j.error === 'string' && j.error) || W('send.panel.site-did-not-answer') };
+      } catch (e) { return { ok: false, message: W('send.panel.site-did-not-answer') }; }
+    };
+    var shape = function (a) {
+      if (!a.ok) return a;
+      var d = a.data, orbs = Array.isArray(d.orbs) ? d.orbs : [];
+      return { ok: true, all: d.all === true, orbs: orbs.filter(function (o) { return o && typeof o.id === 'string'; }).map(function (o) {
+        var dl = o.delivery && typeof o.delivery === 'object' && typeof o.delivery.words === 'string' ? { state: String(o.delivery.state || ''), words: o.delivery.words } : null;
+        var st = o.step && typeof o.step === 'object' && isFinite(o.step.x) && isFinite(o.step.n) ? { x: +o.step.x, n: +o.step.n } : null;
+        return { id: o.id, name: typeof o.name === 'string' ? o.name : '', inSession: o.inSession === true, chosen: o.chosen === true, delivery: dl, step: st };
+      }) };
+    };
+    return {
+      list: async function () { return shape(await call('/orbs')); },
+      target: async function (ids, n) { return shape(await call('/orbs/target', ids.length && ids.length === n ? { all: true } : { orbIds: ids.slice() })); },
+      end: async function (id) { return call('/orbs/end', { orbId: id }); },
+    };
+  })();
 
   OrbTheme.sender = function (host) {
     var api = {

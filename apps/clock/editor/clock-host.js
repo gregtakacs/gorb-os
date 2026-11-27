@@ -274,7 +274,8 @@
     var L = ctl.studioVals(Rv).studioLayers || {};
     // change 7 (clock-bench-phase1 §5.2): under the list, For the whole watch, the settings that
     // are no layer; then the Mechanical switch
-    return h(S.Layers, L,
+    // K2 (v1.9.4): the host's Start over… door at the head of the list, as every app's has
+    return h(S.Layers, Object.assign({}, L, { start: c.startOver || null }),
       h('div', { className: 'wc-foot' },
         list(Rv.wholeOpts).length ? h('section', { className: 'wc-whole', 'aria-label': CW('clock.whole-watch') },
           h('div', { className: 'ui-label' }, CW('clock.whole-watch')),

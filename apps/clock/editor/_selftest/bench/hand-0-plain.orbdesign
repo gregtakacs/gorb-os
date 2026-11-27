@@ -1,8 +1,8 @@
 {
  "format": "wc-design",
- "schema": 3,
+ "schema": 4,
  "app": "clock",
- "appVersion": "v1.9.2",
+ "appVersion": "v1.9.4",
  "dial": "skeleton",
  "design": {
   "comps": [
@@ -96,12 +96,7 @@
   "orbTip": 194,
   "cageD": 107,
   "rearFinish": "train",
-  "shAngle": -1,
-  "shDist": 1,
-  "shBlur": 1,
-  "shOp": 1,
-  "shMove": 1,
-  "shRelief": 1
+  "shAngle": -1
  },
  "seeds": {
   "spokes": 1,
@@ -110,8 +105,6 @@
   "finish": 1,
   "etching": 1
  },
- "hands": "auto",
- "handFinish": "auto",
  "caseStyle": "polished",
  "caseMetal": "auto",
  "glassStyle": "domed",

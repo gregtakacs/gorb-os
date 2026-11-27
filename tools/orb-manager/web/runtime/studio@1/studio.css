@@ -113,8 +113,8 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-drawer.open{background:var(--well);padding:0 8px 8px;border-radius:0 0 var(--r) var(--r)}
 .st-drawer.open>.st-dhead{padding-left:0}
 /* Look as pictures (change 6): a choice with thumbnails is a grid of tiles */
-.st-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px;margin-top:2px}
-.st-tile{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:6px 4px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--mut);font-size:11px;line-height:1.2;white-space:normal;text-align:center;overflow-wrap:anywhere;cursor:pointer}
+.st-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px;margin-top:2px}
+.st-tile{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:6px 4px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg);color:var(--mut);font-size:11px;line-height:1.2;white-space:normal;text-align:center;overflow-wrap:break-word;hyphens:manual;cursor:pointer}
 .st-tile:hover{border-color:var(--dim);color:var(--fg)}
 .st-tile.on{border-color:var(--fg);background:var(--card);color:var(--fg);box-shadow:inset 0 0 0 1px var(--fg)}
 .st-tile>canvas{display:block;width:100%;max-width:60px;height:auto;aspect-ratio:1/1;border-radius:50%}

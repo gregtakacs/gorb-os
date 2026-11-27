@@ -1,6 +1,6 @@
 {
  "format": "wc-design",
- "schema": 3,
+ "schema": 4,
  "app": "clock",
  "dial": "sectional",
  "design": {
@@ -91,6 +91,14 @@
      "gap": 82.68,
      "font": "barlow",
      "color": "#2a5db0"
+    },
+    "style": "pencil",
+    "finish": "royal",
+    "shade": "3d",
+    "shadow": {
+     "dist": 1,
+     "blur": 1,
+     "op": 1
     }
    },
    {
@@ -100,7 +108,15 @@
     "shows": "minute",
     "length": 193.92,
     "width": 7.676,
-    "cap": 6.868
+    "cap": 6.868,
+    "style": "pencil",
+    "finish": "royal",
+    "shade": "3d",
+    "shadow": {
+     "dist": 1,
+     "blur": 1,
+     "op": 1
+    }
    },
    {
     "id": "h3",
@@ -110,7 +126,15 @@
     "finish": "magenta",
     "length": 197.96,
     "width": 2.424,
-    "cap": 6.868
+    "cap": 6.868,
+    "style": "pencil",
+    "sec": "classic",
+    "shade": "3d",
+    "shadow": {
+     "dist": 1,
+     "blur": 1,
+     "op": 1
+    }
    }
   ],
   "glare": {
@@ -149,12 +173,7 @@
   "orbTip": 194,
   "cageD": 107,
   "rearFinish": "train",
-  "shAngle": -1,
-  "shDist": 1,
-  "shBlur": 1,
-  "shOp": 1,
-  "shMove": 1,
-  "shRelief": 1
+  "shAngle": -1
  },
  "seeds": {
   "spokes": 1,
@@ -163,8 +182,6 @@
   "finish": 1,
   "etching": 1
  },
- "hands": "auto",
- "handFinish": "auto",
  "caseStyle": "none",
  "caseMetal": "steel",
  "glassStyle": "domed",

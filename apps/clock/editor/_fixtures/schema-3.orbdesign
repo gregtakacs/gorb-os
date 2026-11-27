@@ -1,0 +1,242 @@
+{
+ "format": "wc-design",
+ "schema": 3,
+ "app": "clock",
+ "appVersion": "v1.9.2",
+ "made": "2026-11-27T03:31:10.652Z",
+ "dial": "perpetual",
+ "design": {
+  "comps": [
+   {
+    "id": "c1",
+    "type": "subdial",
+    "host": "dial",
+    "angle": 0,
+    "dist": 106,
+    "rot": 0,
+    "size": 58,
+    "style": "azure",
+    "open": 0,
+    "drop": 0.5
+   },
+   {
+    "id": "c2",
+    "type": "subdial",
+    "host": "dial",
+    "angle": 90,
+    "dist": 106,
+    "rot": 0,
+    "size": 58,
+    "style": "azure",
+    "open": 0,
+    "height": -0.6
+   },
+   {
+    "id": "c3",
+    "type": "subdial",
+    "host": "dial",
+    "angle": 270,
+    "dist": 106,
+    "rot": 0,
+    "size": 58,
+    "style": "azure",
+    "open": 0,
+    "drop": 1.2
+   },
+   {
+    "id": "c4",
+    "type": "subdial",
+    "host": "dial",
+    "angle": 180,
+    "dist": 106,
+    "rot": 0,
+    "size": 58,
+    "style": "azure",
+    "open": 0,
+    "rim": 1
+   },
+   {
+    "id": "c5",
+    "type": "wheel",
+    "host": "c4",
+    "angle": 180,
+    "dist": 8,
+    "rot": 0,
+    "size": 34,
+    "shows": "moon"
+   },
+   {
+    "id": "c5k",
+    "type": "cutout",
+    "host": "c5",
+    "shape": "moon"
+   },
+   {
+    "id": "h1",
+    "type": "hand",
+    "host": "c1",
+    "shows": "month",
+    "length": 49.29,
+    "width": 4.06,
+    "cap": 4.872,
+    "proportion": "small",
+    "scale": {
+     "style": "classic",
+     "gap": 8.71
+    },
+    "color": "#aa3322"
+   },
+   {
+    "id": "h2",
+    "type": "hand",
+    "host": "c2",
+    "shows": "date",
+    "length": 49.29,
+    "width": 4.06,
+    "cap": 4.872,
+    "proportion": "small",
+    "scale": {
+     "style": "classic",
+     "gap": 8.71
+    }
+   },
+   {
+    "id": "h3",
+    "type": "hand",
+    "host": "c3",
+    "shows": "day",
+    "length": 49.29,
+    "width": 4.06,
+    "cap": 4.872,
+    "proportion": "small",
+    "scale": {
+     "style": "classic",
+     "gap": 8.71
+    }
+   },
+   {
+    "id": "h4",
+    "type": "hand",
+    "host": "dial",
+    "shows": "hour",
+    "length": 132,
+    "width": 10,
+    "cap": 6.8,
+    "scale": {
+     "style": "batons",
+     "gap": 84
+    },
+    "finish": "steel"
+   },
+   {
+    "id": "h5",
+    "type": "hand",
+    "host": "dial",
+    "shows": "minute",
+    "length": 192,
+    "width": 7.6,
+    "cap": 6.8,
+    "shade": "3d",
+    "lume": "none",
+    "motion": {
+     "cadence": "jump"
+    }
+   },
+   {
+    "id": "h6",
+    "type": "hand",
+    "host": "dial",
+    "shows": "second",
+    "length": 196,
+    "width": 2.4,
+    "cap": 6.8,
+    "sec": "flieger"
+   },
+   {
+    "id": "h7",
+    "type": "hand",
+    "host": "c3",
+    "shows": "second",
+    "length": 40,
+    "width": 1.8,
+    "cap": 3,
+    "motion": {
+     "cadence": "step",
+     "steps": 4
+    }
+   }
+  ],
+  "secStyle": "needle",
+  "handLume": "#cfe8b0",
+  "handShade": "flat"
+ },
+ "cfg": {
+  "tick": "4",
+  "favour": "sweep",
+  "plan": "",
+  "shSmooth": 0,
+  "balance": "1",
+  "plate": "train",
+  "spokes": "train",
+  "etching": "none",
+  "pinion": "on",
+  "center": "jewel",
+  "finish": "train",
+  "glow": 1,
+  "temp": 2200,
+  "innerAngle": 90,
+  "outerLight": 1,
+  "outerAngle": 315,
+  "outerTemp": 2200,
+  "trainAngle": 0,
+  "plateAngle": 0,
+  "plateScale": 1,
+  "hue": 30,
+  "hueSat": 0,
+  "outerHue": 210,
+  "outerSat": 0,
+  "wb": 6500,
+  "orbD": 128,
+  "orbTip": 194,
+  "cageD": 107,
+  "rearFinish": "train",
+  "shAngle": -1,
+  "shDist": 1.6,
+  "shBlur": 0.7,
+  "shOp": 0.8,
+  "shMove": 1,
+  "shRelief": 1,
+  "shColor": "#203040"
+ },
+ "seeds": {
+  "spokes": 1,
+  "pinion": 1,
+  "center": 1,
+  "finish": 1,
+  "etching": 1
+ },
+ "hands": "dauphine",
+ "handFinish": "auto",
+ "caseStyle": "polished",
+ "caseMetal": "auto",
+ "glassStyle": "domed",
+ "train": "classic",
+ "caseOpen": 221.5,
+ "themeName": "Hands fixture",
+ "sounds": {
+  "tick": "pocket",
+  "pattern": "count",
+  "slots": {
+   "chime_q1": "westminster_q1",
+   "chime_half": "westminster_q2",
+   "chime_q3": "westminster_q3",
+   "chime_hour": "westminster_q4",
+   "strike_hour": "bell_hour",
+   "jump_date": "teacup_clink"
+  },
+  "up": {},
+  "seed": 1
+ },
+ "art": true,
+ "assets": []
+}

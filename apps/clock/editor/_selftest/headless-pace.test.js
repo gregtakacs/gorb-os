@@ -59,8 +59,9 @@ const staticMoon = {
 };
 const iS = mount('modern');
 iS.state.designs.modern = staticMoon;
-const onSh = iS._devPace({ fps: 15, measured: true, car: false });   // DEF leaves shMove/shOp at 1
-iS.setCfg('shMove', 0);
+const onSh = iS._devPace({ fps: 15, measured: true, car: false });   // a hand that names no shadow casts one
+// E1: the swept hand's OWN shadow is the twin priced; switching another hand's off changes nothing
+iS.setHandShadow(iS.centreHand('second').id, { off: true });
 const offSh = iS._devPace({ fps: 15, measured: true, car: false });
 ok(onSh.cross === 1 && onSh.cov > 0, 'a static moon crossed by the sweep is priced (cov>0)', 'cov=' + onSh.cov.toFixed(4));
 ok(onSh.pace < offSh.pace,

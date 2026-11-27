@@ -101,7 +101,7 @@ ok(hrRow && hrRow.canMove && hrRow.pathOpts.length === Object.keys(E.MOTION_PATH
 // a hand on a fan flies back, and its flyback time is offered even when it sweeps (it was hidden)
 const mnRow = panel('minute');
 ok(mnRow && mnRow.showMotionNums && !mnRow.easeOff && /Flyback/.test(mnRow.easeTip) && mnRow.ease === 700, 'a fan\u2019s sweeping hand offers its flyback ease', mnRow && JSON.stringify([mnRow.showMotionNums, mnRow.easeOff, mnRow.ease]));
-ok(hrRow.cadOpts.some((o) => o.v === 'jump' && o.sel) && !hrRow.cadOpts.some((o) => o.v === 'stop-to-go'), 'and the cadence; stop-to-go only on a seconds hand');
+ok(hrRow.moveVal === 'jump' && hrRow.moveOpts.map((o) => o.v).join() === 'sweep,jump' && !hrRow.moveOpts.some((o) => o.v === 'stop'), 'and Moves: Sweep or Jump; stop-to-go only on a seconds hand', JSON.stringify([hrRow.moveVal, hrRow.moveOpts]));
 const secRow = panel('second');
 ok(secRow.isSlide && secRow.pathOpts.find((o) => o.sel).v === 'slide' && secRow.bLabel === 'Travel' && secRow.bVal === 150 && secRow.trackAngle === 0,
    'a hand fitted to a slider slides along its own track, its travel and angle its own', JSON.stringify([secRow.bLabel, secRow.bVal, secRow.trackAngle]));
@@ -159,10 +159,11 @@ ok(global.hand3(it.design(), 'old').motion.path === 'disc' && global.hand3(it.de
      rows + ' rows' + (bad.length ? '; ' + bad[0] : ''));
 }
 
-// ---- CE6: a hand drag stands on its hour detent --------------------------------------------
-// The drag path (onDown -> onMove -> flushDrag) magnets a hand to the marker set it is read
-// against — inside the tolerance only, and not at all on Alt — and leaves a flare, an opening,
-// the balance wheel and the drag's own distance rounding exactly as they were.
+// ---- E3 (owner, 2026-11-26): pivots snap, not hours ------------------------------------------
+// The drag path (onDown -> onMove -> flushDrag): a hand's pivot snaps to the dial's centre, a
+// sub-dial's centre and another hand's pivot; a sub-dial's centre snaps to a hand's pivot and the
+// dial's centre (never another sub-dial's) and carries what is mounted on it; Alt places freely.
+// A flare, an opening and the balance wheel stand where they are put, as before.
 {
   global.requestAnimationFrame = () => 1;                                 // onMove defers; the test flushes by hand
   it.forceUpdate = () => { };
@@ -171,64 +172,75 @@ ok(global.hand3(it.design(), 'old').motion.path === 'disc' && global.hand3(it.de
   const ev = (x, y, mod) => ({ clientX: x, clientY: y, pointerId: 1, currentTarget: stageEl, altKey: !!mod });
   const kOf = () => { const f = it.face(); return (f.inset || 1) * (f.dynK || 1); };
   const toScreen = (x, y) => [233 + (x - 233) * kOf(), 233 + (y - 233) * kOf()];
-  // Grab the part at its own point, so the drag carries no offset, then move the cursor to the
-  // dial point that reads (deg, dist) about the centre the part is aligned to. onDown's hit test
-  // reaching another part (a sub-dial's rim crosses a hand's) is not what is under check here,
-  // so an unarmed grab arms the same drag the grab would have armed.
-  function aim(id, deg, dist, mod) {
-    const fc = it.face(), gg = fc.lay.G[id], hd = fc.hands.find((q) => q.id === id) || gg;
-    it.drag = null; it._pend = null; it._detent = null; it._clickAt = null;
-    it.setState({ status: '' });
-    it.onDown(ev(hd.x, hd.y));
-    if (!it.drag || it.drag.id !== id) { it.drag = { kind: 'comp', id: id, ox: 0, oy: 0 }; }
-    const a = (deg + (gg.hrot || 0)) * Math.PI / 180;
-    const pt = toScreen(gg.hx + Math.sin(a) * dist - gg.x + hd.x, gg.hy - Math.cos(a) * dist - gg.y + hd.y);
-    it.onMove(ev(pt[0], pt[1], mod));
-    const pend = it._pend, armed = it.drag.id;
+  const pos = (id) => { const g = it.face().lay.G[id]; return [g.x, g.y]; };
+  const near = (a, b, e) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= (e == null ? 0.02 : e);
+  // grab the part at its own point (no offset), move the cursor to dial point (x, y), let go
+  function dragTo(id, x, y, mod) {
+    const fc = it.face(), g = fc.lay.G[id];
+    it.drag = null; it._pend = null; it._clickAt = null; it.setState({ status: '' });
+    it.onDown(ev(...toScreen(g.x, g.y)));
+    if (!it.drag || it.drag.id !== id) it.drag = { kind: 'comp', id, ox: 0, oy: 0, carry: it.carriedBy(id, fc) };
+    it.onMove(ev(...toScreen(x, y), mod));
+    const snap = it._snap, pend = it._pend;
     it.flushDrag();
-    const status = it.state.status, c = it.design().comps.find((q) => q.id === id);
+    const status = it.state.status;
     it.onUp();
-    return { pend, armed, angle: c.angle, dist: c.dist, status };
+    return { snap, pend, status, at: pos(id) };
   }
-  const flux0 = () => it.setState({ designs: { flux: E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.flux.design))) }, dial: 'flux' });
-  flux0();
-  const hrId = hid('hour'), mnId = hid('minute');
-  ok(it.face().lay.G[hrId] && it.face().lay.G[hrId].hrot === 0, 'the hour hand of Flux is drag-ready at its own centre');
-  let r = aim(hrId, 88, 60);
-  ok(r.armed === hrId && r.pend.angle === 90 && r.angle === 90 && r.dist === 60,
-     'a hand dragged to 88° writes the hour: exactly 90°', JSON.stringify([r.pend, r.angle, r.dist]));
-  ok(/\b3\b/.test(r.status) && /90/.test(r.status), 'and the status line names the hour it took', r.status);
-  r = aim(hrId, 92, 60);
-  ok(r.pend.angle === 90 && r.angle === 90 && r.dist === 60, 'and one dragged to 92° writes 90° too', JSON.stringify([r.pend, r.dist]));
-  r = aim(hrId, 86, 60);
-  ok(r.pend.angle === 86 && r.angle === 86 && r.dist === 60 && !/detent/i.test(r.status),
-     'one dragged to 86° keeps 86°, and says nothing about it', JSON.stringify([r.pend, r.angle, r.status]));
-  flux0();
-  r = aim(hrId, 88, 60, true);
-  ok(r.pend.angle === 88 && r.angle === 88 && !/detent/i.test(r.status),
-     'Alt means fine: the same drag with Alt writes the raw angle', JSON.stringify([r.pend, r.angle, r.status]));
-  flux0();
-  r = aim(mnId, 88, 60);
-  ok(r.pend.angle === 90 && /\b15\b/.test(r.status),
-     'a minute hand on a sixty-marker track stands on its own detent, and is named by it', JSON.stringify([r.pend, r.status]));
-  flux0();
-  r = aim(hrId, 88, 61.3);
-  ok(r.dist === 61.5, 'the magnet leaves the distance rounding as it is (61.3 px is 61.5)', JSON.stringify([r.pend, r.dist]));
-  r = aim(hrId, 86, 61.3);
-  ok(r.dist === 61.5 && r.angle === 86, 'with the magnet off the same aim writes the same distance', JSON.stringify([r.pend, r.dist]));
-  // a part that is not a hand goes where it is put
+  const sk0 = () => it.setState({ designs: { skeleton: E.canonDesign(JSON.parse(JSON.stringify(it.preset('skeleton').design))) }, dial: 'skeleton', sel: null, selKind: null });
+  sk0();
+  const SUB = 'c2', HR = 'h2', MN = 'h3', SEC = 'h1';                    // Skeleton: small seconds h1 on c2, hour and minute on the dial
+  ok(it.design().comps.find((c) => c.id === SEC).host === SUB && !('dragDetent' in it) && !('detentOf' in it), 'Skeleton is the bench, and the CE6 hour magnet is gone');
+  const c2 = pos(SUB);
+  let r = dragTo(HR, c2[0] + 8, c2[1] - 5);
+  ok(near(r.at, c2) && r.snap && r.snap.kind === 'sub', 'a hand dragged 9 px from a sub-dial’s centre lands its pivot exactly on it', JSON.stringify([r.at, c2, r.pend]));
+  ok(/centre of/.test(r.status) && /Alt/.test(r.status), 'and the status line says what it snapped to, and how not to', r.status);
+  r = dragTo(HR, 233 + 6, 233 + 7);
+  ok(near(r.at, [233, 233]) && r.pend.dist === 0, 'dragged 9 px from the dial’s centre it lands on the centre: distance 0', JSON.stringify(r.pend));
+  ok(/dial’s centre/.test(r.status), 'and says so', r.status);
+  r = dragTo(HR, 233 + 6, 233 + 7, true);
+  ok(!r.snap && Math.abs(r.pend.dist - 9) <= 0.5 && /freely/.test(r.status), 'with Alt the same drag places it freely (9 px out), and says nothing snapped', JSON.stringify([r.pend, r.status]));
+  r = dragTo(HR, 233 + 20, 233);
+  ok(!r.snap && r.pend.dist === 20 && r.pend.angle === 90, 'outside the magnet (20 px) it goes where it is put, on the half-pixel and the whole degree', JSON.stringify(r.pend));
+  // another hand's pivot: park the minute hand somewhere free, then bring the hour hand near it
+  dragTo(MN, 233 + 60, 233 + 90, true);
+  const mn = pos(MN);
+  r = dragTo(HR, mn[0] - 7, mn[1] + 6);
+  ok(near(r.at, mn) && r.snap && r.snap.kind === 'pivot' && String(r.snap.id) === MN, 'a hand dragged near another hand’s pivot lands on that pivot', JSON.stringify([r.at, mn]));
+  ok(/pivot of/.test(r.status), 'and names the hand it snapped to', r.status);
+  ok(it.constructor.SNAP_R >= 12, 'the magnet reaches far enough to feel in use: ' + it.constructor.SNAP_R + ' px');
+  // a sub-dial: snaps to a hand's pivot and carries the hands mounted on it
+  sk0();
+  dragTo(HR, ...pos(SUB));                                                // the hour hand pivots at c2's centre (hosted on the dial)
+  dragTo(MN, 233 - 80, 233 + 60, true);                                   // the minute hand stands elsewhere
+  const mn2 = pos(MN), carry = it.carriedBy(SUB, it.face());
+  ok(carry.length === 1 && String(carry[0]) === HR, 'the sub-dial carries the hand pivoted at its centre (its own hand rides it already)', JSON.stringify(carry));
+  r = dragTo(SUB, mn2[0] + 6, mn2[1] - 8);
+  ok(near(r.at, mn2) && r.snap && r.snap.kind === 'pivot', 'a sub-dial dragged near a hand’s pivot centres on it', JSON.stringify([r.at, mn2]));
+  ok(near(pos(HR), r.at) && near(pos(SEC), r.at), 'and carries what is mounted on it: the hand pivoted at its centre and its own seconds hand', JSON.stringify([pos(HR), pos(SEC), r.at]));
+  ok(/carrying/.test(r.status), 'the status line says it carried them', r.status);
+  r = dragTo(SUB, 233 + 5, 233 - 6);
+  ok(near(r.at, [233, 233]) && near(pos(HR), [233, 233]), 'and near the dial’s centre it centres there, still carrying them', JSON.stringify(r.at));
+  // never onto another sub-dial's centre: Perpetual has four
+  it.setState({ designs: { perpetual: E.canonDesign(JSON.parse(JSON.stringify(it.preset('perpetual').design))) }, dial: 'perpetual' });
+  const p2 = pos('c2');
+  r = dragTo('c1', p2[0] + 5, p2[1] + 5);
+  ok(!r.snap && !near(r.at, p2, 1), 'a sub-dial is not pulled onto another sub-dial’s centre (nor onto the hand standing there)', JSON.stringify([r.at, p2]));
+  ok(it.constructor.snapTargets({ id: 'c1', type: 'subdial' }, it.face().lay.G, it.face().lay.subs, it.face().hands.map((h) => h.id), []).every((t) => t.kind !== 'sub'), 'its targets hold no sub-dial centre at all');
+  // a part that is not a hand or a sub-dial goes where it is put
   it.setState({ designs: { skeleton: E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.skeleton.design))) }, dial: 'skeleton' });
   it.addComp('flare'); it.addComp('opening'); it.addComp('opening');
   const cs0 = it.design().comps, flId = cs0.filter((c) => c.type === 'flare').pop().id;
   const opIds = cs0.filter((c) => c.type === 'opening').map((c) => c.id), balId = opIds[opIds.length - 1], opId = opIds[opIds.length - 2];
   it.setComp(balId, { show: 'balance' });
-  ok(it.design().comps.find((c) => c.id === balId).show === 'balance', 'the balance wheel is an opening the drag can find');
-  r = aim(flId, 88, 110);
-  ok(r.pend.angle === 88 && r.angle === 88 && r.dist === 110, 'the same drag on a flare writes the raw angle', JSON.stringify([r.pend, r.angle]));
-  r = aim(opId, 92, 120);
-  ok(r.pend.angle === 92 && r.angle === 92 && r.dist === 120, 'and on an opening', JSON.stringify([r.pend, r.angle]));
-  r = aim(balId, 88, 120);
-  ok(r.pend && !('dist' in r.pend) && r.pend.angle === 88, 'the balance wheel still writes its angle only', JSON.stringify(r.pend));
+  // (deg, dist) about the centre the part is aligned to, as its own angle and distance read
+  const aimAt = (id, deg, dist) => { const g = it.face().lay.G[id], a = (deg * Math.PI) / 180 + (g.hrot || 0); return [g.hx + Math.sin(a) * dist, g.hy - Math.cos(a) * dist]; };
+  r = dragTo(flId, ...aimAt(flId, 88, 110));
+  ok(r.pend.angle === 88 && r.pend.dist === 110 && !r.snap, 'a flare goes where it is put', JSON.stringify(r.pend));
+  r = dragTo(opId, ...aimAt(opId, 92, 120));
+  ok(r.pend.angle === 92 && r.pend.dist === 120 && !r.snap, 'and an opening', JSON.stringify(r.pend));
+  r = dragTo(balId, ...aimAt(balId, 88, 120));
+  ok(r.pend && !('dist' in r.pend), 'the balance wheel still writes its angle only', JSON.stringify(r.pend));
 }
 
 console.log(fails ? fails + ' FAILED of ' + checked : 'all green (' + checked + ' checks)');

@@ -42,7 +42,8 @@ function walk() {
   for (const dial of Object.keys(E.PRESETS)) {
     const it = mount(dial);
     const comps = it.design().comps || [];
-    for (const [tab] of it.TABS) {
+    // E1: a hand's pane is reached by selecting it (tab 'hands', no longer a tab of its own)
+    for (const [tab] of it.TABS.concat(it.TABS.some(([t]) => t === 'hands') ? [] : [['hands']])) {
       const sels = [{ sel: null, selKind: null }].concat(comps.map((c) => ({ sel: c.id, selKind: c.type === 'hand' ? 'hand' : 'comp' })));
       for (const x of sels) {
         if (x.sel && tab !== 'comps' && tab !== 'hands') continue;
@@ -62,7 +63,7 @@ function walk() {
 // every kind of part (one of each added to Skeleton), each pane's rows sorted by the kit's own
 // OrbStudio.depthGroups with the pane's entry in clock-depth.js. Answers what each view drew and
 // how it was sorted, by key, so a reword can be held to the same sort.
-const PANE_VIEWS = [['dial', 'dial', { sel: 'dial', selKind: 'dial' }], ['dial', 'hands'], ['dial', 'timing'], ['movement', 'move'], ['movement', 'insides'], ['finish', 'light'], ['finish', 'case'], ['finish', 'sound']];
+const PANE_VIEWS = [['dial', 'dial', { sel: 'dial', selKind: 'dial' }], ['dial', 'timing'], ['movement', 'move'], ['movement', 'insides'], ['finish', 'light'], ['finish', 'case'], ['finish', 'sound']];
 function depthWalk() {
   const out = { views: 0, lost: [], nopane: [], seen: {}, sig: [], looks: {} };
   for (const dial of Object.keys(E.PRESETS)) {
@@ -226,15 +227,16 @@ for (const id of Object.keys(orig)) D[id] = orig[id];
 // ---- CE3/CE4 (v1.9.2-ED): the keys this round added or moved are complete words ----
 {
   const WD = D['words:clock@en'], KD = D['words:kit@en'];
-  ok(WD['clock.drop'] && WD['clock.drop'].text && WD['clock.drop'].hint, 'CE4: clock.drop carries a label and a hint', JSON.stringify(WD['clock.drop']));
-  ok(/Distance/.test(WD['clock.drop'].hint), 'CE4: the drop hint names the shared Distance slider it rides on', WD['clock.drop'].hint);
-  ok(WD['clock.drop-follows'] && WD['clock.drop-follows'].text && WD['clock.drop-follows'].hint, 'CE4: clock.drop-follows carries its value word and a hint', JSON.stringify(WD['clock.drop-follows']));
+  // E2 (owner, 2026-11-26): the sub-dial's drop is its own; no word says it rides a shared slider
+  ['clock.drop-shadow', 'clock.drop-distance'].forEach((k) => ok(WD[k] && WD[k].text && WD[k].hint && !/shared|Distance slider/.test(WD[k].hint), 'E2: ' + k + ' carries a label and a hint, and names no shared slider', JSON.stringify(WD[k])));
+  ok(!WD['clock.drop'] && !WD['clock.drop-follows'] && !WD['clock.drop-shadow-hand-twins-and-plate'] && !WD['clock.hand-set'], 'E1/E2: the shared drop, the hand set and their words are gone');
   ok(KD['studio.why-the-dot-is-red'] && KD['studio.why-the-dot-is-red'].text && KD['studio.why-the-dot-is-red'].hint, 'CE7: the fit panel\u2019s row label is a kit word with a hint', JSON.stringify(KD['studio.why-the-dot-is-red']));
   ok(WD['clock.mechanical'].text && WD['clock.mechanical'].hint, 'CE3: clock.mechanical keeps its key name, and carries text plus a hint', JSON.stringify(WD['clock.mechanical']));
   ok(WD['clock.mechanical-warn-when-the-stack-could'].text, 'CE3: the tip key that received the moved sentence still has its text');
-  ok(/each raised face may add drop of its own/.test(WD['clock.cast-shadows-note'].hint), 'CE4: the cast-shadows note now says the direction, strength and blur are the dial\u2019s and each face may add drop', WD['clock.cast-shadows-note'].hint.slice(0, 60));
-  ok(/own Drop grows that price/.test(WD['clock.cast-shadows-note-lifted'].hint), 'CE4: the lifted note says the estimate prices a face\u2019s own drop', WD['clock.cast-shadows-note-lifted'].hint.slice(0, 60));
-  ok(Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.drop')), 'CE4: the depth walk drew the Drop row and sorted it into exactly one group of the sub-dial pane');
+  ok(Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.drop-distance')), 'E2: the depth walk drew the sub-dial\u2019s own Drop distance and sorted it into exactly one group of its pane');
+  ok(Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.casts-a-shadow')) && Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.copy-look-hands')), 'E1: the depth walk drew a hand\u2019s own shadow and its Copy this look to\u2026 rows');
+  const E1W = Object.keys(WD).filter((k) => /^clock\.(copied-look|copy-|moves|lume-own|shadow|casts-a-shadow|hand-shadow-note|all-hands|drop-|snap-|timing-motion-on-hands)/.test(k));
+  ok(E1W.length >= 30 && E1W.every((k) => !/\u2014/.test((WD[k].text || '') + (WD[k].hint || ''))), 'E1-E3: the new words carry no em dash (' + E1W.length + ')', E1W.filter((k) => /\u2014/.test((WD[k].text || '') + (WD[k].hint || ''))).join(','));
 }
 
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

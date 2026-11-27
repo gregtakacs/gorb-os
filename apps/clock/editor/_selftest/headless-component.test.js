@@ -53,21 +53,17 @@ const txt = (s) => ({ name: 'x', _url: 'data:text/plain;base64,' + Buffer.from(s
   const r0 = i1.applyDesignContent({ dial: 'skeleton', design: E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.skeleton.design))),
     assets: [{ id: 'bg-9', name: 'bg9.png', kind: 'png', dataUrl: U_BG }] }, 'x.orbdesign');
   ok(E.assetKnown('bg-9') && global.localStorage.getItem('wc.assets') === null, 'opening a design takes its art into the session and writes none of it to the browser', String(r0));
-  // ---- the two shadow switches, and which one the pace readout answers to --------
-  const iS = mk();
-  iS.castShadowsOn(false);
-  eq([iS.cfg().shMove, iS.cfg().shOp], [0, 1], 'Cast shadows off writes the moving gate and leaves the art alone');
-  iS.castShadowsOn(true);
-  eq(iS.cfg().shMove, 1, 'and back on restores the twins without disturbing anything else');
-  iS.setCfg('shOp', 0.5);
-  iS.staticShadowsOn(false);
-  // P5d.3j: relief has its own gate; it no longer zeroes the opacity the cast shadows share
-  eq([iS.cfg().shRelief, iS.cfg().shOp, iS.cfg().shMove], [0, 0.5, 1], 'Plate relief off closes its own gate and leaves the cast shadows on');
-  iS.staticShadowsOn(true);
-  eq([iS.cfg().shRelief, iS.cfg().shOp], [1, 0.5], 'and back on, the strength the author left is untouched');
-  eq(iS.opts(null, true).shRelief, 1, 'opts carries the relief gate to the engine');
-  eq(iS.opts(null, true).shMove, 1, 'opts carries the moving gate, so the preview and the bake see it');
-  ok(iS.mvKey(true).shMove === undefined, 'the moving gate is no reason to resample the bank');
+  // ---- E1: each hand's own shadow switch, and which one the pace readout answers to --------
+  const iS = mk(), sec = iS.design().comps.find((c) => c.type === 'hand');
+  ok(sec && iS.handCasts(sec), 'a hand that names no shadow casts the default one', JSON.stringify(sec && sec.shadow));
+  iS.setHandShadow(sec.id, { off: true });
+  ok(!iS.handCasts(iS.handComp(sec.id)) && iS.handComp(sec.id).shadow.op === 1, 'Casts a shadow off closes that hand\u2019s moving gate and leaves its strength alone', JSON.stringify(iS.handComp(sec.id).shadow));
+  ok(iS.design().comps.filter((c) => c.type === 'hand' && c.id !== sec.id).every((c) => iS.handCasts(c)), 'and every other hand still casts');
+  iS.setHandShadow(sec.id, { off: null });
+  ok(iS.handCasts(iS.handComp(sec.id)), 'and back on restores its twin');
+  ok(iS.opts(null, true).shMove === undefined && iS.opts(null, true).shDist === undefined && iS.opts(null, true).shRelief === undefined,
+    'opts carries no shared shadow any more: the light\u2019s direction (shAngle) alone', JSON.stringify(Object.keys(iS.opts(null, true)).filter((k) => /^sh/.test(k))));
+  ok(iS.mvKey(true).indexOf('shDist') < 0, 'and no hand\u2019s shadow is reason to resample the bank');
   // ---- the baked preview plane (docs/history/theme-preview-plan.md) ------------------
   // Every bake carries an ID photo: the dial at the design pose, nearest halved
   // to 232². The picker page, the glass, and the hub all paint this one plane, so

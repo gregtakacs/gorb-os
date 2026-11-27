@@ -54,11 +54,11 @@ const optName = (table, k, fallback) => {
 const clockRefusal = (code, vars, message) => (window.OrbStudio && window.OrbStudio.refusal ? window.OrbStudio.refusal(code, vars, message)
   : Object.assign(new Error(message), { code, vars: vars || {} }));
 class Component extends DCLogic {
-  DEF = { tick: 'sweep', favour: 'sweep', plan: '', shSmooth: 0, balance: '1', plate: 'train', spokes: 'train', etching: 'none', pinion: 'on', center: 'jewel', finish: 'train', glow: 1, temp: 2200, innerAngle: 90, outerLight: 1, outerAngle: 315, outerTemp: 2200, trainAngle: 0, plateAngle: 0, plateScale: 1, hue: 30, hueSat: 0, outerHue: 210, outerSat: 0, wb: 6500, orbD: 128, orbTip: 194, cageD: 107, rearFinish: 'train', shAngle: -1, shDist: 1, shBlur: 1, shOp: 1, shMove: 1, shRelief: 1 };
-  state = { frame: 0, playing: true, slow: false, seam: CW('clock.rendering'), status: '', seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, dial: 'skeleton', designs: {}, sel: null, selKind: null, themeName: '', artSlot: null, pickKey: null, guide: 'auto', hands: 'auto', handFinish: 'auto', hidden: {}, timeMode: 'live', caseStyle: 'polished', caseMetal: 'auto', caseOpen: 221.5, glassStyle: 'domed', train: 'classic', tab: 'start', cfg: {}, addOpen: false, sounds: {}, sndSim: true, sndCut: true, sndMsg: '', render: 'design', wipe: 233, step: 'start', diag: false, more: {} };
+  DEF = { tick: 'sweep', favour: 'sweep', plan: '', shSmooth: 0, balance: '1', plate: 'train', spokes: 'train', etching: 'none', pinion: 'on', center: 'jewel', finish: 'train', glow: 1, temp: 2200, innerAngle: 90, outerLight: 1, outerAngle: 315, outerTemp: 2200, trainAngle: 0, plateAngle: 0, plateScale: 1, hue: 30, hueSat: 0, outerHue: 210, outerSat: 0, wb: 6500, orbD: 128, orbTip: 194, cageD: 107, rearFinish: 'train', shAngle: -1 };
+  state = { frame: 0, playing: true, slow: false, seam: CW('clock.rendering'), status: '', seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, dial: 'skeleton', designs: {}, sel: null, selKind: null, themeName: '', artSlot: null, pickKey: null, guide: 'auto', hidden: {}, timeMode: 'live', caseStyle: 'polished', caseMetal: 'auto', caseOpen: 221.5, glassStyle: 'domed', train: 'classic', tab: 'start', cfg: {}, addOpen: false, sounds: {}, sndSim: true, sndCut: true, sndMsg: '', render: 'design', wipe: 233, step: 'start', diag: false, more: {} };
   KEYS = Object.keys(this.DEF);
   RND = ['spokes', 'pinion', 'center', 'finish', 'etching'];
-  TABS = [['dial', CW('layer.dial')], ['comps', CW('clock.complications')], ['hands', CW('clock.hand-set')], ['timing', CW('clock.timing')], ['move', CW('layer.geartrain')], ['insides', CW('layer.movement')], ['light', CW('clock.light')], ['case', CW('clock.case-glass')], ['sound', CW('clock.sound')], ['export', CW('clock.export')]];
+  TABS = [['dial', CW('layer.dial')], ['comps', CW('clock.complications')], ['timing', CW('clock.timing')], ['move', CW('layer.geartrain')], ['insides', CW('layer.movement')], ['light', CW('clock.light')], ['case', CW('clock.case-glass')], ['sound', CW('clock.sound')], ['export', CW('clock.export')]];
   LAYERS = [
     ['outer', '6', CW('layer.case'), CW('clock.bezel-vignette-halo')],
     ['glass', '5', CW('layer.glass'), CW('clock.reflections-follow-the-outer-light')],
@@ -70,7 +70,7 @@ class Component extends DCLogic {
     ['movement', '1', CW('layer.movement'), CW('clock.static-plate-inner-light')],
   ];
   base = null; gt = []; faces = {}; budgetStats = null; _artKey = null; _ftier = 15; _ftierKey = null; _ftierOcc = null; _rpDiag = null; _occCover = -1; _bk = null; _bp = 0; _Lk = null; _L = null; _mbc = null; _occ = null; _occKey = null; _bi = null; _biKey = null; _hbFps = 0; _rmTimer = 0; _rmAt = 0; _shLast = 0; _opLast = 0; _liveKey = null; _livePending = null; _liveTimer = 0; _liveBusy = false; _plan4 = null;
-  dialEls = {}; handEls = {}; styleEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; artEls = {}; cbs = {};
+  dialEls = {}; styleEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; artEls = {}; cbs = {};
   mainRef = React.createRef();
   paneRef = React.createRef();
   cfg() {
@@ -264,13 +264,10 @@ class Component extends DCLogic {
     // count, which reads this budget — the recursion the get F() guard names
     const liftedIds = {}; (D.order || []).forEach((e) => { if (String(e).indexOf('comp:') === 0) liftedIds[String(e).slice(5)] = 1; });
     /* its drop shadow (plate relief) is part of that still row, so the face repaints with its halo:
-     * priced as the face grown by the drop's reach when relief is on (ESTIMATED: the drop's offset
-     * and blur at its scale, not a panel measurement) */
-    const relOn = !(+c.shRelief === 0) && +c.shOp > 0.01, halo = relOn ? 14 * (+c.shDist || 1) + 10 * (+c.shBlur || 1) : 0;
-    // CE4 (v1.9.2-ED): a face's own drop grows its halo past the shared light's reach, so
-    // the lifted re-blit is priced on the face grown by its own drop, not the plain halo.
-    const dropK = (x) => 1 + Math.max(-1, Math.min(3, +x.drop || 0));
-    const covLift = out.covLift = covOf(crossed.filter((x) => liftedIds[x.id]).map((x) => (halo && x.size != null ? { ...x, size: +x.size + 2 * halo * (relOn ? dropK(x) : 1) } : x)));
+     * priced as the face grown by the reach of the drop it actually casts (ESTIMATED: the drop's
+     * offset and blur at its scale, not a panel measurement). E2: each face's own drop, so a face
+     * whose drop is off, or that sits flush, prices none. */
+    const covLift = out.covLift = covOf(crossed.filter((x) => liftedIds[x.id]).map((x) => { const h = this.dropHalo(x); return h && x.size != null ? { ...x, size: +x.size + 2 * h } : x; }));
     out.liftCov = {}; crossed.forEach((x) => { if (liftedIds[x.id]) out.liftCov[x.id] = covOf([x]); });
     /* Only the MOVING gate doubles the re-blit bill: each twin is a second plate under
      * the wedge. Plate relief is art already in the statics, so shOp changes the look and
@@ -283,7 +280,8 @@ class Component extends DCLogic {
      * shOn) shows a static crossed plate under a moving twin still pays the doubled bill —
      * perpetual's static calendar subdials clamp to 4 for the same reason — so K was NOT
      * narrowed to moving plates. Charge K_TWIN whenever shOn, K_PLAIN only when it is off. */
-    const shOn = +c.shMove > 0.01 && +c.shOp > 0.01;
+    // E1: the twin priced is the swept hand's OWN shadow (each hand casts its own)
+    const shOn = this.handCasts(hc);
     const K_TWIN = 2.31, K_PLAIN = 1.16;
     /* The crossed-plate re-blit is a full per-tick cost, not a marginal add-on to a bank
      * push. A banked subdial the seconds wedge crosses re-composites its whole plate on
@@ -309,27 +307,25 @@ class Component extends DCLogic {
     if (out.pace < out.need) out.why = (tickN ? (n > 1 ? (covLift > 0 ? CW('clock.tickn-ticks-a-second-cross-n-plates', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.tickn-ticks-a-second-cross-n-plates-2', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace })) : (covLift > 0 ? CW('clock.tickn-ticks-a-second-cross-n-plate', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.tickn-ticks-a-second-cross-n-plate-2', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace }))) : (n > 1 ? (covLift > 0 ? CW('clock.sweep-crosses-n-plates-on-cov-of', { n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.sweep-crosses-n-plates-on-cov-of-2', { n: n, cov: Math.round(cov * 100), pace: out.pace })) : (covLift > 0 ? CW('clock.sweep-crosses-n-plate-on-cov-of', { n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.sweep-crosses-n-plate-on-cov-of-2', { n: n, cov: Math.round(cov * 100), pace: out.pace })))) + (shOn && plain > out.pace ? ' ' + CW('clock.cast-shadows-off-predicts-plain-fps', { plain: plain }) : '');
     return out;
   }
-  /* "Cast shadows off" is the pace switch, and it touches the MOVING shadow only.
-   * It writes shMove 0: the bake's alpha gate then skips every twin, so the theme
-   * ships no shadow rows and the device stops re-blitting a second plate under
-   * each moved hand -- roughly twice the pace on a dial whose sweep crosses live
-   * plates. The baked plate relief (a raised or sunken subdial's drop, an
-   * aperture's inner shade) is art, costs nothing per tick, and keeps its own
-   * switch below this one. The last positive value round-trips, so the look
-   * returns exactly as it was left. */
-  castShadowsOn(on) {
-    const cur = +this.cfg().shMove;
-    if (on) this.setCfg('shMove', this._shLast > 0.01 ? this._shLast : 1);
-    else { if (cur > 0.01) this._shLast = cur; this.setCfg('shMove', 0); }
+  /* E1 (owner, 2026-11-26): a hand casts its OWN shadow twin -- the moving shadow, the one that
+   * costs pace: the bake's alpha gate skips a hand whose shadow is off (or at no opacity), so it
+   * ships no twin row and the device re-blits no second plate under it. A hand that names no
+   * shadow casts the default one. */
+  handCasts(hc) {
+    const o = hc && hc.shadow;
+    if (!o || typeof o !== 'object') return true;
+    return o.off !== true && (o.op == null ? 1 : +o.op) > 0.01;
   }
-  /* The static half: the drop the subdial and aperture art carries, composited
-   * into the plate when the dial is drawn. Zeroing it re-samples the art and costs
-   * the dial its depth; it changes no tick cost, which is why it is not the
-   * switch the frame-rate readout answers to. */
-  staticShadowsOn(on) {
-    // P5d.3j: its own gate (shRelief); it had zeroed the shared opacity, which took the cast shadows with it
-    this.setCfg('shRelief', on ? 1 : 0);
-    if (on && !(+this.cfg().shOp > 0.01)) this.setCfg('shOp', this._opLast > 0.01 ? this._opLast : 1);
+  /* E2: the reach of the drop a sub-dial face actually casts, px (0 = none): flush or with its drop
+   * off it casts nothing; raised or sunk, its own distance and softness (a face naming none casts
+   * the default, stretched by a schema-3 `drop` held in memory). The pace model's halo. */
+  dropHalo(x) {
+    const ht = !x || x.height == null ? 1 : +x.height;
+    if (!x || x.type !== 'subdial' || !ht) return 0;
+    const own = x.dropDist != null || x.dropBlur != null || x.dropOp != null;
+    if (!((own && x.dropOp != null ? +x.dropOp : 1) > 0.01)) return 0;
+    const dist = own ? (x.dropDist == null ? 1 : +x.dropDist) : 1 + (ht > 0 ? Math.max(-1, Math.min(3, +x.drop || 0)) : 0);
+    return 14 * dist + 10 * (own && x.dropBlur != null ? +x.dropBlur : 1);
   }
   _budget(forceWant) {
     const T = window.WatchEngine && WatchEngine.TRAINS[this.state.train];
@@ -418,7 +414,20 @@ class Component extends DCLogic {
     }
     return { fps, want, car, needle, rows: r, cap: CAPS[want], measured: true, measuredAt: s.f, why: '', pricing, ...held };
   }
-  preset(id) { return window.WatchEngine.template(id || this.state.dial); }
+  /* A template, as schema 4 reads it (E1/E2): its design through the one 3 → 4 step, so every
+   * hand carries its own look and shadow and every sub-dial its own drop, exactly as the template
+   * drew with its hand set. Memoised per template: the tables never change while the page lives. */
+  preset(id) {
+    id = id || this.state.dial;
+    const T = window.WatchEngine.template(id);
+    if (!T) return T;
+    const m = this._pre || (this._pre = {});
+    if (!m[id] || m[id].src !== T) {
+      const doc = Component.migrateHandsOwn({ dial: id, design: T.design, cfg: {}, hands: T.hands, handFinish: T.handFinish });
+      m[id] = { src: T, val: Object.assign({}, T, { design: doc.design }) };
+    }
+    return m[id].val;
+  }
   design(id) { id = id || this.state.dial; return WatchEngine.canonDesign(JSON.parse(JSON.stringify(this.state.designs[id] || this.preset(id).design))); }
   train(id) { WatchEngine.tune(this.cfg()); return WatchEngine.trainAngle(this.design(id), this.cfg().trainAngle, this.state.train); }
   /* noframes MUST be resolved here rather than by deleting o.frames afterwards:
@@ -437,12 +446,13 @@ class Component extends DCLogic {
     // the finish blended onto the plate-slot art is the DIAL's, so the surface that owns
     // the texture has to travel with it: changing Surface re-bakes these base frames
     if (bg.bgFinishBlend && bg.bgFinishBlend !== 'off') { bg.bgSurface = dsg.surface || 'enamel'; if (dsg.texture != null) bg.bgTexture = dsg.texture; if (dsg.weaveAngle != null) bg.bgWeaveAngle = dsg.weaveAngle; if (dsg.weaveScale != null) bg.bgWeaveScale = dsg.weaveScale; }
-    return Object.assign({ finish: c.finish, plate: c.plate, tick: c.tick, glow: +c.glow, beats: +c.balance, spokes: c.spokes, etching: c.etching, pinion: c.pinion, center: c.center, temp: +c.temp, innerAngle: +c.innerAngle, outerLight: +c.outerLight, outerAngle: +c.outerAngle, outerTemp: +c.outerTemp, hue: +c.hue, hueSat: +c.hueSat, outerHue: +c.outerHue, outerSat: +c.outerSat, plateAngle: +c.plateAngle, plateScale: +c.plateScale, orbD: +c.orbD, orbTip: +c.orbTip, cageD: +c.cageD, rearFinish: c.rearFinish, shAngle: +c.shAngle, shDist: +c.shDist, shBlur: +c.shBlur, shOp: +c.shOp, shMove: +c.shMove, shRelief: c.shRelief == null ? 1 : +c.shRelief, ...(WatchEngine.isHex(c.shColor) ? { shColor: c.shColor } : {}), trainAngle: this.ready ? this.train(id).deg : 0, caseStyle: s.caseStyle, caseMetal: s.caseMetal, caseOpen: +s.caseOpen, glassStyle: s.glassStyle, train: s.train, seeds: s.seeds, frames: noframes ? 0 : this.B, tempo: noframes ? 0 : this.F }, bg);
+    return Object.assign({ finish: c.finish, plate: c.plate, tick: c.tick, glow: +c.glow, beats: +c.balance, spokes: c.spokes, etching: c.etching, pinion: c.pinion, center: c.center, temp: +c.temp, innerAngle: +c.innerAngle, outerLight: +c.outerLight, outerAngle: +c.outerAngle, outerTemp: +c.outerTemp, hue: +c.hue, hueSat: +c.hueSat, outerHue: +c.outerHue, outerSat: +c.outerSat, plateAngle: +c.plateAngle, plateScale: +c.plateScale, orbD: +c.orbD, orbTip: +c.orbTip, cageD: +c.cageD, rearFinish: c.rearFinish, shAngle: +c.shAngle, trainAngle: this.ready ? this.train(id).deg : 0, caseStyle: s.caseStyle, caseMetal: s.caseMetal, caseOpen: +s.caseOpen, glassStyle: s.glassStyle, train: s.train, seeds: s.seeds, frames: noframes ? 0 : this.B, tempo: noframes ? 0 : this.F }, bg);
   }
-  mvKey(noframes) { const o = this.opts(null, noframes); ['tick', 'outerLight', 'outerAngle', 'outerTemp', 'outerHue', 'outerSat', 'shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'caseStyle', 'caseMetal', 'caseOpen', 'glassStyle'].forEach((k) => delete o[k]); // under "no case" the plate-slot backdrop is built by the FACE, not baked into these frames -- the opening must be able to move without resampling it -- so the bank depends on which side of that option it was priced for
+  mvKey(noframes) { const o = this.opts(null, noframes); ['tick', 'outerLight', 'outerAngle', 'outerTemp', 'outerHue', 'outerSat', 'shAngle', 'caseStyle', 'caseMetal', 'caseOpen', 'glassStyle'].forEach((k) => delete o[k]); // under "no case" the plate-slot backdrop is built by the FACE, not baked into these frames -- the opening must be able to move without resampling it -- so the bank depends on which side of that option it was priced for
     o.noCase = this.state.caseStyle === 'none' ? 1 : 0; if (noframes) delete o.frames; return JSON.stringify(o); }
   artKey(mvk) { return (mvk || this.mvKey(1)) + '|' + this.state.dial + '|' + JSON.stringify(this.design()); }   // priced-art signature: the movement art, the tempo-independent part, plus the dial that hides it
-  handDef(id) { const p = this.preset(id); return { style: this.state.hands === 'auto' ? p.hands : this.state.hands, finish: this.state.handFinish === 'auto' ? p.handFinish : this.state.handFinish }; }
+  // the engine's fallback for a hand that names no style or finish (none does after schema 4): the template's
+  handDef(id) { const p = this.preset(id) || {}; return { style: p.hands, finish: p.handFinish }; }
   faceKey(id) { return JSON.stringify([this.opts(id), id, this.handDef(id), this.design(id)]); }
   face(id) {
     if (!this.ready) return null;
@@ -568,7 +578,9 @@ class Component extends DCLogic {
       return;
     }
     if (type === 'hand') {
-      add.push(Object.assign({ id: 'h' + n, type: 'hand', host }, this.compDefault('hand', host, d0)));
+      // E1: a new hand starts with a look of its own, copied from the hand lookSource names
+      const h0 = Object.assign({ id: 'h' + n, type: 'hand', host }, this.compDefault('hand', host, d0));
+      add.push(Object.assign(h0, this.newHandLook(host, h0.angle, h0.dist).look, h0.style ? { style: h0.style } : {}));
     } else {
       const W0 = E.NEW_COMP[type] || {};
       // where it lands: on the dial at the kind's standing place, on a sub-dial at that face's centre
@@ -577,12 +589,13 @@ class Component extends DCLogic {
         W0.dist !== undefined ? { dist: host === 'dial' ? W0.dist : 0 } : (host !== 'dial' ? { dist: 0 } : {}),
         this.compDefault(type, host, d0)));
       // a new face comes with a small seconds hand that prints its scale (the face prints none)
-      if (type === 'subdial') add.push({ id: 'h' + (n + 1), type: 'hand', host: 'c' + n, shows: 'second', scale: { style: 'classic' } });
+      // (E1: its look copied as any new hand's is; it stands where the face will, at its angle and distance)
+      if (type === 'subdial') add.push(Object.assign({ id: 'h' + (n + 1), type: 'hand', host: 'c' + n, shows: 'second', scale: { style: 'classic' } }, this.newHandLook('dial', add[0].angle, add[0].dist).look));
       // a new wheel comes with the cutout it is read through
       if (type === 'wheel') add.push({ id: 'c' + (n + 1), type: 'cutout', host: 'c' + n, at: 90 });   // at the ring's reading point
     }
     this.upd((d) => { d.comps.push(...JSON.parse(JSON.stringify(add))); });
-    this.setState(type === 'hand' ? { sel: add[0].id, selKind: 'hand', step: 'parts', tab: 'hands' } : { sel: add[0].id, selKind: 'comp', step: 'parts', tab: 'comps' });
+    this.setState(type === 'hand' ? { sel: add[0].id, selKind: 'hand', step: 'parts', tab: 'hands', lookFrom: null } : { sel: add[0].id, selKind: 'comp', step: 'parts', tab: 'comps', lookFrom: null });
   }
   // A removed part takes its own hands with it (a sub-dial's pointer has no arbour left);
   // anything else it hosted falls back onto the dial.
@@ -609,6 +622,125 @@ class Component extends DCLogic {
       Object.keys(patch).forEach((k) => { if (patch[k] == null) delete c[k]; else c[k] = patch[k]; });
     });
   }
+  /* E1 (owner, 2026-11-26): every hand is just a hand. Its LOOK is these fields, every one its own:
+   * what "Copy this look to…" copies and what a new hand starts with -- never its length, width,
+   * cap, place, pivot, picture or motion. */
+  static HAND_LOOK = ['style', 'sec', 'finish', 'color', 'outline', 'gen', 'lume', 'shade', 'shadow'];
+  // a hand's look as it draws: its own values, read as the engine reads one it does not name
+  lookOf(hc) {
+    const d = this.handDef(), o = (hc && hc.shadow) || {};
+    return { style: (hc && hc.style) || d.style || 'breguet', finish: (hc && hc.finish) || d.finish || 'blued', sec: (hc && hc.sec) || 'classic',
+      lume: (hc && hc.lume) || 'none', shade: (hc && hc.shade) || '3d',
+      shadow: { dist: o.dist == null ? 1 : +o.dist, blur: o.blur == null ? 1 : +o.blur, op: o.op == null ? 1 : +o.op, color: o.color || null, off: o.off === true } };
+  }
+  /* src's look onto dst, in place: each look field src names is copied, one it does not name is
+   * cleared. A seconds hand's own seconds shape passes only to another seconds hand (a minute hand
+   * has none to give, and keeps none). Pure on its two arguments; answers dst. */
+  static lookOnto(src, dst) {
+    const both = src.shows === 'second' && dst.shows === 'second';
+    Component.HAND_LOOK.forEach((k) => {
+      if (k === 'sec' && !both) return;
+      if (src[k] === undefined) delete dst[k]; else dst[k] = JSON.parse(JSON.stringify(src[k]));
+    });
+    return dst;
+  }
+  // "Copy this look to…": the look of hand `from` onto each of `to`; every hand stays its own after
+  copyLook(from, to) {
+    const want = {}; (to || []).forEach((id) => { if (String(id) !== String(from)) want[String(id)] = 1; });
+    const src = this.handComp(from), n = Object.keys(want).filter((id) => this.handComp(id)).length;
+    if (!src || !n) return 0;
+    this.upd((d) => {
+      const s0 = d.comps.find((q) => q.type === 'hand' && String(q.id) === String(from));
+      d.comps.forEach((c) => { if (c.type === 'hand' && want[String(c.id)]) Component.lookOnto(s0, c); });
+    });
+    const name = this.partLabel3(src, this.design().comps);
+    this.setState({ copyTo: null }); this.tell(n === 1 ? CW('clock.copied-look-one', { hand: name }) : CW('clock.copied-look-n', { hand: name, n: n }));
+    return n;
+  }
+  /* Which hand a new hand takes its look from (owner, 2026-11-26): the hand being edited; with none,
+   * the hand whose pivot is nearest the new one's; among several on that pivot, the nearest in the
+   * layer order; between the one just above and the one just below, the one BELOW. Pure on its
+   * arguments: `hands` [{id, x, y, z}] (z = layer index, bottom 0), `at` {x, y, z}, `editing` an id
+   * or null. Answers an id, or null when there is no hand at all. */
+  static lookSource(hands, at, editing) {
+    if (editing != null && hands.some((h) => String(h.id) === String(editing))) return editing;
+    let best = null;
+    hands.forEach((h) => {
+      const d = Math.hypot(h.x - at.x, h.y - at.y), dz = Math.abs(h.z - at.z), below = h.z < at.z ? 0 : 1;
+      const k = [Math.round(d * 2) / 2, dz, below];   // half a pixel is "the same pivot"
+      if (!best || k[0] < best.k[0] || (k[0] === best.k[0] && (k[1] < best.k[1] || (k[1] === best.k[1] && k[2] < best.k[2])))) best = { id: h.id, k };
+    });
+    return best ? best.id : null;
+  }
+  /* The look a hand about to be added starts with: lookSource over the hands the stage draws, the
+   * new hand standing at its arbour on `host` and, like every added hand, on top of its arbour's
+   * group (the engine stacks a new id last). With no hand on the watch: the template's style and
+   * finish, and the default shadow. `except` (a reset hand's own id) leaves that hand, and the
+   * selection, out. */
+  newHandLook(host, angle, dist, except) {
+    const fc = this.face(), st = this.state, order = (fc && fc.handOrder) || [], G = (fc && fc.lay && fc.lay.G) || {};
+    const hostG = host && host !== 'dial' ? G[host] : null, cx = hostG ? hostG.x : 233, cy = hostG ? hostG.y : 233, rot = hostG ? hostG.rot : 0;
+    const a = ((+angle || 0) * Math.PI) / 180 + rot, x = cx + Math.sin(a) * (+dist || 0), y = cy - Math.cos(a) * (+dist || 0);
+    const D = this.design(), hands = order.map((id, z) => ({ id, x: G[id] ? G[id].x : 233, y: G[id] ? G[id].y : 233, z, host: ((this.handComp(id, D) || {}).host) || 'dial' }))
+      .filter((h) => except == null || String(h.id) !== String(except));
+    const group = hands.filter((h) => h.host === (host || 'dial')), z = group.length ? Math.max(...group.map((h) => h.z)) + 0.5 : order.length;
+    // the hand being edited: the one selected, or the one whose pane Add a part was opened from
+    const editing = except != null ? null : st.selKind === 'hand' ? st.sel : st.sel == null && st.lookFrom != null ? st.lookFrom : null, src = Component.lookSource(hands, { x, y, z }, editing);
+    const out = {};
+    if (src != null) { const hc = this.handComp(src, D); if (hc) Component.HAND_LOOK.forEach((k) => { if (hc[k] !== undefined) out[k] = JSON.parse(JSON.stringify(hc[k])); }); }
+    else { const d = this.handDef(); out.style = d.style || 'breguet'; out.finish = d.finish || 'blued'; out.shade = '3d'; out.shadow = { dist: 1, blur: 1, op: 1 }; }
+    return { look: out, from: src };
+  }
+  // a line for the author: the class's status, and the host's status line where a host draws one (E3)
+  tell(t) { this.setState({ status: t }); if (typeof this.hostSay === 'function') { try { this.hostSay(t); } catch (e) { /* the class's own line stands */ } } }
+  // a hand's own shadow, one field at a time (null clears that field)
+  setHandShadow(id, patch) {
+    const hc = this.handComp(id) || {}, o = Object.assign({ dist: 1, blur: 1, op: 1 }, hc.shadow || {}, patch);
+    Object.keys(o).forEach((k) => { if (o[k] == null) delete o[k]; });
+    this.setHand(id, { shadow: o });
+  }
+  /* The seconds hand that carries the dial's beat (cfg.tick, which the bake, the sound and the
+   * pace all read): the dial's centre seconds hand, else the first seconds hand on the watch. Its
+   * own Motion sets the beat; every other hand's Motion is the hand's own cadence. */
+  beatHand(D) {
+    const comps = ((D || this.design()) || {}).comps || [];
+    return this.centreHand('second', D) || comps.find((c) => c.type === 'hand' && c.shows === 'second') || null;
+  }
+  // a seconds hand's motion as one chip value: 'sweep', the ticks a second ('1', '2', …) or 'stop'
+  secMotionOf(hc) {
+    const m = (hc && hc.motion) || {}, cd = m.cadence || 'inherit';
+    if (cd === 'inherit') { const t = this.cfg().tick; return !t || t === 'sweep' ? 'sweep' : String(Math.max(1, +t | 0)); }
+    return cd === 'sweep' ? 'sweep' : cd === 'jump' ? '1' : cd === 'step' ? String(Math.max(1, +m.steps | 0)) : cd === 'stop-to-go' ? 'stop' : 'sweep';
+  }
+  /* E1: one seconds hand's motion. The beat hand's writes the dial's beat (and follows it again);
+   * any other hand's writes its own cadence. Before the beat moves, every other seconds hand that
+   * followed it is pinned to what it shows, so changing one hand never moves another. */
+  setSecMotion(id, v) {
+    const D = this.design(), hc = this.handComp(id, D); if (!hc) return;
+    const beat = this.beatHand(D), own = (x) => (x === 'sweep' ? { cadence: 'sweep' } : x === 'stop' ? { cadence: 'stop-to-go' }
+      : x === '1' ? { cadence: 'jump' } : { cadence: 'step', steps: Math.max(1, +x | 0) });
+    const put = (c, x) => { const m = Object.assign({}, c.motion || {}); delete m.steps; Object.assign(m, own(x)); c.motion = m; };
+    if (beat && String(beat.id) === String(id) && v !== 'stop') {
+      const now = this.secMotionOf(beat);
+      this.upd((d) => {
+        d.comps.forEach((c) => { if (c.type === 'hand' && c.shows === 'second' && String(c.id) !== String(id) && (!c.motion || !c.motion.cadence || c.motion.cadence === 'inherit')) put(c, now); });
+        const me = d.comps.find((q) => String(q.id) === String(id));
+        if (me && me.motion) { const m = Object.assign({}, me.motion); delete m.cadence; delete m.steps; if (Object.keys(m).length) me.motion = m; else delete me.motion; }
+      });
+      this.setCfg('tick', v);
+      return;
+    }
+    this.upd((d) => { const c = d.comps.find((q) => q.type === 'hand' && String(q.id) === String(id)); if (c) put(c, v); });
+  }
+  // a hand other than a seconds hand: Sweep (moves all the time) or Jump (once a unit: a minute hand
+  // once a minute, an hour hand once an hour, a sub-dial hand once its own unit)
+  setStepMotion(id, v) {
+    const hc = this.handComp(id) || {}, m = Object.assign({}, hc.motion || {}), path = m.path || 'rotate';
+    delete m.steps;
+    if (v === 'jump') m.cadence = 'jump';
+    else if (path === 'rotate') { delete m.cadence; delete m.ease; } else m.cadence = 'sweep';
+    this.setHand(id, { motion: Object.keys(m).length ? m : null });
+  }
   /* D43 P4: the stack. stack.js builds it from the face the stage draws and moves a
    * layer under the rules; what it answers is the new value of design.order (the hands)
    * or design.comps (sub-dials and discs) — the same fields the old ↑/↓ buttons wrote —
@@ -631,7 +763,8 @@ class Component extends DCLogic {
     return { comps: d.comps || [], order: seq.map((e) => (e.kind === 'sub' || e.kind === 'fold' ? 'comp:' + e.id : e.id)),
              folded, liftedBy, E: window.WatchEngine,
              hands: (fc.hands || []).map((h) => ({ id: h.id, kind: h.kind, sub: !!h.sub, host: h.host, x: h.x, y: h.y, len: h.len })),
-             shadows: +c.shMove > 0.01 && +c.shOp > 0.01, carriage: !!(this.base && this.base.cageAt) };
+             // E1: each hand's own twin, by id (stack.js counts a twin row per casting hand)
+             shadows: (d.comps || []).filter((q) => q.type === 'hand').reduce((m, q) => { m[q.id] = this.handCasts(q); return m; }, {}), carriage: !!(this.base && this.base.cageAt) };
   }
   stackApply(r) {
     if (!r || !r.ok) { this.setState({ status: (r && r.reason) || CW('clock.that-layer-does-not-move') }); return false; }
@@ -818,11 +951,8 @@ class Component extends DCLogic {
     const drop = (keys) => this.setState((st) => { const c = { ...st.cfg }; keys.forEach((k) => delete c[k]); return { cfg: c }; });
     const P = this.preset(), say = (t) => this.setState({ status: CW('clock.t-reset', { t: t }) });
     if (tab === 'dial') { this.upd((d) => { const keep = { comps: d.comps, order: d.order }; Object.keys(d).forEach((k) => delete d[k]); Object.assign(d, JSON.parse(JSON.stringify(P.design)), keep); }); say(CW('layer.dial')); }
-    // the hands' shared look: the defaults and each hand's own look back to the preset's. Their
-    // depth in the stack (P5d.3k restored `order` here) is not part of the hand set, so P1-7's
-    // per-part reset leaves it: a hand's depth is its own row, and Reset reaches it from there.
-    if (tab === 'hands') { this.upd((d) => { delete d.secStyle; delete d.handLume; delete d.handShade; if (P.design.handShade) d.handShade = P.design.handShade; if (P.design.handLume) d.handLume = P.design.handLume; if (P.design.secStyle) d.secStyle = P.design.secStyle; const LOOK = ['style', 'finish', 'color', 'outline', 'gen', 'len', 'wid', 'sec', 'lume', 'shade', 'motion', 'art', 'pivotX', 'pivotY', 'rot0', 'zoom']; d.comps.forEach((h) => { if (h.type !== 'hand') return; const ph = (P.design.comps || []).find((q) => q.type === 'hand' && q.id === h.id) || {}; LOOK.forEach((k) => { if (ph[k] !== undefined) h[k] = JSON.parse(JSON.stringify(ph[k])); else delete h[k]; }); }); }); this.setState({ hands: 'auto', handFinish: 'auto' }); drop(['shAngle', 'shDist', 'shBlur', 'shOp', 'shMove', 'shSmooth', 'shRelief']); say(CW('clock.hand-set')); }
-    if (tab === 'timing') { drop(['tick', 'favour', 'plan', 'balance']); this.upd((d) => { d.comps.forEach((h) => { if (h.type === 'hand' && h.shows === 'second' && h.motion) { delete h.motion.cadence; delete h.motion.steps; } }); }); say(CW('clock.timing')); }
+    // E1: the hands' motion is each hand's own (its Reset), the beat with the beat hand's
+    if (tab === 'timing') { drop(['favour', 'plan', 'balance']); say(CW('clock.timing')); }
     if (tab === 'move') { drop(['rearFinish', 'spokes', 'etching', 'pinion', 'center', 'finish', 'trainAngle', 'orbD', 'orbTip', 'cageD']); this.setState({ train: P.train || 'classic' }); say(CW('layer.geartrain')); }
     if (tab === 'insides') { drop(['plateAngle', 'plateScale', 'plate']); say(CW('layer.movement')); }
     if (tab === 'light') { drop(['glow', 'temp', 'innerAngle', 'outerLight', 'outerAngle', 'outerTemp', 'hue', 'hueSat', 'outerHue', 'outerSat', 'wb']); say(CW('clock.light')); }
@@ -859,6 +989,8 @@ class Component extends DCLogic {
         Object.keys(def).forEach((k) => { o[k] = k === 'shows' && c.shows !== undefined ? c.shows : def[k]; });
         if (c.shows !== undefined && !('shows' in def)) o.shows = c.shows;
         if (c.name !== undefined) o.name = c.name;
+        // E1: an added hand comes back with the look a hand added there now would start with
+        if (c.type === 'hand') Object.assign(o, this.newHandLook(c.host, c.angle, c.dist, c.id).look, o.style ? { style: o.style } : {});
         return o;
       })();
       d.comps.splice(i, 1, back);
@@ -1298,9 +1430,9 @@ class Component extends DCLogic {
     if (fk !== this._fk) { this._fk = fk; this.drawLayers(); this.drawHandOpts(); this.drawArtThumbs(); }
     const ck = JSON.stringify([this.opts(), this.state.dial, !!this.gt[0]]);
     if (ck !== this._ck && this.gt[0] && !this.drag) { this._ck = ck; this.caseThumbs(); }
-    const tk = JSON.stringify([this.opts(), this.state.hands, this.state.handFinish, this.state.designs, !!this.gt[0]]);
+    const tk = JSON.stringify([this.opts(), this.state.designs, !!this.gt[0]]);
     if (tk !== this._tk && this.gt[0] && !this.drag) { this._tk = tk; this.dialThumbs(); }
-    if (this._tab !== this.state.tab) { this._tab = this.state.tab; this.drawHandOpts(); this.drawArtThumbs(); }
+    if (this._tab !== this.state.tab + '|' + this.state.sel) { this._tab = this.state.tab + '|' + this.state.sel; this.drawHandOpts(); this.drawArtThumbs(); }
     this.drawMain();
   }
   startTimer() {
@@ -1555,6 +1687,7 @@ class Component extends DCLogic {
       x.beginPath(); x.arc(233 + (o.x - 233) * k, 233 + (o.y - 233) * k, (o.r + 3) * k, 0, Math.PI * 2); x.stroke(); x.restore();
     }
     if (this.guideOn()) this.drawGuide(x, fc, d, k);
+    if (this.drag && this.drag.kind === 'comp') this.drawSnap(x, fc, k);
     const s = d.getSeconds();
     if (s !== this._sec) { this._sec = s; this.drawLayer('hands'); if (this.base && this.base.cageAt) this.drawLayer('geartrain'); }
   }
@@ -1681,7 +1814,7 @@ class Component extends DCLogic {
    * empty pixel to click. Escape does it, and the button under the stage says so. The
    * guide toggle is the other half: it hides the overlay while the selection is kept,
    * for the author who wants to place by eye first and check the numbers after. */
-  clearSel() { this.drag = null; this._clickAt = null; this._pend = this._pendArt = this._pendHand = null; this.setState({ sel: null, selKind: null }); }
+  clearSel() { this.drag = null; this._clickAt = null; this._pend = this._pendArt = this._pendHand = null; this.setState({ sel: null, selKind: null, lookFrom: null }); }
   onKey(e) {
     // Ctrl+Z and Ctrl+Shift+Z are the host's (its history); the clock keeps Escape
     if (!e || e.key !== 'Escape') return false;
@@ -1921,16 +2054,17 @@ class Component extends DCLogic {
     this._clickAt = t ? { x, y, kind: t.kind, id: t.id } : null;
     this._scrollTo = this.scrollTargetFor(t);
     const grab = () => { try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} };
-    this.drag = null; this._detent = null;
+    this.drag = null; this._snap = null;
     if (!t) return this.setState({ sel: null, selKind: null });
     const jump = { sel: t.id, selKind: t.kind, step: this.selStep[t.kind], tab: this.selTab[t.kind] };
     if (t.kind === 'hand') {
       const hd = (fc.hands || []).find((q) => q.id === t.id);
       // owner, 2026-11-05: a hand moves where it is dragged, like any part (its angle and
-      // distance about the centre it is aligned to). Alt-drag on an image-backed hand moves
-      // the arbour within the picture instead; its pane's thumbnail does the same.
+      // distance about the centre it is aligned to); its pivot snaps (E3, snapAt). Alt places it
+      // freely (owner, 2026-11-26), so Shift+Alt-drag on an image-backed hand moves the arbour
+      // within the picture instead; its pane's thumbnail does the same.
       const g = fc.lay.G[t.id];
-      if (hd && !(hd.art && e.altKey) && g) { this.drag = { kind: 'comp', id: t.id, ox: x - g.x, oy: y - g.y }; grab(); return this.setState(jump); }
+      if (hd && !(hd.art && e.altKey && e.shiftKey) && g) { this.drag = { kind: 'comp', id: t.id, ox: x - g.x, oy: y - g.y }; this._snap = null; grab(); return this.setState(jump); }
       if (hd && hd.art) {
         const hc = this.handComp(hd.id) || {}, turn = hd.turn(d) * Math.PI * 2, sc = hd.sp.scale || 1;
         const given = hc.pivotX != null && hc.pivotY != null;
@@ -1944,7 +2078,9 @@ class Component extends DCLogic {
       grab(); return this.setState(jump);
     }
     const g = fc.lay.G[t.id];
-    if (g) this.drag = { kind: 'comp', id: t.id, ox: x - g.x, oy: y - g.y };
+    // E3: a sub-dial carries every hand pivoted at its centre (its own hands ride it already)
+    if (g) this.drag = { kind: 'comp', id: t.id, ox: x - g.x, oy: y - g.y, carry: this.carriedBy(t.id, fc) };
+    this._snap = null;
     grab(); this.setState(jump);
   }
   onMove(e) {
@@ -1963,50 +2099,109 @@ class Component extends DCLogic {
       this._pendHand = { id: dr.id, pivotX: +((dr.sx - (dx * c - dy * s) / dr.k).toFixed(1)), pivotY: +((dr.sy - (dx * s + dy * c) / dr.k).toFixed(1)) };
     } else {
       const g = fc.lay.G[dr.id]; if (!g) return;
-      const nx = x - dr.ox, ny = y - dr.oy, dx = nx - g.hx, dy = ny - g.hy;
-      const dist = Math.round(Math.hypot(dx, dy) * 2) / 2, raw = Math.round(((((Math.atan2(dx, -dy) - g.hrot) * 180) / Math.PI) % 360 + 360) % 360);
       const c = this.design().comps.find((q) => q.id === dr.id);
       if (c && c.type === 'index') return;   // an index stands where its wheel reads: it moves with the wheel's Reads at
-      const ang = this.dragDetent(c, raw, e.altKey);   // CE6: a hand stands on its markers; everything else stands where it is put
-      this._pend = c && c.type === 'opening' && c.show === 'balance' ? { angle: ang } : { angle: ang, dist };
+      /* E3 (owner, 2026-11-26): a hand's pivot snaps to the dial's centre, a sub-dial's centre or
+       * another hand's pivot; a sub-dial's centre snaps to a hand's pivot or the dial's centre. Alt
+       * places it freely. A snapped place is exact (no half-pixel rounding), so the pivots meet. */
+      const nx = x - dr.ox, ny = y - dr.oy, snap = c && !e.altKey ? this.snapAt(c, nx, ny, fc, dr.carry) : null;
+      const wasSnap = this._snap, wasFree = this._snapFree;
+      this._snap = snap; this._snapFree = !!(c && e.altKey && (c.type === 'hand' || c.type === 'subdial'));
+      if (snap && (!wasSnap || wasSnap.key !== snap.key)) this._snapSay = snap;
+      else if (this._snapFree && !wasFree) this._snapSay = { say: CW('clock.snap-free') };
+      const at = Component.polarAbout(snap ? snap.x : nx, snap ? snap.y : ny, g, !snap);
+      this._pend = c && c.type === 'opening' && c.show === 'balance' ? { angle: at.angle } : { angle: at.angle, dist: at.dist };
+      if (c && c.type === 'subdial' && dr.carry && dr.carry.length) this._pendCarry = { x: snap ? snap.x : g.hx + Math.sin(at.angle * Math.PI / 180 + g.hrot) * at.dist, y: snap ? snap.y : g.hy - Math.cos(at.angle * Math.PI / 180 + g.hrot) * at.dist };
     }
     if (!this._raf) this._raf = requestAnimationFrame(() => { this._raf = null; this.flushDrag(); });
   }
   flushDrag() {
     const dr = this.drag; if (!dr) return;
-    if (this._pend) { this.setComp(dr.id, this._pend); this._pend = null; }
-    if (this._detent) { const t = this._detent; this._detent = null; this.setState({ status: CW('clock.snapped-to-the-nearest-detent', { mark: t.mark, deg: t.deg }) }); }
+    if (this._pend) {
+      const p = this._pend, carry = this._pendCarry, fc = carry ? this.face() : null; this._pend = null; this._pendCarry = null;
+      // E3: the sub-dial and every hand pivoted at its centre move in one change (one Undo)
+      if (carry && fc && dr.carry) this.upd((d) => {
+        const c = d.comps.find((q) => q.id === dr.id); if (c) Object.keys(p).forEach((k) => { if (p[k] === null) delete c[k]; else c[k] = p[k]; });
+        dr.carry.forEach((hid) => { const h = d.comps.find((q) => q.type === 'hand' && String(q.id) === String(hid)), hg = h && fc.lay.G[h.id]; if (!hg) return; const at = Component.polarAbout(carry.x, carry.y, hg, false); h.angle = at.angle; h.dist = at.dist; });
+      });
+      else this.setComp(dr.id, p);
+    }
+    if (this._snapSay) { const t = this._snapSay; this._snapSay = null; this.tell(t.say); }
     if (this._pendArt) { const a = this._pendArt; this._pendArt = null; this.upd((d) => { d[a.p + 'X'] = a.x; d[a.p + 'Y'] = a.y; }); }
     if (this._pendHand) { const p = this._pendHand; this._pendHand = null; this.setHand(p.id, { pivotX: p.pivotX, pivotY: p.pivotY }); }
   }
-  onUp() { if (this.drag) { this.flushDrag(); this.drag = null; this._tk = null; this._ck = null; this.forceUpdate(); } }
-  /* CE6: the hour detent a hand drag takes. A drag that lands beside an hour is the author
-   * meaning that hour, and today the only way to one is to let go and type its angle, so the
-   * drag takes it when it is already within 4 degrees of it — under a pixel of tip travel on a
-   * 466 px dial, which is why a hand aimed *between* the markers is never pulled off it. The
-   * step comes from the marker set the hand is read against, so a 24-hour track pulls to its
-   * own hours; a track finer than the hours may not grab half the dial, so its tolerance is
-   * half its step. Alt already means "fine" on this stage, so it skips the magnet, and the
-   * distance keeps its own rounding either way. Hands only: a flare, an opening and the
-   * balance wheel stand exactly where they are put, as they did before. */
-  dragDetent(c, ang, fine) {
-    this._detent = null;
-    if (fine || !c || c.type !== 'hand') return ang;
-    const w = this.detentOf(c), near = Math.round(ang / w.step) * w.step;
-    if (Math.abs(ang - near) >= Math.min(4, w.step / 2)) return ang;
-    const deg = ((near % 360) + 360) % 360;
-    this._detent = { mark: w.mark(deg), deg: deg };
-    return deg;
+  onUp() { if (this.drag) { this.flushDrag(); this.drag = null; this._snap = null; this._snapFree = false; this._tk = null; this._ck = null; this.forceUpdate(); } }
+  /* E3: the magnet, on the stage while a hand or a sub-dial is dragged: a small ring on every
+   * place it can snap to, and on the one it has taken a filled pivot inside the magnet's reach,
+   * dashed. Alt (free placement) shows none. */
+  drawSnap(x, fc, k) {
+    const dr = this.drag, D = this.design(), c = dr && (D.comps || []).find((q) => q.id === dr.id);
+    if (!c || (c.type !== 'hand' && c.type !== 'subdial') || this._snapFree || !fc.lay) return;
+    const T = Component.snapTargets(c, fc.lay.G, fc.lay.subs || [], (fc.hands || []).map((h) => h.id), dr.carry), P = (v) => 233 + (v - 233) * k, sn = this._snap;
+    x.save(); x.shadowColor = 'rgba(0,0,0,.85)'; x.shadowBlur = 3;
+    T.forEach((t) => { x.lineWidth = 1.5; x.strokeStyle = 'rgba(255,176,32,.9)'; x.beginPath(); x.arc(P(t.x), P(t.y), 4, 0, Math.PI * 2); x.stroke(); });
+    if (sn) {
+      x.setLineDash([4, 3]); x.lineWidth = 1.5; x.strokeStyle = 'rgba(255,176,32,1)'; x.beginPath(); x.arc(P(sn.x), P(sn.y), Component.SNAP_R * k, 0, Math.PI * 2); x.stroke();
+      x.setLineDash([]); x.fillStyle = '#ffb020'; x.beginPath(); x.arc(P(sn.x), P(sn.y), 4.5, 0, Math.PI * 2); x.fill();
+      x.lineWidth = 2; x.strokeStyle = '#ffb020'; x.beginPath(); x.moveTo(P(sn.x) - 10, P(sn.y)); x.lineTo(P(sn.x) + 10, P(sn.y)); x.moveTo(P(sn.x), P(sn.y) - 10); x.lineTo(P(sn.x), P(sn.y) + 10); x.stroke();
+    }
+    x.restore();
   }
-  /* The ring of markers this hand is read against, from the engine's own wheel spec: how far
-   * apart they stand, and what the dial prints at one of them. A hand that shows nothing with
-   * a marker set of its own stands on the twelve hours. */
-  detentOf(c) {
-    const E = WatchEngine, shows = (c && c.shows) === 'gmt' ? 'hours24' : ((c && c.shows) || 'hour');
-    const w = E.wheelSpec(shows, 'whole'), n = (w && w.n) || 12;
-    const step = (n >= 3 && 360 % n === 0) ? 360 / n : 30;
-    const hour = (deg) => String((Math.round(deg / 30) % 12) || 12);
-    return { step: step, mark: (deg) => (w && w.lab && step === 360 / n ? (String(w.lab(((Math.round(deg / step) % n) + n) % n)) || hour(deg)) : hour(deg)) };
+  /* E3 (owner, 2026-11-26): pivots snap, not hours (the CE6 hour magnet is gone). SNAP_R is the
+   * magnet's reach in dial pixels: wide enough to feel in use, and the stage shows every target
+   * and rings the one taken (drawSnap). */
+  static SNAP_R = 14;
+  /* (x, y) as a part's own angle and distance about its host's centre (g: its geom record).
+   * `round` keeps a free drag's half-pixel and whole-degree steps; a snapped place is exact
+   * to the hundredth, as canonDesign keeps it. */
+  static polarAbout(x, y, g, round) {
+    const dx = x - g.hx, dy = y - g.hy, d = Math.hypot(dx, dy);
+    if (d < 0.005) return { angle: 0, dist: 0 };
+    const a = ((((Math.atan2(dx, -dy) - g.hrot) * 180) / Math.PI) % 360 + 360) % 360;
+    return round ? { angle: Math.round(a) % 360, dist: Math.round(d * 2) / 2 } : { angle: Math.round(a * 100) / 100, dist: Math.round(d * 100) / 100 };
+  }
+  /* What a drag can snap to, and where (dial px): for a HAND the dial's centre, every sub-dial's
+   * centre and every other hand's pivot; for a SUB-DIAL the dial's centre and the pivot of every
+   * hand it does not carry -- never another sub-dial's centre (nor a hand standing on one). Pure on
+   * its arguments: the moving part `c`, the hands' and faces' places (`G`, `subs`), the hand ids,
+   * the carried ids. Answers [{x, y, kind, id}]. */
+  static snapTargets(c, G, subs, handIds, carry) {
+    const out = [{ x: 233, y: 233, kind: 'dial', id: 'dial' }], skip = {};
+    (carry || []).forEach((id) => { skip[String(id)] = 1; });
+    const onOtherSub = (p) => subs.some((s) => String(s.id) !== String(c.id) && Math.hypot(s.x - p.x, s.y - p.y) <= 0.5);
+    if (c.type === 'hand') subs.forEach((s) => out.push({ x: s.x, y: s.y, kind: 'sub', id: s.id }));
+    handIds.forEach((id) => {
+      if (String(id) === String(c.id) || skip[String(id)] || !G[id]) return;
+      const p = { x: G[id].x, y: G[id].y };
+      if (c.type === 'subdial' && (onOtherSub(p) || String(G[id].host) === String(c.id))) return;
+      out.push({ x: p.x, y: p.y, kind: 'pivot', id });
+    });
+    return out;
+  }
+  // the nearest target within SNAP_R of (x, y), or null
+  static snapPick(targets, x, y, r) {
+    let best = null;
+    targets.forEach((t) => { const d = Math.hypot(t.x - x, t.y - y); if (d <= (r == null ? Component.SNAP_R : r) && (!best || d < best.d)) best = Object.assign({ d }, t); });
+    return best;
+  }
+  // the snap a drag of part `c` takes at (x, y), with the words the status line says, or null
+  snapAt(c, x, y, fc, carry) {
+    if (!c || (c.type !== 'hand' && c.type !== 'subdial') || !fc || !fc.lay) return null;
+    const D = this.design(), comps = D.comps || [], handIds = (fc.hands || []).map((h) => h.id);
+    const t = Component.snapPick(Component.snapTargets(c, fc.lay.G, fc.lay.subs || [], handIds, carry), x, y);
+    if (!t) return null;
+    const who = (id) => this.partLabel3(comps.find((q) => String(q.id) === String(id)), comps);
+    const say = c.type === 'hand' ? (t.kind === 'dial' ? CW('clock.snap-dial-centre') : t.kind === 'sub' ? CW('clock.snap-sub-centre', { name: who(t.id) }) : CW('clock.snap-pivot', { name: who(t.id) }))
+      : (t.kind === 'dial' ? CW('clock.snap-sub-to-dial') : CW('clock.snap-sub-to-pivot', { name: who(t.id) }));
+    return Object.assign(t, { key: t.kind + ':' + t.id, say });
+  }
+  // E3: the hands a sub-dial carries when it moves -- every hand pivoted at its centre that is not
+  // its own (a hand hosted on it rides it already, as do its own dial parts)
+  carriedBy(id, fc) {
+    const D = this.design(), c = (D.comps || []).find((q) => q.id === id);
+    if (!c || c.type !== 'subdial' || !fc || !fc.lay || !fc.lay.G[id]) return [];
+    const g = fc.lay.G[id];
+    return (D.comps || []).filter((h) => h.type === 'hand' && String(h.host) !== String(id) && fc.lay.G[h.id] && Math.hypot(fc.lay.G[h.id].x - g.x, fc.lay.G[h.id].y - g.y) <= 0.5).map((h) => h.id);
   }
   /* A click on the black around the watch, not on the watch, is the author putting the
    * pen down: whatever was picked on the tabs or the stage is dropped. The canvas' own
@@ -2061,7 +2256,7 @@ class Component extends DCLogic {
   thumbOpts(id) {
     const P = WatchEngine.template(id), st0 = this.state;
     try {
-      this.state = { ...st0, dial: id, cfg: { ...(P.cfg || {}) }, train: P.train || 'classic', caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', glassStyle: P.glassStyle || 'domed', hands: 'auto', handFinish: 'auto' };
+      this.state = { ...st0, dial: id, cfg: { ...(P.cfg || {}) }, train: P.train || 'classic', caseStyle: P.caseStyle || 'polished', caseMetal: P.caseMetal || 'auto', glassStyle: P.glassStyle || 'domed' };
       return { o: this.opts(id), hd: this.handDef(id) };
     } finally { this.state = st0; }
   }
@@ -2126,17 +2321,12 @@ class Component extends DCLogic {
     else { x.drawImage(E.glassLayer({ ...o, glassStyle: id }), 0, 0); x.drawImage(fc.outer, 0, 0); out.drawImage(sc, 0, 0, 466, 466, 0, 0, 112, 112); }
     this.primeStage();   // caseLayer/glassLayer set the engine's lights for that option
   }
-  drawHandOpt(id) {
-    const el = this.handEls[id], fc = this.face(); if (!el || !fc) return;
-    const style = id === 'auto' ? this.preset().hands : id;
-    WatchEngine.handPreview(el.getContext('2d'), style, fc.handFinish, el.width, fc.dialEn ? fc.dialEn.a : fc.en.a);
-  }
-  drawHandOpts() { if (!this.ready) return; ['auto', ...Object.keys(WatchEngine.HAND_STYLES)].forEach((id) => { this.drawHandOpt(id); this.drawStyleOpt(id); }); }
-  // a hand pane's style tile (P2-2): 'auto' is the hand set's style, the one the hand follows
+  drawHandOpts() { if (!this.ready) return; Object.keys(WatchEngine.HAND_STYLES).forEach((id) => this.drawStyleOpt(id)); }
+  // a hand pane's style tile (P2-2), in the finish of the hand the pane is for (E1: its own)
   drawStyleOpt(id) {
     const el = this.styleEls[id], fc = this.face(); if (!el || !fc) return;
-    const style = id === 'auto' ? ((this.handDef ? this.handDef() : {}).style || this.preset().hands) : id;
-    WatchEngine.handPreview(el.getContext('2d'), style, fc.handFinish, el.width, fc.dialEn ? fc.dialEn.a : fc.en.a);
+    const hc = this.state.selKind === 'hand' ? this.handComp(this.state.sel) : null;
+    WatchEngine.handPreview(el.getContext('2d'), id, (hc && hc.finish) || fc.handFinish, el.width, fc.dialEn ? fc.dialEn.a : fc.en.a);
   }
   /* The art-backed hand's own thumbnail: the exact canvas the kit will ship, on a checker
    * so "transparent" is visible rather than assumed, with a cross marking the pivot --
@@ -2642,7 +2832,7 @@ class Component extends DCLogic {
     F.push(H(CW.label('clock.placement')), Sl(CW.label('clock.aligned-to'), selOf(r.hostOpts, 'dial'), opts(r.hostOpts), ev(r.onHost)),
       Nt('', CW('clock.the-centre-this-hand-stands-about')),
       Rg(CW.label('clock.angle'), r.posAngle, 0, 359, 1, r.onAngle, r.posAngle + '\u00b0'), Rg(CW.label('clock.distance'), r.posDist, 0, 220, 0.5, r.onDist, r.posDist + 'px'));
-    if (r.canFit) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.fitLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onFit }] }),
+    if (r.canFit) F.push(mk({ key: 'clock.fit', label: CW('clock.fit'), isChips: true, opts: [{ label: r.fitLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onFit }] }),
       Nt('', CW('clock.copies-the-face-s-arc-track-or-zero')));
     if (r.canMove) {
       // the plain name is Zion's, the grey tag the engine's own (§3.4): a rewording cannot move it
@@ -2652,19 +2842,24 @@ class Component extends DCLogic {
       if (r.isRetro) F.push(Rg(CW.label('clock.start'), r.aVal, 0, 359, 1, (v) => r.onA({ target: { value: v } }), r.aVal + '\u00b0'), Rg(CW.label('clock.sweep'), r.bVal, -330, 330, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-anticlockwise', { value: -r.bVal }) : CW('clock.bval', { bval: r.bVal }))));
       if (r.isSlide) F.push(Rg(CW.label('clock.track-angle'), r.trackAngle, 0, 359, 1, (v) => r.onTrackAngle({ target: { value: v } }), r.trackAngle + '\u00b0'),
         Rg(CW.label('clock.from'), r.aVal, -220, 220, 1, (v) => r.onA({ target: { value: v } }), r.aVal + 'px'), Rg(CW.label('clock.travel'), r.bVal, -440, 440, 1, (v) => r.onB({ target: { value: v } }), (r.bVal < 0 ? CW('clock.value-px-back', { value: -r.bVal }) : CW('clock.bval-px', { bval: r.bVal }))));
-      F.push(Sl(CW.label('clock.cadence', { tag: E.CADENCES[selOf(r.cadOpts, 'inherit')] || '' }), selOf(r.cadOpts, 'inherit'), opts(r.cadOpts), ev(r.onCad)));
+      /* E1 (owner, 2026-11-26): how it moves, on the hand. A seconds hand keeps its choices (a
+       * sweep, the ticks a second, stop-to-go); any other hand sweeps or jumps once a unit. */
+      // the grey tag is the engine's own cadence name (§3.4), so a rewording cannot move it
+      F.push(Ch(CW.label('clock.moves', { tag: r.moveTag || '' }), r.moveVal, r.moveOpts, r.onMove));
+      if (r.moveNote) F.push(Nt('', r.moveNote));
       if (!r.stepsOff) F.push(Rg(CW.label('clock.steps'), r.steps, 1, 8, 1, (v) => r.onSteps({ target: { value: v } }), CW('clock.steps-a-unit', { steps: r.steps })));
       if (!r.easeOff) F.push(Rg((r.isRetro || r.isSlide ? CW.label('clock.flyback') : CW.label('clock.settle')), r.ease, 0, 1000, 10, (v) => r.onEase({ target: { value: v } }), (r.ease ? CW('clock.ease-ms', { ease: r.ease }) : CW('clock.none-2'))), Nt('', r.easeTip));
-      if (r.showCalib) F.push(mk({ label: ' ', isChips: true, opts: [{ label: r.calibLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onCalib }] }),
+      if (r.showCalib) F.push(mk({ key: 'clock.calibrate', label: CW('clock.calibrate'), isChips: true, opts: [{ label: r.calibLabel, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: r.onCalib }] }),
         Nt('', CW('clock.set-from-the-art-click-where-the')));
     }
     F.push(...this.scaleFields(hc, K));
-    F.push(H(CW.label('clock.look')), mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.edit-the-hand-set'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => this.setState({ sel: null, selKind: null, step: 'dial', tab: 'hands' }) }] }),
-      Nt('', CW('clock.the-hand-set-is-the-style-every-hand')));
-    if (r.isSec) F.push(Sl(CW.label('clock.seconds-style'), selOf(r.secOpts, 'auto'), opts(r.secOpts), ev(r.onSec)));
-    // Look as pictures (clock-bench-phase1 §5.1, P2-2): each hand style its own thumbnail, as the
-    // hand set's grid draws them; a marker or a generated hand has none and shows as a letter
-    else F.push(Sl(CW.label('clock.style'), selOf(r.styleOpts, 'auto'), opts(r.styleOpts).map((o) => (o.v === 'auto' || E.HAND_STYLES[o.v] ? Object.assign(o, { draw: this.cb('styleEls', o.v, (i) => this.drawStyleOpt(i)) }) : o)), ev(r.onStyle)));
+    // E1 (owner, 2026-11-26): the hand's whole look is its own -- no hand set behind it. A seconds
+    // hand's style IS its seconds shape (the seconds list): no separate seconds style
+    F.push(H(CW.label('clock.look')));
+    if (r.isSec) F.push(Sl(CW.label('clock.style'), selOf(r.secOpts), opts(r.secOpts), ev(r.onSec)));
+    // Look as pictures (clock-bench-phase1 §5.1, P2-2): each hand style its own thumbnail, in this
+    // hand's own finish; a marker or a generated hand has none and shows as a letter
+    else F.push(Sl(CW.label('clock.style'), selOf(r.styleOpts), opts(r.styleOpts).map((o) => (E.HAND_STYLES[o.v] ? Object.assign(o, { draw: this.cb('styleEls', o.v, (i) => this.drawStyleOpt(i)) }) : o)), ev(r.onStyle)));
     // owner, 2026-11-06: px, the same wherever the hand is aligned; an indicator's length is how
     // far out from the arbour it sits, its width its size
     F.push(Rg((r.isMarker ? CW.label('clock.distance') : CW.label('clock.length')), r.lenPx, 0, 240, 0.5, r.onLenPx, r.lenPx + 'px'),
@@ -2672,8 +2867,8 @@ class Component extends DCLogic {
     if (r.showWid) F.push(Rg((r.isMarker ? CW.label('clock.size') : CW.label('clock.width')), r.widPx, 0.3, r.isMarker ? 30 : 24, 0.1, r.onWidPx, r.widPx + 'px'));
     if (!r.isMarker && !r.hasArt) F.push(Rg(CW.label('clock.cap'), r.capPx, 0, 16, 0.1, r.onCapPx, r.capPx ? r.capPx + 'px' : 'none'));
     if (hc && hc.style === 'gen' && !r.hasArt) F.push(...this.genFields(hc, K, +r.lenPx || 100, +r.widPx || 6));
-    F.push(Sl(CW.label('clock.finish'), selOf(r.finOpts, 'auto'), opts(r.finOpts), ev(r.onFinish)), Sl(CW.label('clock.shading'), selOf(r.shadeOpts, 'auto'), opts(r.shadeOpts), ev(r.onShade)),
-      Sl(CW.label('clock.lume'), selOf(r.lumeOpts, 'auto'), opts(r.lumeOpts), ev(r.onLume)));
+    F.push(Sl(CW.label('clock.finish'), selOf(r.finOpts), opts(r.finOpts), ev(r.onFinish)), Sl(CW.label('clock.shading'), selOf(r.shadeOpts), opts(r.shadeOpts), ev(r.onShade)),
+      Sl(CW.label('clock.lume'), selOf(r.lumeOpts), opts(r.lumeOpts), ev(r.onLume)));
     /* owner, 2026-11-21: a drawn hand in any colour, with an outline, or as its outline alone
      * (Colour: None) -- Orb Studio's hands. A picture hand is its picture: neither applies. */
     if (!r.hasArt && Co && hc) {
@@ -2684,6 +2879,7 @@ class Component extends DCLogic {
         Ch(CW.label('clock.outline-sits'), ol.at === 'out' ? 'out' : 'mid', [{ v: 'mid', label: CW('clock.on-the-edge') }, { v: 'out', label: CW('clock.outside-it') }], (v) => this.setHand(hc.id, { outline: Object.assign({}, ol, { at: v === 'out' ? 'out' : undefined }) })));
       if (hc.color === 'none') F.push(Nt('', CW('clock.colour-none-draws-the-hand-as-its')));
     }
+    if (hc && hc.id != null) F.push(...this.shadowFields(hc, K, r), ...this.copyFields(hc, K));
     F.push(H(CW.label('clock.artwork')), Fi(CW.label('clock.picture'), r.onArtFile, r.artLabel, 'image/png,image/svg+xml', r.onArtLib), Nt('', r.artNote));
     if (r.hasArt) {
       F.push(Cv(CW.label('clock.pivot'), r.artRef, 112, 96, r.onArtDown, r.onArtMove, CW('clock.click-or-drag-to-set-the-pivot-the')),
@@ -2693,6 +2889,43 @@ class Component extends DCLogic {
           .map(([label, pick]) => ({ label, bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick })) }));
     }
     return F;
+  }
+  /* E1 (owner, 2026-11-26): the hand's OWN shadow -- whether it casts one, its distance, softness,
+   * opacity and colour. Its direction is the watch's one light (Light). A seconds hand also
+   * carries the bake's seconds-shadow smoothing (§49.15: the dearest smoothing on the dial, so
+   * the author's choice; one flag the bake reads for every seconds hand). */
+  shadowFields(hc, K, r) {
+    const { H, Rg, Ch, Nt, Co } = K, E = WatchEngine, id = hc.id, sh = this.lookOf(hc).shadow, put = (k) => (v) => this.setHandShadow(id, { [k]: +v });
+    const F = [H(CW.label('clock.shadow')),
+      Ch(CW.label('clock.casts-a-shadow'), sh.off ? 'off' : 'on', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.setHandShadow(id, { off: v === 'off' ? true : null }))];
+    if (!sh.off) {
+      F.push(Rg(CW.label('clock.shadow-distance'), sh.dist, 0, 3, 0.05, put('dist'), sh.dist.toFixed(2) + '×'),
+        Rg(CW.label('clock.shadow-softness'), sh.blur, 0, 3, 0.05, put('blur'), sh.blur.toFixed(2) + '×'),
+        Rg(CW.label('clock.shadow-opacity'), sh.op, 0, 2, 0.05, put('op'), Math.round(sh.op * 100) + '%'));
+      if (Co) F.push(Co(CW.label('clock.shadow-tint'), sh.color, (v) => this.setHandShadow(id, { color: E.isHex(v) ? v : null }), CW('clock.black'), null, { addr: 'comp:' + id + '/shadow' }));
+      if (r && r.isSec) F.push(Ch(CW.label('clock.smooth-seconds-shadow'), +this.cfg().shSmooth === 1 ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.setCfg('shSmooth', v === 'on' ? 1 : 0)));
+    }
+    F.push(Nt('', CW('clock.hand-shadow-note')));
+    return F;
+  }
+  /* E1: "Copy this look to…" -- a box per other hand and one for all of them; Copy writes this
+   * hand's look (style, finish, colour, outline, shading, lume, shadow) onto each ticked hand,
+   * and every hand stays its own after (no link is kept). */
+  copyFields(hc, K) {
+    const { H, Nt, mk } = K, id = String(hc.id), D = this.design(), comps = D.comps || [];
+    const others = comps.filter((c) => c.type === 'hand' && String(c.id) !== id);
+    if (!others.length) return [];
+    const ct = this.state.copyTo && this.state.copyTo.src === id ? this.state.copyTo.ids : {}, n = others.filter((c) => ct[String(c.id)]).length, all = n === others.length;
+    const box = (on, label, pick) => ({ label: (on ? '☑ ' : '☐ ') + label, bg: on ? 'var(--prim)' : 'var(--raise)', bd: on ? 'var(--prim)' : 'var(--line-2)', fg: on ? 'var(--prim-fg)' : 'var(--fg)', pick });
+    const set = (ids) => this.setState({ copyTo: { src: id, ids } });
+    const flip = (hid) => () => { const o = { ...ct }; if (o[hid]) delete o[hid]; else o[hid] = 1; set(o); };
+    const boxes = [box(all, CW('clock.all-hands'), () => set(all ? {} : others.reduce((o, c) => { o[String(c.id)] = 1; return o; }, {})))]
+      .concat(others.map((c) => box(!!ct[String(c.id)], this.partLabel3(c, comps), flip(String(c.id)))));
+    // one row: a box per hand, then Copy (an action chip, lit once a box is ticked)
+    const go = { label: n ? CW('clock.copy-look-to-n', { n: n }) : CW('clock.copy-look-pick'), bg: n ? 'var(--accent)' : 'var(--raise)', bd: n ? 'var(--accent)' : 'var(--line-2)', fg: n ? 'var(--prim-fg)' : 'var(--mut)',
+      pick: () => (n ? this.copyLook(id, Object.keys(ct)) : this.setState({ status: CW('clock.copy-look-pick') })) };
+    return [H(CW.label('clock.copy-this-look-to')), mk({ key: 'clock.copy-look-hands', label: CW('clock.copy-look-hands'), isChips: true, opts: boxes.concat([go]) }),
+      Nt('', CW('clock.copy-look-note'))];
   }
   /* The accordion: every section head of a part's pane folds; the one open is the one last
    * opened for that kind of part (the first, until one is). Rows above the first head (its
@@ -2792,19 +3025,31 @@ class Component extends DCLogic {
     // owner, 2026-11-05: every path is every hand's, wherever it stands; a face only draws
     const m = hc.motion || {}, path = m.path || 'rotate', cad = m.cadence || 'inherit';
     const paths = Object.keys(E.MOTION_PATHS).map((v) => ({ v, label: CW('path.' + v) }));
-    const cads = Object.entries(E.CADENCES).filter(([v]) => v !== 'stop-to-go' || kind === 'second')
-      .map(([v]) => ({ v, label: v === 'inherit' ? (kind === 'second' ? CW('clock.the-dial-s-beat') : CW('clock.sweep-the-default')) : CW('cadence.' + v) }));
     const retro = path === 'retrograde', slide = path === 'slide', disc = path === 'disc';
     const g = slide ? E.slideGeom(m) : null;
     const note = (E.MOTION_PATHS[path] || path).split(' \u00b7 ')[0] + ' \u00b7 ' + (cad === 'inherit' ? ((kind === 'second' ? CW('clock.the-dial-s-beat-2') : CW('clock.sweep-2'))) : (E.CADENCES[cad] || cad).toLowerCase()) + (cad === 'step' ? ' ' + (+m.steps || 1) + '/unit' : '');
     const num = (f) => (e) => { const v = e.target.value === '' ? null : +e.target.value; this.setMotion(id, { [f]: v }); };
+    /* E1 (owner, 2026-11-26): Moves, the hand's own. A seconds hand: a sweep, the ticks a second
+     * the dial can beat (8 and 12 where its rate holds them), or stop-to-go; the beat hand's choice
+     * is the dial's beat. Any other hand: Sweep or Jump (a legacy Step stays offered where set). */
+    const sec = kind === 'second', D = this.design(), beat = sec ? this.beatHand(D) : null, fps = this.budget().fps;
+    const moveOpts = sec ? [{ v: 'sweep', label: CW('clock.sweep') }, { v: '1', label: CW('clock.1-tick-s') }, { v: '2', label: '2 / s' }, { v: '4', label: '4 / s' }]
+      .concat(fps >= 8 ? [{ v: '8', label: '8 / s' }] : [], fps >= 12 ? [{ v: '12', label: '12 / s' }] : [], [{ v: 'stop', label: CW('cadence.stop-to-go') }])
+      : [{ v: 'sweep', label: CW('clock.sweep') }, { v: 'jump', label: CW('cadence.jump') }].concat(cad === 'step' ? [{ v: 'step', label: CW('cadence.step') }] : []);
+    const moveVal = sec ? this.secMotionOf(hc) : cad === 'jump' ? 'jump' : cad === 'step' ? 'step' : 'sweep';
+    if (sec && !moveOpts.some((o) => o.v === moveVal)) moveOpts.splice(moveOpts.length - 1, 0, { v: moveVal, label: moveVal + ' / s' });
+    const isBeat = !!(beat && String(beat.id) === String(id));
+    const secs = sec ? (D.comps || []).filter((c) => c.type === 'hand' && c.shows === 'second') : [];
+    const rates = secs.map((c) => this.secMotionOf(c)).filter((v) => /^[2-9]|^1[0-9]/.test(v));
+    const moveNote = sec ? [isBeat ? CW('clock.moves-beat-note') : '', new Set(rates).size > 1 ? CW('clock.two-seconds-hands-step-at-different') : ''].filter(Boolean).join(' ')
+      : (cad === 'jump' ? CW('clock.moves-jump-note') : '');
     return {
       canMove: true, motionNote: note, path, isRetro: retro, isSlide: slide, isDisc: disc,
-      pathOpts: mark(paths, path), cadOpts: mark(cads, cad),
+      moveOpts, moveVal, moveNote, moveTag: cad !== 'inherit' ? E.CADENCES[cad] || '' : '', onMove: (v) => (sec ? this.setSecMotion(id, v) : this.setStepMotion(id, v)),
+      pathOpts: mark(paths, path),
       // a new path starts from where the hand reads: a fan from 12 over half a turn, a track 150 px
       onPath: (e) => { const v = e.target.value; this.setMotion(id, v === 'retrograde' ? { path: v, start: m.start != null ? m.start : 270, span: m.span != null ? m.span : 180 }
         : v === 'slide' ? { path: v, angle: +m.angle || 0, travel: m.travel != null ? m.travel : 150, from: m.from != null ? m.from : null } : { path: v }); },
-      onCad: (e) => this.setMotion(id, { cadence: e.target.value }),
       showMotionNums: retro || slide || disc || cad === 'step' || cad === 'jump',
       aLabel: (slide ? CW('clock.from') : CW('clock.start')), aVal: slide ? Math.round(g[0]) : (+m.start || 0),
       aTip: (slide ? CW('clock.where-the-travel-starts-px-from-the') : (retro ? CW('clock.where-the-sweep-starts-degrees') : (disc ? CW('clock.the-fixed-index-the-disc-is-read') : CW('clock.only-a-sweep-a-disc-or-a-slide')))),
@@ -2813,7 +3058,7 @@ class Component extends DCLogic {
       bTip: (slide ? CW('clock.how-far-the-slide-travels-across-the') : CW('clock.how-far-it-sweeps-across-the-whole')),
       onB: num(slide ? 'travel' : 'span'),
       trackAngle: +m.angle || 0, onTrackAngle: num('angle'),
-      steps: +m.steps || 1, stepsOff: cad !== 'step', onSteps: (e) => this.setMotion(id, { steps: Math.max(1, Math.min(8, +e.target.value | 0)) }),
+      steps: +m.steps || 1, stepsOff: sec || cad !== 'step', onSteps: (e) => this.setMotion(id, { steps: Math.max(1, Math.min(8, +e.target.value | 0)) }),
       // D41 ease: a settle needs a jump or a step slower than the second; a flyback a sweep or a slide
       easeOff: !(((cad === 'jump' || cad === 'step') && kind !== 'second') || retro || slide),
       ease: +m.ease || 0,
@@ -3858,7 +4103,6 @@ class Component extends DCLogic {
    * window.__ORB_APP) and a schema this editor reads. Art rides along unless the author
    * leaves it out or the file would pass the orb's upload cap, when it goes without and
    * says so. The OS keeps the bytes and never reads them. */
-  DESIGN_SCHEMA = 3;
   /* Compatibility (owner ruling, 2026-11-02, option b): a breaking change to the design
    * document bumps DESIGN_SCHEMA and adds ONE pure step here, DESIGN_MIGRATE[n](doc) -> the
    * same watch as schema n+1, so every theme ever baked stays editable. Steps are never
@@ -3874,9 +4118,74 @@ class Component extends DCLogic {
    * carries them instead of drawing its template hands in their place.
    * Schema 3 is OPEN (greg, 2026-11-22): this round's additions (hand generator, band, text) all
    * land in it, no schema-3 fixture is saved and this step is not frozen until the round is in
-   * (docs/specs/hand-gen-design.md, "Schema 3 stays open"); nothing of schema 3 is released. */
-  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen };
+   * (docs/specs/hand-gen-design.md, "Schema 3 stays open"); nothing of schema 3 is released.
+   * Schema 3 is closed by v1.9.4 (its fixture is _fixtures/schema-3.orbdesign). */
+  /* E1/E2 (owner, 2026-11-26): schema 4. Every hand is just a hand -- no hand set -- and a raised
+   * sub-dial's drop is its own; see migrateHandsOwn. */
+  DESIGN_SCHEMA = 4;
+  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen, 3: Component.migrateHandsOwn };
   static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
+  /* The ONE 3 → 4 step (FROZEN with v1.9.4: never edit it, add a 4 → 5 step instead). Schema 3
+   * drew a hand from a set: the design's hand style and finish (`hands`, `handFinish`; 'auto' =
+   * the template's), the dial's seconds style, lume and shading (`design.secStyle`, `handLume`,
+   * `handShade`) and one shared shadow (`cfg.shDist/shBlur/shOp/shColor`, gated by `shMove` for
+   * the hands and `shRelief` for a sub-dial's drop, which `drop` stretched). Schema 4 has none of
+   * those: each hand carries the values it drew with (style, finish, seconds style, lume,
+   * shading, and its own `shadow` {dist, blur, op, color, off}), and each sub-dial its own drop
+   * {dropDist, dropBlur, dropOp}, so the watch draws the same pixels. A hand's motion is kept as
+   * it was (a seconds hand that follows the dial's beat still does: `cfg.tick` stays the beat);
+   * the shadow's direction (`cfg.shAngle`) stays watch-wide. Pure, like every step: the document
+   * it is handed is never touched, and nothing it reads is outside that document -- the
+   * templates' hand styles are copied below as they were at schema 3. */
+  static migrateHandsOwn(doc) {
+    const d = JSON.parse(JSON.stringify(doc)), D = d.design;
+    if (!D || !Array.isArray(D.comps)) return d;
+    const PRE = { plain: ['baton', 'blued'], skeleton: ['breguet', 'blued'], calendar: ['leaf', 'gilt'], modern: ['dauphine', 'steel'], sector: ['pencil', 'black'],
+      diver: ['broad', 'steel'], wave: ['rails', 'royal'], orbital: ['skeleton', 'steel'], aviator: ['aviator', 'black'], opentour: ['baton', 'steel'],
+      kitetour: ['dauphine', 'steel'], station: ['station', 'black'], sectional: ['pencil', 'royal'], luna: ['dauphine', 'gilt'], neon: ['arrow', 'cyan'],
+      phase: ['pencil', 'black'], regulator: ['spade', 'blued'], noir: ['framed', 'steel'], flux: ['pencil', 'steel'], orbit: ['baton', 'magenta'],
+      rink: ['baton', 'silver'], speedster: ['baton', 'red'], perpetual: ['baton', 'gilt'] };
+    const own = (v) => v != null && v !== '' && v !== 'auto';
+    const pre = Object.prototype.hasOwnProperty.call(PRE, d.dial) ? PRE[d.dial] : ['breguet', 'blued'];
+    const style0 = own(d.hands) ? d.hands : pre[0], fin0 = own(d.handFinish) ? d.handFinish : pre[1];
+    const c = d.cfg && typeof d.cfg === 'object' ? d.cfg : {}, num = (v, x) => (v == null ? x : +v);   // shadowCfg's own reading
+    const hex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+    const sh = { dist: num(c.shDist, 1), blur: num(c.shBlur, 1), op: num(c.shOp, 1) };
+    if (hex(c.shColor)) sh.color = c.shColor;
+    if (!(num(c.shMove, 1) > 0.01)) sh.off = true;
+    const rel = num(c.shRelief, 1);
+    const lume0 = D.handLume && D.handLume !== 'none' && D.handLume !== 'auto' ? D.handLume : undefined, shade0 = D.handShade || '3d', sec0 = D.secStyle || 'classic';
+    const subs = {}; D.comps.forEach((q) => { if (q && q.type === 'subdial') subs[q.id] = q; });
+    const CAL_DEF = { hours24: 'sunburst', gmt: 'diamond', day: 'crescent', date: 'pennant', month: 'pennant' }, CENTRE = { hour: 1, minute: 1, second: 1 };
+    const isNum = (v) => v != null && v !== '' && isFinite(+v);
+    D.comps.forEach((h) => {
+      if (!h || h.type !== 'hand') return;
+      const k = h.shows, onFace = !!(h.host && h.host !== 'dial' && subs[h.host]), secK = k === 'second';
+      // the engine's calendar tip: a calendar hand not drawn small names its data by its tip
+      const small = h.proportion === 'small' || (!isNum(h.length) && onFace && !secK), calTip = !CENTRE[k] && !small;
+      h.style = own(h.style) ? h.style : ((calTip ? CAL_DEF[k] : null) || style0);
+      h.finish = own(h.finish) ? h.finish : fin0;
+      if (secK) h.sec = h.sec || sec0;
+      const lume = own(h.lume) ? h.lume : lume0;
+      if (lume) h.lume = lume; else delete h.lume;
+      h.shade = own(h.shade) ? h.shade : shade0;
+      h.shadow = Object.assign({}, sh);
+    });
+    Object.keys(subs).forEach((id) => {
+      const s = subs[id], ht = s.height == null ? 1 : +s.height, drop = Math.max(-1, Math.min(3, +s.drop || 0));
+      s.dropDist = sh.dist * (1 + (ht > 0 ? drop : 0)); s.dropBlur = sh.blur; s.dropOp = sh.op * rel;
+      delete s.drop;
+    });
+    // the OS overlay fell back to the dial's lume; it now falls back to the first lumed hand's
+    if (!hex(D.overlay) && hex(D.handLume) && !D.comps.some((q) => q && q.type === 'wheel' && q.exposed === true && q.shows !== 'moon' && hex(q.accent))) {
+      const first = D.comps.find((q) => q && q.type === 'hand' && hex(q.lume));
+      if (!first || first.lume !== D.handLume) D.overlay = D.handLume;
+    }
+    delete D.secStyle; delete D.handLume; delete D.handShade;
+    delete d.hands; delete d.handFinish;
+    if (d.cfg && typeof d.cfg === 'object') ['shDist', 'shBlur', 'shOp', 'shColor', 'shMove', 'shRelief'].forEach((q) => delete d.cfg[q]);
+    return d;
+  }
   /* The ONE 1 → 2 step, shared by the class's session and the hub's host (clock-host.js
    * registers this very function as its app.migrate): every upload entry becomes what soundWrite
    * writes — its samples encoded ONCE into the entry's own file, and no inline pcm left behind.
@@ -3946,7 +4255,7 @@ class Component extends DCLogic {
     const D = this.design(), s = this.state;
     const assets = withArt ? (await this.kitAssets(D)).filter((a) => !a.missing) : [];
     const snd = this.sndDesign();
-    return { dial: s.dial, design: D, cfg: this.cfg(), seeds: s.seeds, hands: s.hands, handFinish: s.handFinish, caseStyle: s.caseStyle, caseMetal: s.caseMetal,
+    return { dial: s.dial, design: D, cfg: this.cfg(), seeds: s.seeds, caseStyle: s.caseStyle, caseMetal: s.caseMetal,
       glassStyle: s.glassStyle, train: s.train, caseOpen: s.caseOpen, themeName: s.themeName,
       sounds: withArt ? Object.assign({}, snd, { up: Component.soundUp(snd.up) }) : Object.assign({}, snd, { up: {} }), art: withArt, assets };
   }
@@ -3970,7 +4279,7 @@ class Component extends DCLogic {
       dial: o.dial, designs: { ...st.designs, [o.dial]: E.canonDesign(JSON.parse(JSON.stringify(o.design))) },
       ...(o.cfg ? { cfg: o.cfg } : {}), ...(o.seeds ? { seeds: o.seeds } : {}), ...(o.train ? { train: o.train } : {}),
       ...(o.caseStyle ? { caseStyle: o.caseStyle } : {}), ...(o.caseMetal ? { caseMetal: o.caseMetal } : {}), ...(o.glassStyle ? { glassStyle: o.glassStyle } : {}),
-      ...(o.hands ? { hands: o.hands } : {}), ...(o.handFinish ? { handFinish: o.handFinish } : {}), ...(o.caseOpen ? { caseOpen: o.caseOpen } : {}),
+      ...(o.caseOpen ? { caseOpen: o.caseOpen } : {}),
       ...(o.sounds ? { sounds: { ...st.sounds, [o.dial]: Object.assign({}, o.sounds, { up: Component.soundEntries(o.sounds.up) }) } } : {}), themeName: o.themeName || '',
       sel: null, selKind: null, step: 'parts', tab: 'comps',
       status: (o.art === false ? (refs.length ? (from ? CW('clock.reopened-themename-from-from-it-was', { themename: o.themeName || E.template(o.dial).name, from: from, n: refs.length }) : CW('clock.reopened-themename-it-was-saved', { themename: o.themeName || E.template(o.dial).name, n: refs.length })) : (from ? CW('clock.reopened-themename-from-from-it-was-2', { themename: o.themeName || E.template(o.dial).name, from: from }) : CW('clock.reopened-themename-it-was-saved-2', { themename: o.themeName || E.template(o.dial).name }))) : (r.added ? ((miss.length && o.art !== false ? miss.length : 0) ? (from ? CW('clock.reopened-themename-from-from-with-missing', { themename: o.themeName || E.template(o.dial).name, from: from, n: r.added, miss: (miss.length && o.art !== false ? miss.length : 0) }) : CW('clock.reopened-themename-with-added-art-missing', { themename: o.themeName || E.template(o.dial).name, n: r.added, miss: (miss.length && o.art !== false ? miss.length : 0) })) : (from ? CW('clock.reopened-themename-from-from-with', { themename: o.themeName || E.template(o.dial).name, from: from, n: r.added }) : CW('clock.reopened-themename-with-added-art', { themename: o.themeName || E.template(o.dial).name, n: r.added }))) : ((miss.length && o.art !== false ? miss.length : 0) ? (from ? CW('clock.reopened-themename-from-from-missing', { themename: o.themeName || E.template(o.dial).name, from: from, miss: (miss.length && o.art !== false ? miss.length : 0) }) : CW('clock.reopened-themename-missing-send', { themename: o.themeName || E.template(o.dial).name, miss: (miss.length && o.art !== false ? miss.length : 0) })) : (from ? CW('clock.reopened-themename-from-from-send', { themename: o.themeName || E.template(o.dial).name, from: from }) : CW('clock.reopened-themename-send', { themename: o.themeName || E.template(o.dial).name }))))),
@@ -3988,14 +4297,14 @@ class Component extends DCLogic {
     ['start', CW('clock.start'), ['start'], CW('clock.pick-a-finished-watch-to-change-or')],
     // owner, 2026-11-06: two sub-tabs rather than one long scroll -- the train, and the plate behind it
     ['movement', CW('clock.movement'), ['move', 'insides'], CW('clock.the-movement-is-the-back-of-the')],
-    ['dial', CW('layer.dial'), ['dial', 'hands', 'timing'], CW('clock.the-dial-s-style-its-print-numerals')],
+    ['dial', CW('layer.dial'), ['dial', 'timing'], CW('clock.the-dial-s-style-its-print-numerals')],
     // D43 P5c: one view. Nothing selected shows the catalogue (a hand is one of its entries);
     // a selected part, a hand included, shows its own panel alone.
     ['parts', CW('clock.parts'), ['comps', 'hands'], CW('clock.add-what-the-dial-shows-hands-sub')],
     ['finish', CW('clock.finish'), ['light', 'case', 'sound'], CW('clock.light-case-and-glass-and-the-sounds')],
     ['render', CW('clock.render'), ['export'], CW('clock.check-it-fits-the-orb-then-send-it')],
   ];
-  SUBLABEL = { comps: CW('clock.parts'), hands: CW('clock.hand-set'), timing: CW('clock.timing'), dial: CW('layer.dial'), light: CW('clock.light'), case: CW('clock.case-glass'), sound: CW('clock.sound'), move: CW('layer.geartrain'), insides: CW('layer.movement'), export: CW('clock.export') };
+  SUBLABEL = { comps: CW('clock.parts'), hands: CW('clock.hand'), timing: CW('clock.timing'), dial: CW('layer.dial'), light: CW('clock.light'), case: CW('clock.case-glass'), sound: CW('clock.sound'), move: CW('layer.geartrain'), insides: CW('layer.movement'), export: CW('clock.export') };
   MOODS = [
     ['as', CW('clock.as-designed'), {}],
     ['lamp', CW('clock.warm-lamp'), { glow: 1.2, temp: 2200, hue: 30, hueSat: 0, outerLight: 0.8, outerTemp: 2700, outerHue: 210, outerSat: 0, wb: 6500 }],
@@ -4011,7 +4320,7 @@ class Component extends DCLogic {
   }
   /* The inspector's pane, as the depth table names it (clock-bench-phase1 §4.3): a selected hand
    * or part by its kind, else the tab's own pane; '' for the parts catalogue and the gallery. */
-  PANE_OF_TAB = { dial: 'dial', hands: 'handset', timing: 'timing', move: 'geartrain', insides: 'movement', light: 'light', case: 'case', sound: 'sound' };
+  PANE_OF_TAB = { dial: 'dial', timing: 'timing', move: 'geartrain', insides: 'movement', light: 'light', case: 'case', sound: 'sound' };
   paneOf() {
     const s = this.state, step = this.stepNow()[0];
     if (s.selKind === 'hand' && s.sel != null && step === 'parts') return 'hand';
@@ -4039,7 +4348,7 @@ class Component extends DCLogic {
     // its own slot ('scratch', template()): a fresh start drops what was built there before (Ctrl+Z
     // brings it back) and never touches a gallery watch's edits
     this.setState((st) => { const designs = { ...st.designs }; delete designs.scratch; return { dial: 'scratch', designs, sel: null, selKind: null, themeName: '', step: 'movement', tab: 'move',
-      cfg: { ...P.cfg }, train: P.train, caseStyle: P.caseStyle, caseMetal: P.caseMetal, glassStyle: P.glassStyle, hands: 'auto', handFinish: 'auto', scratch: true,
+      cfg: { ...P.cfg }, train: P.train, caseStyle: P.caseStyle, caseMetal: P.caseMetal, glassStyle: P.glassStyle, scratch: true,
       hidden: { ...st.hidden, ids: {} },
       status: CW('clock.nothing-yet-no-dial-no-parts-no-case') }; });
   }
@@ -4067,7 +4376,8 @@ class Component extends DCLogic {
       diagOpen: !!s.diag, diagLabel: (s.diag ? CW('clock.hide-diagnostics') : CW('clock.diagnostics')), toggleDiag: () => this.setState((x) => ({ diag: !x.diag })), diagCls: s.diag ? 'on' : '',
       // D43 §4.2: the studio's chrome
       playIcon: s.playing ? '\u275a\u275a' : '\u25b6',
-      addLabel: CW('clock.add-a-part'), toggleAdd: () => this.setState({ sel: null, selKind: null, step: 'parts', tab: 'comps' }),
+      // E1: Add a part remembers the hand whose pane was open, so a hand added next starts with its look
+      addLabel: CW('clock.add-a-part'), toggleAdd: () => this.setState((x) => ({ sel: null, selKind: null, step: 'parts', tab: 'comps', lookFrom: x.selKind === 'hand' ? x.sel : null })),
       fitShort: '', fitDot: 'var(--dim)',
       fromScratch: () => this.fromScratch(),
     };
@@ -4098,13 +4408,15 @@ class Component extends DCLogic {
         const name = (onSub && t !== 'subdial' && t !== 'opening' ? CW('clock.label-on-this-sub-dial', { label: own }) : CW('clock.label', { label: own }));
         // the card's grey tag: the engine's own name, and the rule's id where the cap refuses (§3.4)
         const tg = [OrbStudio.tagShown(engine, own), why ? 'R6' : ''].filter(Boolean).join(' \u00b7 ');
-        return { label: name, tag: tg, blurb: why || BLURB[t] || '', tip: why || BLURB[t] || '',
+        const from = t === 'hand' && !why ? this.newHandLook(onSub ? sel.id : 'dial', 0, 0).from : null, fromHc = from != null ? (d.comps || []).find((q) => String(q.id) === String(from)) : null;
+        const blurb = why || (fromHc ? (BLURB[t] || '') + ' \u00b7 ' + CW('clock.hand-look-from', { hand: this.partLabel3(fromHc, d.comps) }) : BLURB[t] || '');
+        return { label: name, tag: tg, blurb, tip: blurb,
           wm: !!WM[t], group: WM[t] && !(i && WM[all[i - 1][0]]) ? CW('clock.watchmaker-parts') : '',
           op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => this.addComp(t) };
       }));
       // change 7: For the whole watch, under the list: the settings that are no layer, each opening
       // its own pane (the tab's), with no step tab pressed
-      out.wholeOpts = [['hands', 'dial', CW('clock.hand-set'), CW('clock.whole-hand-set-note'), '∠'], ['timing', 'dial', CW('clock.timing'), CW('clock.whole-timing-note'), '◔'],
+      out.wholeOpts = [['timing', 'dial', CW('clock.timing'), CW('clock.whole-timing-note'), '◔'],
         ['light', 'finish', CW('clock.light'), CW('clock.whole-light-note'), '☼'], ['case', 'finish', CW('clock.case-glass'), CW('clock.whole-case-note'), '◎'],
         ['sound', 'finish', CW('clock.sound'), CW('clock.whole-sound-note'), '♪']].map(([tab, stp, label, note, icon]) => ({ tab, label, note, icon,
         on: s.tab === tab && step === stp && !(s.selKind === 'hand' && s.sel != null && step === 'parts'),
@@ -4171,8 +4483,6 @@ class Component extends DCLogic {
     const selComp = s.selKind !== 'hand' && s.selKind !== 'dial' && s.selKind !== 'move' ? (d.comps || []).find((c) => c.id === s.sel && c.type !== 'hand') : null;
     const selHand = s.selKind === 'hand' && s.sel != null ? (out.handRows || []).find((h) => h.anchor === 'hand-' + s.sel) : null;
     out.handRows = selHand && step === 'parts' ? [selHand] : [];
-    // the Dial step's Hand style view: the style every hand starts from, and the shared settings
-    out.handGrid = !!(v.isHands && step === 'dial');
     if (v.isHands && step === 'parts') fields = selHand && this._K ? this.handFields(selHand, this._K, this.handComp(s.sel) || {}) : [];
     // owner, 2026-11-05: a part's sections fold, all but the one last used (an accordion per
     // kind of part, so a sub-dial opens where the last sub-dial was left)
@@ -4551,8 +4861,22 @@ class Component extends DCLogic {
         // The chip shows the baker's own predicate, so the default is never display-only.
         if (form === 'round') R(CW.label('clock.open-centre'), 'open', 0, 0.8, 0.05, (v) => (v ? Math.round(v * 100) + '%' : 'closed'));
         R(CW.label('clock.height'), 'height', -1.5, 2, 0.05, (v) => ((v < 0 ? CW('clock.sunk-value', { value: (-v).toFixed(2) }) : (v === 0 ? CW('clock.flush') : CW('clock.raised-value', { value: v.toFixed(2) })))), 1);
-        // CE4 (v1.9.2-ED): the raised face's shadow reach, on top of the shared light's own
-        R(CW.label('clock.drop'), 'drop', -1, 3, 0.05, (v) => (v ? (1 + v).toFixed(2) + '×' : CW('clock.drop-follows')), 0);
+        /* E2 (owner, 2026-11-26): a raised (or sunk) face's drop is its OWN -- an absolute distance no
+         * other slider scales, its softness and opacity; its direction is the watch's one light.
+         * Exactly one shadow: the face's own canvas casts it, and nothing else draws one for it. */
+        const ht = sel.height == null ? 1 : +sel.height;
+        if (ht) {
+          const own = sel.dropDist != null || sel.dropBlur != null || sel.dropOp != null, k = (subG ? subG.r : +sel.size || 50) / 78.5;
+          const dd = own ? (sel.dropDist == null ? 1 : +sel.dropDist) : 1 + (ht > 0 ? Math.max(-1, Math.min(3, +sel.drop || 0)) : 0);
+          const db = own && sel.dropBlur != null ? +sel.dropBlur : 1, dop = own && sel.dropOp != null ? +sel.dropOp : 1, on = dop > 0.01;
+          // the first edit writes all three, so the face holds its whole drop from then on
+          const putD = (f) => (v) => this.setComp(sel.id, Object.assign({ dropDist: dd, dropBlur: db, dropOp: dop }, { [f]: +v }));
+          selFields.push(Ch(CW.label('clock.drop-shadow'), on ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => putD('dropOp')(v === 'on' ? (this._dropOp && this._dropOp[sel.id] > 0.01 ? this._dropOp[sel.id] : 1) : ((this._dropOp = this._dropOp || {})[sel.id] = dop, 0))));
+          if (on) selFields.push(Rg(CW.label('clock.drop-distance'), dd, 0, 6, 0.05, putD('dropDist'), CW('clock.drop-px', { px: Math.round(Math.hypot(8, 13) * k * Math.abs(ht) * dd) })),
+            Rg(CW.label('clock.drop-softness'), db, 0, 3, 0.05, putD('dropBlur'), db.toFixed(2) + '\u00d7'),
+            Rg(CW.label('clock.drop-opacity'), dop, 0, 2, 0.05, putD('dropOp'), Math.round(dop * 100) + '%'));
+          selFields.push(Nt('', CW('clock.drop-note')));
+        }
         if (sel.style === 'carbon') R(CW.label('clock.weave-angle'), 'weaveAngle', 0, 90, 1, (v) => v + '°', +D.weaveAngle || 0);
         if (sel.style === 'carbon' || sel.style === 'forged') R((sel.style === 'carbon' ? CW.label('clock.weave-size') : CW.label('clock.flake-size')), 'weaveScale', 0.4, 3, 0.05, (v) => v.toFixed(2) + '×', D.weaveScale == null ? 1 : +D.weaveScale);
         if (sel.style && sel.style !== 'enamel') R(CW.label('clock.texture'), 'tex', 0, 2.5, 0.05, (v) => v.toFixed(2) + '×', D.texture == null ? 1 : +D.texture);
@@ -4788,21 +5112,11 @@ class Component extends DCLogic {
         Rg(CW.label('clock.stains'), W.stains, 0, 1.5, 0.05, ud('stains'), Math.round(W.stains * 100) + '%'),
         Rg(CW.label('clock.dust-scratches'), W.dust, 0, 1.5, 0.05, ud('dust'), Math.round(W.dust * 100) + '%'));
     }
-    if (ready && (s.tab === 'hands' || s.tab === 'timing')) {
+    if (ready && s.tab === 'timing') {
       const HB = this.budget();
-      /* Sweep is always offered: the seconds hand motion is a look, and the
-       * tempo is decided separately by the row price below. Picking sweep asks
-       * for the 15 fps tier; if the art cannot pay for it, budget() silently
-       * clamps to the highest tier it can (never a hard refusal -- the user
-       * chooses the look, the dial decides the rate). The readout appends the
-       * pace the device itself will hold when it differs from the tier: a
-       * sealed carrier has no bank to push, so its ticks pay a live
-       * re-composite the row ladder cannot price, and the cast-shadow twin
-       * doubles that bill -- see _devPace. */
-      const tickOpts = [{ v: '1', label: CW('clock.1-tick-s') }, { v: '2', label: '2 / s' }, { v: '4', label: '4 / s' },
-        ...(HB.fps >= 8 ? [{ v: '8', label: '8 / s' }] : []),
-        ...(HB.fps >= 12 ? [{ v: '12', label: '12 / s' }] : []),
-        { v: 'sweep', label: CW('clock.sweep') }];
+      /* The readout appends the pace the device itself will hold when it differs from the tier:
+       * a sealed carrier has no bank to push, so its ticks pay a live re-composite the row ladder
+       * cannot price, and the cast-shadow twin doubles that bill -- see _devPace. */
       /* The cadence this bake will CARRY, in the same words the boot line prints.
        * A tick choice is the rung picked; a sweep is the rate the preview is
        * sampling at (devFps — the tier where nothing else binds it, the device
@@ -4814,7 +5128,6 @@ class Component extends DCLogic {
       if (s.tab === 'timing') fields.push(H(CW.label('clock.on-the-orb')), K.Rd(CW.label('clock.frame-rate'), (HB.pricing ? CW('clock.pricing-the-plans') : (HB.dev.planned ? (HB.dev.prepaint ? CW('clock.ratetxt-pre-painted-ships-beat', { ratetxt: rateTxt, beat: beat }) : CW('clock.ratetxt-ships-beat', { ratetxt: rateTxt, beat: beat })) : (DEV < F ? CW('clock.f-fps-the-orb-holds-dev-ships-beat', { f: F, dev: DEV, beat: beat }) : CW('clock.f-fps-ships-beat', { f: F, beat: beat })))),
           HB.dev.why || CW('clock.available-frame-rates-depend-on-how')),
         ...(this._est3 ? [K.Rd(CW.label('clock.last-send'), CW('clock.about-estfps-fps-on-the-orb', { estfps: this._est3.est_fps }), CW('clock.what-the-last-bake-s-own-bytes-price'))] : []),
-        H(CW.label('clock.second-hand')), Ch(CW.label('clock.motion'), c0.tick, tickOpts, cf('tick')),
         /* §49.15: the plans the last bake's bytes can hold (gears on hands, none beaten on both),
          * and the Favour that picks one. A ticking hand moves on its beats whatever the grid,
          * so there the fastest gears are the one plan and nothing is offered. */
@@ -4828,38 +5141,10 @@ class Component extends DCLogic {
             Sl(CW.label('clock.plan'), c0.plan && P.some((x) => G4.planKey4(x) === c0.plan) ? c0.plan : '', [{ v: '', label: CW('clock.by-favour-nm', { nm: nm(auto) }) }].concat(P.map((x) => ({ v: G4.planKey4(x), label: nm(x) }))), cf('plan')),
             Nt('', CW('clock.every-plan-here-fits-the-orb-smooth'))];
         })(),
-        /* P5d.3l: each seconds hand's own rhythm, here where the dial's is set. It writes the hand's
-         * own cadence (its panel's Motion), which the preview, the bake and the dial honour per row:
-         * one may sweep while another ticks. Stepping hands share one rate on the dial. */
-        ...(() => {
-          const secs = (D.comps || []).filter((c) => c.type === 'hand' && c.shows === 'second');
-          if (secs.length < 2) return [];
-          const val = (c) => { const m = c.motion || {}, cd = m.cadence || 'inherit'; return cd === 'step' ? 's' + (+m.steps || 1) : cd === 'jump' ? 's1' : cd; };
-          const put = (c) => (v) => this.setMotion(c.id, v === 'inherit' ? { cadence: 'inherit', steps: undefined } : v === 'sweep' ? { cadence: 'sweep', steps: undefined }
-            : v === 's1' ? { cadence: 'jump', steps: undefined } : { cadence: 'step', steps: +v.slice(1) });
-          const rows = secs.map((c) => Ch((c.host && c.host !== 'dial' ? CW.label('clock.partname-on-nameof', { vars: { partname: partName(c), nameof: nameOf(c.host) } }) : CW.label('clock.partname-centre', { vars: { partname: partName(c) } })), val(c),
-            [{ v: 'inherit', label: CW('clock.dial') }, { v: 'sweep', label: CW('clock.sweep') }, { v: 's1', label: '1/s' }, { v: 's2', label: '2/s' }, { v: 's4', label: '4/s' }, { v: 's8', label: '8/s' }], put(c)));
-          const rates = secs.map(val).filter((v) => /^s[2-9]/.test(v));
-          return [H(CW.label('clock.each-seconds-hand'))].concat(rows, new Set(rates).size > 1 ? [Nt('', CW('clock.two-seconds-hands-step-at-different'))] : []);
-        })(),
+        /* E1 (owner, 2026-11-26): the seconds hands' motion (the dial's beat included) moved onto
+         * each hand's own pane; Timing keeps what is the watch's: the rate, the plan, the balance. */
+        Nt('', CW('clock.timing-motion-on-hands')),
         H(CW.label('clock.balance')), Ch(CW.label('clock.balance-beats'), String(HB.fps < 12 && +c0.balance > 2 ? 2 : c0.balance), [{ v: '1', label: '1 / s' }, { v: '2', label: '2 / s' }].concat(HB.fps >= 12 ? [{ v: '4', label: '4 / s' }] : []), cf('balance')));
-      if (s.tab === 'hands') fields.push(
-        H(CW.label('clock.drop-shadow-hand-twins-and-plate')),
-        Ch(CW.label('clock.cast-shadows'), (+c0.shMove > 0.01 && +c0.shOp > 0.01) ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.castShadowsOn(v === 'on')),
-        /* §49.15: the seconds hand is always smoothed on the glass; its shadow turns every frame
-         * too, and filtering it is the dearest smoothing on the dial (Station: ~12 ms a frame), so
-         * it is the author's choice and the plan list prices it */
-        ...((+c0.shMove > 0.01 && +c0.shOp > 0.01) ? [Ch(CW.label('clock.smooth-seconds-shadow'), +c0.shSmooth === 1 ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.setCfg('shSmooth', v === 'on' ? 1 : 0))] : []),
-        Ch(CW.label('clock.plate-relief'), +c0.shRelief === 0 ? 'off' : 'on', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.on') }], (v) => this.staticShadowsOn(v === 'on')),
-        Nt('', CW.hint('clock.cast-shadows-note') + ' ' + CW.hint('clock.cast-shadows-note-lifted')),
-        Ch(CW.label('clock.direction'), +c0.shAngle >= 0 ? 'fixed' : 'auto', [{ v: 'auto', label: CW('clock.follow-outer-light') }, { v: 'fixed', label: CW('clock.set-angle') }], (v) => this.setCfg('shAngle', v === 'auto' ? -1 : fc ? fc.shadow.deg : 135)),
-        ...(+c0.shAngle >= 0 ? [Rg(CW.label('clock.angle'), +c0.shAngle, 0, 359, 1, cf('shAngle'), c0.shAngle + '°')] : [K.Rd(CW.label('clock.angle'), CW('clock.deg-away-from-the-outer-light-light', { deg: fc ? fc.shadow.deg : 0 }))]),
-        Rg(CW.label('clock.distance'), +c0.shDist, 0, 3, 0.05, cf('shDist'), (+c0.shDist).toFixed(2) + '×'),
-        Rg(CW.label('clock.softness'), +c0.shBlur, 0, 3, 0.05, cf('shBlur'), (+c0.shBlur).toFixed(2) + '×'),
-        Rg(CW.label('clock.opacity'), +c0.shOp, 0, 2, 0.05, cf('shOp'), Math.round(+c0.shOp * 100) + '%'),
-        // the dial's one shadow colour (owner, 2026-11-21): the same twin rows, recoloured
-        K.Co(CW.label('clock.colour'), c0.shColor, (v) => this.setCfg('shColor', E.isHex(v) ? v : undefined), CW('clock.black'), null, { addr: 'cfg/shColor' }),
-        H(CW.label('clock.defaults')), Ch(CW.label('clock.shading'), D.handShade || '3d', [{ v: '3d', label: CW('clock.3d-bevelled') }, { v: 'flat', label: CW('clock.flat') }], (v) => this.upd((d) => { d.handShade = v; })), Co(CW.label('clock.lume'), D.handLume, (v) => this.upd((d) => { d.handLume = v; }), CW('clock.none'), null, { addr: 'dial/handLume' }), Sl(CW.label('clock.seconds-style'), D.secStyle || 'classic', opt(E.SEC_STYLES), (v) => this.upd((d) => { d.secStyle = v; })), Sl(CW.label('clock.finish'), s.handFinish, [{ v: 'auto', label: CW('clock.preset-handfinishes', { handfinishes: E.HAND_FINISHES[PR.handFinish] }) }, ...opt(E.HAND_FINISHES)], (v) => this.setState({ handFinish: v })));
     }
     if (ready && s.tab === 'move') {
       const fins = [{ v: 'train', label: CW('clock.movement-default-finish', { finish: T.finish || 'brass' }) }, { v: 'brass', label: CW('clock.brass') }, { v: 'copper', label: CW('clock.copper') }, { v: 'gunmetal', label: CW('clock.gunmetal') }, { v: 'rhodium', label: CW('clock.rhodium') }, { v: 'random', label: CW('clock.random-per-wheel') }];
@@ -4908,6 +5193,16 @@ class Component extends DCLogic {
         H(CW.label('clock.camera')),
         Rg(CW.label('clock.white-balance'), +c0.wb, 2500, 10000, 100, cf('wb'), (+c0.wb === 6500 ? CW('clock.neutral') : CW('clock.wb-k', { wb: c0.wb }))),
         Nt('', CW('clock.lower-cooler-picture-higher-warmer')));
+    }
+    /* E1 (owner, 2026-11-26): the shadows' one direction -- every hand's twin and every sub-dial's
+     * drop -- is the watch's light, so it lives here; each hand and face owns its own distance,
+     * softness, opacity and colour. */
+    if (ready && s.tab === 'light') {
+      const fcl = this.face();
+      fields.push(H(CW.label('clock.shadow-direction-head')),
+        Ch(CW.label('clock.shadow-direction'), +c0.shAngle >= 0 ? 'fixed' : 'auto', [{ v: 'auto', label: CW('clock.follow-outer-light') }, { v: 'fixed', label: CW('clock.set-angle') }], (v) => this.setCfg('shAngle', v === 'auto' ? -1 : fcl ? fcl.shadow.deg : 135)),
+        ...(+c0.shAngle >= 0 ? [Rg(CW.label('clock.shadow-angle'), +c0.shAngle, 0, 359, 1, cf('shAngle'), c0.shAngle + '\u00b0')] : [K.Rd(CW.label('clock.shadow-angle'), CW('clock.shadow-angle-auto', { deg: fcl ? fcl.shadow.deg : 0 }))]),
+        Nt('', CW('clock.shadow-direction-note')));
     }
     if (ready && s.tab === 'sound' && !(window.GorbBake && window.GorbBake.SOUND_SLOTS && window.SoundEngine)) {
       fields.push(H(CW.label('clock.sound')), Nt('', window.SoundEngine
@@ -5026,7 +5321,6 @@ class Component extends DCLogic {
     const slots = fc ? fc.handOrder.slice().reverse() : [];
     // D43 P5c: a hand is named by what it shows and where it turns
     const handLabel = (id) => partName(this.handComp(id, D) || { type: 'hand' });
-    const hd0 = this.handDef ? this.handDef() : {}, setStyle = hd0.style, setFinish = hd0.finish;
     const subHosts = D.comps.filter((c) => c.type === 'subdial');
     return {
       metaLabel: (s.designs[s.dial] ? (T ? CW('clock.466-466-ratetxt-prc-b-frame-bank', { ratetxt: rateTxt, prc: PRC, b: B, name: PR ? PR.name : '', namex: T.name }) : CW('clock.466-466-ratetxt-prc-b-frame-bank-2', { ratetxt: rateTxt, prc: PRC, b: B, name: PR ? PR.name : '' })) : (T ? CW('clock.466-466-ratetxt-prc-b-frame-bank-3', { ratetxt: rateTxt, prc: PRC, b: B, name: PR ? PR.name : '', namex: T.name }) : CW('clock.466-466-ratetxt-prc-b-frame-bank-4', { ratetxt: rateTxt, prc: PRC, b: B, name: PR ? PR.name : '' }))),
@@ -5052,7 +5346,7 @@ class Component extends DCLogic {
       seamText: s.seam, status: s.status,
       isDial: s.tab === 'dial', isComps: s.tab === 'comps', isHands: s.tab === 'hands', isMove: s.tab === 'move', isCase: s.tab === 'case', isExport: s.tab === 'export',
       fields, noSel: !sel,
-      resetHands: () => this.upd((d) => { d.comps.forEach((hc) => { if (hc.type !== 'hand') return; delete hc.style; delete hc.finish; delete hc.color; delete hc.outline; delete hc.gen; delete hc.len; delete hc.wid; delete hc.sec; delete hc.lume; delete hc.shade; }); }), selTitle: sel ? partName(sel) : '',
+      selTitle: sel ? partName(sel) : '',
       dials: (ready ? Object.keys(E.PRESETS) : []).map((id) => ({
         ...on(id === s.dial), ref: this.cb('dialEls', id, (i) => this.drawDialThumb(i)), id,
         // the start flow's tile hands its own canvas (§8.10)
@@ -5078,10 +5372,6 @@ class Component extends DCLogic {
         down: (e) => { e.stopPropagation(); this.moveComp(c.id, 1); },
         del: (e) => { e.stopPropagation(); this.delComp(c.id); },
       })),
-      handOpts: ['auto', ...(ready ? Object.keys(E.HAND_STYLES) : [])].map((id) => ({
-        ...on(id === s.hands), ref: this.cb('handEls', id, (i) => this.drawHandOpt(i)),
-        label: id === 'auto' ? CW('clock.preset') : optName(E.HAND_STYLES, id), pick: () => this.setState({ hands: id }),
-      })),
       handRows: slots.map((id, i) => {
         const hc = this.handComp(id, D) || {}, isC = (hc.host || 'dial') === 'dial', k = hc.shows, hostFace = isC ? null : D.comps.find((c) => c.id === hc.host);
         // what the engine draws this hand at, in px (a hand just added names none of its own yet)
@@ -5093,7 +5383,7 @@ class Component extends DCLogic {
         // handParts() ignores `style` once kind is 'second' (only breguet/spade cut a hollow
         // counterweight with it), so a style select on those rows was a dead control. The
         // seconds list takes that slot; isSec/notSec keep the two mutually exclusive.
-        const secHand = k === 'second';
+        const secHand = k === 'second', look = this.lookOf(hc);
         return {
           label: handLabel(id), defaultName: partName(Object.assign({}, hc, { name: '' })), meta: CW('clock.z-slots', { slots: slots.length - i }), op: 1, anchor: 'hand-' + id,
           showsOpts: mark(Object.entries(E.HAND_SHOWS).map(([v, label]) => ({ v, label: optName(E.HAND_SHOWS, v, label) })), k),
@@ -5126,8 +5416,9 @@ class Component extends DCLogic {
           })(),
           onOffset: (e) => this.setHand(id, { offset: +e.target.value || null }),
           showsNote: ringNote,
-          styleOpts: mark([{ v: 'auto', label: CW('clock.hand-set-handstyles', { handstyles: (optName(E.HAND_STYLES, setStyle) || setStyle) || '' }) }, ...(ready ? opt(E.HAND_STYLES) : []), ...markerOpts], hc.style || 'auto'),
-          finOpts: mark([{ v: 'auto', label: CW('clock.hand-set-handfinishes', { handfinishes: (E.HAND_FINISHES[setFinish] || setFinish) || '' }) }, ...(ready ? opt(E.HAND_FINISHES) : [])], hc.finish || 'auto'),
+          // E1 (owner, 2026-11-26): every value is the hand's own -- no hand set, no 'auto'
+          styleOpts: mark([...(ready ? opt(E.HAND_STYLES) : []), ...markerOpts], look.style),
+          finOpts: mark(ready ? opt(E.HAND_FINISHES) : [], look.finish),
           onStyle: (e) => this.setHand(id, { style: e.target.value }),
           onFinish: (e) => this.setHand(id, { finish: e.target.value }),
           lenPx, widPx, capPx, isMarker,
@@ -5135,13 +5426,13 @@ class Component extends DCLogic {
           isSec: secHand,
           notSec: !secHand,
           // a seconds hand's shapes are the seconds list's; an indicator is a style, so it rides here too
-          secOpts: mark([{ v: 'auto', label: CW('clock.hand-set-e', { e: (E && E.SEC_STYLES[D.secStyle || 'classic']) || '' }) }, ...(ready ? opt(E.SEC_STYLES) : []), { v: 'gen', label: CW('clock.generated') }, ...markerOpts], isMarker || hc.style === 'gen' ? hc.style : hc.sec || 'auto'),
+          secOpts: mark([...(ready ? opt(E.SEC_STYLES) : []), { v: 'gen', label: CW('clock.generated') }, ...markerOpts], isMarker || hc.style === 'gen' ? hc.style : look.sec),
           // a seconds hand drawn from numbers is the Generated style, as on any hand (hand-gen)
-          onSec: (e) => { const v = e.target.value; if (v === 'gen' || (E.MARKERS[v] && v !== 'hand')) this.setHand(id, { style: v }); else this.setHand(id, { sec: v, style: isMarker || hc.style === 'gen' ? null : hc.style }); },
+          onSec: (e) => { const v = e.target.value; if (v === 'gen' || (E.MARKERS[v] && v !== 'hand')) this.setHand(id, { style: v }); else this.setHand(id, { sec: v, style: isMarker || hc.style === 'gen' ? this.handDef().style || 'baton' : hc.style }); },
           ...this.motionProps(id, hc, E.DRIVE_DOM && E.DRIVE_DOM[k] ? k : null, ready, mark),
-          lumeOpts: mark([{ v: 'auto', label: (D.handLume && D.handLume !== 'none' ? CW('clock.hand-set-lume') : CW('clock.hand-set-no-lume')) }, { v: 'none', label: CW('clock.no-lume') }, { v: '#cfe8b0', label: CW('clock.lume-green') }, { v: '#e8d6a0', label: CW('clock.lume-old-radium') }, { v: '#9fd8ff', label: CW('clock.lume-blue') }, { v: '#f4f1e6', label: CW('clock.lume-white') }, { v: '#ff9a3c', label: CW('clock.lume-orange') }, { v: '#ff7bd5', label: CW('clock.lume-pink') }], hc.lume || 'auto'),
+          lumeOpts: mark(((L) => (E.isHex(look.lume) && !L.some((o) => o.v === look.lume.toLowerCase()) ? [{ v: look.lume, label: CW('clock.lume-own', { hex: look.lume }) }] : []).concat(L))([{ v: 'none', label: CW('clock.no-lume') }, { v: '#cfe8b0', label: CW('clock.lume-green') }, { v: '#e8d6a0', label: CW('clock.lume-old-radium') }, { v: '#9fd8ff', label: CW('clock.lume-blue') }, { v: '#f4f1e6', label: CW('clock.lume-white') }, { v: '#ff9a3c', label: CW('clock.lume-orange') }, { v: '#ff7bd5', label: CW('clock.lume-pink') }]), look.lume),
           onLume: (e) => this.setHand(id, { lume: e.target.value }),
-          shadeOpts: mark([{ v: 'auto', label: (D.handShade === 'flat' ? CW('clock.hand-set-flat') : CW('clock.hand-set-3d')) }, { v: '3d', label: '3D' }, { v: 'flat', label: CW('clock.flat') }], hc.shade || 'auto'),
+          shadeOpts: mark([{ v: '3d', label: '3D' }, { v: 'flat', label: CW('clock.flat') }], look.shade),
           onShade: (e) => this.setHand(id, { shade: e.target.value }),
           up: () => this.moveHand(id, 1), down: () => this.moveHand(id, -1),
           /* Art-backed hand. The record the engine hands back answers { c, px, py }, the

@@ -143,7 +143,7 @@
         var ph = hands[q];
         if (!ph.sub || ph.host !== sb.id) continue;
         push({ id: 'hand:' + ph.id, ref: ph.id, kind: 'pointer', group: 'ptr:' + sb.id, band: 'rows', label: partName(byId[ph.id] || { type: 'hand', shows: ph.kind }, comps, E),
-               parent: 'comp:' + sb.id, handKind: ph.kind, host: 'comp:' + sb.id, shadow: !!input.shadows,
+               parent: 'comp:' + sb.id, handKind: ph.kind, host: 'comp:' + sb.id, shadow: casts(input, ph.id),
                hide: 'hands', sel: { kind: 'hand', id: ph.id }, badge: 'live', movable: true, pivot: [ph.x, ph.y], reach: ph.len });
       }
       comps.forEach(function (c) {
@@ -166,7 +166,7 @@
       if (e.indexOf('comp:') === 0) { if (lifted[e.slice(5)]) subBlock(byId[e.slice(5)], true); continue; }
       var h = drawnHand[e]; if (!h || h.sub) continue;
       push({ id: 'hand:' + h.id, ref: h.id, kind: 'hand', group: 'live', band: 'rows', label: partName(byId[h.id] || { type: 'hand', shows: h.kind }, comps, E),
-             handKind: h.kind, host: 'dial', shadow: !!input.shadows,
+             handKind: h.kind, host: 'dial', shadow: casts(input, h.id),
              hide: 'hands', sel: { kind: 'hand', id: h.id }, badge: 'live', movable: true,
              pivot: [h.x, h.y], reach: h.len });
     }
@@ -443,9 +443,12 @@
 
   /* R6: the live rows the bake will ship — hands with their shadow twins, the discs'
    * value rows, the carriage — against the dial's cap. */
+  // E1 (owner, 2026-11-26): a hand casts its own twin; `shadows` is that per hand ({id: bool}), or one
+  // flag for every hand from an older caller
+  function casts(input, id) { var s = input.shadows; return s && typeof s === 'object' ? !!s[id] : !!s; }
   function rowCount(input) {
     var n = 0;
-    (input.hands || []).forEach(function () { n += input.shadows ? 2 : 1; });
+    (input.hands || []).forEach(function (h) { n += casts(input, h.id) ? 2 : 1; });
     (input.comps || []).forEach(function (c) { if (c.type === 'window' || c.type === 'moon' || c.type === 'wheel') n += 1; });
     if (input.carriage) n += 1;
     // a lifted sub-dial face ships as one still row (D43 P4b); a folded one ships with the

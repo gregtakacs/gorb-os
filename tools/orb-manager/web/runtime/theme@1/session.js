@@ -98,7 +98,7 @@
     // site's absolute page address and the words' token naming it, both checked again here; a
     // value of no shape is none (the arrow then keeps the framed hub's message)
     var back = kind === 'web' && typeof raw.back === 'string' && raw.back.length <= 512 &&
-      /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*$/.test(raw.back) ? raw.back : '';
+      /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*(?:\?[A-Za-z0-9._~=&-]{1,200})?$/.test(raw.back) ? raw.back : '';
     var from = kind === 'web' && typeof raw.from === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.from) ? raw.from : '';
     // v1.9.5: the name the site calls itself (orb-os-net siteName(), ORB_SITE_NAME), which the words
     // say as {site}: at most 64 characters, none of them a control, bidi or angle-bracket one, the

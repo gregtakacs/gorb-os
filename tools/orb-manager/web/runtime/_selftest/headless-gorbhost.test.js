@@ -593,7 +593,12 @@ async function scenario(host, pathname, themeQuery, map) {
     const good = H({ kind: 'web', back: site + '/t/m2wU3bvRP1FcPd8QWuLRQg', from: 'theme' });
     ok(good.back === site + '/t/m2wU3bvRP1FcPd8QWuLRQg' && good.from === 'theme', 'a web host’s absolute site address and its word are taken', JSON.stringify(good));
     ok(H({ kind: 'web', back: 'http://127.0.0.1:9470/me/designs', from: 'design' }).back === 'http://127.0.0.1:9470/me/designs', 'a port is fine');
-    const bad = ['//evil.com', '/me/designs', 'javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:text/html,x', 'https://evil.com', 'https://a.b/x?y=1', 'https://a.b/x#y',
+    // v1.9.7: a plain query is fine (the site's My designs view is /?mine=1&app=clock; refusing it
+    // left the arrow doing nothing on v1.9.5), only letters, digits, . _ ~ = & -
+    ok(H({ kind: 'web', back: site + '/?mine=1&app=clock', from: 'design' }).back === site + '/?mine=1&app=clock', 'a plain query is taken');
+    const bad = ['//evil.com', '/me/designs', 'javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:text/html,x', 'https://evil.com', 'https://a.b/x#y',
+      'https://a.b/x?y=1#z', 'https://a.b/x?', 'https://a.b/x?y=%2F%2Fevil', 'https://a.b/x?y=<s>', 'https://a.b/x?y="1"', 'https://a.b/x?y=1?z', 'https://a.b/x?y=a b',
+      'https://a.b/x?y=1\nz', 'https://a.b/x?' + 'y'.repeat(201), 'https://a.b/x?y=javascript:1',
       'https://a.b/\\evil', 'https://user@a.b/x', 'https://a.b/x y', 'https://a.b/' + 'x'.repeat(600), 'ftp://a.b/x', ' https://a.b/x', 42, null, {}];
     const kept = bad.filter((b) => H({ kind: 'web', back: b, from: 'design' }).back !== '');
     ok(!kept.length, 'every address of no shape is no address', JSON.stringify(kept));

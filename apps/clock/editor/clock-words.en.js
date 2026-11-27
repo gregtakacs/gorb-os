@@ -897,7 +897,7 @@
   "clock.replace-is-back-to-its-built-in": { "text": "{replace} is back to its built-in sound" },
   "clock.a-recorded-loop-needs-at-least-one": { "text": "a recorded loop needs at least one whole second" },
   "clock.the-dial-s-words-need-more-than-15": { "text": "the dial’s words need more than 15 type faces and sizes" },
-  "clock.not-baked-this-dial-has-no-hand-at": { "text": "Not baked: this dial has no hand at all — add one under Parts" },
+  "clock.not-baked-this-dial-tells-no-time": { "text": "Not baked: this dial tells no time. It has no hand and no time line. Under Parts, add a hand, or a Logo or words line or a Date window whose format shows the hour and the minute (for example %H:%M) in a colour that shows." },
   "clock.not-used-message": { "text": "Not used: {message}" },
   "clock.baked-nm-sentence-meter": { "text": "Baked \"{nm}\" — {sentence} · {meter}" },
   "clock.nothing-to-snap-the-image-has-no": { "text": "Nothing to snap: the image has no visible paint in this browser" },

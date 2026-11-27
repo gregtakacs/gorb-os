@@ -3578,7 +3578,10 @@ class Component extends DCLogic {
     // D43 P5d.2: a dial whose every hand rides a fan, a slider or a sub-dial ships them all as
     // pointer rows; it is only a dial with no hand at all that has nothing to show the time
     // (an exposed ring read at its index tells the time without a hand: Orbit)
-    if (!hands.length && !auxRows.length && !(wheelRows && wheelRows.length)) { this.setState({ status: CW('clock.not-baked-this-dial-has-no-hand-at') }); return; }
+    // v1.9.5 (orchestrator ruling): a digital watch tells the time with a live line instead -- a shown
+    // words line or Date window naming the hour and the minute (Component.timeLines) -- so only a dial
+    // with neither a hand nor such a line is refused, and its words say both ways to fix it
+    { const no = Component.noTimeRefusal(Dm, hands.length + auxRows.length + ((wheelRows && wheelRows.length) || 0)); if (no) { this.setState({ status: no }); return; } }
     /* The crystal comes home as a row. The FORMAT 3 element table never carried
      * the case or the glass, so every baked dial lost the bezel ring and the
      * reflections the preview draws above the hands. One masked plate, the engine's
@@ -4200,6 +4203,25 @@ class Component extends DCLogic {
   DESIGN_SCHEMA = 4;
   DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen, 3: Component.migrateHandsOwn };
   static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
+  /* The parts that tell the time as words (v1.9.5, the old Orb Studio's digital themes): a "Logo or
+   * words" Date (custom format) line or a custom Date window whose format names the hour (%H %I,
+   * dashed or not) and the minute (%M, dashed or not), shown on a face (not the movement plate), in a
+   * colour that draws (not None, not fully faded). Their ids. */
+  // the bake's one refusal for a dial that tells no time: no turning row (hand, pointer, wheel) and no time line
+  static noTimeRefusal(D, turning) { return turning > 0 || Component.timeLines(D).length ? null : CW('clock.not-baked-this-dial-tells-no-time'); }
+  static timeLines(D) {
+    const dt = window.WatchEngine && window.WatchEngine.dt, out = [];
+    if (!dt || !D || !Array.isArray(D.comps)) return out;
+    D.comps.forEach((c) => {
+      if (!c) return;
+      const words = c.type === 'flare' && c.icon === 'datetext', win = c.type === 'window' && c.shows === 'custom';
+      if (!words && !win) return;
+      if (c.host === 'plate' || (words && c.color === 'none') || (c.opacity != null && !(+c.opacity > 0))) return;
+      const ops = dt.compile(c.fmt == null ? undefined : c.fmt, 'upper').filter((b) => b >= 0x80).map((b) => b & 0x3F);
+      if ((ops.indexOf(0x15) >= 0 || ops.indexOf(0x16) >= 0) && ops.indexOf(0x17) >= 0) out.push(String(c.id));
+    });
+    return out;
+  }
   /* The ONE 3 → 4 step (FROZEN with v1.9.4: never edit it, add a 4 → 5 step instead). Schema 3
    * drew a hand from a set: the design's hand style and finish (`hands`, `handFinish`; 'auto' =
    * the template's), the dial's seconds style, lume and shading (`design.secStyle`, `handLume`,

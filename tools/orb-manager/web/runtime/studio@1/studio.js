@@ -1538,7 +1538,8 @@
   };
   /* title, cap: {text, color, tip}, start: {label, title, on} (the head row's one control, at the
    * top of the list), rows (layerRows, with any gap), warnings: [{text}], add:
-   * {label, tip, on}, children: the footer (the app's switches) */
+   * {label, tip, on, open, body} (open: body, the app's list, drawn directly under the button),
+   * children: the footer (the app's switches) */
   S.Layers = function (p) {
     var cap = p.cap || {};
     return h(root.React.Fragment, null,
@@ -1562,7 +1563,9 @@
               h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg } }, r.eyeIcon)));
         }),
         list(p.warnings).map(function (w, i) { return h('div', { key: 'w' + i, className: 'st-warnrow' }, '⚠ ' + w.text); }),
-        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '' }, p.add.label) : null),
+        p.add ? h('button', { className: 'st-add', onClick: p.add.on, title: p.add.tip || '', 'aria-expanded': p.add.open ? 'true' : 'false' }, p.add.label) : null,
+        // N2 (owner, 2026-11-26): what the Add button opens, in the list directly under it
+        p.add && p.add.open && p.add.body ? h('div', { className: 'st-addlist' }, p.add.body) : null),
       p.children ? h('div', { className: 'st-foot' }, p.children) : null);
   };
 

@@ -283,7 +283,13 @@ const quiet = () => advance(20000);
     await quiet();
     ok(a.ses.undoStack.length === 100 && body('Long').steps.length === 130, 'the undo stack stops at 100, the journal keeps all 130', a.ses.undoStack.length + ' / ' + (body('Long') && body('Long').steps.length));
     const b = await boot('?entry=Long', {}, ['restore']);
-    ok(b.offers.length === 1 && /Restore your unsaved changes \(130 steps, last at \d\d:\d\d\)/.test(b.offers[0].body), 'a reload offers “Restore your unsaved changes (130 steps, last at …)”', b.offers[0] && b.offers[0].body);
+    ok(b.offers.length === 1 && b.offers[0].title === 'Restore your unsaved changes?' && /^Puts back the 130 steps you made since your last save, the last at \d\d:\d\d\. Undo walks back through them\.$/.test(b.offers[0].body) &&
+      b.offers[0].body.indexOf(b.offers[0].title.replace('?', '')) < 0 && (b.offers[0].body.match(/130/g) || []).length === 1,
+      'a reload asks “Restore your unsaved changes?” and the body says what restoring does, the step count once', b.offers[0] && b.offers[0].title + ' | ' + b.offers[0].body);
+    // one step is said as one change, not “1 steps”
+    const W1 = global.OrbStudio.words('kit');
+    const one = W1('session.journal.restore-body', { n: 1, at: '09:30' });
+    ok(one === 'Puts back the one change you made since your last save, at 09:30. Undo takes it back off.', 'the restore body for a single step reads as one change', one);
     ok(b.state.size === 229 && b.ses.undoStack.length === 100 && b.ses.journal().steps.length === 130, 'Restore replays all 130; the last 100 are the undo stack', b.state.size + ' ' + b.ses.undoStack.length);
     b.ses.undo(); b.ses.track(); await advance(200);
     ok(b.state.size === 228 && b.said.indexOf('Undoing a restored step…') >= 0, 'Undo opens the step before it through the app: “Undoing a restored step…”', b.state.size);

@@ -128,15 +128,26 @@
   function baseOf(A, d) { return made(A, tmpl(A, d.base) ? d.base : 'blank'); }
   /* The start sheet's gallery (spec §3.2.4, for an app registered with `recommend`): every current
    * preset but the recommended one, shuffled, first START_GALLERY shown (the prototype's grid holds
-   * about six to a row). The shuffle is the host's, on Math.random, and is not stored: a fresh
-   * handful each time the sheet opens, and a suite can seed it. */
-  var START_GALLERY = 6;
+   * about six to a row). The shuffle is the host's, on Math.random (a suite can seed it).
+   * v1.9.5 (owner): ONE shuffle per editor load. It had run inside the render, so every render of
+   * the sheet dealt a new handful: Start over showed the sheet and then shuffled it again as it
+   * re-rendered. The handful is kept by the app's slug for the page's life (a reload is a new
+   * load); the templates it names are read fresh, so a renamed one shows its new name. */
+  var START_GALLERY = 6, galleryMemo = {};
   H.START_GALLERY = START_GALLERY;
-  function galleryOf(A) {
+  H.shuffleGallery = function (A) {
     var ts = list(A.templates).filter(function (t) { return t.key !== A.recommend; });
     for (var i = ts.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), x = ts[i]; ts[i] = ts[j]; ts[j] = x; }
     return ts.slice(0, START_GALLERY);
+  };
+  function galleryOf(A) {
+    var k = (A && A.slug) || '', keys = galleryMemo[k];
+    var ts = keys ? keys.map(function (key) { return tmpl(A, key); }).filter(Boolean) : null;
+    // a template gone since the shuffle (none in a page's life today) deals the handful again
+    if (!ts || ts.length !== keys.length) { ts = H.shuffleGallery(A); galleryMemo[k] = ts.map(function (t) { return t.key; }); }
+    return ts;
   }
+  H.galleryOf = galleryOf;
   // a view's options, fixed or of the design and what setup loaded
   var optsOf = function (w, d, env, geo) {
     if (w.kind === 'place') {
@@ -1012,7 +1023,8 @@
         ],
       }));
     else if (step === 'start') right = h('div', { className: 'hs-list' }, h('div', { className: 'ui-mut' },
-      (A.startNote ? W('host.start-new-from-one-of-the-app-s', { map: list(A.steps).map(function (s) { return s[1]; }).join(', '), startnote: A.startNote }) : W('host.start-new-from-one-of-the-app-s-2', { map: list(A.steps).map(function (s) { return s[1]; }).join(', ') }))));
+      // v1.9.5 D2: what the editor is now (N1: no steps to go to, the list and three depths), not a list of steps
+      (A.startNote ? W('host.start-new-from-one-of-the-app-s', { startnote: A.startNote }) : W('host.start-new-from-one-of-the-app-s-2'))));
     else {
       var fields = [];
       if (PN.right) right = PN.right(paneCtx());

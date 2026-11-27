@@ -257,9 +257,19 @@ const last = () => draws[draws.length - 1];
        'the gallery shows six presets, never the recommended one, none twice', keys0.join(','));
     ok(/Or start from a finished reco/.test(text(by(H.tree, 'div', 'st-sheet-line')[0])),
        'the gallery line says what the sheet’s gallery is', text(by(H.tree, 'div', 'st-sheet-line')[0]));
+    // v1.9.5 D2: the start's right pane says what the editor is now, and lists no steps (N1: none to go to)
+    const startHint = by(H.tree, 'div', 'ui-mut').map(text).filter((x) => /^Start new, from one of/.test(x));
+    ok(startHint.length === 1 && /list on the left/.test(startHint[0]) && !/steps after it/.test(startHint[0]) && !/Colour/.test(startHint[0]) && !/\{/.test(startHint[0]),
+       'D2: the start pane describes the list and the three depths, with no step list', startHint.join(' | '));
+    // v1.9.5 (owner): the gallery is shuffled once per editor load: every render after it, and every
+    // Start over, shows the same handful in the same order
+    const galKeys = () => by(by(H.tree, 'div', 'st-tpls')[0], 'div', 'st-gc').map((t) => by(t, 'b').map(text).join()).join(',');
+    for (let k = 0; k < 10; k++) H.render();
+    ok(galKeys() === keys0.join(','), 'the gallery keeps its handful across renders (one shuffle per editor load)', galKeys() + ' vs ' + keys0.join(','));
+    // and across loads the shuffle still reaches every preset (a fresh load is a fresh shuffle)
     const seen = new Set();
-    for (let k = 0; k < 40; k++) { H.render(); by(by(H.tree, 'div', 'st-tpls')[0], 'div', 'st-gc').forEach((t) => seen.add(by(t, 'b').map(text).join())); }
-    ok(others.every((t) => seen.has(t.name)), 'every preset appears across enough draws', [...seen].join(','));
+    for (let k = 0; k < 40; k++) HOST.shuffleGallery(recoApp).forEach((t) => seen.add(t.name));
+    ok(others.every((t) => seen.has(t.name)) && !seen.has('A plain reco'), 'every preset appears across enough loads, never the recommended one', [...seen].join(','));
     const expert = by(H.tree, 'div', 'st-expert')[0];
     ok(/For experts:/.test(text(expert)) && text(by(expert, 'button')[0]).includes('Start with an empty case') && text(by(expert, 'button')[0]).includes('Nothing preset. You add every part yourself.'),
        'the experts line names the empty case in the app’s own blank words', text(expert));
@@ -270,6 +280,7 @@ const last = () => draws[draws.length - 1];
     ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Untitled reco', 'the design it started is named Untitled reco, not the template’s name', by(by(H.tree, 'header')[0], 'input')[0].props.value);
     await press(H, 'Start');
     const cards2 = by(H.tree, 'button', 'st-start');
+    ok(galKeys() === keys0.join(','), 'Start over shows the same gallery the first start showed, not a fresh shuffle', galKeys() + ' vs ' + keys0.join(','));
     const expert2 = by(H.tree, 'div', 'st-expert')[0];
     ok(cards2.length === 3 && /Keep what I have/.test(text(expert2)), 'from Start over, the sheet comes back and Keep what I have is drawn with it', text(expert2));
     const keepB = by(expert2, 'button').filter((x) => text(x).trim() === 'Keep what I have')[0];

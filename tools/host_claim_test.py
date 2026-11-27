@@ -342,7 +342,7 @@ def core_checks(exe):
 
         # ---- A3: origins ----
         for o, http, want in [
-            (ORIGIN, 0, 1), ("https://orbs.orb-studio.net", 0, 1), ("https://a.b:8443", 0, 1),
+            (ORIGIN, 0, 1), ("https://orbs.example.org", 0, 1), ("https://a.b:8443", 0, 1),
             ("https://localhost", 0, 1), ("https://192.168.2.10:443", 0, 1), ("HTTPS://x.y", 0, 0),
             ("https://Test.TheOrb.Studio", 0, 1),
             ("http://test.theorb.studio", 0, 0), ("http://test.theorb.studio", 1, 1),

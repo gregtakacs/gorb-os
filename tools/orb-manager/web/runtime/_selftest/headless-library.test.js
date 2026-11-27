@@ -192,7 +192,20 @@ function tRowSite() {
     && by(ts, 'input').filter((n) => n.props.type === 'file').length === 0 && sbtn.length === 1
     && sbtn[0].props.title === 'Pick a sound from your Orb Studio library'
     && text(t).indexOf('art.png') >= 0,
-    'a file row under the site has no file input and a library button', btns.length + '/' + pic.length);
+    'a file row under the site has no file input and a library button, the site unnamed: Orb Studio', btns.length + '/' + pic.length + ' ' + (btns[0] && btns[0].props.title));
+  // v1.9.5: the site's name comes from GorbHost.site (orb-os-net siteName()), never a domain in the words
+  host({ kind: 'web', library: true, site: 'Test Studio' });
+  const tn = render(S.Fields, { fields: [Kit.Fi('Art', () => {}, 'art.png', undefined, LIB)] });
+  const tns = render(S.Fields, { fields: [Kit.Fi('Chime', () => {}, '', 'audio/*', LIB)] });
+  const nb = by(tn, 'button').filter((n) => text(n) === 'Your library…'), nsb = by(tns, 'button').filter((n) => text(n) === 'Your library…');
+  ok(nb.length === 1 && nb[0].props.title === 'Pick a picture from your Test Studio library'
+    && nsb.length === 1 && nsb[0].props.title === 'Pick a sound from your Test Studio library',
+    'a site that names itself is named in the library button', nb.length && nb[0].props.title);
+  host({ kind: 'web', library: true, site: '<b>x</b>' });
+  const tb = render(S.Fields, { fields: [Kit.Fi('Art', () => {}, 'art.png', undefined, LIB)] });
+  const bb = by(tb, 'button').filter((n) => text(n) === 'Your library…');
+  ok(bb.length === 1 && bb[0].props.title === 'Pick a picture from your Orb Studio library', 'a name of no shape is no name: Orb Studio', bb.length && bb[0].props.title);
+  host({ kind: 'web', library: true });
   const nf = render(S.Fields, { fields: [Kit.Fi('Art', () => {}, 'v')] });
   ok(by(nf, 'input').filter((n) => n.props.type === 'file').length === 0
     && by(nf, 'button').filter((n) => text(n) === 'Your library…').length === 0
@@ -261,13 +274,13 @@ async function tPickerStates() {
   T.library = { list: async () => ({ ok: true, assets: [] }), pick: async () => ({ ok: true }) };
   const t2 = render(S.LibraryPicker, P); await flush();
   const te = rerender();
-  const empty = text(te).indexOf('No pictures in your library yet.') >= 0 && text(te).indexOf('Add them in Orb Studio, under Assets.') >= 0;
+  const empty = text(te).indexOf('No pictures in your library yet.') >= 0 && text(te).indexOf('Add them on Orb Studio, under Assets.') >= 0;
   const t2s = render(S.LibraryPicker, Object.assign({}, P, { kind: 'sound', accept: 'audio/*' })); await flush();
   const emptyS = text(rerender()).indexOf('No sounds in your library yet.') >= 0;
   T.library = { list: async () => ({ ok: false, message: 'Your library could not be reached' }), pick: async () => ({ ok: false }) };
   const t3 = render(S.LibraryPicker, P); await flush();
   const errt = text(rerender());
-  const errored = errt.indexOf('Your library could not be reached') >= 0 && errt.indexOf('Add them in Orb Studio, under Assets.') < 0;
+  const errored = errt.indexOf('Your library could not be reached') >= 0 && errt.indexOf('Add them on Orb Studio, under Assets.') < 0;
   ok(loading && empty && emptyS && errored, "the picker's empty, loading and error states read as the contract says", [loading, empty, emptyS, errored].join());
 }
 async function tPickerPick() {

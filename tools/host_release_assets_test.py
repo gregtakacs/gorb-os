@@ -6,7 +6,7 @@ Exit 0 = every case ok. Stdlib only, no network, no gh.
 
 `tools/release_assets_check.py` is the gate the release workflows run: the merged `dist/` before
 anything is drafted, the draft after `gh release create`, and a published release on the other
-side of `release-check.yml` and `notarize.yml`. It mirrors what orb-studio.net's release pull
+side of `release-check.yml` and `notarize.yml`. It mirrors what the Orb Studio site's release pull
 does with the same two files (src/lib/release-pull.ts), where one disagreement refuses the whole
 release — which is exactly what happened to v1.7.0 through v1.8.3, published without the
 `orb-web-<tag>.tar.gz` their own checksums list. So the sentences are part of the contract: a

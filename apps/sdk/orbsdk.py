@@ -16,7 +16,7 @@ refused here rather than on the dial.
                                                  K2 §3 pairing: press the knob when it asks
     orbsdk.py paired <host> [--store PATH]       the orb's own list of paired callers (§9)
     orbsdk.py unpair <host> <id> [--store PATH]  remove a caller and forget the stored key
-    orbsdk.py publish --site HOST <file.orbapp>  post a built container to an orb-studio.net site
+    orbsdk.py publish --site HOST <file.orbapp>  post a built container to the Orb Studio site
     orbsdk.py inspect <file.orbapp>              read a container back
     orbsdk.py binds [--write]                    in a gorb-os clone: check (or rewrite)
                                                  binds.json against the firmware
@@ -1120,6 +1120,10 @@ def install(blob, host, store=None):
 RELEASE_PATH = "/api/dev/release"       # the site's CI door (orb-os-net design.md §6.2)
 RELEASE_STATUSES = ("pending", "live", "skipped", "duplicate")
 LOCAL_HOSTS = ("localhost", "127.0.0.1")    # the only hosts a plain --site may speak http to
+# The Orb Studio site's production host: what a release workflow publishes to when its ORB_SITE
+# variable is unset. The one place this repo names it: .github/workflows/release.yml and the app
+# template's build.yml spell the same host, and tools/host_publish_test.py holds them to this.
+DEFAULT_SITE = "theorb.studio"
 
 
 def site_url(site):
@@ -1324,7 +1328,7 @@ def cmd_install(a):
 
 
 def cmd_publish(a):
-    """Post a built .orbapp to an orb-studio.net site's CI door with the developer token."""
+    """Post a built .orbapp to the Orb Studio site's CI door with the developer token."""
     url = site_url(a.site)
     token = os.environ.get("ORB_SITE_TOKEN")
     if not token and not a.dry_run:
@@ -1576,10 +1580,11 @@ def main(argv=None):
         for flag, phelp in optionals:
             s.add_argument(flag, help=phelp)
         s.set_defaults(fn=fn)
-    s = sub.add_parser("publish", help="publish a built .orbapp to an orb-studio.net site")
+    s = sub.add_parser("publish", help="publish a built .orbapp to the Orb Studio site")
     s.add_argument("file"); s.add_argument("--site", required=True,
-                                           help="the site's host (or host:port); https, "
-                                                "except a localhost test site")
+                                           help="the Orb Studio site's host (or host:port), "
+                                                "%s in production; https, except a localhost "
+                                                "test site" % DEFAULT_SITE)
     s.add_argument("--dry-run", action="store_true",
                    help="print what would be sent and stop: no token, no request")
     s.set_defaults(fn=cmd_publish)

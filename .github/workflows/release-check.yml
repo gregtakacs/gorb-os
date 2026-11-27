@@ -3,7 +3,7 @@
 # The release job writes the checksums once, holds the merged dist to them, and holds the draft
 # to them; between the draft and a published release sits a person with an edit page. Removing a
 # file there, or adding one, leaves a release whose own sha256sums.txt disagrees with it — and
-# orb-studio.net's release pull refuses such a release whole, every file of it, because it
+# the Orb Studio site's release pull refuses such a release whole, every file of it, because it
 # requires every listed name to be served and serves nothing it cannot place (v1.7.0 to v1.8.3
 # went out without the orb-web file their checksums named, and the site has refused them since).
 # This catches that the moment anyone presses Publish: the same check the release job runs, on

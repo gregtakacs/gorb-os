@@ -1,8 +1,9 @@
 package main
 
-// SA1b (orb-os-net design ruling 58, as the owner clarified it): "never talks to
-// orb-studio.net" is the rule; "never talks to the internet" was never the rule, and SA1
-// step 4 read it that way anyway. What that step cut is undone — every client dials the way
+// SA1b (orb-os-net design ruling 58, as the owner clarified it): "never talks to the
+// design site" (under any host it has had: nosite_test.go's siteHosts) is the rule; "never
+// talks to the internet" was never the rule, and SA1 step 4 read it that way anyway. What
+// that step cut is undone — every client dials the way
 // it dialled before, the map tool has its OpenFreeMap planet back as the default and takes a
 // source on any host, the home card draws its OpenStreetMap map again, typed orb addresses
 // are not checked for being on the LAN, and the app window's Chromium runs with its own

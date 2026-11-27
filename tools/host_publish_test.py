@@ -38,6 +38,7 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SDK = os.path.join(ROOT, "apps", "sdk", "orbsdk.py")
+TEST_SITE = "site.test"     # a host that is no one's (RFC 2606): the dry run dials nothing
 ORBAPP = os.path.join(ROOT, "tools", "orbapp.py")
 CLOCK = os.path.join(ROOT, "apps", "clock")
 
@@ -169,8 +170,25 @@ def sentinel_container(path, slug="clock", stamp="v1.4.0"):
     return path
 
 
+def default_site(s):
+    """One production host for the Orb Studio site: orbsdk.DEFAULT_SITE, which the two workflows
+    that publish with an unset ORB_SITE variable spell, and no older host left in either."""
+    with open(SDK, encoding="utf-8") as f:
+        m = re.search(r'^DEFAULT_SITE = "([a-z0-9.-]+)"$', f.read(), re.M)
+    s.ok("orbsdk.py names the site's default host", m is not None)
+    want = m.group(1)
+    for rel in (".github/workflows/release.yml", "apps/sdk/template/.github/workflows/build.yml"):
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            text = f.read()
+        got = re.findall(r"vars\.ORB_SITE \|\| '([^']*)'", text)
+        s.ok("%s defaults ORB_SITE to orbsdk's %s" % (rel, want), got == [want], "found %r" % got)
+        old = re.findall(r"orb-os\.net|orb-studio\.net|orb\.takacsfamily\.com", text, re.I)
+        s.ok("%s names no host the site had before" % rel, not old, "found %r" % old)
+
+
 def main():
     s = Suite()
+    default_site(s)
     srv, site = start_stub("127.0.0.1")
     srv2, site2 = start_stub("127.0.0.2")
     port, port2 = srv.server_address[1], srv2.server_address[1]
@@ -234,9 +252,9 @@ def cases(s, site, site2, port, port2, orb, size):
     s.line("--dry-run", out, "publish: would POST %s (%d B) to http://%s/api/dev/release"
            % (orb, size, host))
     s.ok("--dry-run opens no connection", hits(site) == n, "%d new hits" % (hits(site) - n))
-    rc, out = orbsdk(["publish", "--dry-run", "--site", "orb-studio.net", orb], token=None)
+    rc, out = orbsdk(["publish", "--dry-run", "--site", TEST_SITE, orb], token=None)
     s.line("--dry-run on a real host", out,
-           "publish: would POST %s (%d B) to https://orb-studio.net/api/dev/release" % (orb, size))
+           "publish: would POST %s (%d B) to https://%s/api/dev/release" % (orb, size, TEST_SITE))
 
     # 6a. the https rule, from the refusing end: a non-localhost http: target is refused
     #     before any socket, and the stub bound for exactly that traffic counts zero hits

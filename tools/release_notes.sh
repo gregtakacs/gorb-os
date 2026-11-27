@@ -91,7 +91,7 @@ echo "Each of the three Orb Manager downloads needs Chrome, Edge, Brave or Chrom
 echo
 echo "orb-sdk-$OS_VERSION.tar.gz is the app SDK for this OS release, for writing apps outside this repo (apps/README.md)."
 echo
-echo "orb-runtimes-$VERSION.zip is the editor runtimes this Orb Manager serves (theme, studio, baker and the rest), the migration runner and the editor API contract, for a site that hosts the editors; orb-studio.net picks it up from the release by itself."
+echo "orb-runtimes-$VERSION.zip is the editor runtimes this Orb Manager serves (theme, studio, baker and the rest), the migration runner and the editor API contract, for a site that hosts the editors; the Orb Studio site picks it up from the release by itself."
 echo
 echo "orb-firmware-$OS_VERSION.zip is this release's firmware as one file: the images and the flash plan generated from them, for flashing a board over USB. Its checksum is the one in this release's sha256sums.txt."
 echo

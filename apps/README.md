@@ -72,7 +72,7 @@ check-migrations` runs the OS's migration runner over the fixtures in the app's 
 editor (it needs Node and Chromium), so deleting a migration step fails the check, and the
 template's CI workflow runs it before packing.
 
-Publishing an editor on orb-studio.net is a CSP question, and ruling 37 settled it: the site
+Publishing an editor on the Orb Studio site is a CSP question, and ruling 37 settled it: the site
 relaxes `script-src` with `'unsafe-eval'` for exactly the two releases that need it —
 `support@1` and `babel@7.29.0` — on their own origin, and the relaxation follows the release
 being served rather than the app being edited, so every other release keeps the strict
@@ -92,7 +92,7 @@ every schema from `N` to `schema-1`, an older sample is skipped rather than refu
 `<slug>: schema-<k> fixture is below minSchema <N>, not checked` (a container built before the
 floor keeps its file; packing and checking only stop reading it), the region packs `schema-N`
 and above, its stamp names `minSchema`, and `check-migrations` opens exactly those. That is what
-lets a release raise its schema and delete the migration steps below the floor. On orb-studio.net a
+lets a release raise its schema and delete the migration steps below the floor. On the Orb Studio site a
 release whose floor drops a schema its earlier releases wrote is always reviewed by hand,
 whatever its check says, and the site keeps the older editors owners still need: a design below
 the floor opens in the last version that reads it, marked as needing a remake, so it can still
@@ -234,7 +234,7 @@ An app moves into this repo unchanged:
    compiles them in.
 4. Commit the directory and the container.
 5. **Claim its slug on the site before it ships.** The shelf apps are ordinary apps owned by
-   the owner's developer account (orb-studio.net rulings 45 and 57): claim the new slug on the
+   the owner's developer account (orb-os-net rulings 45 and 57): claim the new slug on the
    site's `/dev` with that account — a first upload claims it — and from then on every release
    whose `apps/<slug>/version.txt` went up publishes it through the CI door (RELEASING.md,
    "Publishing the shelf apps to the site"). A developer token publishes apps, it cannot

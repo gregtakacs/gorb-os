@@ -102,7 +102,12 @@
     var back = kind === 'web' && typeof raw.back === 'string' && raw.back.length <= 512 &&
       /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[A-Za-z0-9._~\/-]*$/.test(raw.back) ? raw.back : '';
     var from = kind === 'web' && typeof raw.from === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.from) ? raw.from : '';
-    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from });
+    // v1.9.5: the name the site calls itself (orb-os-net siteName(), ORB_SITE_NAME), which the words
+    // say as {site}: at most 64 characters, none of them a control, bidi or angle-bracket one, the
+    // site's own rule checked again here; a hub never has one (Orb Manager names no site)
+    var siteRaw = kind === 'web' && typeof raw.site === 'string' ? raw.site.trim() : '';
+    var site = siteRaw.length <= 64 && !/[\u0000-\u001f\u007f<>\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(siteRaw) ? siteRaw : '';
+    return Object.freeze({ kind: kind, api: api, send: send, publish: raw.publish === true, inbox: raw.inbox === true, assets: raw.assets === true, designIds: raw.designIds === true, files: files, library: raw.library === true, journal: typeof raw.journal === 'boolean' ? raw.journal : kind === 'hub', back: back, from: from, site: site });
   };
   // a hub path, its leading api segment removed, at this host's base
   OrbTheme.hostUrl = OrbTheme.hostUrl || function (p) { return OrbTheme.hostInfo().api + p; };
@@ -224,7 +229,7 @@
       var s = (q && q.get('shared')) || '';
       return OrbTheme.hostInfo().kind === 'web' && /^[A-Za-z0-9_-]{22}$/.test(s) ? s : null;
     };
-    // ?import=<ticket> (the hub's Import from orb-studio.net): the ticket, when this page was opened
+    // ?import=<ticket> (the hub's Import from the design site): the ticket, when this page was opened
     // on the hub for one; a site page ignores it entirely
     var importOf = function (q) {
       var t = (q && q.get('import')) || '';
@@ -2025,7 +2030,7 @@
       say(W('session.downloaded-want', { want: want }));
       return true;
     };
-    /* ?import=<ticket> (the hub's Import from orb-studio.net, orb-os-net design §7.1): a site's design
+    /* ?import=<ticket> (the hub's Import from the design site, orb-os-net design §7.1): a site's design
      * bundle the hub fetched and holds for one import. It opens here, bakes under the shared name
      * the bundle carries, and the bake is what the hub files in its library beside where it came
      * from. Nothing is saved as a draft, and the editor stays on the design: it can be looked at,

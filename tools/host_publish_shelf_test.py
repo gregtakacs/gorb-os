@@ -384,7 +384,7 @@ def cases(s, site, host):
     rc, out, err = run_publish(repo, ["--site", "https://x", "--tag", "v1.0.1"])
     s.exits("--site https://x", rc, 2)
     s.ok("--site https://x names the rule",
-         "--site wants a host such as orb.takacsfamily.com, not 'https://x'" in err, err[:200])
+         "--site wants the Orb Studio site's host (or host:port), no scheme, not 'https://x'" in err, err[:200])
     rc, out, err = run_publish(repo, ["--site", "x/y", "--tag", "v1.0.1"])
     s.exits("--site x/y", rc, 2)
     rc, out, err = run_publish(repo, ["--site", host, "--tag", "nosuch"])

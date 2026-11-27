@@ -192,7 +192,15 @@ const stepOf = (it) => it.stepNow()[0];
   const reached = new Set(), seen = () => { const v = V(); if (v.addOpen) reached.add('catalogue'); else reached.add(v.pane || '?'); return v; };
   for (const r of V().stackRows.filter((x) => x.isRow)) { r.pick(); seen(); }
   const whole = V().wholeOpts;
-  ok(whole.map((w) => w.label).join() === 'Timing,Light,Case,Outer shine,Glass,Sound', 'For the whole watch: Timing, Light, Case, Outer shine, Glass and Sound (E1: no Hand set; E5)', whole.map((w) => w.label).join());
+  ok(whole.map((w) => w.label).join() === 'Timing,Light,Sound', 'For the whole watch: Timing, Light and Sound (E1: no Hand set; v1.9.7: Case, Outer shine and Glass only in the Crystal rows)', whole.map((w) => w.label).join());
+  // v1.9.7: nothing is listed twice: no For the whole watch entry opens a pane a layer row already opens
+  {
+    const rowTabs = new Set(), sv = { sel: it.state.sel, selKind: it.state.selKind, step: it.state.step, tab: it.state.tab };
+    for (const r of V().stackRows.filter((x) => x.isRow)) { r.pick(); rowTabs.add(it.state.tab); }
+    it.setState(sv);
+    const twice = whole.filter((w) => rowTabs.has(w.tab)).map((w) => w.label);
+    ok(twice.length === 0 && ['case', 'outer', 'glass'].every((t) => rowTabs.has(t)), 'the Crystal rows open Case, Outer shine and Glass, and For the whole watch repeats none of them', twice.join() || [...rowTabs].join());
+  }
   ok(whole.every((w) => w.note && w.icon), 'each with a line on what it holds');
   for (const w of whole) {
     w.pick(); const v = seen();

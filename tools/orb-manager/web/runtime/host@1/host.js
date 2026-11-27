@@ -471,6 +471,14 @@
     var u = function (v) { return R.useState(v); };
     var STEPS = [['start', W('host.start')]].concat(list(A.steps)).concat([['render', W('host.render')]]);
     var first = list(A.steps).length ? A.steps[0][0] : 'render';
+    /* where a design that has just been chosen or opened lands: the app's land(doc) when it names one
+     * of its steps, else the first step. The clock lands on its Dial (the watch as it looks, nothing
+     * faded), not on Movement, its first step in build order (v1.9.7, owner 2026-11-27). */
+    var landOn = function (doc) {
+      var l = null;
+      try { l = typeof A.land === 'function' ? A.land(doc) : A.land; } catch (e) { l = null; }
+      return typeof l === 'string' && list(A.steps).some(function (x) { return x[0] === l; }) ? l : first;
+    };
     var dS = u(function () {
       var k = q('preset');
       return made(A, k === 'blank' || tmpl(A, k) ? k : A.start && tmpl(A, A.start) ? A.start : (list(A.templates)[0] || { key: 'blank' }).key);
@@ -611,7 +619,7 @@
           // a design opened carries its palette, or none: a template or a file without one is off
           var np = H.palCanon(doc.palette, A, nd, list(A.colourRoleNames).map(function (r) { return r[0]; }));
           stateRef.current = Object.assign({}, stateRef.current, { pal: np });
-          setD(nd); setPal(np); setChosen(true); setStep(function (s) { return s === 'start' ? first : s; });
+          setD(nd); setPal(np); setChosen(true); setStep(function (s) { return s === 'start' ? landOn(nd) : s; });
         }
         return why;
       },
@@ -1054,7 +1062,7 @@
     // “Start over…”, and the screen carries the quiet way back to the design on the screen (spec §3.3).
     // The bar's overflow item and the parts list's head row are the same door (§ED1): both are
     // wired to these two lines, so neither one holds its own copy of the reset.
-    var keepClose = function () { setStep(overAt || first); setOverAt(null); setChosen(true); };
+    var keepClose = function () { setStep(overAt || landOn(stateRef.current.d)); setOverAt(null); setChosen(true); };
     var startOver = {
       on: openStartOver, title: W('host.start-over'), note: W('host.open-the-start-screen-again'),
       keep: { on: keepClose, label: W('host.sheet-keep') }
@@ -1126,7 +1134,7 @@
       return leftName ? W('host.started-a-new-app-from-what-name', { app: A.title.toLowerCase(), what: what, name: leftName })
         : W('host.started-a-new-app-from-what', { app: A.title.toLowerCase(), what: what });
     }
-    var pick = function (k, what) { fresh(function (over, leftName) { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(started(over, leftName, what)); if (over) { setOverAt(null); setChosen(true); setStep(first); } }); };
+    var pick = function (k, what) { fresh(function (over, leftName) { setD(made(A, k)); ses.restart({ from: 'template:' + k }); say(started(over, leftName, what)); if (over) { setOverAt(null); setChosen(true); setStep(landOn(made(A, k))); } }); };
     // the start (§8.10): the sheet for an app that registers a `recommend` (§3.2) — three cards,
     // a gallery of the app's presets, the experts line — and the plain four ways for one that
     // does not. New and the sheet's empty-case row go straight to editing.
@@ -1141,7 +1149,7 @@
         reco: { key: recT.key, name: recT.name, tag: W('host.sheet-recommended'), note: recT.note,
           tip: W('host.start-from-name-note', { name: recT.name, note: recT.note }),
           draw: function (c) { drawThumb(recT.key, c); },
-          on: function () { fresh(function (over, leftName) { setD(made(A, recT.key)); ses.restart({ from: 'template:' + recT.key }); say(started(over, leftName, recT.name)); setOverAt(null); setChosen(true); setStep(first); }); } },
+          on: function () { fresh(function (over, leftName) { setD(made(A, recT.key)); ses.restart({ from: 'template:' + recT.key }); say(started(over, leftName, recT.name)); setOverAt(null); setChosen(true); setStep(landOn(made(A, recT.key))); }); } },
         myDesigns: { title: W('host.sheet-my-designs'), note: W('host.sheet-my-designs-note', { title: A.title.toLowerCase() }), on: function () { setStartPick('library'); } },
         openFile: { title: W('host.sheet-open-file'), note: W('host.sheet-open-file-note') },
         galleryLine: W('host.sheet-gallery', { title: A.title.toLowerCase() }),
@@ -1149,15 +1157,15 @@
           // one press starts from that template, straight to editing (the sheet has no Continue)
           return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
             draw: function (c) { drawThumb(t.key, c); },
-            on: function () { fresh(function (over, leftName) { setD(made(A, t.key)); ses.restart({ from: 'template:' + t.key }); say(started(over, leftName, t.name)); setOverAt(null); setChosen(true); setStep(first); }); } };
+            on: function () { fresh(function (over, leftName) { setD(made(A, t.key)); ses.restart({ from: 'template:' + t.key }); say(started(over, leftName, t.name)); setOverAt(null); setChosen(true); setStep(landOn(made(A, t.key))); }); } };
         }),
         experts: { lead: W('host.sheet-experts'), label: W('host.sheet-empty-case'), note: A.blank.note || '',
-          on: function () { fresh(function (over, leftName) { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(started(over, leftName, over ? W('host.blank') : null)); setOverAt(null); setChosen(true); setStep(first); }); } },
+          on: function () { fresh(function (over, leftName) { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(started(over, leftName, over ? W('host.blank') : null)); setOverAt(null); setChosen(true); setStep(landOn(made(A, 'blank'))); }); } },
         keep: overAt ? { label: W('host.sheet-keep'), on: keepClose } : null
       } : null,
       keep: recT || !chosen || !overAt ? null : { label: W('host.sheet-keep'), on: keepClose },
       fresh: { note: A.blank.note || W('host.a-blank-design-every-part-present'),
-        on: function () { fresh(function (over, leftName) { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(started(over, leftName, over ? W('host.blank') : null)); setOverAt(null); setChosen(true); setStep(first); }); } },
+        on: function () { fresh(function (over, leftName) { setD(made(A, 'blank')); ses.restart({ from: 'blank' }); say(started(over, leftName, over ? W('host.blank') : null)); setOverAt(null); setChosen(true); setStep(landOn(made(A, 'blank'))); }); } },
       tiles: list(A.templates).map(function (t) {
         return { key: t.key, name: t.name, short: t.note, tip: W('host.start-from-name-note', { name: t.name, note: t.note }),
           cls: d.base === t.key ? 'on' : '', draw: function (c) { drawThumb(t.key, c); }, on: function () { pick(t.key, t.name); } };
@@ -1175,13 +1183,13 @@
           },
           open: function (nm) { (async function () {            // opened over a design (Start over…): the screen steps aside as a pick's does
             if (chosen && !(await leaveKept())) return;
-            if (await ses.openEntry(nm)) { if (overAt) { setOverAt(null); setChosen(true); setStep(first); } }
+            if (await ses.openEntry(nm)) { if (overAt) { setOverAt(null); setChosen(true); setStep(landOn(stateRef.current.d)); } }
           })(); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
         empty: W('host.nothing-saved-yet-this-list-holds') },
       importFile: { accept: '.orbtheme,.orbdesign,.json', on: function (e) { var fl = e.target.files[0]; e.target.value = ''; if (fl) importFile(fl); } },
       foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)), carry: true,
-        on: function () { ses.carryOn(false).then(function (okd) { if (okd) { setChosen(true); setStep(first); } }); } }] : [])
-        .concat([{ label: W('host.continue-with-name', { name: d.name }), primary: true, on: function () { setChosen(true); setStep(first); } }]),
+        on: function () { ses.carryOn(false).then(function (okd) { if (okd) { setChosen(true); setStep(landOn(stateRef.current.d)); } }); } }] : [])
+        .concat([{ label: W('host.continue-with-name', { name: d.name }), primary: true, on: function () { setChosen(true); setStep(landOn(stateRef.current.d)); } }]),
     }) : null;
 
     /* ---- the stage's controls: the app's views, as it declares them ---- */

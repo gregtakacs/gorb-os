@@ -217,6 +217,27 @@ const last = () => draws[draws.length - 1];
     L.unmount(); location.search = '';
   }
 
+  // ---- land (v1.9.7): an app may name the step a chosen design lands on, by the design; a name that
+  // is not one of its steps, or a land that throws, falls back to the first step
+  {
+    for (const [land, want, why] of [
+      [(d) => (d.color === 'blue' ? 'shape' : 'colour'), 'shape', 'land(doc) picks the step from the design chosen'],
+      ['shape', 'shape', 'a plain step name works too'],
+      [() => 'nowhere', 'colour', 'a step the app does not have falls back to the first'],
+      [() => { throw new Error('boom'); }, 'colour', 'a land that throws falls back to the first'],
+    ]) {
+      const H = mount(HOST.Editor, { app: Object.assign({}, app, { land }) });
+      await H.settle(20);
+      const way = (t) => by(H.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === t)[0];
+      way('From a template').props.onClick(); H.render(); await H.settle();
+      by(H.tree, 'div', 'st-gc')[0].props.onClick(); H.render(); await H.settle();
+      lastFields = null;
+      await press(H, 'Continue with Sea');
+      ok(lastFields && lastFields.step === want, why, lastFields && lastFields.step);
+      H.unmount();
+    }
+  }
+
   // ---- the sheet mode (clock-bench-phase1-design §3.2, P1-6): an app registered with a
   // `recommend` gets the prototype's sheet instead of the four choices. A made-up app with eight
   // templates, one of them the recommended, and its own words for the sheet's one line.

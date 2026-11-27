@@ -525,6 +525,9 @@
     start: 'plain',
     picture: async function (d, px) { if (!ctl || !ctl.ready) await new Promise(function (r) { setTimeout(r, 300); }); return pictureOf(d, px); },
     steps: [['movement', CW('clock.movement')], ['dial', CW('layer.dial')], ['parts', CW('clock.parts')], ['finish', CW('clock.finish')]],
+    // a design just chosen or opened lands on its Dial, the watch as it looks (host@1 land, v1.9.7);
+    // one with no dial (Start with an empty case) on its Movement, which is all it has
+    land: function (d) { return d && d.design && d.design.noDial ? 'movement' : 'dial'; },
     // change 7: the layer list, Add a part and For the whole watch reach every pane; the steps are a Go to menu
     nav: 'list',
     adopt: adopt,

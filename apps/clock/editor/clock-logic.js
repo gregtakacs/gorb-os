@@ -4761,10 +4761,11 @@ class Component extends DCLogic {
           op: why ? 0.45 : 1, cursor: why ? 'not-allowed' : 'pointer', go: why ? () => this.setState({ status: why }) : () => { this.setState({ addOpen: false }); this.addComp(t); } };
       }));
       // change 7: For the whole watch, under the list: the settings that are no layer, each opening
-      // its own pane (the tab's), with no step tab pressed
+      // its own pane (the tab's), with no step tab pressed. Case, Outer shine and Glass are not here:
+      // they are the Crystal's three rows at the top of the layer list (E5), and listing them twice
+      // was the duplicate greg found on v1.9.5 (v1.9.7).
       out.wholeOpts = [['timing', 'dial', CW('clock.timing'), CW('clock.whole-timing-note'), '◔'],
-        ['light', 'finish', CW('clock.light'), CW('clock.whole-light-note'), '☼'], ['case', 'finish', CW('clock.case'), CW('clock.whole-case-note'), '◎'],
-        ['outer', 'finish', CW('clock.outer-shine'), CW('clock.whole-outer-note'), '✧'], ['glass', 'finish', CW('layer.glass'), CW('clock.whole-glass-note'), '◌'],
+        ['light', 'finish', CW('clock.light'), CW('clock.whole-light-note'), '☼'],
         ['sound', 'finish', CW('clock.sound'), CW('clock.whole-sound-note'), '♪']].map(([tab, stp, label, note, icon]) => ({ tab, label, note, icon,
         on: s.tab === tab && step === stp && !(s.selKind === 'hand' && s.sel != null && step === 'parts'),
         pick: () => { this._scrollTo = '#'; this.setState({ sel: null, selKind: null, step: stp, tab }); } }));

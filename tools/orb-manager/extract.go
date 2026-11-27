@@ -90,6 +90,7 @@ type extractRow struct {
 	Version string         `json:"version,omitempty"`
 	Caps    []string       `json:"caps,omitempty"`   // the container's own disclosure list
 	OSMin   string         `json:"os_min,omitempty"` // the floor the editor's orb-app.js stamps
+	Blurb   string         `json:"blurb,omitempty"`  // v1.9.5: app.json's blurb, as the stamp carries it
 	Editor  *extractEditor `json:"editor,omitempty"` // only when status is "ok"
 }
 
@@ -268,6 +269,7 @@ func extractOneApp(root *os.Root, file string, seen map[string]string) (extractR
 	}
 	row.Slug, row.Title, row.Version = c.Slug, c.Title, c.Version
 	row.Caps, row.OSMin = c.CapNames(), appOSMin(body)
+	row.Blurb = appBlurb(body)
 	// One app, one editor: two files carrying the same slug are the same app twice, and
 	// the folder under <out> is named for the slug, so the second one cannot be written.
 	if _, dup := seen[c.Slug]; dup {

@@ -195,6 +195,62 @@ func appOSMin(body []byte) string {
 	return ""
 }
 
+// stampRe is the SDK's whole stamp, orb-app.js: one statement, one JSON object, one newline
+// (apps/sdk/orbsdk.py stamp_text; tools/vendored_apps.py reads it with the same pattern).
+var stampRe = regexp.MustCompile(`(?s)^window\.__ORB_APP = (\{.*\});\n$`)
+
+// blurbMaxBytes bounds what appBlurb hands on: the site keeps at most 280 characters, and no
+// character is more than 4 bytes of UTF-8, so a longer string is not a blurb anyone will show.
+const blurbMaxBytes = 280 * 4
+
+// appBlurb reads app.json's blurb (v1.9.5) out of an app container's editor region stamp, the
+// way appOSMin reads os_min; "" when the app has no region, no stamp, a stamp that is not the
+// SDK's JSON, or a blurb that is not a string of a plausible size. It is reported, not trusted:
+// the site cleans it again before a page shows it (orb-os-net src/lib/app-blurb.ts).
+func appBlurb(body []byte) string {
+	region, err := orbnet.AppEditorRegion(body)
+	if err != nil || len(region) == 0 {
+		return ""
+	}
+	zr, err := zip.NewReader(bytes.NewReader(region), int64(len(region)))
+	if err != nil {
+		return ""
+	}
+	for _, f := range zr.File {
+		if f.Name != "orb-app.js" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return ""
+		}
+		b, _ := io.ReadAll(io.LimitReader(rc, 16384))
+		rc.Close()
+		return stampBlurb(b)
+	}
+	return ""
+}
+
+// stampBlurb is appBlurb's reading of one orb-app.js: the stamp's `blurb` when the file is the
+// SDK's one statement and the member is a JSON string of a plausible size, else "".
+func stampBlurb(b []byte) string {
+	m := stampRe.FindSubmatch(b)
+	if m == nil {
+		return ""
+	}
+	var st struct {
+		Blurb json.RawMessage `json:"blurb"`
+	}
+	if json.Unmarshal(m[1], &st) != nil || len(st.Blurb) == 0 {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(st.Blurb, &text) != nil || len(text) > blurbMaxBytes {
+		return ""
+	}
+	return text
+}
+
 // LibraryRefusal is a file in the library that will not load. It is a listing entry and
 // not a log line, on the device's rule: a card refuses an app by SHOWING the reason, and
 // a hub that hid an unparseable container would leave an operator staring at a directory

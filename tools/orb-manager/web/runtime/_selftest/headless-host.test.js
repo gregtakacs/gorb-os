@@ -1453,6 +1453,48 @@ const last = () => draws[draws.length - 1];
     delete global.GorbHost;
   }
 
+  // ---- v1.9.7 (owner 2026-11-27): the first edit after an open is a journal step, a rename above
+  // all. The store's answer takes real time; the open's own render runs while it is on its way,
+  // and the journal begun after it used to take the first edit as its base, so a rename typed
+  // first left the top bar on Saved with nothing kept. Both opens, the hub's ?entry= and a site's
+  // ?theme=<id>, with every journal answer 80 ms late.
+  {
+    const ID = 'B'.repeat(22), realFetch = global.fetch, was = { search: location.search, path: location.pathname };
+    const late = async (u) => { if (/journal/.test(String(u))) await wait(80); };
+    for (const mode of ['the hub’s ?entry=', 'a site’s ?theme=<id>']) {
+      if (!fh.drafts.has('tint')) fh.drafts.set('tint', new Map());
+      fh.drafts.get('tint').set('Brass', { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v0.9.0', design: tint('Brass', 'gold'), saved: { name: 'Brass', at: ++fh.at } });
+      await fh.fetch('/api/library/journal/clear?app=tint&name=Brass');
+      if (/site/.test(mode)) {
+        global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true };
+        location.pathname = '/v1.2.3/'; location.search = '?theme=' + ID;
+        global.fetch = async (url, o) => {
+          const u = String(url); await late(u);
+          if (/\/studio-api\/theme\/design\?id=/.test(u)) return fh.fetch('/api/library/design?app=tint&name=Brass', o);
+          const r = await fh.fetch(u.replace('/studio-api/', '/api/'), o);
+          if (!/library\/entries/.test(u)) return r;
+          const j = await r.json(); j.data.forEach((e) => { if (e.name === 'Brass') e.design = ID; });
+          return { ok: true, status: 200, json: async () => j };
+        };
+      } else {
+        location.search = '?entry=Brass';
+        global.fetch = async (url, o) => { await late(url); return fh.fetch(url, o); };
+      }
+      const H = mount(HOST.Editor, { app });
+      await H.settle(30); await wait(300); await H.settle(30);
+      const inp = by(by(H.tree, 'header')[0], 'input')[0];
+      ok(inp && inp.props.value === 'Brass' && text(by(H.tree, 'button', 'st-saved')[0] || {}) === 'Saved', mode + ': “Brass” opens, Saved', inp && inp.props.value);
+      inp.props.onChange({ target: { value: 'Brass renamed' } }); H.render(); await H.settle();
+      await wait(2800); await H.settle();
+      const j = (fh.journals.get('tint') || new Map()).get('Brass');
+      ok(j && j.body && j.body.steps.length === 1 && /Unsaved changes kept/.test(text(by(H.tree, 'button', 'st-saved')[0] || {})),
+        mode + ': a rename typed first is one journal step, and the top bar says the change is kept', (j && j.body && j.body.steps.length) + ' ' + text(by(H.tree, 'button', 'st-saved')[0] || {}));
+      H.unmount();
+      delete global.GorbHost; global.fetch = realFetch; location.search = was.search; location.pathname = was.path;
+      fh.drafts.get('tint').delete('Brass');
+    }
+  }
+
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw: ' + (e && e.stack || e)); process.exit(1); });

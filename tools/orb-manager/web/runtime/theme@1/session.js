@@ -1200,6 +1200,12 @@
       if (!jallowed) { host.set({}); return null; }
       jn = jNew(o);
       if (!jn.name && jslot && !o.jrev) jn.jrev = jslot.jrev;   // its first write replaces the slot (asked first)
+      // v1.9.7: a journal begun over a design already on screen (an open's, anchored once the
+      // store has answered) takes that design as its base now. The base used to wait for the
+      // next track with no snapshot, which an open's own render had already spent while the
+      // store's answer was on its way, so the first edit after an open (a rename, most often)
+      // became the base and was never a step: the top bar stayed on Saved (owner 2026-11-27).
+      if (api.snap && !api.undoStack.length) { var J0 = jn; J0.baseT = setTimeout(function () { jTakeBase(J0); }, 0); }
       host.set({});
       return jn;
     };

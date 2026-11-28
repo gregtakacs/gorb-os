@@ -56,6 +56,78 @@
   }
   var faceKnown = function (f) { return FACES.indexOf(f) >= 0 || (isOwn(f) && !!OWN[f] && !OWN[f].failed); };
 
+  /* ---- the author's own fonts (as the clock editor takes them, watch-engine.js ownFontAdd): a
+   * font file is untrusted. It is held to OWN_FONT_MAX_BYTES, its magic bytes must name a WOFF2,
+   * WOFF, TrueType or OpenType font (the declared type is never believed: the data URL is rebuilt
+   * from the sniffed one), and it reaches the page only as bytes through FontFace. The name a menu
+   * shows is the file's, cleaned of control and bidi characters and capped. A design carries at
+   * most OWN_FONTS_MAX, as `fonts` ({id, name, dataUrl}); the bake draws with them, and the orb
+   * gets only the glyphs. A key is 'own' + the bytes' FNV identity: the same file, the same font. */
+  function fontSniff(u8) {
+    if (!u8 || u8.length < 12) return null;
+    var t = String.fromCharCode(u8[0], u8[1], u8[2], u8[3]);
+    if (t === 'wOF2') return 'font/woff2';
+    if (t === 'wOFF') return 'font/woff';
+    if (t === 'OTTO') return 'font/otf';
+    if ((u8[0] === 0 && u8[1] === 1 && u8[2] === 0 && u8[3] === 0) || t === 'true') return 'font/ttf';
+    return null;
+  }
+  function nameClean(s) {
+    var t = Array.from(String(s == null ? '' : s).replace(/\.(woff2?|ttf|otf)$/i, '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, '').replace(/\s+/g, ' ').trim());
+    return t.length > OWN_NAME_MAX ? t.slice(0, OWN_NAME_MAX).join('').trim() + '\u2026' : t.join('');
+  }
+  function fnv(u8) { var h = 0x811c9dc5; for (var i = 0; i < u8.length; i++) { h ^= u8[i]; h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); }
+  function b64Of(u8) { var s = ''; for (var i = 0; i < u8.length; i += 32768) s += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(s); }
+  async function ownLoad(a, u8) {
+    if (typeof FontFace !== 'function' || typeof document === 'undefined' || !document.fonts) return false;
+    try {
+      var ff = new FontFace(a.family, u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength));
+      await ff.load(); document.fonts.add(ff); a.ready = true; return true;
+    } catch (e) { a.failed = true; return false; }
+  }
+  // bytes in ({file} or {dataUrl, name}), {key, name, rec} or {error: words key, vars} out, never a throw
+  async function ownAdd(src, used) {
+    var u8 = null, fname = nameClean(src && (src.file ? src.file.name : src.name)) || '?';
+    try {
+      if (src && src.file) {
+        if (src.file.size > OWN_FONT_MAX_BYTES) return { error: 'news.own.too-big', vars: { name: fname, kb: Math.round(src.file.size / 1024), max: OWN_FONT_MAX_BYTES / 1048576 } };
+        u8 = new Uint8Array(await src.file.arrayBuffer());
+      } else if (src && typeof src.dataUrl === 'string' && /^data:[^,]*;base64,/.test(src.dataUrl)) {
+        if (src.dataUrl.length > OWN_FONT_MAX_BYTES * 1.4 + 64) return { error: 'news.own.too-big', vars: { name: fname, kb: Math.round(src.dataUrl.length * 3 / 4 / 1024), max: OWN_FONT_MAX_BYTES / 1048576 } };
+        u8 = bytesOf(src.dataUrl.slice(src.dataUrl.indexOf(',') + 1));
+      }
+    } catch (e) { u8 = null; }
+    if (!u8) return { error: 'news.own.unreadable', vars: { name: fname } };
+    if (u8.length > OWN_FONT_MAX_BYTES) return { error: 'news.own.too-big', vars: { name: fname, kb: Math.round(u8.length / 1024), max: OWN_FONT_MAX_BYTES / 1048576 } };
+    var mime = fontSniff(u8);
+    if (!mime) return { error: 'news.own.not-a-font', vars: { name: fname } };
+    var key = 'own' + fnv(u8), list = Array.isArray(used) ? used : [];
+    if (!list.some(function (r) { return r && r.id === key; }) && list.length >= OWN_FONTS_MAX) return { error: 'news.own.cap', vars: { max: OWN_FONTS_MAX } };
+    var rec = { id: key, name: fname, dataUrl: 'data:' + mime + ';base64,' + b64Of(u8) };
+    if (OWN[key] && OWN[key].ready) return { key: key, name: OWN[key].name, rec: rec };
+    var a = { key: key, name: fname, family: 'OrbOwn-' + key.slice(3), ready: false, failed: false };
+    if (!(await ownLoad(a, u8))) return { error: 'news.own.refused', vars: { name: fname } };
+    OWN[key] = a;
+    return { key: key, name: fname, rec: rec };
+  }
+  // a design's own fonts back into this page: a record that is not a font this editor takes (too
+  // big, a lying type, a key that is not its bytes', past the cap) is skipped; answers how many stand
+  async function ownRestore(list) {
+    var n = 0;
+    var recs = (Array.isArray(list) ? list : []).slice(0, OWN_FONTS_MAX);
+    for (var i = 0; i < recs.length; i++) {
+      var r = recs[i];
+      if (!r || !isOwn(r.id) || typeof r.dataUrl !== 'string' || r.dataUrl.length > OWN_FONT_MAX_BYTES * 1.4 + 64) continue;
+      if (OWN[r.id] && OWN[r.id].ready) { n++; continue; }
+      var u8 = null;
+      try { u8 = bytesOf(r.dataUrl.slice(r.dataUrl.indexOf(',') + 1)); } catch (e) { u8 = null; }
+      if (!u8 || !fontSniff(u8) || 'own' + fnv(u8) !== r.id) continue;
+      var a = { key: r.id, name: nameClean(r.name) || r.id, family: 'OrbOwn-' + r.id.slice(3), ready: false, failed: false };
+      if (await ownLoad(a, u8)) { OWN[r.id] = a; n++; }
+    }
+    return n;
+  }
+
   /* ---- bytes ---- */
   function bytesOf(b64) {
     if (typeof Buffer !== 'undefined' && typeof window === 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'));
@@ -446,6 +518,7 @@
 
   /* ---- a design, built: everything the bake and the preview draw from ---- */
   async function built(d) {
+    if (d.fonts && d.fonts.length) await ownRestore(d.fonts);
     var F = await fontsOf(d), fp = F.fp, gl = F.gl;
     var fonts = fp.fonts.map(function (f, i) { return Object.assign({}, gl[i], { c0: hex(f.top), c1: hex(f.foot), top: f.top, foot: f.foot }); });
     var vals = valuesOf(d, fp, gl), boxes = labelBoxes(d, fp, gl), lab = {};
@@ -565,7 +638,7 @@
     MARK_SLOT: MARK_SLOT, RULE_SLOT: RULE_SLOT, MAST_SLOT: MAST_SLOT, CARRY0: CARRY0, CARRY_N: CARRY_N,
     FACES: FACES, DEJAVU: DEJAVU, LIBRARY: LIBRARY, PRESETS: PRESETS, STARTS: STARTS, LAYOUT_ROLES: LAYOUT_ROLES,
     OWN: OWN, OWN_FONT_MAX_BYTES: OWN_FONT_MAX_BYTES, OWN_FONTS_MAX: OWN_FONTS_MAX, OWN_NAME_MAX: OWN_NAME_MAX, PICTURE_MAX: PICTURE_MAX,
-    isOwn: isOwn, cssFamily: cssFamily, faceKnown: faceKnown, faceOf: faceOf,
+    isOwn: isOwn, cssFamily: cssFamily, ownAdd: ownAdd, ownRestore: ownRestore, fontSniff: fontSniff, nameClean: nameClean, faceKnown: faceKnown, faceOf: faceOf,
     preset: preset, complete: complete, checkDesign: checkDesign, mastText: mastText,
     roles: roles, fontPlan: fontPlan, labelPlan: labelPlan, labelBoxes: labelBoxes, toneStr: toneStr,
     glyphs: glyphs, measure: measure, fontsOf: fontsOf, valuesOf: valuesOf, facesOf: facesOf, cellPlane: cellPlane,

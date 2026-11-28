@@ -4,6 +4,7 @@
 // count must read as the orb's do; the editor's suite holds them to words.h). Data only: the lint
 // (tools/orb-manager/web/runtime/_selftest/data-lint.js) refuses anything but this one statement.
 (window.OrbData = window.OrbData || {})["words:news@en"] = {
+  "news.app-title": { "text": "News" },
   "news.blank-note": { "text": "Plain: dark grey, white words in DejaVu Sans, no rings and no rules. You choose the rest." },
   "news.step.plate": { "text": "Background" },
   "news.step.masthead": { "text": "Masthead" },
@@ -63,7 +64,7 @@
   "news.card.ink": { "text": "Colour" },
   "news.card.rule": { "text": "Rule", "hint": "A short rule under the card's source line" },
   "news.card.rule-colour": { "text": "Rule colour" },
-  "news.card.own-note": { "text": "In a face or colour of its own, the summary rides four labels of its own: {kb} KB more of the orb's memory while the app shows than in the headlines' face." },
+  "news.card.own-note": { "text": "In a face, size or colour of its own, the summary rides four labels of its own, which take more of the orb's memory while the app shows: the Label memory reading says how much." },
 
   "news.foot.face": { "text": "Typeface", "hint": "When the feeds were last read, and the card's place in the list" },
   "news.foot.bold": { "text": "Weight" },

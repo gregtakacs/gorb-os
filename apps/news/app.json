@@ -13,5 +13,6 @@
     {"id": "every", "type": "enum", "label": "Check every", "choices": ["10 min", "15 min", "30 min", "60 min"], "default": 1, "help": "How often each feed is read. A feed that has not changed answers in a few bytes, and one that fails is asked again less and less often."}
   ],
   "shelf": true,
-  "os_min": "v1.9.0"
+  "os_min": "v1.9.0",
+  "editor": "editor"
 }

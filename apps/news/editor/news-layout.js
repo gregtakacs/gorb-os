@@ -192,7 +192,7 @@
       if (!took) return;
       // a headline label carrying the summary is not also a headline here (the card has none)
       out = out.filter(function (o) { return o.slot !== row; });
-      out.push({ slot: row, text: chunk.join('\n'), tone: T_NORMAL, y: body.y + (line - took) * lh - pad });
+      out.push({ slot: row, text: chunk.join('\n'), tone: T_NORMAL, y: body.y + (line - took) * lh - pad, body: true });
     });
     var extras = {}, mf = null, mx = -1;
     if (s.markY >= 0) for (var k = 0; k < SHOWN_MAX; k++) {

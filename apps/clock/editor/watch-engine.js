@@ -4599,7 +4599,10 @@
     // units come off the hand's own reading before any direction was applied: a fan's or a
     // slider's direction is the sign of its span, never a negated turn
     const vmax = dom[1], raw = hd.rawTurn || hd.turn, explicit = m.cadence && m.cadence !== 'inherit';
-    const units = explicit ? (t) => driveUnits(hd.kind, m, t)
+    // a GMT hand's zone offset is the hand's own (hc.offset, canonDesign keeps it there); the drive
+    // twin reads it as m.off, so an own cadence keeps the zone rather than falling back to local time
+    const mz = hd.kind === 'gmt' ? Object.assign({}, m, { off: Math.round(+hc.offset || 0) }) : m;
+    const units = explicit ? (t) => driveUnits(hd.kind, mz, t)
       : hd.kind === 'second' ? (t) => secT(t) * 60 : (t) => raw(t) * vmax;
     hd.motion = Object.assign({ path: 'rotate', cadence: 'inherit' }, m);
     const slides = isSlide(m), V = slides ? slideVec(m) : null;

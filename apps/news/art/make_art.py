@@ -107,7 +107,7 @@ def fonts_js():
     from fontTools.ttLib import TTFont
     out = {}
     for face, fn in FACES.items():
-        tt = TTFont(FONT_DIR + fn)
+        tt = TTFont(FONT_DIR + fn, recalcTimestamp=False)
         opt = subset.Options()
         opt.layout_features = ["kern"]
         opt.hinting = False
@@ -133,6 +133,12 @@ def main():
     bad = 0
     for name, make in (("news-art.js", art_js), ("news-fonts.js", fonts_js)):
         p = os.path.join(EDITOR, name)
+        if name == "news-fonts.js" and a.check:
+            try:
+                import fontTools  # noqa: F401
+            except ImportError:
+                print("skip %s: no fontTools here to cut the faces with" % name)
+                continue
         text = make()
         if a.check:
             same = os.path.exists(p) and open(p, encoding="utf-8").read() == text

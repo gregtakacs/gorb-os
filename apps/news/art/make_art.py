@@ -11,8 +11,9 @@ news-art.js (window.NewsArt) holds what a browser cannot draw the way Pillow dre
     cell's left edge on a shared baseline, as FreeType drew it. A design in one of those faces at
     one of those sizes bakes from these sheets; any other face or size the editor draws itself;
   - the plate's rings of colour: the background was drawn at twice the glass as 233 discs from
-    the rim in, and the map says which disc each pixel took its colour from (1..233, 0 none), so
-    the editor colours any gradient as Pillow did; the two range rings' pixels apart;
+    the rim in, and the map says which disc each pixel took its colour from (1..233, 0 none) and
+    `t` each disc's share of the way from the middle's colour to the rim's, so the editor colours
+    any gradient as Pillow did (and shrinks it as Pillow's LANCZOS did); the range rings apart;
   - the selection dot's disc, drawn at four times its 8 px.
 news-fonts.js (window.NewsFonts) holds the four DejaVu faces cut to ASCII, for the editor to draw
 them at sizes the sheets do not hold (DejaVu's licence is in DejaVu-LICENSE.txt beside it).
@@ -81,7 +82,10 @@ def plate_maps():
     gr = ImageDraw.Draw(ring)
     for i, r in enumerate(RINGS):
         gr.ellipse(((CX - r) * K, (CX - r) * K, (CX + r) * K, (CX + r) * K), outline=i + 1, width=K)
-    return {"k": K, "n": n, "discs": CX * K // 2, "disc": z64(disc.tobytes()), "ring": z64(ring.tobytes()), "rings": list(RINGS)}
+    # each disc's share of the way from the middle's colour to the rim's, as the hand bake took it
+    t = [0.0] + [((v * 2) / (CX * K)) ** 1.6 for v in range(1, CX * K // 2 + 1)]
+    return {"k": K, "n": n, "discs": CX * K // 2, "disc": z64(disc.tobytes()), "ring": z64(ring.tobytes()),
+            "rings": list(RINGS), "t": t}
 
 
 def dot_mask(d=8):

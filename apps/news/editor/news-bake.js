@@ -173,7 +173,7 @@
     });
     if (typeof d.name !== 'string') d.name = '';
     if (!Array.isArray(d.fonts)) d.fonts = [];
-    var clampPx = function (part, key, r) { var v = Math.round(+d[part][key]); d[part][key] = isFinite(v) ? Math.max(r[0], Math.min(r[1], v)) : S[part][key]; };
+    var clampPx = function (part, key, r) { var raw = d[part][key], v = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Math.round(+raw) : NaN; d[part][key] = isFinite(v) ? Math.max(r[0], Math.min(r[1], v)) : S[part][key]; };
     clampPx('head', 'px', SIZES.head); clampPx('head', 'small', SIZES.small); clampPx('meta', 'px', SIZES.meta);
     clampPx('masthead', 'px', SIZES.title); clampPx('card', 'px', SIZES.card); clampPx('footer', 'px', SIZES.foot);
     ['head', 'meta', 'card', 'footer', 'masthead'].forEach(function (p) { d[p].bold = !!d[p].bold; });
@@ -444,6 +444,116 @@
     return { fp: fp, gl: gl };
   }
 
+  /* ---- a design, built: everything the bake and the preview draw from ---- */
+  async function built(d) {
+    var F = await fontsOf(d), fp = F.fp, gl = F.gl;
+    var fonts = fp.fonts.map(function (f, i) { return Object.assign({}, gl[i], { c0: hex(f.top), c1: hex(f.foot), top: f.top, foot: f.foot }); });
+    var vals = valuesOf(d, fp, gl), boxes = labelBoxes(d, fp, gl), lab = {};
+    boxes.forEach(function (b) { lab[b.slot] = b; });
+    return { d: d, fp: fp, fonts: fonts, vals: vals, fc: facesOf(vals), boxes: boxes, lab: lab,
+      plate: await plateRGBA(d), dot: await dotRGBA(d.head.accent), mast: mastRule(d), rule: d.card.rule ? solid(180, 2, d.card.ruleColour) : null };
+  }
+  // the label plane's PSRAM while the app shows (orb_stage.c: RGB565 and alpha, 3 bytes a pixel)
+  var psramOf = function (b) { return b.boxes.reduce(function (n, L) { return n + L.w * L.h * 3; }, 0); };
+
+  /* ---- the orb's words, as words.h spells them, for the preview's stories ---- */
+  function orbWords() {
+    var w = function (k, v) { var S = root.OrbStudio; return S && typeof S.words === 'function' ? S.words('news')(k, v) : k; };
+    return { title: APP_TITLE, sep: w('news.orb.meta-sep'),
+      count: function (i, n) { return w('news.orb.count', { i: i, n: n }); },
+      age: function (s) { return s < 60 ? w('news.orb.age-now') : s < 3600 ? w('news.orb.age-min', { n: Math.floor(s / 60) }) : s < 86400 ? w('news.orb.age-hour', { n: Math.floor(s / 3600) }) : w('news.orb.age-day', { n: Math.min(999, Math.floor(s / 86400)) }); },
+      w: w };
+  }
+  // the bundled stories (the words file's news.sample.*), each with its age said
+  function samples() {
+    var W = orbWords(), S = root.OrbStudio, has = S && typeof S.words === 'function' ? S.words('news').has : function () { return false; }, out = [];
+    for (var i = 1; i <= 12 && has('news.sample.' + i + '.title'); i++) {
+      var k = 'news.sample.' + i + '.', age = +W.w(k + 'age');
+      out.push({ title: W.w(k + 'title'), sum: W.w(k + 'sum') + (has(k + 'sum2') ? W.w(k + 'sum2') : ''), src: W.w(k + 'src'), age: age, ageText: W.age(age) });
+    }
+    return out;
+  }
+  // a screen the app would draw: {kind: 'list'|'card'|'message', ladder, sel, top, foot, footTone, l1, l2, tone2}
+  function screenOf(b, v, list) {
+    var L = root.NewsLayout, W = orbWords(), fc = b.fc;
+    if (v.kind === 'card') return L.nlCard(fc, W, list, v.sel || 0);
+    if (v.kind === 'message') return L.nlMessage(fc, W, v.l1, v.l2, v.tone2 == null ? L.T.QUIET : v.tone2);
+    var ladder = v.ladder || 0, sel = v.sel || 0, top = L.nlTop(sel, v.top || 0, list.length, ladder);
+    return L.nlList(fc, W, list, sel, top, ladder, v.foot == null ? W.w('news.orb.updated', { t: '10:42' }) : v.foot, v.footTone == null ? L.T.QUIET : v.footTone);
+  }
+  // the glass as the orb shows that screen on this theme: RGBA 466 x 466
+  function render(b, v, list, hidden) {
+    var L = root.NewsLayout, s = screenOf(b, v, list || samples()), plan = L.stagePlan(s, b.fc, b.lab, PAD), rgba = new Uint8Array(b.plate);
+    hidden = hidden || {};
+    var over = function (p, cx, cy) {
+      if (!p) return;
+      var x0 = cx - (p.w >> 1), y0 = cy - (p.h >> 1);
+      for (var y = 0; y < p.h; y++) for (var x = 0; x < p.w; x++) {
+        var gx = x0 + x, gy = y0 + y, a = p.rgba[(y * p.w + x) * 4 + 3] / 255;
+        if (!a || gx < 0 || gy < 0 || gx >= G || gy >= G) continue;
+        var o = (gy * G + gx) * 4;
+        for (var k = 0; k < 3; k++) rgba[o + k] = Math.round(p.rgba[(y * p.w + x) * 4 + k] * a + rgba[o + k] * (1 - a));
+      }
+    };
+    if (!hidden.extras) {
+      if (plan.extras.mast) over(b.mast, plan.extras.mast[0], plan.extras.mast[1]);
+      if (plan.extras.rule) over(b.rule, plan.extras.rule[0], plan.extras.rule[1]);
+      if (plan.extras.mark) over(b.dot, plan.extras.mark[0], plan.extras.mark[1]);
+    }
+    if (!hidden.words) plan.labels.forEach(function (it) {
+      var box = b.lab[it.slot];
+      if (!box) return;
+      var t = box.tones[it.tone & 3], f = b.fonts[t === NONE ? box.tones[0] : t];
+      L.compose(rgba, G, G, box.x, it.y, box.w, box.h, PAD, f, it.text);
+    });
+    return { rgba: rgba, screen: s, plan: plan };
+  }
+
+  /* ---- the bake ---- */
+  // the bake's serial is its content (flights-bake.js serialOf): FNV-1a over the design document
+  function serialOf(d, doc) {
+    var bytes = doc && doc.length ? doc : new TextEncoder().encode(JSON.stringify(d)), h = 0x811c9dc5;
+    for (var i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+    var tag = 'news-art:' + (A().version || '');
+    for (var k = 0; k < tag.length; k++) { h ^= tag.charCodeAt(k) & 255; h = Math.imul(h, 0x01000193) >>> 0; }
+    return h > 1 ? h : h + 2;
+  }
+  // the design baked: {bytes, meter, est, rows, psram, fonts}. o: {design (the document's bytes), serial, bakedS}
+  async function bake(design, o) {
+    o = o || {};
+    var why = checkDesign(design);
+    if (why) throw refusal(why);
+    var d = complete(design);
+    if (d.plate.kind === 'picture' && !d.plate.picture) throw refusal('news.bake.need-picture');
+    var GB = root.GorbBake, S = GB.stage3({ dither: true }), AUX = GB.classId('aux'), TEXT = GB.classId('text');
+    var b = await built(d);
+    S.row({ n: S.id(), 'class': GB.classId('plate'), slot: 0, x: 0, y: 0, w: G, h: G, order: 0, alpha: 255, n_frames: 1 },
+      { w: G, h: G, rgba: b.plate }, false, true);
+    b.fonts.forEach(function (f, i) {
+      var planes = [];
+      for (var g = 0; g < 95; g++) planes.push(cellPlane(f, g, f.top));
+      S.font({ n: S.id(), 'class': TEXT, slot: i, x: 0, y: 0, w: f.w, h: f.h, order: 0, n_frames: 95,
+        pivot_x: Math.min(f.space, f.w), pivot_y: TRACK }, planes, f.top, f.foot);
+    });
+    b.boxes.forEach(function (L) {
+      S.label({ n: S.id(), 'class': AUX, slot: L.slot, kind: 2, src: GB.SOURCES.indexOf('text'), x: L.x, y: 0, w: L.w, h: L.h,
+        pivot_x: L.w >> 1, pivot_y: L.h >> 1, order: 4, alpha: 255, n_frames: 1, str: L.str, radius: PAD, digit: 1, end: 0 }, null);
+    });
+    var still = function (slot, p, x, y) {
+      S.row({ n: S.id(), 'class': AUX, slot: slot, x: x, y: y, w: p.w, h: p.h, pivot_x: p.w >> 1, pivot_y: p.h >> 1, order: 3,
+        alpha: 255, n_frames: 1 }, p, true, true);
+    };
+    still(MARK_SLOT, b.dot, CX - 4, CX - 4);
+    if (b.rule) still(RULE_SLOT, b.rule, CX - 90, CX - 1);
+    if (b.mast) still(MAST_SLOT, b.mast, CX - (b.mast.w >> 1), CX - (b.mast.h >> 1));
+    S.values(b.vals.bytes, b.vals.ver);
+    var pic = render(b, { kind: 'list', ladder: 0, sel: 0 });
+    S.preview({ plane: { w: 232, h: 232, rgba: pilResize(pic.rgba, G, G, 232, 232) }, x: 0, y: 0, order: 3 });
+    var out = S.finish({ name: d.name || APP_TITLE, slug: 'news', serial: o.serial || serialOf(d, o.design), abi: GB.GEOM_ABI6,
+      design: o.design || null, bakedS: o.bakedS != null ? o.bakedS : Math.floor(Date.now() / 1000) });
+    return { bytes: out.bytes, meter: out.meter, est: out.est, rows: S.elements.length, psram: psramOf(b), fonts: b.fonts.length, carried: b.fp.own };
+  }
+
   /* ---- the refusals ---- */
   function refusal(key, vars) {
     var S = root.OrbStudio, msg = S && typeof S.words === 'function' ? S.words('news')(key, vars) : key;
@@ -459,6 +569,7 @@
     preset: preset, complete: complete, checkDesign: checkDesign, mastText: mastText,
     roles: roles, fontPlan: fontPlan, labelPlan: labelPlan, labelBoxes: labelBoxes, toneStr: toneStr,
     glyphs: glyphs, measure: measure, fontsOf: fontsOf, valuesOf: valuesOf, facesOf: facesOf, cellPlane: cellPlane,
+    built: built, psramOf: psramOf, samples: samples, orbWords: orbWords, screenOf: screenOf, render: render, bake: bake, serialOf: serialOf,
     plateRGBA: plateRGBA, dotRGBA: dotRGBA, mastRule: mastRule, solid: solid, pilResize: pilResize,
     inflate: inflate, bytesOf: bytesOf, refusal: refusal, canvas: canvas, image: image, hex: hex, isHex: isHex,
   };

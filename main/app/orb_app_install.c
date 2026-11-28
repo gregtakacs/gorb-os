@@ -2528,6 +2528,28 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n)
     return ESP_OK;
 }
 
+esp_err_t orb_app_upload_head(orb_app_up_t *u, void *buf, size_t n)
+{
+    if (!u || u != s_up || !buf) return ESP_ERR_INVALID_STATE;
+    if (n > u->got) return ESP_ERR_INVALID_SIZE;
+    if (orb_sd_ensure_mounted() != ESP_OK) return ESP_FAIL;   /* F27: free between slices */
+    esp_err_t r = ESP_FAIL;
+    orb_sd_lock();
+    /* The sync puts the written length in the directory entry and the scratch's dirty
+     * sector on the card; only then does a second handle see the bytes (orb_app_install.h). */
+    if (fsync(u->fd) == 0) {
+        const int fd = open(u->tmp, O_RDONLY);
+        if (fd >= 0) {
+            size_t pos = 0;
+            if (rd_at(fd, &pos, buf, n) == (ssize_t)n) r = ESP_OK;
+            close(fd);
+        }
+    }
+    orb_sd_unlock();
+    if (r != ESP_OK) ESP_LOGW(TAG, "app upload: the scratch's first %u B could not be read back", (unsigned)n);
+    return r;
+}
+
 /* Byte-for-byte compare two card files. Sizes first (stat), then the bytes in
  * chunks. Used only when the header identity tuple already matched, so "identical"
  * here means the two files really are the same bytes — not merely the same stamp.

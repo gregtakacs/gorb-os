@@ -2287,7 +2287,7 @@ def lint_checks(files):
     ck("F3 a firmware item is confirmed before the stager takes a byte (F-D1)",
        "orb_confirm_ask" in fww and "fetch_firmware" in fww
        and fww.index("orb_confirm_ask") < fww.index("fetch_firmware")
-       and "orb_ota_stage_begin" in fet)
+       and "stage_begin(" in fet)
     ck("F3 an app item is refused before any byte when it is not newer (F-D2, F4)",
        "orb_version_order" in appw and appw.index("orb_version_order") < appw.index("download("))
     ck("F3 a firmware item is refused before any byte when it is not newer (F-D2, F4)",
@@ -2301,8 +2301,24 @@ def lint_checks(files):
        re.search(r"if \(ok\) \{[^{}]*orb_jobs_reboot_soon\(\"site firmware update\"\)", fet) is not None)
     ck("F3 the firmware fetch brackets io_heavy around the whole stager run",
        "orb_io_heavy_begin" in fet and "orb_io_heavy_end" in fet
-       and fet.index("orb_io_heavy_begin") < fet.index("orb_ota_stage_begin")
-       and fet.index("orb_io_heavy_end") > fet.index("orb_ota_stage_finish"))
+       and fet.index("orb_io_heavy_begin") < fet.index("stage_begin(")
+       and fet.index("orb_io_heavy_end") > fet.index("stage_finish("))
+    # Bronze, v1.9.7, 2026-11-28: this task's stack is PSRAM, and a flash operation there is the
+    # cache-frozen stack assert. The stager's flash-touching calls are made by hop_job (the jobs
+    # worker, an internal stack) and nowhere else in this file; the fetch holds the worker from
+    # before the begin to after the last abort.
+    code = code_only(glue)
+    hj = fn_body(code, "static void hop_job(")
+    calls = re.findall(r"\borb_ota_stage_(?:begin|feed|finish|abort)\(", code)
+    ck("hop: the stager's begin/feed/finish/abort are called only from hop_job, on the jobs worker",
+       len(calls) == 4 and len(re.findall(r"\borb_ota_stage_(?:begin|feed|finish|abort)\(", hj)) == 4
+       and "orb_jobs_post(hop_job" in code)
+    ck("hop: no esp_ota_*, esp_partition_* or spi_flash call on the studio task at all",
+       re.search(r"\b(?:esp_ota_(?!get_running|get_next)\w+|esp_partition_\w+|spi_flash_\w+|esp_flash_\w+)\(", code) is None)
+    ck("hop: the firmware fetch opens the worker before the begin and closes it after the last abort",
+       "hop_open()" in fet and "hop_close()" in fet
+       and fet.index("hop_open()") < fet.index("stage_begin(")
+       and fet.rindex("stage_abort(") < fet.index("hop_close()") < fet.index("orb_io_heavy_end"))
     ck("F3 work:true opens a session only through the Check-for-updates setting (F-D5)",
        "if (s_checkin_on && s_cupd.work" in ci
        and ci.index("if (s_checkin_on && s_cupd.work") < ci.index("orb_studio_start(false)"))
@@ -2651,6 +2667,18 @@ MUTANTS = [
      '"APPNAME", dv->slug, "VERSION", hver, "{caps}", caps);', '"APPNAME", dv->slug, "VERSION", dv->version, "{caps}", caps);'),
     ("F4 update_app files a refused container", G,
      "            if (hc != ST_HDR_OK) {\n                dl_cancel(&d);", "            if (0) {\n                dl_cancel(&d);"),
+    # Bronze, v1.9.7, 2026-11-28: the two bugs of the first Studio update, planted back
+    ("hop: fw_sink feeds the stager on the studio task's PSRAM stack", G,
+     "    if (stage_feed(f->st, buf, len) != ESP_OK)", "    if (orb_ota_stage_feed(f->st, buf, len) != ESP_OK)"),
+    ("hop: the finish runs on the studio task", G,
+     "        else if (stage_finish(st) == ESP_OK)", "        else if (orb_ota_stage_finish(st) == ESP_OK)"),
+    ("hop: the fetch never gives the jobs worker back", G,
+     "    hop_close();                                      /* the worker is the shell's again */\n", ""),
+    ("F4 the staged header is read through a second handle of the open scratch", G,
+     "    if (orb_app_upload_head(up, hdr, sizeof hdr) != ESP_OK) return ST_HDR_UNREADABLE;\n",
+     "    (void)up;\n    FILE *f = fopen(\"/sd/apps/upload.part\", \"rb\");\n"
+     "    const size_t got = f ? fread(hdr, 1, sizeof hdr, f) : 0;\n    if (f) fclose(f);\n"
+     "    if (got != sizeof hdr) return ST_HDR_UNREADABLE;\n"),
 ]
 
 
@@ -2680,8 +2708,55 @@ GLUE_PRE = r"""
 #include "orb_studio_core.h"
 #include "orb_version.h"
 #include "app/orb_app_manifest.h"
+#include <pthread.h>
+#include <semaphore.h>
+#include <unistd.h>
 
 static const char *TAG = "orb_studio";
+
+/* ---- FreeRTOS and the jobs worker, on threads. main() is the studio task: its stack is PSRAM
+ * (g_psram_stack, which the stager's flash shims count against); a posted job runs on a thread
+ * of its own, the jobs worker's internal stack. g_jobs: 0 = idle, 1 = held by another job (post
+ * refused, busy), 2 = never started (post refused, not busy). Time is a counter vTaskDelay
+ * advances, so a wait for the worker costs no real time. */
+extern __thread int g_psram_stack;
+extern int g_frozen_on_psram;
+typedef sem_t *SemaphoreHandle_t;
+static int g_sems;                    /* live semaphores: the hop gives back what it made */
+#define portMAX_DELAY 0xffffffffu
+#define pdMS_TO_TICKS(ms) (ms)
+static SemaphoreHandle_t xSemaphoreCreateBinary(void) { sem_t *b = malloc(sizeof *b); sem_init(b, 0, 0); g_sems++; return b; }
+static void vSemaphoreDelete(SemaphoreHandle_t s) { sem_destroy(s); free(s); g_sems--; }
+static int xSemaphoreGive(SemaphoreHandle_t s) { sem_post(s); return 1; }
+static int xSemaphoreTake(SemaphoreHandle_t s, uint32_t w) { return w ? (sem_wait(s), 1) : sem_trywait(s) == 0; }
+static int64_t g_now;
+static int64_t now_us(void) { return g_now; }
+static void vTaskDelay(uint32_t ms) { g_now += (int64_t)ms * 1000; usleep(200); }   /* the worker thread runs */
+static int g_jobs, g_jobs_posted;
+static volatile int g_job_running;
+typedef void (*orb_job_fn)(void *arg);
+typedef struct { orb_job_fn fn; void *arg; } job_run_t;
+static void *job_thread(void *p)
+{
+    job_run_t *j = p;
+    j->fn(j->arg);                    /* g_psram_stack is 0 here: an internal stack */
+    __atomic_store_n(&g_job_running, 0, __ATOMIC_SEQ_CST);
+    free(j);
+    return NULL;
+}
+static esp_err_t orb_jobs_post(orb_job_fn fn, void *arg, size_t len)
+{
+    (void)len;
+    if (g_jobs || g_job_running) return ESP_ERR_INVALID_STATE;
+    job_run_t *j = malloc(sizeof *j);
+    j->fn = fn; j->arg = arg;
+    g_job_running = 1; g_jobs_posted++;
+    pthread_t t;
+    pthread_create(&t, NULL, job_thread, j);
+    pthread_detach(t);
+    return ESP_OK;
+}
+static bool orb_jobs_busy(void) { return g_jobs == 1 || g_job_running; }
 void orb_studio_core_holds_mark(bool *dirty);
 static bool s_holds_dirty;
 
@@ -2775,9 +2850,24 @@ static void dl_release(void) {}
 static void dl_cancel(dl_ctx_t *d) { d->aup = NULL; g_up.open = 0; remove(g_scratch); g_cancels++; }
 static void orb_sd_lock(void) {}
 static void orb_sd_unlock(void) {}
+/* FatFs (FF_FS_LOCK 0, no IMMEDIATE_FSYNC): the scratch's size reaches its directory entry only
+ * at f_sync/f_close, so a second handle opened while the door still writes it reads the 0 B its
+ * O_TRUNC create left. Modelled: the scratch path opens an empty file while the upload is open. */
+static char g_empty[512];
 static FILE *shim_fopen(const char *p, const char *m)
 {
-    return fopen(strcmp(p, "/sd/apps/upload.part") ? p : g_scratch, m);
+    if (strcmp(p, "/sd/apps/upload.part")) return fopen(p, m);
+    return fopen(g_up.open ? g_empty : g_scratch, m);
+}
+static int g_heads;
+static esp_err_t orb_app_upload_head(orb_app_up_t *u, void *buf, size_t n)
+{
+    if (!u || u != &g_up || !u->open) return ESP_ERR_INVALID_STATE;
+    g_heads++;
+    FILE *f = fopen(g_scratch, "rb");            /* synced through the door's own handle */
+    const size_t got = f ? fread(buf, 1, n, f) : 0;
+    if (f) fclose(f);
+    return got == n ? ESP_OK : ESP_ERR_INVALID_SIZE;
 }
 #define ORB_APP_UPLOAD_KEPT 0x7001
 static esp_err_t orb_app_upload_end(orb_app_up_t **u, bool ow, const char **door)
@@ -2826,28 +2916,34 @@ static void reset(void)
     memset(g_slot, 0xA5, 4096);                 /* a stale slot: any byte fed shows here */
     g_rep_n = 0; g_rep_ok = false; g_rep_why[0] = 0; g_reboots = 0; g_boot_set = 0;
     g_downloads = g_cancels = g_filed = g_installs = 0; g_glass[0] = 0; g_glass_n = 0; g_inst_stem[0] = 0;
+    g_frozen_on_psram = 0; g_jobs = 0; g_jobs_posted = 0; g_heads = 0; g_sunk = 0;
 }
 int main(void)
 {
     char line[1024];
     setvbuf(stdout, NULL, _IOLBF, 0);
     snprintf(g_scratch, sizeof g_scratch, "%s/upload.part", getenv("GLUE_DIR"));
+    snprintf(g_empty, sizeof g_empty, "%s/empty.part", getenv("GLUE_DIR"));
+    fclose(fopen(g_empty, "wb"));
+    g_psram_stack = 1;                          /* this thread is the studio task */
     static unsigned char img[1 << 17];
     while (fgets(line, sizeof line, stdin)) {
         char kind[8];
         reset();
         if (sscanf(line, "%7s", kind) != 1) continue;
         if (!strcmp(kind, "fw")) {
-            /* fw <status> <announce|-1> <image> <offered size> <ver> <sha> */
-            char path[512], ver[40], sha[80]; int st; long ann; unsigned long size;
-            if (sscanf(line, "fw %d %ld %511s %lu %39s %79s", &st, &ann, path, &size, ver, sha) != 6) { printf("BADLINE\n"); continue; }
+            /* fw <status> <announce|-1> <image> <offered size> <ver> <sha> [jobs state] */
+            char path[512], ver[40], sha[80]; int st; long ann; unsigned long size; int jobs = 0;
+            if (sscanf(line, "fw %d %ld %511s %lu %39s %79s %d", &st, &ann, path, &size, ver, sha, &jobs) < 6) { printf("BADLINE\n"); continue; }
             FILE *f = fopen(path, "rb");
             g_body_n = f ? fread(img, 1, sizeof img, f) : 0;
             if (f) fclose(f);
             g_body = img; g_status = st; g_announce = ann;
+            g_jobs = jobs;
             const bool ok = fetch_firmware(ver, (uint32_t)size, sha, "w1");
-            printf("FW\t%d\t%d\t%d\t%s\t%d\t%d\t%zu\t%d\t%02x\n", ok, g_rep_n, g_rep_ok, g_rep_why, g_reboots, g_boot_set,
-                   g_sunk, (int)orb_ota_stage_busy(), g_slot[0]);
+            g_jobs = 0;
+            printf("FW\t%d\t%d\t%d\t%s\t%d\t%d\t%zu\t%d\t%02x\t%d\t%d\n", ok, g_rep_n, g_rep_ok, g_rep_why, g_reboots, g_boot_set,
+                   g_sunk, (int)orb_ota_stage_busy(), g_slot[0], g_frozen_on_psram, (int)orb_jobs_busy() + g_sems);
         } else {
             /* app <work|update> <container> <item slug> <item version> <installed version|-> */
             char mode[8], path[512], slug[40], ver[40], have[40];
@@ -2875,8 +2971,8 @@ int main(void)
                 a.size = 1000;
                 ret = update_app(&a, 1, 1);
             }
-            printf("APP\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%s\n", ret, g_rep_n, g_rep_ok, g_rep_why, g_downloads,
-                   g_cancels, g_filed, g_installs, g_glass_n ? g_glass : "-");
+            printf("APP\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%s\t%d\n", ret, g_rep_n, g_rep_ok, g_rep_why, g_downloads,
+                   g_cancels, g_filed, g_installs, g_glass_n ? g_glass : "-", g_heads);
         }
     }
     return 0;
@@ -2914,6 +3010,11 @@ def glue_lift(glue):
             parts.append(t)
     if not any("staged_caps(" in t for t in parts):
         return None, "staged_caps"
+    # the flash hop (the stager's calls on the jobs worker): its whole block, verbatim; a tree
+    # without it (v1.9.9 and before) lifts with direct stager calls, and fails on behaviour
+    h = re.search(r"/\* ---- the stager's flash steps[\s\S]*?/\* ---- end of the flash-hop block ---- \*/\n", glue)
+    if h:
+        parts.append(h.group(0))
     parts.append(m.group(0))
     for sig in ("static bool fw_sink(", "static bool fetch_firmware(", "static bool update_app(",
                 "static bool run_app_work("):
@@ -2953,7 +3054,7 @@ def glue_build(glue):
         with open(os.path.join(d, rel), "w") as f:
             f.write(txt)
     exe = os.path.join(d, "glue")
-    cmd = ["gcc", "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function",
+    cmd = ["gcc", "-std=gnu11", "-O1", "-g", "-pthread", "-Wall", "-Wextra", "-Wno-unused-function",
            "-Wno-unterminated-string-initialization", "-fsanitize=undefined", "-fno-sanitize-recover=all",
            "-include", os.path.join(d, "stage_prelude.h"),
            "-I", d, "-I", NET, "-I", os.path.join(ROOT, "main"), "-I", os.path.join(ROOT, "main", "app"),
@@ -3022,10 +3123,24 @@ def glue_checks(files):
         ("F2 a 200 whose bytes are not the offered hash: the stager's own damaged sentence",
          "fw 200 %d %s %d v1.1.0 %s" % (n, ip, n, "0" * 64),
          lambda r: r[1] == "0" and r[4] == "the download is damaged" and r[6] == "0" and r[5] == "0"),
+        # Bronze, v1.9.7, 2026-11-28: esp_ota_begin under fw_sink on the studio task's PSRAM stack
+        # panicked (the cache-frozen stack assert). Every row here also asks: no flash operation
+        # ran on the studio thread (r[10]) and the jobs worker is free again after (r[11]).
+        ("hop: the jobs worker held by another job: the ota-busy word, no byte fed, nothing staged",
+         "fw 200 %d %s %d v1.1.0 %s 1" % (n, ip, n, sha),
+         lambda r: r[1] == "0" and r[4] == "the orb is already taking an update" and r[6] == "0"
+         and r[7] == "0" and r[9] == "a5"),
+        ("hop: no jobs worker at all: the ota-busy word at once, nothing staged",
+         "fw 200 %d %s %d v1.1.0 %s 2" % (n, ip, n, sha),
+         lambda r: r[1] == "0" and r[4] == "the orb is already taking an update" and r[6] == "0" and r[9] == "a5"),
+        ("hop: after a refused worker the next fetch still stages (nothing was left held)",
+         "fw 200 %d %s %d v1.1.0 %s" % (n, ip, n, sha),
+         lambda r: r[1] == "1" and r[6] == "1"),
     ]
     rows, r = glue_run(built, [c for _, c, _ in fw])
     for (name, _, pred), row in zip(fw, rows):
-        ok = bool(row) and row[0] == "FW" and len(row) == 10 and pred(row) and row[8] == "0"
+        ok = (bool(row) and row[0] == "FW" and len(row) == 12 and pred(row) and row[8] == "0"
+              and row[10] == "0" and row[11] == "0")
         ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
 
     # ---- F4: the container's own slug and version ---------------------------------------------
@@ -3043,9 +3158,11 @@ def glue_checks(files):
     apps = []
     for mode in ("work", "update"):
         apps += [
-            ("F4 %s: a genuine newer container installs" % mode,
+            # Bronze, v1.9.7, 2026-11-28: a good clock refused "could not be read" — the header was
+            # read through a second handle of the open scratch, which FatFs shows as 0 B
+            ("F4 %s: a genuine newer container installs (its header read through the door, synced)" % mode,
              "app %s %s clock v2.0.0 v1.5.0" % (mode, newer),
-             lambda r: r[2] == "1" and r[3] == "1" and r[7] == "1" and r[8] == "1"),
+             lambda r: r[2] == "1" and r[3] == "1" and r[7] == "1" and r[8] == "1" and r[10] == "1"),
             ("F4 %s: an older container under a newer label is refused, nothing filed or installed" % mode,
              "app %s %s clock v2.0.0 v1.5.0" % (mode, older),
              lambda r: r[3] == "0" and r[4] == "That is not newer than the app already here."
@@ -3075,7 +3192,7 @@ def glue_checks(files):
     ]
     rows, r = glue_run(built, [c for _, c, _ in apps])
     for (name, _, pred), row in zip(apps, rows):
-        ok = bool(row) and row[0] == "APP" and len(row) == 10 and row[2] == "1" and pred(row)
+        ok = bool(row) and row[0] == "APP" and len(row) == 11 and row[2] == "1" and pred(row)
         ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
     if r.returncode:
         ck("the glue harness exits clean (rc %d): %s" % (r.returncode, r.stderr[-400:]), False)

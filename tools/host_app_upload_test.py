@@ -192,6 +192,14 @@ def lift(install_c):
                 "esp_err_t orb_app_upload_end(",
                 "void orb_app_upload_cancel("):
         out.append("\n" + brace_fn(install_c, sig) + "\n")
+    # Studio's staged-header read (Bronze, v1.9.7, 2026-11-28): a tree without it gets a
+    # stand-in that reads nothing, and fails case 13 on behaviour
+    if "esp_err_t orb_app_upload_head(" in install_c:
+        out.append("\n" + brace_fn(install_c, "esp_err_t orb_app_upload_head(") + "\n")
+    else:
+        missing.append("upload-head")
+        out.append("\nesp_err_t orb_app_upload_head(orb_app_up_t *u, void *buf, size_t n)"
+                   " { (void)u; (void)buf; (void)n; return ESP_FAIL; }\n")
     return "".join(out), missing
 
 
@@ -244,6 +252,14 @@ static int shim_fatfs_rename(const char *from, const char *to)
     return rename(from, to);
 }
 #define rename shim_fatfs_rename
+
+/* FatFs writes a file's size into its directory entry only at f_sync/f_close, so a second
+ * handle on the open scratch sees 0 B until a sync (Bronze, v1.9.7: Studio's header read).
+ * A host file shows the bytes either way; the count is what proves the sync is taken. */
+static int g_fsyncs;
+static int shim_fsync(int fd) { g_fsyncs++; return fsync(fd); }
+#define fsync shim_fsync
+esp_err_t orb_app_upload_head(orb_app_up_t *u, void *buf, size_t n);
 
 /* BF8 (bf-v191 firmware §8.4): the registry's one answer the door asks — is this slug's row
  * held for want of a signature — set by the HELD verb; and the seal module's .held keep,
@@ -425,6 +441,19 @@ int main(void)
             g_up = NULL;              /* the handler drops its pointer on every answer */
             printf("END %d %s\n", ee, why ? why : "-");
             fflush(stdout);
+        } else if (!strcmp(verb, "HEAD")) {
+            /* HEAD <n> [stale]: the open upload's first n bytes back; "stale" hands the door a
+             * pointer that is not the open upload (as a caller holding a dead one would) */
+            static unsigned char buf[8192];
+            char *sp = rest ? strchr(rest, ' ') : NULL;
+            size_t n = rest ? (size_t)strtoul(rest, NULL, 10) : 0;
+            if (n > sizeof buf) n = sizeof buf;
+            static struct orb_app_up stale;
+            const esp_err_t ee = orb_app_upload_head(sp ? &stale : g_up, buf, n);
+            printf("HEAD %d ", ee);
+            for (size_t i = 0; ee == ESP_OK && i < n; i++) printf("%02x", buf[i]);
+            printf("-\n");
+            fflush(stdout);
         } else if (!strcmp(verb, "CANCEL")) {
             orb_app_upload_cancel(&g_up);
             printf("CANCEL 0\n");
@@ -488,11 +517,11 @@ int main(void)
         } else if (!strcmp(verb, "STATUS")) {
             struct stat st;
             printf("STATUS locks=%d inflight=%d busy=%d allocs=%d frees=%d heapbal=%d "
-                   "cardexists=%d cardsize=%ld\n",
+                   "cardexists=%d cardsize=%ld fsyncs=%d\n",
                    g_locks, g_up ? 1 : 0, orb_app_upload_busy() ? 1 : 0,
                    g_allocs, g_frees, g_allocs - g_frees,
                    stat(g_oldfile, &st) == 0 ? 1 : 0,
-                   stat(g_oldfile, &st) == 0 ? (long)st.st_size : -1L);
+                   stat(g_oldfile, &st) == 0 ? (long)st.st_size : -1L, g_fsyncs);
             fflush(stdout);
         } else {
             /* every verb answers: a command the harness does not know is a mistake
@@ -528,6 +557,9 @@ def fixtures(root, work):
 
 # ---- mutants: named defects planted into the LIFTED shipping text ---------------
 MUTANTS = {
+    # Studio's staged-header read: the sync skipped (FatFs then reads 0 B), the lock kept
+    "head-skips-sync": ("    if (fsync(u->fd) == 0) {", "    if (1) {"),
+    "head-keeps-lock": ("    orb_sd_unlock();\n    if (r != ESP_OK) ESP_LOGW", "    if (r != ESP_OK) ESP_LOGW"),
     # BF8 §8.4: any row replaced without overwrite, the held file not kept, the old .held kept
     "any-row-replaced": ("if (!overwrite && !held_row) {", "if (!overwrite && !held_row && 0) {"),
     "held-not-kept": ("    if (replace && held_row) {", "    if (0) {"),
@@ -740,6 +772,33 @@ class Runner:
                    "rc=0x%x" % (ee & 0xFFFFFFFF))
         h.cmd("HELD 0")
         self.invariants("case12")
+
+        # 13: Studio's staged-header read (Bronze, v1.9.7, 2026-11-28) -- the open upload's
+        # first bytes come back through the door, synced first, the card lock given back, and
+        # the write goes on where it was. The pre-fix studio fopen()ed the open scratch a
+        # second time, which FatFs shows as 0 B: every good app was "could not be read".
+        HDR = 192
+        h.cmd("BEGIN")
+        f0 = h.status()["fsyncs"]
+        h.cmd("DATA " + self.plain[:997].hex())
+        r = h.cmd("HEAD %d" % HDR).split()
+        st = h.status()
+        self.check("case13 head-reads-back-the-open-scratch",
+                   int(r[1]) == E_OK and r[2] == self.plain[:HDR].hex() + "-"
+                   and st["fsyncs"] > f0 and st["locks"] == 0, "%r %s" % (r[:2], st))
+        r = h.cmd("HEAD 998").split()
+        self.check("case13b head-refuses-more-than-was-written", int(r[1]) == E_INVAL_SIZE, str(r[:2]))
+        r = h.cmd("HEAD 16 stale").split()
+        self.check("case13c head-refuses-a-pointer-that-is-not-the-open-upload",
+                   int(r[1]) == E_INVAL_STATE, str(r[:2]))
+        for i in range(997, len(self.plain), 997):
+            h.cmd("DATA " + self.plain[i:i + 997].hex())
+        ee = int(h.cmd("END 1").split()[1])
+        self.check("case13d the upload files whole after a head read",
+                   ee in (E_OK, E_KEPT) and self.card_is(self.plain), "0x%x" % (ee & 0xFFFFFFFF))
+        r = h.cmd("HEAD 16").split()
+        self.check("case13e head-with-no-upload-refuses", int(r[1]) == E_INVAL_STATE, str(r[:2]))
+        self.invariants("case13")
 
         h.stop()
         return self.failed

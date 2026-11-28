@@ -69,7 +69,7 @@ static int put(nl_screen_t *s, const nl_faces_t *fc, int id, int y, int face, in
 void nl_meta(char *out, uint32_t cap, const ne_t *e, int i, int64_t now)
 {
     char age[24];
-    const ne_story_t *st = &e->pool[i];
+    const ne_story_t *st = NE_STORY(e, i);
     nt_age(age, sizeof age, now, st->when);
     if (age[0]) snprintf(out, cap, W_META, ne_source(st->cat), age);
     else snprintf(out, cap, "%s", ne_source(st->cat));
@@ -86,9 +86,13 @@ int nl_top(int sel, int top, int n, int ladder)
     return top;
 }
 
+/* The source lines of the stories on the glass, made once a screen (snprintf is not cheap in
+ * an interpreted guest) and used by both of nl_list's passes. */
+static char s_meta[NL_SHOWN_MAX][64];
+
 /* The stories from y down; answers where the last one ends. */
 static int stories(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int top,
-                   const nl_ladder_t *L, int64_t now, int y)
+                   const nl_ladder_t *L, int y)
 {
     const int hf = L->small ? NL_F_HEAD_S : NL_F_HEAD;
     const int hl = fc->f[hf].lh, ml = fc->f[NL_F_META].lh;
@@ -101,12 +105,10 @@ static int stories(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel,
         /* a face taller than the ladder was made for: the story that would not fit stays off */
         if (y + (L->lines * hl + ml) > NL_LIST_BOTTOM && k) break;
         const int tone = i == sel ? NL_T_ACCENT : NL_T_NORMAL;
-        const int got = put(s, fc, NL_HEAD0 + k, y, hf, tone, L->lines, e->pool[i].title);
+        const int got = put(s, fc, NL_HEAD0 + k, y, hf, tone, L->lines, NE_STORY(e, i)->title);
         if (i == sel) s->mark_y = (int16_t)y;
         y += got * hl;
-        char meta[64];
-        nl_meta(meta, sizeof meta, e, i, now);
-        y += put(s, fc, NL_META0 + k, y, NL_F_META, i == sel ? NL_T_ACCENT : NL_T_QUIET, 1, meta) * ml;
+        y += put(s, fc, NL_META0 + k, y, NL_F_META, i == sel ? NL_T_ACCENT : NL_T_QUIET, 1, s_meta[k]) * ml;
     }
     return y;
 }
@@ -120,10 +122,12 @@ void nl_list(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int t
     put(s, fc, NL_TITLE, NL_TITLE_Y, NL_F_TITLE, NL_T_ACCENT, 1, W_TITLE);
     /* laid from the top, then again centred in the room left, unless the lines the middle
      * gives back would carry it past the footer */
-    const int end = stories(s, fc, e, sel, top, L, now, NL_LIST_TOP);
+    for (int k = 0; k < L->per && k < NL_SHOWN_MAX && top + k < e->nstories; k++)
+        nl_meta(s_meta[k], sizeof s_meta[k], e, top + k, now);
+    const int end = stories(s, fc, e, sel, top, L, NL_LIST_TOP);
     const int slack = NL_LIST_BOTTOM - end;
-    if (slack > 1 && stories(s, fc, e, sel, top, L, now, NL_LIST_TOP + slack / 2) > NL_LIST_BOTTOM)
-        stories(s, fc, e, sel, top, L, now, NL_LIST_TOP);
+    if (slack > 8 && stories(s, fc, e, sel, top, L, NL_LIST_TOP + slack / 2) > NL_LIST_BOTTOM)
+        stories(s, fc, e, sel, top, L, NL_LIST_TOP);
     put(s, fc, NL_FOOT, NL_FOOT_Y, NL_F_FOOT, foot_tone, 1, foot);
 }
 
@@ -138,7 +142,7 @@ static bool ends_cut(const char *fitted, const char *src)
 /* The card from y down, its summary in at most `most` lines; answers where it ends. */
 static int card_at(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int64_t now, int y, int most)
 {
-    const ne_story_t *st = &e->pool[sel];
+    const ne_story_t *st = NE_STORY(e, sel);
     const int hl = fc->f[NL_F_HEAD].lh, bl = fc->f[NL_F_BODY].lh;
     y += put(s, fc, NL_CHEAD, y, NL_F_HEAD, NL_T_ACCENT, 4, st->title) * hl;
     char meta[64];
@@ -156,10 +160,10 @@ void nl_card(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int64
     /* from the top; then centred in what is left, as long as nothing is lost by it */
     const int end = card_at(s, fc, e, sel, now, NL_CARD_TOP, NL_BODY_LINES);
     const int lines = s->b[NL_CBODY].lines, slack = NL_CARD_BOTTOM - end;
-    const bool cut = ends_cut(s->body, e->pool[sel].sum);
+    const bool cut = ends_cut(s->body, NE_STORY(e, sel)->sum);
     if (slack > 1) {
         const int e2 = card_at(s, fc, e, sel, now, NL_CARD_TOP + slack / 2, lines);
-        if (e2 > NL_CARD_BOTTOM || ends_cut(s->body, e->pool[sel].sum) != cut)
+        if (e2 > NL_CARD_BOTTOM || ends_cut(s->body, NE_STORY(e, sel)->sum) != cut)
             card_at(s, fc, e, sel, now, NL_CARD_TOP, NL_BODY_LINES);
     }
     char count[24];

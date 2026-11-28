@@ -27,8 +27,12 @@
 #include "words.h"
 
 #define TICK_MS       1000
-#define SLICE_US      30000      /* a pass scans for this long at most (the budget is 250 ms) */
-#define SLICE_BYTES   2048
+/* The OS gives every entry point 250 ms of wall time (main/app/orb_app_wasm.c
+ * ORB_WASM_CALL_BUDGET_MS) and marks an app FAILED after two overruns. A service pass works in
+ * steps of bounded size (engine.h ne_step) and stops starting new ones after SLICE_US, a tenth
+ * of the budget, so one pass ends well inside it whatever the feed. */
+#define SLICE_US      25000
+#define SLICE_BYTES   512
 
 /* The app's own face, when no theme is bound: the system faces on one canvas. */
 #define C_BG     0x0B0F14
@@ -65,7 +69,7 @@ typedef struct {
 static orb_stage_info_t s_stage;
 static news_values_t    V;
 static bool    s_themed, s_reread;
-static int32_t s_lab[NL_N], s_lab_top[NL_N];
+static int32_t s_lab[NL_N], s_lab_top[NL_N], s_lab_h[NL_N];
 static int32_t s_extra[3], s_extra_cx[3], s_extra_cy[3];   /* the dot, the card's rule, the masthead's */
 
 static int64_t up_ms(void) { return orb_uptime_us() / 1000; }
@@ -125,7 +129,7 @@ static void load_settings(void)
 
 static int find_hash(uint32_t h)
 {
-    for (int i = 0; i < s_ne.nstories; i++) if (s_ne.pool[i].hash == h) return i;
+    for (int i = 0; i < s_ne.nstories; i++) if (NE_STORY(&s_ne, i)->hash == h) return i;
     return -1;
 }
 
@@ -141,7 +145,7 @@ static void dial_sync(void)
         else if (s_dial.pos >= n) s_dial.pos = n > 0 ? n - 1 : 0;
     }
     if (s_card && !n) s_card = false;
-    s_hash = n ? s_ne.pool[s_dial.pos].hash : 0;
+    s_hash = n ? NE_STORY(&s_ne, s_dial.pos)->hash : 0;
     s_top = nl_top(s_dial.pos, s_top, n, s_ladder);
 }
 
@@ -150,7 +154,7 @@ static void go_home(void)
     orb_dial_home(&s_dial);
     s_card = false;
     s_top = 0;
-    s_hash = s_ne.nstories ? s_ne.pool[0].hash : 0;
+    s_hash = s_ne.nstories ? NE_STORY(&s_ne, 0)->hash : 0;
     s_dirty = true;
 }
 
@@ -160,11 +164,23 @@ static const char *const TOPIC_NAME[7] = { W_TOPIC_0, W_TOPIC_1, W_TOPIC_2, W_TO
 static const char *const WHY[] = { "", W_P_OFFLINE, W_P_TOO_BIG, W_P_MOVED, W_P_GONE, W_P_REFUSED,
                                    W_P_SERVER, W_P_NOT_FEED, W_P_NO_ROOM };
 
+/* "BBC World", "BBC Sport" (not "BBC Sport Sport"): the source, and the topic when the source
+ * does not already say it. */
+static const char *feed_name(int cat)
+{
+    static char b[48];
+    const char *src = ne_source(cat), *top = TOPIC_NAME[ne_feed_topic(cat)];
+    const size_t n = strlen(src), m = strlen(top);
+    if (n >= m && !memcmp(src + n - m, top, m)) return src;
+    if (n >= 6 && !memcmp(src + n - 6, "Sports", 6) && !strcmp(top, W_TOPIC_2)) return src;
+    snprintf(b, sizeof b, "%s %s", src, top);
+    return b;
+}
+
 static void problem_line(char *out, uint32_t cap, int fi)
 {
     const ne_feed_t *f = &s_ne.feeds[fi];
-    snprintf(out, cap, "%s %s: %s", ne_source(f->cat), TOPIC_NAME[ne_feed_topic(f->cat)],
-             f->problem < sizeof WHY / sizeof WHY[0] ? WHY[f->problem] : "");
+    snprintf(out, cap, "%s: %s", feed_name(f->cat), f->problem < sizeof WHY / sizeof WHY[0] ? WHY[f->problem] : "");
 }
 
 static void footer(char *out, uint32_t cap, int *tone)
@@ -277,6 +293,7 @@ static void theme_rows(void)
         if (r.shape == CLK_SHAPE_TEXT && r.tag < NL_N) {
             s_lab[r.tag] = i;
             s_lab_top[r.tag] = r.spr.centery - r.spr.pivoty;
+            s_lab_h[r.tag] = r.spr.h;
         } else if (r.tag >= MARK_SLOT && r.tag <= MAST_SLOT) {
             s_extra[r.tag - MARK_SLOT] = i;
             s_extra_cx[r.tag - MARK_SLOT] = r.spr.centerx;
@@ -336,16 +353,55 @@ static int mark_x(const nt_face_t **fo)
     return -1;
 }
 
+/* A label holds at most LABEL_TEXT_MAX bytes (main/stage/orb_stage.c: 192 with its NUL; the
+ * rest is cut), so a card's summary (up to 12 lines, ~550 bytes) rides several: its own label,
+ * then the headline labels, which the card does not use, each taking as many whole lines as its
+ * box and that limit allow, posed to where those lines stand. */
+#define LABEL_TEXT_MAX 191
+static const int8_t CARRIERS[] = { NL_CBODY, NL_HEAD0, NL_HEAD0 + 1, NL_HEAD0 + 2, NL_HEAD0 + 3, NL_HEAD0 + 4 };
+
+static void stage_body(void)
+{
+    const nl_block_t *b = &s_scr.b[NL_CBODY];
+    const int lh = s_faces.f[NL_F_BODY].lh;
+    const char *p = s_scr.body;
+    int line = 0;
+    for (size_t c = 0; c < sizeof CARRIERS; c++) {
+        const int row = CARRIERS[c];
+        const int room = lh > 0 ? (s_lab_h[row] - 2 * V.pad) / lh : 0;
+        char chunk[LABEL_TEXT_MAX + 1];
+        size_t n = 0;
+        int took = 0;
+        while (b->lines && *p && took < room) {
+            const char *nl = strchr(p, '\n');
+            const size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            if (n + (n ? 1 : 0) + len > LABEL_TEXT_MAX) break;
+            if (n) chunk[n++] = '\n';
+            memcpy(chunk + n, p, len);
+            n += len;
+            took++;
+            p = nl ? nl + 1 : p + len;
+        }
+        chunk[n] = 0;
+        if (!took) { if (row == NL_CBODY || !s_scr.b[row].lines) orb_stage_pose(s_lab[row], ORB_STAGE_HIDDEN, 0, 0); continue; }
+        orb_stage_text(s_lab[row], chunk, ORB_TONE_NORMAL);
+        orb_stage_pose(s_lab[row], 0, 0, b->y + line * lh - V.pad - s_lab_top[row]);
+        line += took;
+    }
+}
+
 static void draw_stage(void)
 {
     for (int i = 0; i < NL_N; i++) {
         const nl_block_t *b = &s_scr.b[i];
+        if (i == NL_CBODY) continue;
         if (!b->lines) { orb_stage_pose(s_lab[i], ORB_STAGE_HIDDEN, 0, 0); continue; }
         /* a headline in the small face (ten on the glass) is the label's warning and quiet tones */
         const int tone = b->face == NL_F_HEAD_S ? (b->tone == NL_T_ACCENT ? ORB_TONE_QUIET : ORB_TONE_WARNING) : b->tone;
-        orb_stage_text(s_lab[i], i == NL_CBODY ? s_scr.body : b->text, tone);
+        orb_stage_text(s_lab[i], b->text, tone);
         orb_stage_pose(s_lab[i], 0, 0, b->y - V.pad - s_lab_top[i]);
     }
+    stage_body();                         /* after the headlines: on a card it reuses their labels */
     const nt_face_t *f = NULL;
     const int mx = s_scr.mark_y >= 0 ? mark_x(&f) : -1;
     pose_extra(0, mx >= 0, mx, s_scr.mark_y + (f ? f->lh / 2 : 0));
@@ -416,7 +472,7 @@ ORB_EXPORT("orb_input") void orb_input(int32_t delta, int32_t pressed)
         else {
             orb_dial_range(&s_dial, 0, s_ne.nstories > 0 ? s_ne.nstories - 1 : 0);
             moved |= orb_dial_turn(&s_dial, delta, s_last_input_ms);
-            s_hash = s_ne.nstories ? s_ne.pool[s_dial.pos].hash : 0;
+            s_hash = s_ne.nstories ? NE_STORY(&s_ne, s_dial.pos)->hash : 0;
             s_top = nl_top(s_dial.pos, s_top, s_ne.nstories, s_ladder);
         }
     }
@@ -444,8 +500,7 @@ static void log_request(void)
 {
     if (s_ne.requests == s_logged_requests || s_ne.phase != NE_IDLE || s_ne.last_cat < 0) return;
     s_logged_requests = s_ne.requests;
-    orb_logf("news: %s %s: HTTP %d%s%s, %d stories in all", ne_source(s_ne.last_cat),
-             TOPIC_NAME[ne_feed_topic(s_ne.last_cat)], (int)s_ne.last_status,
+    orb_logf("news: %s: HTTP %d%s%s, %d stories in all", feed_name(s_ne.last_cat), (int)s_ne.last_status,
              s_ne.last_problem ? ", " : "", s_ne.last_problem < sizeof WHY / sizeof WHY[0] ? WHY[s_ne.last_problem] : "",
              s_ne.nstories);
 }
@@ -467,7 +522,7 @@ ORB_EXPORT("orb_service") void orb_service(void)
     const int64_t t0 = orb_uptime_us();
     do {
         ne_step(&s_ne, up_ms(), wall(), SLICE_BYTES);
-    } while (s_ne.phase == NE_PARSE && orb_uptime_us() - t0 < SLICE_US);
+    } while ((s_ne.phase == NE_PARSE || s_ne.phase == NE_COMMIT) && orb_uptime_us() - t0 < SLICE_US);
     log_request();
     if (s_ne.gen != s_ne_gen) {
         s_ne_gen = s_ne.gen;
@@ -478,5 +533,6 @@ ORB_EXPORT("orb_service") void orb_service(void)
     if (m != s_minute) { s_minute = m; s_dirty = true; }     /* the ages move on */
     if (orb_dial_idle(&s_dial, up_ms())) { s_card = false; s_top = 0; s_dirty = true; }
     if (s_card && up_ms() - s_last_input_ms > ORB_DIAL_IDLE_MS) { s_card = false; s_dirty = true; }
-    if (s_dirty && s_visible) redraw();
+    /* The service only reads; the drawing is the tick's (the 1 s beat, or a theme's every frame)
+     * and the knob's: a redraw is the other costly thing a call does, and no call does both. */
 }

@@ -84,11 +84,10 @@ static int scan_file(const char *path, size_t chunk)
     static nf_scan_t s;
     int items = 0;
     nf_begin(&s, emit_print, &items);
-    for (long off = 0; off < n;) {
+    for (long off = 0; off < n && !s.stopped;) {
         size_t k = chunk ? chunk : (size_t)n;
         if ((long)k > n - off) k = (size_t)(n - off);
-        if (nf_feed(&s, b + off, k) == NF_STOPPED) break;
-        off += (long)k;
+        off += (long)nf_feed(&s, b + off, k);   /* a finished story hands back the rest */
     }
     printf("V\t%d\n", nf_end(&s));
     free(b);
@@ -320,7 +319,7 @@ static void engine_tests(void)
            "<item><title>New</title><pubDate>Sat, 28 Nov 2026 01:00:00 GMT</pubDate></item>"
            "<item><title>Shared story!</title><pubDate>Sat, 28 Nov 2026 00:00:00 GMT</pubDate></item></channel></rss>");
     run(0);
-    CHECK(E.nstories == 4 && !strcmp(E.pool[0].title, "New") && !strcmp(E.pool[3].title, "No date"), "newest first, undated last");
+    CHECK(E.nstories == 4 && !strcmp(NE_STORY(&E, 0)->title, "New") && !strcmp(NE_STORY(&E, 3)->title, "No date"), "newest first, undated last");
     answer(NE_NET_DONE, 200, 0, 0, "<rss><channel><item><title>shared  STORY</title></item></channel></rss>");
     run(NE_GAP_MS + 1);
     CHECK(E.nstories == 4, "the same story from a second feed shows once");
@@ -338,10 +337,10 @@ static void engine_tests(void)
     }
     CHECK(E.nstories <= NE_POOL, "the pool is capped: %d", E.nstories);
     bool ordered = true;
-    for (int i = 1; i < E.nstories; i++) if (E.pool[i].when > E.pool[i - 1].when) ordered = false;
+    for (int i = 1; i < E.nstories; i++) if (NE_STORY(&E, i)->when > NE_STORY(&E, i - 1)->when) ordered = false;
     CHECK(ordered, "the pool stays newest first");
     int per = 0;
-    for (int i = 0; i < E.nstories; i++) if (E.pool[i].cat == E.feeds[0].cat) per++;
+    for (int i = 0; i < E.nstories; i++) if (NE_STORY(&E, i)->cat == E.feeds[0].cat) per++;
     CHECK(per <= NE_PER_FEED, "a feed gives at most NE_PER_FEED: %d", per);
     CHECK(E.off < F.body_len, "the scan stopped at NE_PER_FEED stories, before the body's end (%u of %u)", E.off, F.body_len);
     /* the budget: a step scans no more than it was given */
@@ -501,6 +500,7 @@ static void layout_tests(const nl_faces_t *fc)
         "An extremely long headline that goes on and on, far past what three lines on a small round glass could ever hold without a cut",
         "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" };
     for (int i = 0; i < NE_POOL; i++) {
+        E.order[i] = (uint8_t)i;
         ne_story_t *s = &E.pool[i];
         memset(s, 0, sizeof *s);
         s->cat = (uint8_t)(i % ne_feed_count());
@@ -868,7 +868,7 @@ MUTANTS = [
     ("engine.c", "NE_BACKOFF_MAX : f->backoff_ms * 2)", "NE_BACKOFF_MAX : f->backoff_ms * 3)", "backoff doubling"),
     ("engine.c", "if (f->etag[0]) {", "if (0) {", "ETag sent back"),
     ("engine.c", "if (e->nstage < NE_PER_FEED) e->stage[e->nstage++] = *it;\n    return e->nstage < NE_PER_FEED;", "if (e->nstage < NE_PER_FEED) e->stage[e->nstage++] = *it;\n    return true;", "scan stops at NE_PER_FEED"),
-    ("engine.c", "if (e->pool[i].hash == s.hash) return;", "if (0) return;", "de-duplication"),
+    ("engine.c", "if (NE_STORY(e, i)->hash == h) return;", "if (0) return;", "de-duplication"),
     ("text.c", "(cp >= 0x202A && cp <= 0x202E) ||", "", "bidi overrides dropped"),
     ("text.c", "if (cut) {", "if (0) {", "the last line's ellipsis"),
     ("layout.c", "if (w > NL_MAXW) w = NL_MAXW;", "w += 40;", "lines kept to the chord"),

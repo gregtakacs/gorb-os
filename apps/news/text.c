@@ -174,7 +174,8 @@ int nt_wrap(const nt_face_t *f, const char *s, const int16_t *maxw, int lines, c
         while (*rest == ' ') rest++;
         bool cut = last && *rest;
         if (cut) {                                /* the story goes on: end on "..." */
-            while (take && nt_w(f, p, take) + dots > W) take--;
+            int tw = nt_w(f, p, take);            /* then taken back a byte at a time */
+            while (take && tw + dots > W) tw -= adv(f, (unsigned char)p[--take]);
             size_t k = take;
             while (k && p[k] != ' ') k--;
             if (k > take / 2) take = k;           /* on a word's end, unless that loses half */

@@ -78,7 +78,11 @@ typedef struct {
 /* What the screen should say, from the stories and the feeds' states. */
 enum { NE_S_NO_PICKS, NE_S_NO_FEED, NE_S_FETCHING, NE_S_OFFLINE, NE_S_FAILED, NE_S_EMPTY, NE_S_STORIES };
 
-enum { NE_IDLE, NE_WAIT, NE_PARSE };
+enum { NE_IDLE, NE_WAIT, NE_PARSE, NE_COMMIT };
+#define NE_FREE        0xFF        /* a pool slot with no story */
+#define NE_COMMIT_STEP 2           /* stories put into the pool by one step */
+/* Story i of the list (0 the newest). */
+#define NE_STORY(e, i) (&(e)->pool[(e)->order[(i)]])
 
 typedef struct {
     ne_net_t   net;
@@ -87,7 +91,8 @@ typedef struct {
     int        nfeeds;
     ne_feed_t  feeds[NE_FEEDS_MAX];
     int        nstories;
-    ne_story_t pool[NE_POOL];      /* newest first; undated last, in arrival order */
+    ne_story_t pool[NE_POOL];      /* the stories, in any slot; a free slot's cat is NE_FREE */
+    uint8_t    order[NE_POOL];     /* their slots, newest first, undated last in arrival order */
     uint32_t   seq;
     /* the request in flight */
     int        cur;                /* index into feeds, -1 none */
@@ -95,7 +100,7 @@ typedef struct {
     uint32_t   off, len;
     int64_t    last_end_ms;        /* the last request's end, uptime; <0 none yet */
     nf_scan_t  scan;
-    int        nstage;
+    int        nstage, ncommit;    /* stories scanned, and how many of them are in the pool */
     nf_item_t  stage[NE_PER_FEED];
     /* for the screen */
     uint32_t   gen;                /* moves whenever anything the screen shows changes */
@@ -110,8 +115,11 @@ void ne_init(ne_t *e, const ne_net_t *net);
 /* The owner's picks (bitmasks of the publisher and topic choices) and poll interval. Feeds
  * that stay keep their state and stories; dropped ones lose theirs; new ones are due now. */
 void ne_configure(ne_t *e, uint32_t pubs, uint32_t topics, uint32_t interval_min, int64_t now_ms);
-/* One pass: start a due request, take a landed one, or scan up to `budget` bytes of its body.
- * `wall` is unix seconds (0 when the clock has not synced). Answers the bytes scanned. */
+/* One step, of bounded work whatever the feed: start a due request, take a landed one, scan
+ * up to `budget` bytes of its body (stopping early once a story is finished, so one story's
+ * cleaning is the most a step adds), or put NE_COMMIT_STEP of the scanned stories into the
+ * pool. main.c calls it again while its own time slice lasts. `wall` is unix seconds (0 when
+ * the clock has not synced). Answers the bytes scanned. */
 uint32_t ne_step(ne_t *e, int64_t now_ms, int64_t wall, uint32_t budget);
 /* Built for one feed: the request's own header lines (Accept, and the validators it has). */
 void ne_headers(const ne_feed_t *f, char *out, uint32_t cap);

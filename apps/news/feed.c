@@ -278,10 +278,15 @@ static void step(nf_scan_t *s, unsigned char c)
     }
 }
 
-int nf_feed(nf_scan_t *s, const char *buf, size_t n)
+size_t nf_feed(nf_scan_t *s, const char *buf, size_t n)
 {
-    for (size_t i = 0; i < n && !s->stopped; i++) step(s, (unsigned char)buf[i]);
-    return s->stopped ? NF_STOPPED : NF_MORE;
+    const uint32_t had = s->items;
+    size_t i = 0;
+    while (i < n && !s->stopped) {
+        step(s, (unsigned char)buf[i++]);
+        if (s->items != had) break;               /* a story finished: the caller's step ends */
+    }
+    return i;
 }
 
 int nf_end(nf_scan_t *s)

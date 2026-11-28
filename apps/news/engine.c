@@ -18,6 +18,7 @@ void ne_init(ne_t *e, const ne_net_t *net)
     e->cur = -1;
     e->last_end_ms = -1;
     e->last_cat = -1;
+    for (int i = 0; i < NE_POOL; i++) e->pool[i].cat = NE_FREE;
     e->interval_ms = 15u * 60000u;
 }
 
@@ -46,38 +47,51 @@ static bool before(const ne_story_t *a, const ne_story_t *b)
     return a->seq < b->seq;
 }
 
+/* A feed's stories out of the list: their slots freed, the order closed up (60 bytes). */
 static void drop_cat(ne_t *e, int cat)
 {
     int w = 0;
-    for (int r = 0; r < e->nstories; r++)
-        if (e->pool[r].cat != cat) {
-            if (w != r) e->pool[w] = e->pool[r];
-            w++;
-        }
+    for (int r = 0; r < e->nstories; r++) {
+        ne_story_t *st = &e->pool[e->order[r]];
+        if (st->cat == cat) { st->cat = NE_FREE; continue; }
+        e->order[w++] = e->order[r];
+    }
     e->nstories = w;
 }
 
+/* One story in: copied once into a free slot, its slot number placed in the order. Nothing
+ * here moves a story; the most that moves is the order's 60 bytes. */
 static void insert(ne_t *e, int cat, const nf_item_t *it)
 {
-    ne_story_t s;
-    s.cat = (uint8_t)cat;
-    s.hash = title_hash(it->title);
-    s.seq = e->seq++;
-    s.when = it->when;
-    memcpy(s.title, it->title, sizeof s.title);
-    memcpy(s.sum, it->sum, sizeof s.sum);
+    const uint32_t h = title_hash(it->title);
     for (int i = 0; i < e->nstories; i++)
-        if (e->pool[i].hash == s.hash) return;    /* the same story from another feed */
+        if (NE_STORY(e, i)->hash == h) return;    /* the same story from another feed */
+    ne_story_t probe;
+    probe.when = it->when;
+    probe.seq = e->seq;
     if (e->nstories == NE_POOL) {                 /* full: the oldest goes, unless this is it */
-        if (!before(&s, &e->pool[NE_POOL - 1])) return;
+        ne_story_t *old = NE_STORY(e, NE_POOL - 1);
+        if (!before(&probe, old)) return;
+        old->cat = NE_FREE;
         e->nstories--;
     }
+    int slot = 0;
+    while (slot < NE_POOL && e->pool[slot].cat != NE_FREE) slot++;
+    if (slot == NE_POOL) return;                  /* cannot happen: one was freed above */
+    ne_story_t *st = &e->pool[slot];
+    st->cat = (uint8_t)cat;
+    st->hash = h;
+    st->seq = e->seq++;
+    st->when = it->when;
+    const size_t tn = strlen(it->title) + 1, sn = strlen(it->sum) + 1;
+    memcpy(st->title, it->title, tn < sizeof st->title ? tn : sizeof st->title);
+    memcpy(st->sum, it->sum, sn < sizeof st->sum ? sn : sizeof st->sum);
     int at = e->nstories;
-    while (at > 0 && before(&s, &e->pool[at - 1])) {
-        e->pool[at] = e->pool[at - 1];
+    while (at > 0 && before(st, NE_STORY(e, at - 1))) {
+        e->order[at] = e->order[at - 1];
         at--;
     }
-    e->pool[at] = s;
+    e->order[at] = (uint8_t)slot;
     e->nstories++;
 }
 
@@ -86,7 +100,7 @@ static void count_stories(ne_t *e)
     for (int f = 0; f < e->nfeeds; f++) e->feeds[f].stories = 0;
     for (int i = 0; i < e->nstories; i++)
         for (int f = 0; f < e->nfeeds; f++)
-            if (e->feeds[f].cat == e->pool[i].cat && e->feeds[f].stories < 255) e->feeds[f].stories++;
+            if (e->feeds[f].cat == NE_STORY(e, i)->cat && e->feeds[f].stories < 255) e->feeds[f].stories++;
 }
 
 /* ---- configuration ------------------------------------------------------------------- */
@@ -105,7 +119,7 @@ void ne_configure(ne_t *e, uint32_t pubs, uint32_t topics, uint32_t interval_min
     const uint32_t ival = interval_min * 60000u;
     static ne_feed_t old[NE_FEEDS_MAX];   /* not on the app's 8 KB stack */
     const int nold = e->nfeeds;
-    memcpy(old, e->feeds, sizeof old);
+    memcpy(old, e->feeds, (size_t)nold * sizeof old[0]);
     const int cur_cat = e->cur >= 0 ? e->feeds[e->cur].cat : -1;
     e->nfeeds = 0;
     int keep_cur = -1;
@@ -287,38 +301,61 @@ static void landed(ne_t *e, int64_t now_ms, int64_t wall)
     e->phase = NE_PARSE;
 }
 
-static void commit(ne_t *e, int64_t now_ms, int64_t wall)
+/* The scan is over: the body goes back to the OS at once, and its stories go into the pool a
+ * few a step (NE_COMMIT), the feed's old ones out first. */
+static void scanned(ne_t *e, int64_t now_ms)
 {
     ne_feed_t *f = &e->feeds[e->cur];
-    const int v = nf_end(&e->scan);
-    if (v == NF_NOT_FEED) {
+    if (e->net.release) e->net.release(e->net.u);
+    if (nf_end(&e->scan) == NF_NOT_FEED) {
         f->etag[0] = f->lastmod[0] = 0;           /* a portal's page: no validator of it */
         failed(e, f, NP_NOT_FEED, 0, now_ms);
-    } else {
-        drop_cat(e, f->cat);
-        for (int i = 0; i < e->nstage; i++) insert(e, f->cat, &e->stage[i]);
-        count_stories(e);
-        read_ok(e, f, now_ms, wall);
+        e->phase = NE_IDLE;
+        e->last_cat = f->cat;
+        e->last_problem = f->problem;
+        e->cur = -1;
+        e->last_end_ms = now_ms;
+        return;
     }
-    end_request(e, now_ms);
+    drop_cat(e, f->cat);
+    e->ncommit = 0;
+    e->phase = NE_COMMIT;
+}
+
+static void commit_step(ne_t *e, int64_t now_ms, int64_t wall)
+{
+    ne_feed_t *f = &e->feeds[e->cur];
+    for (int k = 0; k < NE_COMMIT_STEP && e->ncommit < e->nstage; k++)
+        insert(e, f->cat, &e->stage[e->ncommit++]);
+    if (e->ncommit < e->nstage) return;
+    count_stories(e);
+    read_ok(e, f, now_ms, wall);
+    e->last_cat = f->cat;
+    e->last_problem = f->problem;
+    e->phase = NE_IDLE;
+    e->cur = -1;
+    e->last_end_ms = now_ms;
 }
 
 uint32_t ne_step(ne_t *e, int64_t now_ms, int64_t wall, uint32_t budget)
 {
     if (e->phase == NE_IDLE) { start(e, now_ms); return 0; }
     if (e->phase == NE_WAIT) { landed(e, now_ms, wall); return 0; }
-    static char buf[1024];
+    if (e->phase == NE_COMMIT) { commit_step(e, now_ms, wall); return 0; }
+    static char buf[512];
     uint32_t done = 0;
     while (done < budget) {
         uint32_t want = sizeof buf;
         if (want > budget - done) want = budget - done;
-        if (e->off >= e->len) { commit(e, now_ms, wall); return done; }
+        if (e->off >= e->len) { scanned(e, now_ms); return done; }
         if (want > e->len - e->off) want = e->len - e->off;
         const int32_t n = e->net.read ? e->net.read(e->net.u, e->off, buf, want) : -1;
-        if (n <= 0) { commit(e, now_ms, wall); return done; }   /* the body ends early */
-        e->off += (uint32_t)n;
-        done += (uint32_t)n;
-        if (nf_feed(&e->scan, buf, (size_t)n) == NF_STOPPED) { commit(e, now_ms, wall); return done; }
+        if (n <= 0) { scanned(e, now_ms); return done; }   /* the body ends early */
+        const size_t used = nf_feed(&e->scan, buf, (size_t)n);
+        e->off += (uint32_t)used;
+        done += (uint32_t)used;
+        if (e->scan.stopped) { scanned(e, now_ms); return done; }
+        if (used < (size_t)n) return done;        /* a story was finished: that is this step */
     }
     return done;
 }

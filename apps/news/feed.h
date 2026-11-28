@@ -39,7 +39,6 @@ typedef struct {
 /* Called for every item with a title; answer false to stop the scan (enough stories). */
 typedef bool (*nf_emit_fn)(void *ctx, const nf_item_t *it);
 
-enum { NF_MORE = 0, NF_STOPPED = 1 };                         /* nf_feed */
 enum { NF_OK = 0, NF_NOT_FEED = -1, NF_EMPTY = -2 };           /* nf_end */
 
 typedef struct {
@@ -67,8 +66,10 @@ typedef struct {
 } nf_scan_t;
 
 void nf_begin(nf_scan_t *s, nf_emit_fn emit, void *ctx);
-/* One piece of the body. NF_STOPPED once the emitter asked to stop (or after it did). */
-int  nf_feed(nf_scan_t *s, const char *buf, size_t n);
+/* One piece of the body; answers the bytes taken. It stops just after a story is finished
+ * (its cleaning and folding are the costly part), so the caller can end its step there and
+ * hand the rest of the piece back next time; `stopped` is set once the emitter asked to stop. */
+size_t nf_feed(nf_scan_t *s, const char *buf, size_t n);
 /* The verdict: NF_OK when a feed root was seen and at least one item came out, NF_EMPTY for
  * a feed with no items, NF_NOT_FEED for anything else (an HTML page, junk, nothing). */
 int  nf_end(nf_scan_t *s);

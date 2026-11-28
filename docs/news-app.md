@@ -153,8 +153,20 @@ anything else is not.
   at once, and its request in flight is abandoned.
 - **Off the glass** the engine keeps reading on the same schedule (`orb_service`), so the list
   is current when the owner comes back; nothing is drawn off the glass.
-- **Bounded work**: a service pass scans 2 KB pieces for at most 30 ms (the OS gives an entry
-  point 250 ms), then returns; a large feed is read over several passes.
+- **Bounded work.** The OS gives every entry call 250 ms of wall time
+  (`main/app/orb_app_wasm.c` `ORB_WASM_CALL_BUDGET_MS`; `orb_init` 1000) and marks an app FAILED
+  after two overruns. The first v1 build scanned a whole feed and put its 20 stories into the
+  pool in one `orb_service` call (the pool sorted by moving 600-byte stories with the SDK's
+  byte-at-a-time `memcpy`), and Bronze marked it FAILED on BBC's first 25 KB. Now nothing
+  proportional to a feed runs in one call: `ne_step` does one bounded step (start a request;
+  take a landed one; scan up to 512 bytes, stopping as soon as a story is finished, so one
+  story's cleaning is the most a step adds; or put 2 scanned stories into the pool, which is
+  slots plus a 60-byte order, so a story is copied once and never moved). `orb_service` takes
+  steps until 25 ms have passed (a tenth of the budget, read from `orb_uptime_us`) and draws
+  nothing: drawing is `orb_tick`'s (the 1 s beat, or a theme's every frame) and the knob's, so
+  no call both reads a feed and draws. A theme's labels hold 191 bytes each (`orb_stage.c`
+  `LABEL_TEXT_MAX`), so a card's summary rides its own label and the headline labels the card
+  does not use, a few whole lines each.
 
 ## 6. The screen
 
@@ -214,6 +226,20 @@ stage bake (baker@1 `stage3`) under node.
   KB of it); the app then makes no canvas. Watch it on the bench (§10).
 
 ## 8. Tests
+
+`tools/host_news_wasm_test.py` (part of `make check-host`) runs the module shipped in
+`tools/orb-manager/apps/news.orbapp` in wasm3 itself (`components/wasm3`, built for the host
+with every executed op counted; `tools/host_news_wasm_runner.c` is the fake orb), with the orb's
+clock modelled from the work done: 1 us per wasm3 op (1 M ops a second, a floor under the
+ESP32-S3) plus a fixed charge for each import that draws (a canvas fill 4 ms, a line of text
+1.5 ms, a flush 2 ms). Each call traps past the firmware's budget exactly as `m3_Yield` does on
+the orb, and the suite fails if any entry's worst call takes over half its budget, or any
+label's string is longer than the OS keeps. It serves 15 feeds in the publishers' shapes (made
+in the test, no publisher's words) at 4 to 254 KB and one of 305 KB the OS refuses, turns the
+knob through the list and the card, changes the settings, leaves and comes back, on the app's own
+face and on Scope. The first v1 build traps there on its first feed, as on Bronze. Worst calls
+now (model ms, own face / Scope): `orb_service` 46 / 46, `orb_input` 92 / 50, `orb_tick` 78 /
+44, `orb_init` 132 / 133 (budget 1000).
 
 `tools/host_news_test.py` (part of `make check-host`): the four C files under gcc with ASan and
 UBSan, about 13 800 checks, every fixture fed whole, byte by byte and in odd pieces with the same

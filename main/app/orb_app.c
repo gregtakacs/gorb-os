@@ -73,6 +73,7 @@ static void      menu_service(orb_app_t *app)
      * is visible: a scan that finishes while the user has rotated to the dial
      * must still land, or the list shows a stale answer until they come back. */
     menu_view_service();
+    menu_view_empty_tick();          /* v1.9.8: what an orb with nothing to show says, kept current */
 }
 static struct _lv_obj_t *menu_screen(orb_app_t *app)
 {

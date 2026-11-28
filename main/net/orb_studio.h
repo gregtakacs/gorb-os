@@ -57,6 +57,10 @@ bool orb_studio_step(int *x, int *n);
 bool orb_studio_receiving(char *out, unsigned outsz);
 /** The STUDIO MODE row's words: on and its time left, off, not linked, or the last end. */
 void orb_studio_describe(char *out, unsigned outsz);
+/** v1.9.8: why nothing has come from the site yet, for the empty orb's landing: the last seed's
+ *  failure ("not enough room on the card"), else the last session's end when the site did not
+ *  answer or refused it; "" when there is no reason to give. Any task. */
+void orb_studio_trouble(char *out, unsigned outsz);
 
 /** The owner's two settings (Settings -> STUDIO MODE), NVS `storage` / `orb.site`. */
 bool orb_studio_checkin_enabled(void);          /* "Check for updates", default on: the update notice only; a linked orb checks in daily regardless (R8) */

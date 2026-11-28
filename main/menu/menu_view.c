@@ -47,6 +47,7 @@
 #include "orb_net.h"
 #include "orb_claim.h"           /* WL: LINK TO ACCOUNT; BF §3: the cable claim's row */
 #include "orb_claim_words.h"     /* WL: LINK TO ACCOUNT's words */
+#include "orb_empty_core.h"      /* v1.9.8: what an orb with nothing to show says */
 #include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
 #include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates */
 #include "orb_sd.h"
@@ -2935,6 +2936,52 @@ static const lv_font_t *card_title_font(const char *title)
 
 /* Repaint from the model. Called only from the LVGL task (via apply_input or
  * service), never from the worker — which is the entire point of the queue. */
+/* ---- v1.9.8: the empty orb's landing (orb_empty_core.h) ---- */
+
+static int64_t s_empty_since;             /* esp_timer us this empty landing began, 0 = not empty */
+static char    s_empty_title[40], s_empty_body[160];
+
+/* An app the dial can show: anything in the table but the shell (input_router's first_app). */
+static bool empty_has_apps(void)
+{
+    for (size_t i = 0; i < orb_app_count(); i++) {
+        const orb_app_t *a = orb_app_at(i);
+        if (a && a->kind != ORB_APP_KIND_SHELL) return true;
+    }
+    return false;
+}
+
+/* The landing's words now; true when they changed since the last call. LVGL task. */
+static bool empty_refresh(void)
+{
+    orb_empty_in_t in = { 0 };
+    char recv[24] = "", trouble[64] = "", site[64] = "";
+    in.has_apps = empty_has_apps();
+    if (!in.has_apps) {
+        const int64_t now = esp_timer_get_time();
+        if (!s_empty_since) s_empty_since = now;
+        in.wifi_up = orb_net_is_up();
+        in.linked = orb_studio_linked();
+        (void)orb_studio_step(&in.step_x, &in.step_n);
+        if (orb_studio_receiving(recv, sizeof recv)) in.receiving = recv;
+        orb_studio_trouble(trouble, sizeof trouble);
+        in.trouble = trouble;
+        in.waited_s = (uint32_t)((now - s_empty_since) / 1000000);
+#ifdef CONFIG_ORB_LINK_DEFAULT_ORIGIN
+        orb_empty_site_of(CONFIG_ORB_LINK_DEFAULT_ORIGIN, site, sizeof site);
+#endif
+        in.site = site;
+    } else {
+        s_empty_since = 0;
+    }
+    char t[sizeof s_empty_title], b[sizeof s_empty_body];
+    (void)orb_empty_say(&in, t, sizeof t, b, sizeof b);
+    if (!strcmp(t, s_empty_title) && !strcmp(b, s_empty_body)) return false;
+    memcpy(s_empty_title, t, sizeof t);
+    memcpy(s_empty_body, b, sizeof b);
+    return true;
+}
+
 static void repaint(void)
 {
     if (!s_scr) return;
@@ -3121,11 +3168,20 @@ static void repaint(void)
     if (!s_armed) {
         /* Rows are already blank: page_rows() returns 0 unarmed, so the loop
          * above never had a row index to paint. */
-        lv_label_set_text(s_title, "SETTINGS");
-        lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);
-        lv_label_set_text(s_hint, "push to open");
         s_painted_busy = orb_jobs_busy();   /* this hint never says "working..." */
-        lv_label_set_text(s_status, "");
+        /* v1.9.8: an orb with nothing to show says what it waits for (orb_empty_core), in the
+         * cards' 28 px title over a centred body; a push still opens Settings (a factory reset,
+         * Wi-Fi and linking are all there). An orb with an app keeps the plain landing. */
+        (void)empty_refresh();
+        const bool empty = s_empty_title[0] != '\0';
+        char eb[sizeof s_empty_body + 32];
+        dial_text(gl, sizeof gl, empty ? s_empty_title : "SETTINGS");
+        lv_label_set_text(s_title, gl);
+        lv_obj_set_style_text_font(s_title, empty ? &lv_font_montserrat_28 : &lv_font_montserrat_48, 0);
+        dial_text(eb, sizeof eb, empty ? s_empty_body : "");
+        if (empty) lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(s_status, eb);
+        lv_label_set_text(s_hint, empty ? ORB_EMPTY_W_HINT : "push to open");
     } else {
         char head[64];
         /* WL: the code the owner types is the title while the QR is up, at the cards' 28 px. */
@@ -3334,6 +3390,17 @@ lv_obj_t *menu_view_screen(void) { return s_scr; }
 bool menu_view_armed(void) { return s_armed; }
 
 void menu_view_show(void) { repaint(); }
+
+/* v1.9.8: the empty orb's landing follows what arrives (n of m), the wait and its why, twice a
+ * second while it is the glass's unarmed landing. Called beside menu_view_service (orb_app.c). */
+void menu_view_empty_tick(void)
+{
+    static int64_t s_empty_next;
+    const int64_t now = esp_timer_get_time();
+    if (s_armed || !s_scr || lv_screen_active() != s_scr || now < s_empty_next) return;
+    s_empty_next = now + 500000;
+    if (empty_refresh()) repaint();
+}
 
 /* ---- the menu's own "where was I", across entry and exit -------------------
  *
@@ -4115,6 +4182,7 @@ void menu_view_service(void)
             repaint();
         }
     }
+    /* v1.9.8: the empty orb's landing follows what arrives (n of m), the wait and its why. */
     /* O3: STUDIO MODE counts its idle timer down and shows the session's words as they move. */
     if (s_armed && s_pg == P(PG_STUDIO)) {
         static char s_studio_said[48];

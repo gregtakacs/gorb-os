@@ -74,6 +74,8 @@ void menu_view_apply_input(int32_t delta, bool pressed);
  * must still land, or the list would show a stale answer until they return.
  */
 void menu_view_service(void);
+/** v1.9.8: the empty orb's landing, kept current while it is up (orb_empty_core). LVGL task. */
+void menu_view_empty_tick(void);
 
 /** §61: put `msg` on the status line and repaint (the theme carousel's pick). */
 void menu_view_status(const char *msg);

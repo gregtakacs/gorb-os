@@ -37,6 +37,7 @@ idf_component_register(
         "app/orb_dev_badge.c"
         "app/orb_link_badge.c"   # O3: Studio Mode's link mark on the glass
         "app/orb_pill_core.c"    # v1.9.8: that mark laid into the carousel's pushed frames
+        "app/orb_empty_core.c"   # v1.9.8: what an orb with nothing to show says
         "app/orb_jobs.c"
         # §43: the HTTPS service a wasm app fetches through (the flight feed's gate
         # and TLS discipline, with no idea what a flight is) and the per-app

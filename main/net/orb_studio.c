@@ -1558,6 +1558,10 @@ static void prompt(void)
     }
 }
 
+/* v1.9.8: the last seed's failure, for the empty orb's landing (orb_studio_trouble); a plain
+ * string written by the studio task and read whole by the LVGL task, at worst one tick stale. */
+static char s_seed_trouble[64];
+
 /* ---- B8: the seed (docs/specs/o3-extras-firmware.md §1) --------------------------------------------- */
 
 static void seed_mark(uint8_t m)
@@ -1706,8 +1710,10 @@ static int run_seed(const orb_studio_seed_t *sd)
     if (!why) {
         seed_mark(0);
         order_clear("the seed is done");
+        s_seed_trouble[0] = '\0';
     } else {
         ESP_LOGW(TAG, "seed: %s", why);
+        snprintf(s_seed_trouble, sizeof s_seed_trouble, "%s", why);   /* v1.9.8: the empty landing */
     }
     if (!s_anon) {
         /* BF20 (§20): with the holdings, the way a delivery reports: after a factory reset this
@@ -2502,6 +2508,19 @@ void orb_studio_describe(char *out, unsigned outsz)
                              : "off - press to start");
 }
 
+void orb_studio_trouble(char *out, unsigned outsz)
+{
+    if (!out || !outsz) return;
+    out[0] = '\0';
+    if (!s_mu || s_setup) return;
+    if (s_seed_trouble[0]) { snprintf(out, outsz, "%s", s_seed_trouble); return; }
+    lock();
+    const int why = s_sm.why;
+    unlock();
+    if (why == ORB_STUDIO_END_NETWORK) snprintf(out, outsz, "%s", ORB_EMPTY_W_WHY_NETWORK);
+    else if (why == ORB_STUDIO_END_REFUSED) snprintf(out, outsz, "%s", ORB_EMPTY_W_WHY_REFUSED);
+}
+
 bool orb_studio_checkin_enabled(void) { return s_checkin_on; }
 
 /* R8: the setting is the update notice's, not the check-in's; off clears the one showing. */
@@ -2580,6 +2599,7 @@ int  orb_studio_left_s(void) { return 0; }
 bool orb_studio_step(int *x, int *n) { if (x) *x = 0; if (n) *n = 0; return false; }
 bool orb_studio_receiving(char *out, unsigned outsz) { (void)out; (void)outsz; return false; }
 void orb_studio_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
+void orb_studio_trouble(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
 bool orb_studio_checkin_enabled(void) { return false; }
 void orb_studio_set_checkin(bool on) { (void)on; }
 bool orb_studio_telemetry_enabled(void) { return false; }

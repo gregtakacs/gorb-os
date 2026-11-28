@@ -111,6 +111,24 @@
 #define ORB_STUDIO_W_SEED_GETTING  "Getting the clock... %d/%d"
 #define ORB_STUDIO_W_SEED_GAVE_UP  "Couldn't get the clock: install it from Orb Manager"
 
+/* ---- v1.9.8 (owner, 2026-11-28): the empty orb's landing (orb_empty_core). An orb with no app
+ * to show no longer lands on a bare SETTINGS title that does nothing: it says what it is waiting
+ * for. Titles at most 32 bytes (the landing's 28 px face), bodies at most 120, ASCII. */
+#define ORB_EMPTY_W_GETTING_TITLE  "Getting your designs"
+#define ORB_EMPTY_W_ASKING         "Asking Orb Studio for your designs."
+#define ORB_EMPTY_W_ARRIVING_STEP  "Arriving from Orb Studio: %d of %d"
+#define ORB_EMPTY_W_ARRIVING_RECV  "Arriving from Orb Studio: %s"      /* the pill's "receiving 1/3 43%" */
+#define ORB_EMPTY_W_NO_WIFI        "Joining Wi-Fi, then asking Orb Studio."
+#define ORB_EMPTY_W_SLOW           "Orb Studio hasn't answered yet, trying again."
+#define ORB_EMPTY_W_TROUBLE        "Orb Studio: %s. Trying again."      /* the session's or the seed's why */
+#define ORB_EMPTY_W_NOTHING_TITLE  "Nothing to show yet"
+#define ORB_EMPTY_W_INSTALL        "Install an app with Orb Manager, the SD card, or link me at %s/setup"
+#define ORB_EMPTY_W_INSTALL_NOSITE "Install an app with Orb Manager or the SD card."
+#define ORB_EMPTY_W_HINT           "push for settings"
+#define ORB_EMPTY_W_SETUP          "Connect me to Wi-Fi"   /* the set-up screen, under its hotspot code */
+#define ORB_EMPTY_W_WHY_NETWORK    "the site did not answer"           /* orb_studio_trouble's two */
+#define ORB_EMPTY_W_WHY_REFUSED    "the site refused it"
+
 /* §8.4: a held (unsigned) app on the glass, once a boot and on a refused switch to it. {%s} the
  * app's title (cleaned), twice; the second form adds how many more are held. */
 #define ORB_APP_W_HELD      "%s can't start: it isn't signed. Turn on Developer Mode to run it, or install the signed %s from Orb Manager or the site."

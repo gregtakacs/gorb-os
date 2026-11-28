@@ -28,6 +28,8 @@
 #include "orb_sdw_core.h"   /* ORB_SDW_WAITING / CONFIRMED */
 #include "orb_confirm.h"    /* BF §3: the cable claim's card, painted here in a setup boot */
 
+#include "orb_claim_words.h"   /* v1.9.8: ORB_EMPTY_W_SETUP */
+
 static const char *TAG = "setup";
 
 #define QR_VER_MAX   4                 /* "WIFI:T:nopass;S:orb-ABCD;;" is version 2 */
@@ -99,7 +101,7 @@ static void show_mode(void)
         snprintf(payload, sizeof payload, "WIFI:T:nopass;S:%s;;", s_ssid);
         qr_build(payload);
         lv_label_set_text(s_title, s_ssid);
-        lv_label_set_text(s_hint, "Scan to set up this orb");
+        lv_label_set_text(s_hint, ORB_EMPTY_W_SETUP);     /* v1.9.8: what the code is for */
         lv_label_set_text(s_alt, "hold for " PAGE_URL);
     }
 }

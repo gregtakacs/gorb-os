@@ -747,6 +747,12 @@
           return saveEntry(pick, quiet, asNew, ver, true);
         }
         if (ver) { say(W('session.version-not-kept-why', { why: err(e) })); return false; }
+        // the share lock's backstop (editor-save §2.4): the caller reads the lock again and shows it
+        if (e && e.status === 409 && e.refusal && e.refusal.code === 'design_locked') {
+          api.saveRefused = 'locked';
+          say(W('session.save-locked-refused'));
+          return false;
+        }
         if (e && e.status === 409 && e.refusal && Object.prototype.hasOwnProperty.call(e.refusal, 'at')) {
           say(W('session.not-saved-name-was-saved-elsewhere', { name: entry.name }));
           return false;
@@ -862,6 +868,141 @@
       return ok;
     };
 
+    /* ---- the save flow (docs/specs/editor-save-design.md, owner 2026-11-28): "your changes are a
+     * private draft until you press Save; Save is what other people and your orbs get". The top
+     * bar's chip reads saveState(); Save (saveNow), Save as new design…, Discard unsaved changes, Use as
+     * draft and a locked design's Edit a copy and Unlock are below. The journal stays the safety
+     * net it was: nothing here writes it but through the saves it always followed. */
+    api.current = null;            // the version the design is now ({n}), when the host keeps versions
+    api.draftFrom = null;          // the older version the draft came from (Use as draft)
+    api.lock = null;               // under a site: {locked, saves, orbs, name, design} of the design open
+    // the version the design is now: the list's current row (the site's), else its newest (the hub's)
+    api.readCurrent = async function () {
+      var nm = api.savedName();
+      var vs = nm ? await versionsQuiet(nm) : null;
+      var rows = vs && vs.versions ? vs.versions : [];
+      var cur = rows.filter(function (v) { return v.current === true; })[0] || (rows.length && rows[0].current === undefined ? rows[0] : null);
+      api.current = cur && Number.isInteger(cur.n) ? { n: cur.n, versioned: cur.version !== false } : null;
+      host.set({});
+      return api.current;
+    };
+    // the chip: {saved, dirty, from, version, keptAt, warn, text} — `saved` false for a design never saved
+    api.saveState = function () {
+      var J = jn && !jn.dead ? jn : null, saved = !!api.savedName();
+      var dirty = !saved || (J ? J.steps.length > 0 : api.undoStack.length > 0);
+      if (!dirty) api.draftFrom = null;
+      var js = J ? api.journalStatus() : null;
+      return { saved: saved, dirty: dirty, from: dirty ? api.draftFrom : null, version: api.current ? api.current.n : null,
+        keptAt: J && !J.nostore && J.keptAt && J.written === J.ver && J.steps.length ? J.keptAt : null,
+        warn: js && js.warn ? js.text : '' };
+    };
+    // what a save that went through says: its version, and the version the draft came from
+    var savedLine = async function (from) {
+      api.draftFrom = null;
+      var cur = await api.readCurrent();
+      if (cur && cur.versioned === false) return W('session.save-all-places-pinned');
+      if (!cur) return W('session.save-saved');
+      return from ? W('session.save-saved-version-from', { n: cur.n, from: from }) : W('session.save-saved-version', { n: cur.n });
+    };
+    // Save: a new version of the design open (a locked one is Save as new design…)
+    api.saveNow = async function (entry) {
+      if (api.lock && api.lock.locked) return api.saveAsNew(entry, { prompt: true });
+      var from = api.draftFrom;
+      var ok = await saveEntry(entry, false, false);
+      if (!ok) {
+        // the save door's backstop: locked since this page opened it (another tab, the site)
+        if (api.saveRefused === 'locked') { await api.readLock(); host.set({}); }
+        return false;
+      }
+      say(await savedLine(from));
+      return true;
+    };
+    // the first free name "<name> 2", "<name> 3"…: Edit a copy's, and Save as new design's suggestion
+    api.copyName = function (nm) {
+      var base = nameCut(String(nm || '').trim() || NAME_FALLBACK);
+      for (var k = 2; k <= NAME_TRIES; k++) {
+        var cand = Array.from(base).slice(0, Math.max(0, NAME_MAX - String(k).length - 1)).join('').replace(/[ .]+$/, '') + ' ' + k;
+        if (!freeNameWhy(cand, true)) return cand;
+      }
+      return api.renameSuggest(base);
+    };
+    /* Save as new design… (o.prompt: the sheet asks the name) and Edit a copy (o.name: no sheet):
+     * the draft becomes a new private design and the page holds it. The design it came from keeps
+     * its last save; its journal (the draft, which moved) is cleared, so coming back to it does
+     * not offer the same changes again (D4). */
+    api.saveAsNew = async function (entry, o) {
+      o = o || {};
+      if (!api.hubOrb()) { say(W('session.not-saved-offhub', { offhub: offHub })); return false; }
+      var was = api.savedName(), check = function (v) { return freeNameWhy(v, true); };
+      var to = o.name;
+      if (!to) {
+        var sug = !was || entry.name === was ? api.copyName(was || entry.name) : (check(entry.name) ? api.copyName(entry.name) : entry.name);
+        to = await api.renamePrompt({ title: W('session.save-new-title'), bodyOf: function () { return was ? W('session.save-new-body', { name: was }) : W('session.save-new-body-fresh'); },
+          accept: W('session.save-new-save'), label: W('session.save-new-label'), suggest: sug, check: check });
+        if (to == null) { say(W('session.save-new-cancelled')); return false; }
+        to = String(to).trim();
+        if (!to) { say(W('session.save-new-cancelled')); return false; }
+      }
+      if (jn && !jn.dead) { try { await api.journalKeep(); } catch (e) { /* the original's steps stay where they were kept */ } jDrop(); }
+      var copy = await withName(entry, to);
+      var ok = await saveEntry(copy, false, true, null, true);
+      if (!ok) { api.opened = null; ownName = null; if (jallowed) jBegin({ from: 'blank' }); return false; }
+      if (was && jallowed && jstore === 'yes') { try { await jclear(was); } catch (e) { /* the original's steps stay; it asks about them when opened */ } }
+      api.lock = null; api.draftFrom = null;
+      await api.readCurrent();
+      say(o.name ? W('session.save-editing-copy', { name: to }) : W('session.save-new-saved', { name: to }));
+      return true;
+    };
+    // Discard unsaved changes: the journal cleared and the last save opened again
+    api.discard = async function () {
+      var nm = api.savedName();
+      if (!nm) return false;
+      if (jn && !jn.dead) jDrop();
+      if (jallowed && jstore === 'yes') { var cl = await jclear(nm); if (!cl.ok) { say(W('session.save-discard-failed', { why: cl.error || JW.hostSaid(cl.status) })); return false; } }
+      var keep = api.lock;
+      var ok = await api.openEntry(nm);
+      api.lock = keep; api.draftFrom = null;
+      if (ok) say(W('session.save-discarded'));
+      return ok;
+    };
+    // Use as draft: a version on screen as one undo step, the chip saying where it came from
+    api.useVersion = async function (nm, v) {
+      var ok = await api.openVersion(nm, v);
+      if (!ok) return false;
+      api.draftFrom = v.n;
+      say(W('session.save-version-is-draft', { n: v.n }));
+      host.set({});
+      return true;
+    };
+    // the pins a design may hold: the site says it (nine of ten); a hub's editor keeps the same rule
+    api.pinCap = function (vs) { return vs && vs.pinCap > 0 ? vs.pinCap : Math.max(0, ((vs && vs.cap) || 10) - 1); };
+    /* the share lock, under a site (orb-os-net editor-save-site §2): read at open, so a locked
+     * design says so before the first edit, and again when a save is refused as locked */
+    api.readLock = async function () {
+      api.lock = null;
+      var id = api.opened && api.opened.id;
+      if (OrbTheme.hostInfo().kind !== 'web' || !id) { host.set({}); return null; }
+      try {
+        var d = await hubJson(OrbTheme.hostUrl('/design/info') + app() + '&id=' + encodeURIComponent(id), { cache: 'no-store' });
+        if (d && d.locked === true && api.opened && api.opened.id === id) {
+          api.lock = { locked: true, saves: Number(d.saves) || 0, orbs: Number(d.orbs) || 0, name: typeof d.name === 'string' ? d.name : api.opened.name, design: id };
+        }
+      } catch (e) { api.lock = null; /* an older site, or not the owner's: nothing is locked here */ }
+      host.set({});
+      return api.lock;
+    };
+    // Unlock and edit (after the editor's own confirm): the site's studio lock door
+    api.unlock = async function () {
+      var L = api.lock;
+      if (!L) return true;
+      try { await hubJson(OrbTheme.hostUrl('/design/lock') + app() + '&id=' + encodeURIComponent(L.design), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ locked: false }) }); }
+      catch (e) { say(W('session.save-unlock-failed', { why: err(e) })); return false; }
+      api.lock = null;
+      say(W('session.save-unlocked', { name: L.name }));
+      host.set({});
+      return true;
+    };
+
     /* ---- named versions (clock-yes-items-design §2, Y1b): an entry keeps at most ten versions in
      * all, pinned ones included, on the hub (versions.go). An explicit save or a send keeps an
      * unnamed one; Save this version (an explicit save: the journal is cleared) a named, pinned
@@ -881,7 +1022,9 @@
     api.versions = async function (nm) {
       if (!api.versionsHere()) return null;
       var v = await hubJson(vUrl('', nm));
-      return { versions: Array.isArray(v && v.versions) ? v.versions : [], cap: v && v.cap > 0 ? v.cap : 10 };
+      var out = { versions: Array.isArray(v && v.versions) ? v.versions : [], cap: v && v.cap > 0 ? v.cap : 10 };
+      if (v && Number.isInteger(v.pinCap) && v.pinCap > 0) out.pinCap = v.pinCap;      // the site's nine-pin rule
+      return out;
     };
     api.versionsFull = versionsFull;
     api.saveVersion = function (entry, label) {
@@ -951,6 +1094,7 @@
       opening(W('session.opening-nm-from-the-library', { nm: nm }));
       var r;
       try { r = await openEntry(nm); } finally { opening(null); }
+      if (r) { api.draftFrom = null; await api.readLock(); await api.readCurrent(); }
       // the journal's offer comes once the cover is down: it is a question to answer
       if (r) await jEntryOpened(nm, lastDesignHash);
       return r;
@@ -1096,6 +1240,20 @@
       get undoRestored() { return W('session.journal.undo-restored'); },
       get undoneRestored() { return W('session.journal.undone-restored'); },
       copyName: function (n) { return W('session.journal.copy-name', { name: n }); },
+      // the save flow's coming back (editor-save §2.5)
+      get backTitle() { return W('session.journal.back-title'); },
+      get keepEditing() { return W('session.journal.keep-editing'); },
+      when: function (at) {
+        var d = new Date(+at || 0), now = new Date();
+        var t = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + t;
+      },
+      backBody: function (name, at, n, renamed) {
+        var vars = { name: name, at: JW.when(at), steps: JW.changes(n), to: renamed || '' };
+        if (!name) return renamed ? W('session.journal.back-body-new-renamed', vars) : W('session.journal.back-body-new', vars);
+        return renamed ? W('session.journal.back-body-renamed', vars) : W('session.journal.back-body', vars);
+      },
+      changes: function (n) { return W('session.journal.changes', { n: n }); },
       // v1.9.8: Undo replace (docs/specs/v198-undo-replace-site.md)
       replaced: function (n) { return W('session.journal.replaced', { steps: JW.steps(n) }); },
       get undoReplace() { return W('session.journal.undo-replace'); },
@@ -1554,7 +1712,7 @@
       J.writing = false;
       if (J.dead) return;
       if (r.ok && r.data && Number.isInteger(r.data.jrev)) {
-        J.jrev = r.data.jrev; J.written = ver; J.firstAt = J.ver === ver ? 0 : Date.now();
+        J.jrev = r.data.jrev; J.written = ver; J.firstAt = J.ver === ver ? 0 : Date.now(); J.keptAt = Date.now();
         b.uploaded.forEach(function (h) { J.held.add(h); });
         if (J.failing) { J.keptAgain = true; say(JW.keptAgain); }
         J.failing = 0; clearTimeout(J.retryT); J.retryT = 0; J.missingRetry = false;
@@ -1718,6 +1876,12 @@
     };
     /* the replayed steps put on screen and made this design's journal and its undo stack:
      * `o` is {name, rev, docHash, from, jrev, clearAfter} for the journal they continue */
+    // the name the replayed steps end on, when it is not the one they started from
+    var docName = function (d) { var x = d && typeof d === 'object' ? (d.design && typeof d.design === 'object' ? d.design.name : d.name) : null; return typeof x === 'string' ? x : null; };
+    var jRenamed = function (rep) {
+      var a = docName(rep.docs[0]), z = docName(rep.docs[rep.docs.length - 1]);
+      return z && a !== null && z !== a ? z : '';
+    };
     var jRestore = async function (Jd, rep, upto, o) {
       var docs = rep.docs.slice(0, upto + 1), sch = Jd.anchor.schema, ver = Jd.anchor.appVersion;
       try { docs = docs.map(function (d) { return jMigrated(d, sch, ver); }); } catch (e) { say(JW.couldNotRestore(err(e))); return false; }
@@ -1819,7 +1983,7 @@
       if (ask) {
         var v = await api.offer(rep.why
           ? { title: JW.restoreTitle, body: JW.partialBody(rep.good, rep.total, rep.why), buttons: [{ label: JW.discard, value: 'discard' }, { label: JW.notNow, value: 'no' }].concat(rep.good ? [{ label: JW.restoreSome(rep.good), value: 'restore', primary: true }] : []) }
-          : { title: JW.restoreTitle, body: JW.restoreBody(rep.total, Jd.at || rd.head.at), buttons: [{ label: JW.notNow, value: 'no' }, { label: JW.restore, value: 'restore', primary: true }] });
+          : { title: JW.backTitle, body: JW.backBody('', Jd.at || rd.head.at, rep.total, jRenamed(rep)), buttons: [{ label: JW.discard, value: 'discard' }, { label: JW.keepEditing, value: 'restore', primary: true }] });
         if (v === 'discard') { var cl = await jclear(''); jslot = cl.ok && cl.data && Number.isInteger(cl.data.jrev) ? { jrev: cl.data.jrev, steps: 0, at: 0, from: '' } : null; say(JW.discarded); return false; }
         // declined (v1.9.7, owner 2026-11-27): nothing opens and nothing changes. It used to open the
         // start the steps came from, so the editor showed and its first edit replaced the steps just
@@ -1868,7 +2032,12 @@
       var stored = rd.entry && typeof rd.entry.docHash === 'string' ? rd.entry.docHash : docHash;
       var matches = A.rev === rev && A.docHash === docHash && stored === docHash;
       var b, body;
-      if (matches) {
+      var back = matches && !rep.why && rep.good;
+      if (back) {
+        // the save flow's coming-back question (editor-save §2.5): keep editing them, or discard them
+        body = JW.backBody(nm, Jd.at || rd.head.at, rep.total, jRenamed(rep));
+        b = [{ label: JW.discard, value: 'discard' }, { label: JW.keepEditing, value: 'restore', primary: true }];
+      } else if (matches) {
         body = rep.why ? JW.partialBody(rep.good, rep.total, rep.why) : JW.restoreBody(rep.total, Jd.at || rd.head.at);
         b = [{ label: JW.notNow, value: 'no' }];
         if (rep.why) b.unshift({ label: JW.discard, value: 'discard' });
@@ -1880,7 +2049,7 @@
         if (rep.good) b.push({ label: JW.asNew, value: 'new', primary: true });
       }
       jBegin(mine);
-      var v = await api.offer({ title: matches ? JW.restoreTitle : JW.elsewhereTitle, body: body, buttons: b });
+      var v = await api.offer({ title: back ? JW.backTitle : matches ? JW.restoreTitle : JW.elsewhereTitle, body: body, buttons: b });
       if (v === 'restore' && matches && rep.good) {
         if (await jRestore(Jd, rep, rep.good, mine)) say(JW.restored(rep.good));
       } else if (v === 'new' && rep.good) {
@@ -2128,6 +2297,8 @@
       var r;
       jOpenedTheme = null;
       try { r = await openTheme(); } finally { opening(null); }
+      // the save flow: the lock (a site's) and the version the design is now, before any question
+      if (r) { api.draftFrom = null; await api.readLock(); await api.readCurrent(); }
       if (r && jOpenedTheme && jallowed) {
         var t = jOpenedTheme;
         if (t.entry) await jEntryOpened(t.entry, t.hash);

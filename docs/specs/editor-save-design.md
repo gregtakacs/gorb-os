@@ -129,7 +129,7 @@ reads the lock itself after the open, so no launch URL changes.
 ## 3. The runtime's seams
 
 - theme@1 `session.js` adds: `api.saveState()` ({dirty, from, version, keptAt, warn}),
-  `api.save(entry)`, `api.saveAsNew(entry, {name, prompt})`, `api.discard()`, `api.lock` with
+  `api.saveNow(entry)`, `api.saveAsNew(entry, {name, prompt})`, `api.discard()`, `api.lock` with
   `api.readLock()` / `api.unlock()`, `api.useVersion(nm, v)` (openVersion plus the "from"
   marker), `api.pinCap(vs)`. The journal's coming-back offer takes the new words. Every existing
   method stays (the migration runner and the selftests use them).

@@ -655,6 +655,43 @@ Object.defineProperty(global, 'fn', { get: mkfn });
     'the secondary sits just before the primary, which stays last', bs.map(text).join('|'));
   ok(bs[bs.length - 1].props['aria-haspopup'] === 'dialog' && bs[bs.length - 1].props['aria-expanded'] === 'false', 'a primary that opens the panel says so');
   ok(!by(render(S.TopBar, { crumb: 'Clock', primary: { label: 'Send', on: pri } }), 'button', 'st-alt').length, 'no secondary, no button');
+
+  // the save flow (editor-save §2.1, §2.4): the chip, Save with its menu after Send, the lock mark and banner
+  {
+    const sv = fn, menuOn = [];
+    let open = false;
+    const bar = (o) => render(S.TopBar, Object.assign({ crumb: 'Clock', name: { value: 'Scope', placeholder: 'Theme name', onChange: fn },
+      primary: { label: 'Send', on: pri }, versions: { label: 'Versions', tip: 'v', on: fn },
+      state: { kind: 'draft', strong: 'Draft, not saved yet', rest: 'saved to this browser 2 s ago', tip: 't' },
+      save: { label: 'Save', on: sv, off: false, more: 'More ways to save', open, setOpen: (x) => { open = x; },
+        menu: [{ label: 'Save as new design…', note: 'A new private design; this one isn’t touched', on: () => menuOn.push('new') }, { label: 'Discard unsaved changes', note: 'n', on: () => menuOn.push('d'), off: true }] } }, o || {}));
+    let tb = bar();
+    const names = by(tb, 'button').map(text);
+    ok(names.slice(-4).join('|') === 'Send|Versions|Save|\u25be', 'Send, then Versions, then Save and its arrow, last', names.join('|'));
+    ok(by(tb, 'button', 'st-main').length === 1 && !by(tb, 'button', 'st-main')[0].props.className.includes('ui-primary') && by(tb, 'button', 'st-save')[0].props.className.includes('ui-primary'), 'Save is the bar’s one primary; Send sits beside it');
+    ok(text(by(tb, 'span', 'st-state')[0]) === 'Draft, not saved yet · saved to this browser 2 s ago' && by(tb, 'span', 'st-state-draft').length === 1, 'the chip: a draft and where it is kept', text(by(tb, 'span', 'st-state')[0]));
+    ok(by(tb, 'span', 'st-state')[0].props.role === 'status', 'the chip is a status for a screen reader');
+    ok(!by(tb, 'div', 'st-smenu').length && by(tb, 'button', 'st-caret')[0].props['aria-expanded'] === 'false' && by(tb, 'button', 'st-caret')[0].props['aria-label'] === 'More ways to save', 'the menu shut, its arrow labelled');
+    by(tb, 'button', 'st-caret')[0].props.onClick();
+    tb = bar();
+    const mi = by(by(tb, 'div', 'st-smenu')[0], 'button');
+    ok(open && mi.length === 2 && text(mi[0]) === 'Save as new design…A new private design; this one isn’t touched' && mi[1].props.disabled, 'the arrow opens the menu: Save as new design…, and Discard off when told', mi.map(text).join('|'));
+    mi[0].props.onClick();
+    ok(menuOn.join() === 'new' && open === false, 'a pick runs its act and shuts the menu');
+    tb = bar({ state: { kind: 'saved', strong: 'Saved', rest: 'version 4' }, save: { label: 'Save', on: sv, off: true, menu: [] } });
+    ok(text(by(tb, 'span', 'st-state')[0]) === 'Saved · version 4' && by(tb, 'span', 'st-state-saved').length === 1 && by(tb, 'button', 'st-save')[0].props.disabled && !by(tb, 'button', 'st-caret').length,
+      'saved: the chip says the version, Save is off, no menu given no arrow');
+    tb = bar({ lock: { label: 'Locked', tip: 'l' } });
+    ok(text(by(tb, 'span', 'st-lockchip')[0]) === 'Locked', 'a locked design is marked beside its name');
+    ok(!by(render(S.TopBar, { crumb: 'Clock', primary: { label: 'Send', on: pri } }), 'button', 'st-save').length && by(render(S.TopBar, { crumb: 'Clock', primary: { label: 'Send', on: pri } }), 'button', 'ui-primary').length === 1,
+      'an editor that passes no save keeps Send as its primary');
+    const acts2 = [];
+    const lb = render(S.LockBanner, { title: 'Scope is shared and locked.', body: '14 people saved it and it is on 9 orbs.', copy: { label: 'Edit a copy', on: () => acts2.push('copy') },
+      unlock: { label: 'Unlock and edit…', on: () => acts2.push('unlock') }, close: { label: 'Close', on: () => acts2.push('close') } });
+    ok(text(lb).indexOf('Scope is shared and locked. 14 people saved it and it is on 9 orbs.') === 0 && by(lb, 'button').length === 3 && by(lb, 'button', 'st-lockx')[0].props['aria-label'] === 'Close', 'the banner: its words, Edit a copy, Unlock and edit…, and a labelled close');
+    by(lb, 'button').forEach((b) => b.props.onClick());
+    ok(acts2.join() === 'copy,unlock,close', 'each button runs its act');
+  }
   ok(S.SendPanel({ open: false }) === null, 'a shut panel draws nothing');
   const acts = { toggle: [], end: [], send: 0, dl: 0, close: 0 };
   const P = (o) => render(S.SendPanel, Object.assign({ open: true, toggle: (id) => acts.toggle.push(id), end: (id) => acts.end.push(id),

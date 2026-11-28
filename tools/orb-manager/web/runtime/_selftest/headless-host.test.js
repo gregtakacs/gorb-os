@@ -349,7 +349,7 @@ const last = () => draws[draws.length - 1];
     const rrow = () => by(N.tree, 'button', 'st-lrender')[0];
     ok(rrow() && /Render/.test(text(rrow())) && /Save, size/.test(text(rrow())) && rrow().props['aria-pressed'] === 'false', 'the list ends with the Render row', rrow() && text(rrow()));
     rrow().props.onClick(); N.render(); await N.settle();
-    ok(!!by(N.tree, 'div', 'st-render').length || /Save to library/.test(text(N.tree)), 'the Render row opens Render: save, size, frame rate, export', '');
+    ok(!!by(N.tree, 'div', 'st-render').length || /Export \.orbtheme/.test(text(N.tree)), 'the Render row opens Render: size, frame rate, send, export', '');
     ok(rrow().props['aria-pressed'] === 'true', 'and shows it is open');
     by(N.tree, 'div', 'st-lr')[0].props.onClick(); N.render(); await N.settle();
     ok(lastFields && lastFields.step === 'colour' && rrow().props['aria-pressed'] === 'false', 'a part picked in the list leaves Render', lastFields && lastFields.step);
@@ -856,8 +856,8 @@ const last = () => draws[draws.length - 1];
     await H.settle(20);
     await press(H, '❚❚');
     const big = by(H.tree, 'button', 'st-big').map((b) => text(by(b, 'b')[0]));
-    // v1.9.7 (on purpose): Save as a copy stands beside Save to library
-    ok(big.join(' / ') === 'Save to library / Save as a copy / Send to orb / Export .orbtheme', 'Render: save, save as a copy, send, export (Check the bake is gone)', big.join(' / '));
+    // the save flow (editor-save §2.1, on purpose): Save and Save as new design live in the top bar
+    ok(big.join(' / ') === 'Send to orb / Export .orbtheme', 'Render: send, export (no saves here, and Check the bake is gone)', big.join(' / '));
     const sizeLine = () => text(by(H.tree, 'div', 'hs-size')[0]);
     // the fit is a button now (its click shows the readings): found by its class, whatever the tag
     const fitText = () => text(all(H.tree, (x) => String(x.props.className || '').split(' ').includes('st-fit'))[0]);
@@ -865,7 +865,7 @@ const last = () => draws[draws.length - 1];
     await wait(350); await H.settle(10);
     ok(bakes === 1 && /^Size4 KB of the 8,320 KB an orb takes \(0%\) · baked in /.test(sizeLine()), 'after it, the size against what an orb takes', sizeLine());
     ok(/· 4 KB$/.test(fitText()), 'and in the top bar, in the same KB', fitText());
-    const e = by(H.tree, 'button', 'st-big')[3];          // Export: the kept bake, no second one
+    const e = by(H.tree, 'button', 'st-big')[1];          // Export: the kept bake, no second one
     window.showSaveFilePicker = async () => { const x = new Error('closed'); x.name = 'AbortError'; throw x; };
     e.props.onClick(); await wait(30); H.render(); await H.settle(10);
     ok(bakes === 1, 'Export sends the kept bake: nothing changed, nothing baked again', bakes);
@@ -957,7 +957,7 @@ const last = () => draws[draws.length - 1];
     // its own document shape, both ways: a save stores it; an import opens it
     location.pathname = '/editor/192.0.2.7/tint/';
     await press(H, 'Render');
-    by(H.tree, 'button', 'st-big').filter((b) => /Save to library/.test(text(b)))[0].props.onClick(); await wait(30); H.render(); await H.settle();
+    by(H.tree, 'button', 'st-save')[0].props.onClick(); await wait(30); H.render(); await H.settle();
     const saved = fh.drafts.get('tint') && fh.drafts.get('tint').get('Zero');
     ok(saved && saved.n === 0 && saved.label === 'Zero' && !('design' in saved), 'a saved design is the app’s own document', JSON.stringify(saved && { n: saved.n, label: saved.label }));
     await press(H, 'Start');
@@ -985,10 +985,10 @@ const last = () => draws[draws.length - 1];
     const Hb = mount(HOST.Editor, { app: bapp });
     await Hb.settle(20);
     window.showSaveFilePicker = async () => { const x = new Error('closed'); x.name = 'AbortError'; throw x; };
-    by(Hb.tree, 'button', 'st-big')[3].props.onClick(); await wait(250); Hb.render(); await Hb.settle(10);
+    by(Hb.tree, 'button', 'st-big')[1].props.onClick(); await wait(250); Hb.render(); await Hb.settle(10);
     ok(/Not baked: the Tint bake did not answer in 0 s/.test(toast(Hb)), 'a bake that never answers fails in words at the cap', toast(Hb));
     mode = 'ok';
-    by(Hb.tree, 'button', 'st-big')[3].props.onClick(); await wait(150); Hb.render(); await Hb.settle(10);
+    by(Hb.tree, 'button', 'st-big')[1].props.onClick(); await wait(150); Hb.render(); await Hb.settle(10);
     ok(saidSeen === 'Waiting for the test', 'the app\u2019s wait is said on the status line while it bakes', saidSeen);
     ok(/Not exported|Exported/.test(toast(Hb)), 'and the next bake runs: the stuck one no longer holds the queue', toast(Hb));
     HOST.BAKE_CAP_MS = cap0; Hb.unmount(); location.search = '';
@@ -1010,7 +1010,7 @@ const last = () => draws[draws.length - 1];
     await press(Hn, 'Continue with Sea');
     app.__bakeWhy = bakeWhy; bakeWhy = 'no hand at all';
     await press(Hn, 'Render');
-    by(Hn.tree, 'button', 'st-big')[3].props.onClick(); await wait(40); Hn.render(); await Hn.settle(5);
+    by(Hn.tree, 'button', 'st-big')[1].props.onClick(); await wait(40); Hn.render(); await Hn.settle(5);
     ok(/^Not baked: no hand at all/.test(toast(Hn)), 'a refusal is said', toast(Hn));
     await wait(150); Hn.render(); await Hn.settle(5);
     ok(/^Not baked/.test(toast(Hn)), 'and stays: an error does not fade', toast(Hn));
@@ -1049,101 +1049,86 @@ const last = () => draws[draws.length - 1];
     H.unmount(); location.search = ''; fh.themes.get('tint').delete('Old sea');
   }
 
-  // ---- Y1b: the Versions box under the stage (clock-yes-items-design §2): its states, from a
-  // stand-in session, and its acts handed to the session or the editor
+  // ---- the Versions dialog (editor-save §2.3; clock-yes-items-design §2): the top bar's Versions
+  // button opens it; its states, from a stand-in session, and its acts handed to the session or the editor
   {
     const E = mount(HOST.Editor, { app });
     await E.settle(20);
-    ok(!by(E.tree, 'section', 'hs-vers').length, 'the start step shows no Versions box');
+    ok(!button(E, 'Versions'), 'the start step shows no Versions button');
     by(E.tree, 'button', 'st-choice').filter((b) => text(by(b, 'b')[0]) === 'New')[0].props.onClick(); E.render(); await E.settle(60);
-    const vb = by(E.tree, 'section', 'hs-vers')[0];
-    ok(vb && /Versions/.test(text(vb)) && /Save this version/.test(text(vb)), 'once a design is chosen the Versions box is under the stage', vb && text(vb).slice(0, 80));
+    ok(!by(E.tree, 'section', 'hs-vers').length && !/Save this version/.test(text(E.tree)), 'no Versions box under the stage, and no Save this version anywhere');
+    await press(E, 'Versions'); await E.settle(20);
+    const dlg = by(E.tree, 'div', 'st-vers')[0];
+    ok(dlg && /^Versions of “/.test(text(by(dlg, 'div', 'st-mtitle')[0])) && /Older versions are always kept/.test(text(dlg)), 'the top bar’s Versions opens the dialog', dlg && text(dlg).slice(0, 120));
+    await press(E, 'Close'); await E.settle(5);
+    ok(!by(E.tree, 'div', 'st-vers').length, 'Close closes it');
     E.unmount();
-    const row = (n, o) => Object.assign({ n, label: '', pinned: false, at: Date.now() - n * 60000, appVersion: 'v1.9.1', by: 'save' }, o || {});
+    const row = (n, o) => Object.assign({ n, label: '', pinned: false, at: Date.now() - n * 60000, appVersion: 'v1.9.1', by: 'save', current: false, version: true }, o || {});
     const fake = (list, o) => Object.assign({
-      versionsRev: 0, calls: [], fail: false, list: { versions: list, cap: 10 },
+      versionsRev: 0, calls: [], fail: false, list: { versions: list, cap: 10, pinCap: 9 },
       hubOrb: () => ({ ip: '192.0.2.7', slug: 'tint' }), versionsHere: () => true,
+      pinCap: (vs) => (vs && vs.pinCap > 0 ? vs.pinCap : ((vs && vs.cap) || 10) - 1),
       async versions() { if (this.fail) throw new Error('the hub is busy'); return JSON.parse(JSON.stringify(this.list)); },
       async labelVersion(nm, v, x) { this.calls.push(['label', nm, v.n, x]); return true; },
-      async putVersion(nm, v) { this.calls.push(['put', nm, v.n]); return true; },
-      async deleteVersion(nm, v) { this.calls.push(['delete', nm, v.n]); return true; },
     }, o || {});
-    const acts = [];
+    const acts = []; let closed = 0;
     const panel = async (ses) => {
-      const P = mount(HOST.Versions, { ses, name: 'Sectional', rev: 0, ask: (x) => acts.push(['ask', x]),
-        saveVersion: async (l) => { acts.push(['save', l]); }, openVersion: async (v) => { acts.push(['open', v.n]); }, sendVersion: async (v) => { acts.push(['send', v.n]); } });
+      const P = mount(HOST.VersionsDialog, { ses, name: 'Sectional', rev: 0, close: () => { closed++; },
+        useVersion: async (v) => { acts.push(['use', v.n]); return true; } });
       await P.settle(40);
       return P;
     };
     let P = await panel(fake([], { versionsHere: () => false }));
-    ok(/kept on Orb Studio’s design page/.test(text(P.tree)) && !button(P, 'Save this version'), 'on a site: where its versions are kept, and nothing offered (no name given: Orb Studio)', text(P.tree));
-    global.GorbHost = { kind: 'web', site: 'Test Studio' };
-    P = await panel(fake([], { versionsHere: () => false }));
-    ok(/kept on Test Studio’s design page/.test(text(P.tree)), 'a site that names itself (GorbHost.site) is named there', text(P.tree));
-    delete global.GorbHost;
+    ok(/kept on Orb Studio’s design page/.test(text(P.tree)) && !button(P, 'Use as draft'), 'without versions here: where they are kept, nothing offered', text(P.tree));
     P = await panel(fake([], { versionsHere: () => false, hubOrb: () => null }));
-    ok(/open this editor from Orb Manager/.test(text(P.tree)) && !button(P, 'Save this version'), 'off the hub: said, nothing offered', text(P.tree));
+    ok(/open this editor from Orb Manager/.test(text(P.tree)), 'off the hub: said', text(P.tree));
     P = await panel(fake([]));
-    ok(/No saved versions yet/.test(text(P.tree)) && /0 of 10 kept/.test(text(P.tree)), 'no versions: the empty line and the count', text(P.tree));
+    ok(/No versions yet: Save makes the first one\./.test(text(P.tree)), 'no versions: the empty line', text(P.tree));
     const down = fake([], { fail: true });
     P = await panel(down);
     ok(/could not be read: the hub is busy/.test(text(P.tree)) && button(P, 'Try again'), 'the store down: said, with Try again', text(P.tree));
-    down.fail = false; down.list.versions = [row(1)];
+    down.fail = false; down.list.versions = [row(1, { current: true })];
     await press(P, 'Try again'); await P.settle(40);
-    ok(/Saved/.test(text(by(P.tree, 'ul', 'hs-vlist')[0])) && !/could not be read/.test(text(P.tree)), 'and Try again reads them', text(P.tree));
-    const ses = fake([row(4, { label: 'Before the lume', pinned: true, by: 'named' }), row(3, { by: 'send' }), row(2, { missing: true }), row(1)]);
+    ok(/Version 1/.test(text(by(P.tree, 'ul', 'st-vlist')[0])) && !/could not be read/.test(text(P.tree)), 'and Try again reads them', text(P.tree));
+    const ses = fake([row(4, { current: true }), row(3, { label: 'Before the lume', pinned: true }), row(2, { missing: true }), row(1, { by: 'send' })]);
     P = await panel(ses);
-    const items = by(P.tree, 'li').map((li) => text(by(li, 'span', 'hs-vlabel')[0]));
-    ok(items.join('|') === 'Before the lume|Sent to the orb|Saved|Saved' && /4 of 10 kept/.test(text(P.tree)), 'rows newest first: a label, else what kept it', items.join('|'));
-    ok(by(by(P.tree, 'li')[0], 'span', 'hs-vpin').length === 1 && !by(by(P.tree, 'li')[1], 'span', 'hs-vpin').length, 'a pinned version is marked');
-    const miss = by(P.tree, 'li')[2];
-    ok(/File missing/.test(text(miss)) && by(miss, 'button', 'hs-vload')[0].props.disabled, 'a missing file is listed and cannot be opened', text(miss));
-    by(by(P.tree, 'li')[1], 'button', 'hs-vload')[0].props.onClick(); await P.settle(5);
-    ok(acts.some((x) => x[0] === 'open' && x[1] === 3), 'a row opens its version through the editor', JSON.stringify(acts));
-    // Save this version: the name box, then the editor's explicit save with the label
-    await press(P, 'Save this version');
-    const inp = by(P.tree, 'input')[0];
-    ok(inp && inp.props.placeholder === 'Name this version', 'Save this version asks for a name');
-    inp.props.onChange({ target: { value: 'Tried a lume' } }); P.render();
-    await press(P, 'Save'); await P.settle(5);
-    ok(acts.some((x) => x[0] === 'save' && x[1] === 'Tried a lume') && !by(P.tree, 'input').length, 'Save keeps it under that name', JSON.stringify(acts));
-    // a row's actions
-    const more = () => by(by(P.tree, 'li')[1], 'button', 'hs-vmore')[0];
-    const shown = () => { if (more().props['aria-expanded'] !== 'true') { more().props.onClick(); P.render(); } };
-    shown();
-    const labels = by(by(P.tree, 'li')[1], 'button').map((b) => text(b).trim());
-    ok(['Send this version', 'Save over', 'Rename', 'Pin', 'Delete'].every((l) => labels.includes(l)), '⋯ shows Send this version, Save over, Rename, Pin and Delete', labels.join('|'));
-    await press(P, 'Send this version'); await P.settle(5);
-    ok(acts.some((x) => x[0] === 'send' && x[1] === 3), 'Send this version hands the version to the editor to open and send');
-    shown();
-    await press(P, 'Pin'); await P.settle(5);
-    ok(ses.calls.some((c) => c[0] === 'label' && c[2] === 3 && c[3].pinned === true), 'Pin pins it', JSON.stringify(ses.calls));
-    shown();
-    await press(P, 'Save over');
-    const q = acts.filter((x) => x[0] === 'ask').pop();
-    ok(q && /Save over “Sent to the orb”/.test(q[1].title) && !ses.calls.some((c) => c[0] === 'put'), 'Save over asks first, and writes nothing yet', q && q[1].title);
-    q[1].on(); await P.settle(5);
-    ok(ses.calls.some((c) => c[0] === 'put' && c[2] === 3), 'and on yes writes the version from the screen');
-    shown();
-    await press(P, 'Delete');
-    ok(!ses.calls.some((c) => c[0] === 'delete') && button(P, 'Press again'), 'Delete asks for a second press');
-    await press(P, 'Press again'); await P.settle(5);
-    ok(ses.calls.some((c) => c[0] === 'delete' && c[2] === 3), 'and the second press deletes');
-    shown();
-    await press(P, 'Rename');
+    const lis = () => by(P.tree, 'li');
+    const names = lis().map((li) => text(by(li, 'b')[0]));
+    ok(names.join('|') === 'Version 4|Before the lume|Version 2|Version 1', 'rows newest first: a label, else “Version N”', names.join('|'));
+    ok(/\(current\)/.test(text(lis()[0])) && !/\(current\)/.test(text(lis()[1])), 'the current version is marked', text(lis()[0]));
+    ok(by(lis()[1], 'span', 'st-vpin').length === 1 && !by(lis()[0], 'span', 'st-vpin').length, 'a pinned version is marked');
+    const labels = (li) => by(li, 'button').map((b) => text(b).trim());
+    ok(labels(lis()[0]).join('|') === 'Rename|Pin' && labels(lis()[1]).join('|') === 'Rename|Unpin|Use as draft', 'the current row: Rename and Pin; an older one: Rename, Pin or Unpin, Use as draft', labels(lis()[0]).join('|') + ' / ' + labels(lis()[1]).join('|'));
+    ok(!/Save over|Delete|Send this version|Save this version/.test(text(P.tree)), 'nothing in the dialog rewrites history: no Save over, Delete, Send this version');
+    ok(/1 of 9 pins used/.test(text(P.tree)), 'the pins line', text(P.tree));
+    const miss = lis()[2];
+    ok(/File missing/.test(text(miss)) && by(miss, 'button').filter((b) => text(b) === 'Use as draft')[0].props.disabled, 'a missing file is listed and cannot be used', text(miss));
+    by(lis()[3], 'button').filter((b) => text(b) === 'Use as draft')[0].props.onClick(); await P.settle(10);
+    ok(acts.some((x) => x[0] === 'use' && x[1] === 1) && closed === 1, 'Use as draft hands the version to the editor, and the dialog closes', JSON.stringify(acts) + ' ' + closed);
+    by(lis()[0], 'button').filter((b) => text(b) === 'Pin')[0].props.onClick(); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'label' && c[2] === 4 && c[3].pinned === true), 'Pin pins it', JSON.stringify(ses.calls));
+    by(lis()[1], 'button').filter((b) => text(b) === 'Unpin')[0].props.onClick(); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'label' && c[2] === 3 && c[3].pinned === false), 'Unpin unpins it', JSON.stringify(ses.calls.slice(-1)));
+    by(lis()[3], 'button').filter((b) => text(b) === 'Rename')[0].props.onClick(); P.render();
     const rn = by(P.tree, 'input')[0];
+    ok(rn && rn.props.autoFocus, 'Rename is inline, in the row');
     rn.props.onChange({ target: { value: 'Sunday' } }); P.render();
-    await press(P, 'Save'); await P.settle(5);
-    ok(ses.calls.some((c) => c[0] === 'label' && c[3].label === 'Sunday'), 'Rename names it', JSON.stringify(ses.calls.slice(-1)));
-    // ten pinned: the note, and Save this version disabled; over ten (a site design from before the rule): how many over
-    P = await panel(fake(Array.from({ length: 10 }, (x, i) => row(10 - i, { pinned: true, label: 'p' + i }))));
-    ok(/Every version is pinned: unpin one to keep more/.test(text(P.tree)) && button(P, 'Save this version').props.disabled, 'ten pinned: said, and Save this version refused', text(P.tree).slice(0, 200));
-    P = await panel(fake(Array.from({ length: 12 }, (x, i) => row(12 - i, { pinned: true, label: 'p' + i }))));
-    ok(/12 versions kept, 10 allowed: unpin or delete 2 to keep new ones/.test(text(P.tree)), 'over ten: how many to unpin or delete', text(P.tree).slice(0, 200));
-    // the box folds away, remembered for this viewer only
-    P = await panel(fake([row(1)]));
-    by(P.tree, 'button', 'hs-vtoggle')[0].props.onClick(); P.render();
-    ok(!by(P.tree, 'ul', 'hs-vlist').length && button(P, 'Save this version'), 'folded: the list hides, Save this version stays');
+    by(P.tree, 'input')[0].props.onKeyDown({ key: 'Enter' }); await P.settle(5);
+    ok(ses.calls.some((c) => c[0] === 'label' && c[2] === 1 && c[3].label === 'Sunday') && !by(P.tree, 'input').length, 'Enter keeps the name', JSON.stringify(ses.calls.slice(-1)));
+    by(lis()[3], 'button').filter((b) => text(b) === 'Rename')[0].props.onClick(); P.render();
+    const n0 = ses.calls.length;
+    by(P.tree, 'input')[0].props.onKeyDown({ key: 'Escape', stopPropagation() {} }); P.render();
+    ok(!by(P.tree, 'input').length && ses.calls.length === n0 && closed === 1, 'Escape leaves the rename, changes nothing, and keeps the dialog');
+    // nine pinned: a tenth refused here (one place kept for the next save); ten (from before the rule)
+    P = await panel(fake([row(10, { current: true })].concat(Array.from({ length: 9 }, (x, i) => row(9 - i, { pinned: true, label: 'p' + i })))));
+    const pinB = by(by(P.tree, 'li')[0], 'button').filter((b) => text(b) === 'Pin')[0];
+    ok(/9 of 9 pins used/.test(text(P.tree)) && /Unpin a version first: one place is kept for your next save\./.test(text(P.tree)) && pinB.props.disabled, 'nine pinned: Pin is off and the dialog says why', text(P.tree).slice(-260));
+    ok(by(by(P.tree, 'li')[1], 'button').filter((b) => text(b) === 'Unpin')[0].props.disabled === false, 'and an Unpin still works');
+    P = await panel(fake(Array.from({ length: 10 }, (x, i) => row(10 - i, { pinned: true, label: 'p' + i, current: i === 0 }))));
+    ok(/All places are pinned: unpin one so your saves keep their versions/.test(text(P.tree)) && /9 of 9 pins used/.test(text(P.tree)), 'ten pinned (before the rule): said as all places pinned', text(P.tree).slice(-200));
+    // a hub's list says no pinCap: the editor keeps the same nine
+    P = await panel(Object.assign(fake([row(1, { current: true })]), { list: { versions: [row(1)], cap: 10 } }));
+    ok(/0 of 9 pins used/.test(text(P.tree)), 'a hub (no pinCap): nine all the same', text(P.tree));
   }
 
   // ---- Y5 (clock-yes-items-design §5, Y4a and Y4b): Your colours, on a made-up app whose colour
@@ -1285,7 +1270,8 @@ const last = () => draws[draws.length - 1];
     const KIT = global.OrbData['words:kit@en'];
     const top = (H) => by(H.tree, 'header')[0];
     const arrowOf = (H) => by(top(H), 'button').filter((b) => text(b).trim() === '←')[0];
-    const lastTop = (H) => { const bs = by(top(H), 'button'); return bs[bs.length - 1]; };
+    // the main act: the bar's last button before Versions and the save flow's Save (editor-save §2.1)
+    const lastTop = (H) => { const bs = by(top(H), 'button').filter((b) => !/\b(st-vbtn|st-save|st-caret)\b/.test(String(b.props.className || ''))); return bs[bs.length - 1]; };
     const realFetch = global.fetch, realSave = T.saveFile;
     const seen = [], saved = [], assigned = [], posted = [];
     let orbRows = [];
@@ -1505,57 +1491,157 @@ const last = () => draws[draws.length - 1];
       const H = mount(HOST.Editor, { app });
       await H.settle(30); await wait(300); await H.settle(30);
       const inp = by(by(H.tree, 'header')[0], 'input')[0];
-      ok(inp && inp.props.value === 'Brass' && text(by(H.tree, 'button', 'st-saved')[0] || {}) === 'Saved', mode + ': “Brass” opens, Saved', inp && inp.props.value);
+      const chip = () => text(by(H.tree, 'span', 'st-state')[0] || {});
+      ok(inp && inp.props.value === 'Brass' && /^Saved/.test(chip()) && by(H.tree, 'button', 'st-save')[0].props.disabled, mode + ': “Brass” opens, Saved, and Save has nothing to do', inp && inp.props.value + ' | ' + chip());
       inp.props.onChange({ target: { value: 'Brass renamed' } }); H.render(); await H.settle();
       await wait(2800); await H.settle();
       const j = (fh.journals.get('tint') || new Map()).get('Brass');
-      ok(j && j.body && j.body.steps.length === 1 && /Unsaved changes kept/.test(text(by(H.tree, 'button', 'st-saved')[0] || {})),
-        mode + ': a rename typed first is one journal step, and the top bar says the change is kept', (j && j.body && j.body.steps.length) + ' ' + text(by(H.tree, 'button', 'st-saved')[0] || {}));
+      ok(j && j.body && j.body.steps.length === 1 && /^Draft, not saved yet · saved to this browser \d+ s ago$/.test(chip()) && !by(H.tree, 'button', 'st-save')[0].props.disabled,
+        mode + ': a rename typed first is one journal step, a draft the chip says is saved to this browser, and Save is on', (j && j.body && j.body.steps.length) + ' ' + chip());
+      ok(!by(H.tree, 'button', 'st-saved').length && !/Unsaved changes kept/.test(text(H.tree)), mode + ': no “Unsaved changes kept” pill any more');
       H.unmount();
       delete global.GorbHost; global.fetch = realFetch; location.search = was.search; location.pathname = was.path;
       fh.drafts.get('tint').delete('Brass');
     }
   }
 
-  // ---- v1.9.7 (owner 2026-11-27): Save as a copy, beside Save. The sheet asks for the copy's name
-  // (pre-filled "<name> copy"), the design on screen takes it so the file says it, the original stays;
-  // and the top bar's word on unsaved work saves when pressed
+  // ---- the save flow (editor-save §2.1, §2.2): one Save and its menu. Save as new design… asks the
+  // name (pre-filled "<name> 2"), the design on screen takes it so the file says it, the original
+  // keeps its last save and loses the draft that moved; an edit is a draft until Save (or Ctrl+S);
+  // Discard unsaved changes goes back to the last save
   {
     if (!fh.drafts.has('tint')) fh.drafts.set('tint', new Map());
     const brass = { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v0.9.0', design: tint('Bronze', 'gold'), saved: { name: 'Bronze', at: ++fh.at } };
     fh.drafts.get('tint').set('Bronze', brass);
     const was = JSON.stringify(brass);
     await fh.fetch('/api/library/journal/clear?app=tint&name=Bronze');
-    await fh.fetch('/api/library/journal/clear?app=tint&name=Bronze%20copy');
+    await fh.fetch('/api/library/journal/clear?app=tint&name=Bronze%202');
     boxes.forEach((b) => { b.parentNode = null; }); boxes.length = 0;   // a question an earlier block left standing
-    location.search = '?entry=Bronze&step=render';
+    location.search = '?entry=Bronze';
     const H = mount(HOST.Editor, { app });
     await H.settle(30); await wait(200); await H.settle(30);
     ok(!modal(), 'nothing is asked on the open', said());
-    const big = by(H.tree, 'button', 'st-big').filter((b) => text(by(b, 'b')[0]) === 'Save as a copy')[0];
-    ok(big && /a second design/.test(text(big)), 'Render offers Save as a copy beside Save to library', big && text(big));
-    big.props.onClick(); await wait(60); H.render(); await H.settle();
+    const chip = () => text(by(H.tree, 'span', 'st-state')[0] || {});
+    const saveB = () => by(H.tree, 'button', 'st-save')[0];
+    ok(/^Saved/.test(chip()) && saveB().props.disabled && text(saveB()) === 'Save', 'opened: Saved, and Save is off', chip());
+    const menuItems = async () => { const c = by(H.tree, 'button', 'st-caret')[0]; c.props.onClick(); H.render(); await H.settle(); return by(H.tree, 'div', 'st-smenu')[0]; };
+    // two edits that end where they began: the journal holds steps, the name is the saved one
+    const nameIn = () => by(by(H.tree, 'header')[0], 'input')[0];
+    nameIn().props.onChange({ target: { value: 'Bronze ' } }); H.render(); await H.settle(); await wait(700);
+    nameIn().props.onChange({ target: { value: 'Bronze' } }); H.render(); await H.settle(); await wait(2800); H.render(); await H.settle();
+    const jb = () => (fh.journals.get('tint') || new Map()).get('Bronze');
+    ok(jb() && jb().body && jb().body.steps.length === 2, 'the original’s journal holds the draft', jb() && jb().body && jb().body.steps.length);
+    let m = await menuItems();
+    ok(m && /Save as new design…A new private design; this one isn’t touched/.test(text(m)) && /Discard unsaved changesGo back to the last saved version/.test(text(m)) &&
+      !by(m, 'button').filter((b) => /^Discard/.test(text(b)))[0].props.disabled, 'the arrow: Save as new design… and Discard unsaved changes (on: there is a draft)', m && text(m));
+    by(m, 'button').filter((b) => /^Save as new design/.test(text(b)))[0].props.onClick(); await wait(60); H.render(); await H.settle();
     const field = modal() && walk(modal(), (n) => n.tagName === 'INPUT')[0];
-    ok(field && field.value === 'Bronze copy' && /Save as a copy/.test(said()) && /“Bronze” stays as it is/.test(said()), 'the sheet asks for the copy’s name, pre-filled “Bronze copy”', said() + ' [' + (field && field.value) + ']');
-    await answer(H, 'Save the copy');
+    ok(field && field.value === 'Bronze 2' && /Save as new design/.test(said()) && /“Bronze” isn’t touched/.test(said()), 'the sheet asks the new design’s name, pre-filled “Bronze 2”', said() + ' [' + (field && field.value) + ']');
+    await answer(H, 'Save new design');
     await wait(400); H.render(); await H.settle(20);
-    const copy = fh.drafts.get('tint').get('Bronze copy');
-    ok(copy && copy.design.name === 'Bronze copy' && copy.design.color === 'gold', 'the copy is saved under its name, and its file says that name', JSON.stringify(copy && copy.design));
+    const copy = fh.drafts.get('tint').get('Bronze 2');
+    ok(copy && copy.design.name === 'Bronze 2' && copy.design.color === 'gold', 'the new design is saved under its name, and its file says that name', JSON.stringify(copy && copy.design));
     ok(JSON.stringify(fh.drafts.get('tint').get('Bronze')) === was, 'the design it came from is untouched');
-    ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Bronze copy', 'and the page is on the copy now, under its name', by(by(H.tree, 'header')[0], 'input')[0].props.value);
-    // an edit kept by the journal: the top bar's word is a Save
-    const inp = by(by(H.tree, 'header')[0], 'input')[0];
-    inp.props.onChange({ target: { value: 'Bronze copy' } }); H.render(); await H.settle();
+    ok(!(jb() && jb().body), 'and its journal is cleared: the draft moved to the new design, coming back asks nothing (D4)', jb() && JSON.stringify(jb().body && jb().body.steps.length));
+    ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Bronze 2' && /^Saved · version 1$/.test(chip()), 'and the page is on the new design, Saved · version 1', by(by(H.tree, 'header')[0], 'input')[0].props.value + ' | ' + chip());
+    // an edit is a draft; Ctrl+S saves it as the next version
     app.pointer.at = null;
-    const cv = by(H.tree, 'canvas').filter((c) => c.props.width === 466)[0];
-    if (cv) { cv.props.onPointerDown({ clientX: 100, clientY: 50, pointerId: 1, currentTarget: { setPointerCapture() {} } }); H.render(); await H.settle(); cv.props.onPointerMove({ clientX: 10, clientY: 10 }); H.render(); await H.settle(); cv.props.onPointerUp({}); H.render(); await H.settle(); }
+    const drag = async () => {
+      const cv = by(H.tree, 'canvas').filter((c) => c.props.width === 466)[0];
+      if (cv) { cv.props.onPointerDown({ clientX: 100, clientY: 50, pointerId: 1, currentTarget: { setPointerCapture() {} } }); H.render(); await H.settle(); cv.props.onPointerMove({ clientX: 10, clientY: 10 }); H.render(); await H.settle(); cv.props.onPointerUp({}); H.render(); await H.settle(); }
+      await wait(2800); H.render(); await H.settle();
+    };
+    await drag();
+    ok(/^Draft, not saved yet/.test(chip()) && !saveB().props.disabled && fh.drafts.get('tint').get('Bronze 2').design.size !== 9, 'an edit: the chip says Draft, Save is on, and nothing is saved yet', chip());
+    const keys = global.__keys.slice();
+    let prevented = 0;
+    keys.forEach((f) => f({ key: 's', ctrlKey: true, target: { tagName: 'INPUT', type: 'text' }, preventDefault() { prevented++; } }));
+    for (let k = 0; k < 20 && !/version 2/.test(chip()); k++) { await wait(100); H.render(); await H.settle(5); }
+    ok(prevented >= 1 && fh.drafts.get('tint').get('Bronze 2').design.size === 9 && /^Saved · version 2$/.test(chip()), 'Ctrl+S (in a text box too) saves: Saved · version 2', chip());
+    ok(/Saved version 2/.test(text(H.tree)), 'and says the version it made');
+    // Discard unsaved changes: back to the saved version, the journal cleared
+    const before = fh.drafts.get('tint').get('Bronze 2').design.size;
+    by(by(H.tree, 'header')[0], 'input')[0].props.onChange({ target: { value: 'Bronze 2 night' } }); H.render(); await H.settle();
     await wait(2800); H.render(); await H.settle();
-    const sv = by(H.tree, 'button', 'st-saved')[0];
-    ok(sv && typeof sv.props.onClick === 'function' && /Save now/.test(sv.props.title), 'with unsaved work kept, the top bar’s word saves when pressed', sv && sv.props.title);
-    if (sv && sv.props.onClick) { sv.props.onClick(); await wait(400); H.render(); await H.settle(20); }
-    ok(fh.drafts.get('tint').get('Bronze copy').design.size === 9 && text(by(H.tree, 'button', 'st-saved')[0] || {}) === 'Saved', 'and pressing it saved the design: the top bar is back on Saved', text(by(H.tree, 'button', 'st-saved')[0] || {}));
+    ok(/^Draft, not saved yet/.test(chip()), 'a rename is a draft too', chip());
+    m = await menuItems();
+    by(m, 'button').filter((b) => /^Discard/.test(text(b)))[0].props.onClick(); await wait(400); H.render(); await H.settle(20);
+    const j2 = (fh.journals.get('tint') || new Map()).get('Bronze 2');
+    ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Bronze 2' && /^Saved/.test(chip()) && fh.drafts.get('tint').get('Bronze 2').design.size === before && !(j2 && j2.body && j2.body.steps && j2.body.steps.length),
+      'Discard unsaved changes: the saved name and design back, Saved, the journal empty', by(by(H.tree, 'header')[0], 'input')[0].props.value + ' | ' + chip());
+    ok(!fh.drafts.get('tint').has('Bronze 2 night'), 'and no rename happened');
     H.unmount(); location.search = '';
-    fh.drafts.get('tint').delete('Bronze'); fh.drafts.get('tint').delete('Bronze copy');
+    fh.drafts.get('tint').delete('Bronze'); fh.drafts.get('tint').delete('Bronze 2');
+  }
+
+  // ---- a locked design (editor-save §2.4), under a site: the banner at open with the real numbers,
+  // Save turned into Save as new design…, Edit a copy, Unlock and edit (asked, with the numbers), and
+  // the save door's 409 as the backstop
+  {
+    const realFetch = global.fetch, was = { search: location.search, path: location.pathname };
+    const fs = require('./fake-hub.js')({ site: true, siteVersions: true });
+    const seedSite = (name, color) => {
+      if (!fs.drafts.has('tint')) fs.drafts.set('tint', new Map());
+      fs.drafts.get('tint').set(name, { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v0.9.0', design: tint(name, color), saved: { name, at: ++fs.at } });
+      if (!fs.ids.has('tint')) fs.ids.set('tint', new Map());
+      const id = (name.replace(/[^A-Za-z]/g, '') + 'x'.repeat(22)).slice(0, 22);
+      fs.ids.get('tint').set(name, id);
+      return id;
+    };
+    const open = async (id) => {
+      global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true, versions: true };
+      location.pathname = '/v1.2.3/'; location.search = '?theme=' + id;
+      global.fetch = async (url, o) => {
+        const u = String(url);
+        const m = /\/studio-api\/theme\/design\?id=([A-Za-z0-9_-]+)/.exec(u);
+        if (m) { const nm = [...fs.ids.get('tint').entries()].filter((x) => x[1] === m[1]).map((x) => x[0])[0]; return fs.fetch('/api/library/design?app=tint&name=' + encodeURIComponent(nm), o); }
+        if (/\/studio-api\/assets/.test(u)) return { ok: true, status: 200, json: async () => ({ ok: true, data: { assets: [] } }) };
+        return fs.fetch(u.replace('/studio-api/', '/api/'), o);
+      };
+      const H = mount(HOST.Editor, { app });
+      await H.settle(30); await wait(300); await H.settle(30);
+      return H;
+    };
+    const id = seedSite('Scope', 'gold');
+    fs.locks.set(id, { locked: true, saves: 14, orbs: 9 });
+    let H = await open(id);
+    const bar = () => by(H.tree, 'div', 'st-lockbar')[0];
+    ok(bar() && text(bar()).indexOf('Scope is shared and locked. 14 people saved it and it is on 9 orbs. To change it, edit a copy, or unlock it.') === 0, 'a locked design: the banner at open, with the real numbers', bar() && text(bar()));
+    ok(/Locked/.test(text(by(H.tree, 'span', 'st-lockchip')[0] || {})) && text(by(H.tree, 'button', 'st-save')[0]) === 'Save as new design…', 'the Locked mark, and Save is Save as new design…', text(by(H.tree, 'button', 'st-save')[0]));
+    by(bar(), 'button', 'st-lockx')[0].props.onClick(); H.render(); await H.settle();
+    ok(!bar() && text(by(H.tree, 'button', 'st-save')[0]) === 'Save as new design…', 'closing the banner keeps tinkering allowed, and Save stays Save as new design…');
+    H.unmount();
+    // Edit a copy: "Scope 2", private, the editor on it
+    H = await open(id);
+    by(bar(), 'button').filter((b) => text(b) === 'Edit a copy')[0].props.onClick(); await wait(400); H.render(); await H.settle(20);
+    const cid = fs.ids.get('tint').get('Scope 2');
+    ok(cid && fs.drafts.get('tint').get('Scope 2').design.name === 'Scope 2' && !bar() && by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Scope 2' && text(by(H.tree, 'button', 'st-save')[0]) === 'Save',
+      'Edit a copy: “Scope 2” saved as a new design, the banner gone, Save is Save again', by(by(H.tree, 'header')[0], 'input')[0].props.value);
+    ok(/You’re editing “Scope 2”, your private copy/.test(text(H.tree)) && fs.drafts.get('tint').get('Scope').saved.name === 'Scope', 'said, and Scope untouched');
+    ok(fs.calls.some((u) => /design\/save.*saveAs=1/.test(u) && /name=Scope%202/.test(u)), 'through the save door as a new design (saveAs=1)');
+    H.unmount();
+    // Unlock and edit: asked with the numbers, then the site's studio lock door
+    H = await open(id);
+    by(bar(), 'button').filter((b) => text(b) === 'Unlock and edit…')[0].props.onClick(); H.render(); await H.settle();
+    const cf = by(H.tree, 'div', 'st-modal')[0];
+    ok(cf && /Unlock “Scope”\?/.test(text(cf)) && /14 people saved this design and it is on 9 orbs\. Changes you save will reach them\./.test(text(cf)) && /You can lock it again any time\./.test(text(cf)),
+      'Unlock and edit… asks first, with the real numbers', cf && text(cf));
+    ok(fs.locks.get(id).locked === true, 'and nothing is unlocked yet');
+    by(cf, 'button').filter((b) => text(b) === 'Unlock and edit')[0].props.onClick(); await wait(100); H.render(); await H.settle(10);
+    ok(fs.locks.get(id).locked === false && !bar() && text(by(H.tree, 'button', 'st-save')[0]) === 'Save' && /Unlocked\. Save now updates Scope for everyone/.test(text(H.tree)), 'yes: unlocked, the banner gone, Save is Save', text(by(H.tree, 'button', 'st-save')[0]));
+    H.unmount();
+    // the backstop: locked after the open (another tab); the save is refused and the banner comes back
+    fs.locks.set(id, { locked: false, saves: 2, orbs: 1 });
+    H = await open(id);
+    ok(!bar(), 'unlocked: no banner');
+    by(by(H.tree, 'header')[0], 'input')[0].props.onChange({ target: { value: 'Scope night' } }); H.render(); await H.settle();
+    await wait(2800); H.render(); await H.settle();
+    fs.locks.set(id, { locked: true, saves: 2, orbs: 1 });
+    by(H.tree, 'button', 'st-save')[0].props.onClick(); await wait(300); H.render(); await H.settle(10);
+    ok(bar() && /2 people saved it and it is on 1 orb\./.test(text(bar())) && /Not saved: this design is locked/.test(text(H.tree)) && fs.drafts.get('tint').has('Scope') && !fs.drafts.get('tint').has('Scope night'),
+      'a save the site refuses as locked: said, nothing renamed, and the banner shows', bar() && text(bar()));
+    H.unmount();
+    delete global.GorbHost; global.fetch = realFetch; location.search = was.search; location.pathname = was.path;
   }
 
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

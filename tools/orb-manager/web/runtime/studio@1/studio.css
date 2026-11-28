@@ -331,3 +331,43 @@ i.hs-csw{display:inline-grid;place-items:center;width:16px;height:16px;border:1p
   .st-row.st-tilerow{grid-template-columns:minmax(0,1fr)}
   .st-lib-a{grid-template-columns:48px minmax(0,1fr) auto}
 }
+/* the save flow (docs/specs/editor-save-design.md): the chip, the split Save and its menu, the
+   lock mark and banner, the Versions dialog. Tokens only. */
+.st-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);background:var(--well);border-radius:999px;padding:3px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34em;min-width:0}
+.st-state-txt{overflow:hidden;text-overflow:ellipsis}
+.st-state b{color:var(--fg);font-weight:600}
+.st-state-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--mut)}
+.st-state-saved .st-state-dot{background:var(--good)}
+.st-state-draft .st-state-dot{background:var(--accent)}
+.st-state-warn{color:var(--warn)}
+.st-lockchip{font-size:12px;color:var(--warn);background:var(--warn-bg);border-radius:999px;padding:2px 9px;white-space:nowrap}
+.st-split{position:relative;display:flex;flex:none}
+.st-split>.st-save{border-top-right-radius:0;border-bottom-right-radius:0}
+.st-split>.st-save.st-alone{border-radius:var(--r)}
+.st-split>.st-caret{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid var(--line-2);padding-left:8px;padding-right:8px}
+.st-smenu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:240px;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.st-smenu>button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 10px;border-radius:var(--r)}
+.st-smenu>button:hover:not(:disabled){background:var(--hover)}
+.st-smenu>button:disabled{opacity:.45}
+.st-smenu small{display:block;color:var(--mut);font-size:11px;font-weight:400;margin-top:1px}
+.st-lockbar{position:sticky;top:0;z-index:12;display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:9px 14px;background:var(--warn-bg);color:var(--fg);border-bottom:1px solid var(--line);font-size:13px}
+.st-lockbar>p{margin:0;flex:1 1 260px;line-height:1.45}
+.st-lockx{font-size:17px;line-height:1;padding:0 6px}
+.st-vers>div{width:520px}
+.st-vlist{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:2px;max-height:52vh;overflow-y:auto}
+.st-vlist>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--line)}
+.st-vname{display:flex;align-items:center;gap:6px;min-width:0;font-size:13px}
+.st-vname>b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-vwhen{color:var(--mut);font-size:12px;white-space:nowrap}
+.st-vacts{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.st-vpin{color:var(--accent)}
+.st-vren{display:flex;gap:4px;grid-column:1/-1}
+.st-vren>input{flex:1;min-width:0}
+.st-vline{margin-top:8px;font-size:12px;color:var(--mut)}
+.st-vline.st-warn{color:var(--warn)}
+@media (max-width:760px){
+  .st-top{overflow-x:auto;gap:6px}
+  .st-state{max-width:16em}
+  .st-vlist>li{grid-template-columns:minmax(0,1fr)}
+  .st-vacts{justify-content:flex-start}
+}

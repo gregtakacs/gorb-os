@@ -2676,8 +2676,21 @@ MUTANTS = [
      '    if (ok) {\n        ESP_LOGI(TAG, "firmware %s staged from the site; the orb restarts into it", ver);\n        (void)orb_jobs_reboot_soon("site firmware update");   /* F5: only ever after a good finish */\n    }',
      '    (void)orb_jobs_reboot_soon("site firmware update");\n    if (ok) {\n        ESP_LOGI(TAG, "firmware %s staged from the site; the orb restarts into it", ver);\n    }'),
     ("F3 the firmware fetch leaves the card unbudgeted", G,
-     '    orb_io_heavy_begin();\n    orb_ota_stage_t *st = NULL;',
-     '    orb_ota_stage_t *st = NULL;'),
+     '    orb_io_heavy_begin();\n    const char *sentence = NULL;',
+     '    const char *sentence = NULL;'),
+    ("B2-1 the apps' restart armed even when the firmware's restart takes them", G,
+     '    if (fw_staged) {\n        ESP_LOGI(TAG, "the updated apps load with the new firmware\'s restart; the session goes on after it");\n        return;\n    }\n',
+     ''),
+    ("B2-1 the apps' restart armed inside the app run again, before the firmware", G,
+     '    const char *owed[1];\n    return orb_app_install_owed(owed, 1) > 0;\n}',
+     '    const char *owed[1];\n    if (orb_app_install_owed(owed, 1) > 0) (void)orb_jobs_reboot_soon("site app update");\n    return orb_app_install_owed(owed, 1) > 0;\n}'),
+    ("B2-2 a busy firmware download is a refusal again", G,
+     '            else if (c.ok && (c.status == 429 || c.status == 503))\n                busy = true;                          /* not a 200: fw_sink fed the ladder nothing */\n',
+     ''),
+    ("B2-2 a busy firmware download waits without bound", CORE,
+     '    if (tries_done < 1 || tries_done >= ORB_STUDIO_DL_BUSY_TRIES) return 0;   /* tries spent */\n', ''),
+    ("B2-4 the pill counts only the apps again", G,
+     '    s_step_n = n ? n + s_step_more : 0;', '    s_step_n = n;'),
     ("F-D5 work wakes a session past the setting", G,
      'if (s_checkin_on && s_cupd.work && !session_on()) {',
      'if (s_cupd.work && !session_on()) {'),
@@ -2711,7 +2724,7 @@ MUTANTS = [
     ("hop: the finish runs on the studio task", G,
      "        else if (stage_finish(st) == ESP_OK)", "        else if (orb_ota_stage_finish(st) == ESP_OK)"),
     ("hop: the fetch never gives the jobs worker back", G,
-     "    hop_close();                                      /* the worker is the shell's again */\n", ""),
+     "        hop_close();                                  /* the worker is the shell's again */\n", ""),
     ("F4 the staged header is read through a second handle of the open scratch", G,
      "    if (orb_app_upload_head(up, hdr, sizeof hdr) != ESP_OK) return ST_HDR_UNREADABLE;\n",
      "    (void)up;\n    FILE *f = fopen(\"/sd/apps/upload.part\", \"rb\");\n"
@@ -3020,6 +3033,9 @@ int main(void)
             g_jobs = jobs;
             const int ok = (int)fetch_firmware(ver, (uint32_t)size, sha, "w1");
             g_jobs = 0;
+            /* the worker thread clears its running flag just after its last answer: let it land
+             * (bounded, 1 s) so the "worker free again" column reads the hop, not the race */
+            for (int w = 0; w < 5000 && __atomic_load_n(&g_job_running, __ATOMIC_SEQ_CST); w++) usleep(200);
             printf("FW\t%d\t%d\t%d\t%s\t%d\t%d\t%zu\t%d\t%02x\t%d\t%d\t%d\t%llu\t%d\n", ok, g_rep_n, g_rep_ok, g_rep_why, g_reboots, g_boot_set,
                    g_sunk, (int)orb_ota_stage_busy(), g_slot[0], g_frozen_on_psram, (int)orb_jobs_busy() + g_sems,
                    g_naps, (unsigned long long)g_nap_ms, g_calls);

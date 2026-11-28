@@ -1904,9 +1904,9 @@ uint32_t orb_studio_core_dl_busy_ms(bool transport_ok, int status, uint32_t retr
 {
     if (!transport_ok || (status != 429 && status != 503)) return 0;   /* not a busy site */
     if (tries_done < 1 || tries_done >= ORB_STUDIO_DL_BUSY_TRIES) return 0;   /* tries spent */
-    uint32_t s = retry_after_s ? retry_after_s : ORB_STUDIO_RA_DEFAULT_S;
-    if (s > ORB_STUDIO_DL_BUSY_CAP_S) s = ORB_STUDIO_DL_BUSY_CAP_S;
-    const uint32_t base = s * 1000u;
+    uint32_t sec = retry_after_s ? retry_after_s : ORB_STUDIO_RA_DEFAULT_S;
+    if (sec > ORB_STUDIO_DL_BUSY_CAP_S) sec = ORB_STUDIO_DL_BUSY_CAP_S;
+    const uint32_t base = sec * 1000u;
     uint32_t ms = base + (uint32_t)((uint64_t)base * (rnd % 2001u) / 10000u);   /* + 0..20 % */
     if (ms > ORB_STUDIO_DL_BUSY_CAP_S * 1000u) ms = ORB_STUDIO_DL_BUSY_CAP_S * 1000u;
     return ms;

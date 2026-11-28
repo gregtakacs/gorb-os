@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+   <channel>
+      <title><![CDATA[Example Broadcaster | Top Stories]]></title>
+      <item>
+         <title><![CDATA[Top court upholds the law on signs]]></title>
+         <link>https://bc.example/news/1</link>
+         <description><![CDATA[<img src='https://bc.example/i.jpg' alt='A man at a podium' width='620' height='349' title='Following Friday&apos;s decision, the minister spoke > briefly.'/><p></p>]]></description>
+         <pubDate>Fri, 27 Nov 2026 05:48:20 EST</pubDate>
+         <guid isPermaLink="false">9.7438370</guid>
+      </item>
+   </channel>
+</rss>

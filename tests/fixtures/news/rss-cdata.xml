@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?><rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+    <channel>
+        <title><![CDATA[Example News]]></title>
+        <description><![CDATA[Example News - Front Page]]></description>
+        <link>https://news.example/</link>
+        <image>
+            <url>https://news.example/logo.gif</url>
+            <title>Example News</title>
+        </image>
+        <lastBuildDate>Sat, 28 Nov 2026 02:40:13 GMT</lastBuildDate>
+        <atom:link href="https://news.example/rss.xml" rel="self" type="application/rss+xml"/>
+        <ttl>15</ttl>
+        <item>
+            <title><![CDATA[Harbour bridge reopens after week of repairs]]></title>
+            <description><![CDATA[Engineers say the crossing is safe again after cracks were found in a joint. ]]></description>
+            <link>https://news.example/a/1?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://news.example/a/1#0</guid>
+            <pubDate>Sat, 28 Nov 2026 01:10:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://news.example/i/1.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Council votes to keep the night buses]]></title>
+            <description><![CDATA[The service had been due to end in March.]]></description>
+            <link>https://news.example/a/2</link>
+            <pubDate>Fri, 27 Nov 2026 22:17:45 GMT</pubDate>
+        </item>
+        <item>
+            <title><![CDATA[Tom & Jerry's "best" ]] a]>b moments]]></title>
+            <description><![CDATA[A look back, <b>with</b> clips.]]></description>
+            <pubDate>Fri, 27 Nov 2026 18:42:05 GMT</pubDate>
+        </item>
+    </channel>
+</rss>

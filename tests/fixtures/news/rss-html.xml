@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>World | Example Paper</title>
+    <item>
+      <title>Mad about dance: a movement that started in a garage</title>
+      <link>https://paper.example/world/1</link>
+      <description>&lt;p&gt;What started as one artist’s answer to a long lockdown is now a nationwide craze.&lt;/p&gt; &lt;a href="https://paper.example/x"&gt;Continue reading...&lt;/a&gt;</description>
+      <category domain="https://paper.example/world/africa">Africa</category>
+      <pubDate>Fri, 27 Nov 2026 06:00:56 GMT</pubDate>
+      <guid>https://paper.example/world/1</guid>
+      <media:content width="140" url="https://img.example/1.jpg?width=140&amp;q=85">
+        <media:credit scheme="urn:ebu">Photograph: A. Person/Example</media:credit>
+      </media:content>
+    </item>
+    <item>
+      <title>Café owners in Zürich – and Łódź — fight rent rises</title>
+      <description>&lt;p&gt;Prices rose 12% “in a year”, owners say&amp;nbsp;&amp;hellip;&lt;/p&gt;</description>
+      <pubDate>Thu, 26 Nov 2026 23:15:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

@@ -2639,7 +2639,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1284 B, full 6418 B, against the
+     * frame grows past what is claimed here. Plain 1334 B, full 6468 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
      * that block beside them — %s of true or false, so the full frame moved 6364 →
@@ -2651,7 +2651,8 @@ static esp_err_t h_status(httpd_req_t *req)
      * full frame beside all of that, 6310 B, past the old 6144 B bound, so the buffer is 7 KB:
      * PSRAM, which httpd copies out of, so the KB costs no internal RAM); the setup page's
      * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B; BF10's
-     * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B: the plain
+     * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B; v1.9.8's "keys" (the
+     * API-key switch, %s of true or false) took 50 B of each, to 1334 and 6468 B: the plain
      * frame keeps about 5.8 KB of headroom, the full frame about 750 B — the full frame is
      * still the one to size a new diagnostic against. */
     EXT_RAM_BSS_ATTR static char json[7168];
@@ -2787,7 +2788,7 @@ static esp_err_t h_status(httpd_req_t *req)
             "\"idf\":\"%s\",\"art_ready\":%s,\"art_bytes\":%u,\"slot\":\"%s\",\"img\":\"%s\","
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
-            "\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"boot\":\"%s\","
+            "\"rst\":%d,\"rst_name\":\"%s\",\"auth\":1,\"keys\":%s,\"boot\":\"%s\","
             /* i8 bench F24: a question card on the glass. Every door that changes what the
              * orb runs answers 409 confirm_busy while it is up (F18), and a client that reads
              * this first never starts a megabyte upload the orb would have to drain. */
@@ -2808,7 +2809,7 @@ static esp_err_t h_status(httpd_req_t *req)
             s_time_synced ? "true" : "false", (long long)now,
             s_tz[0] ? s_tz : "UTC", tz_offset_min(now), s_name,
             s_ap_up ? "true" : "false", (unsigned)s_assoc_fails,
-            (unsigned)s_last_reason, rname, rst, rst_nm, boot32,
+            (unsigned)s_last_reason, rname, rst, rst_nm, ORB_AUTH_KEYS_JSON, boot32,
             orb_confirm_would_busy() ? "true" : "false",
             orb_sdw_result(), orb_sdw_card_word_now(),
             orb_sigstore_devmode() ? "true" : "false");
@@ -3077,7 +3078,7 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u,"
         "\"moves\":%u,\"glass\":\"%s\"},"
         "\"rst\":%d,\"rst_name\":\"%s\",\"dev_mode\":%s,%s%s"
-        "\"auth\":1,\"boot\":\"%s\",\"apps\":%s}",
+        "\"auth\":1,\"keys\":%s,\"boot\":\"%s\",\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
         s_provisioning ? "provisioning" : "down",
@@ -3147,7 +3148,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (orb_app_current() && orb_app_current()->slug) ? orb_app_current()->slug : "",
         rst, rst_nm, orb_sigstore_devmode() ? "true" : "false", panic_json ? panic_json : "",
         photo_json ? photo_json : "",
-        boot32,
+        ORB_AUTH_KEYS_JSON, boot32,              /* v1.9.8: the API-key switch */
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
     if (n < 0 || (size_t)n >= sizeof(json)) {
@@ -11624,7 +11625,7 @@ bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind)
     xSemaphoreTake(s_auth_mu, portMAX_DELAY);
     const bool up = orb_auth_pair_on_glass(&s_auth, esp_timer_get_time() / 1000,
                                            code, name, &k);
-    if (kind) *kind = up ? orb_auth_kind_name(k) : "";
+    if (kind) *kind = up ? orb_auth_caller_word(k, s_auth.p_dev) : "";   /* v1.9.8: "computer" */
     xSemaphoreGive(s_auth_mu);
     /* The core fills both fields only on true (§its own doc): a page that asks on
      * no card gets the empty pair, not whatever the last card left in the buffer. */
@@ -11677,7 +11678,7 @@ bool orb_net_paired_row(int i, char *name, size_t cap, const char **kind, uint32
     const int slot = paired_slot_locked(i);
     if (slot >= 0) {
         strlcpy(name, s_auth.callers[slot].name, cap);
-        if (kind) *kind = orb_auth_kind_name(s_auth.callers[slot].kind);
+        if (kind) *kind = orb_auth_caller_word(s_auth.callers[slot].kind, s_auth.callers[slot].dev);
         if (last_use) *last_use = s_auth.callers[slot].last_use;
     }
     xSemaphoreGive(s_auth_mu);

@@ -355,6 +355,41 @@ func TestPlacesCardIsTheOrbs(t *testing.T) {
 // above does not read, so its ids get their own pin: every `$("#…")` the pairing
 // code touches must exist in the markup, the router must load the face, and the
 // switch-over bar must ship hidden — the status read decides whether it is true.
+// v1.9.8 (owner, 2026-11-28): API keys are off in the orb's firmware by default, so the Pairing
+// face offers New API key only to an orb whose status says "keys": true. The button starts hidden
+// in the markup, every board change hides it again, and the status hook is the one place that
+// shows it, on keys === true and nothing looser (an older orb says nothing: no button).
+func TestNewAPIKeyIsOfferedOnlyWhenTheOrbSaysKeysAreOn(t *testing.T) {
+	js, err := readPage("web/tabs.js")
+	if err != nil {
+		t.Fatalf("tabs.js: %v", err)
+	}
+	page, err := readPage("web/index.html")
+	if err != nil {
+		t.Fatalf("index.html: %v", err)
+	}
+	if !regexp.MustCompile(`<button id="pr-newkey"[^>]*\shidden[\s>]`).Match(page) {
+		t.Error(`index.html's #pr-newkey is not hidden until the orb says its keys are on`)
+	}
+	src := string(js)
+	for _, want := range []string{
+		"function pairKeysSeen(on) {\n  $(\"#pr-newkey\").hidden = !on;\n  if (!on) $(\"#pr-form\").hidden = true;\n}",
+		`pairKeysSeen(!!(st && st.keys === true));`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("tabs.js lost %q: New API key would show for an orb that does not answer to keys", want)
+		}
+	}
+	reset := src[strings.Index(src, "function orbTabsReset()"):]
+	reset = reset[:strings.Index(reset, "\n}\n")]
+	if !strings.Contains(reset, `$("#pr-newkey").hidden = true;`) {
+		t.Error("orbTabsReset leaves New API key showing for the next board")
+	}
+	if n := strings.Count(src, `$("#pr-newkey").hidden =`); n != 2 {
+		t.Errorf("#pr-newkey's hidden is set in %d places; pairKeysSeen and orbTabsReset are the two", n)
+	}
+}
+
 func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
 	js, err := readPage("web/tabs.js")
 	if err != nil {

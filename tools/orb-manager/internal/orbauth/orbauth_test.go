@@ -1783,7 +1783,8 @@ func TestReset(t *testing.T) {
 		"bad_key", "no_such_caller", "no_such_app", "not_walkable", "pairing_on_glass",
 		"not_app_on_glass", "not_armed",
 		"page_closed", "no_page", "sd_busy", "no_address", // page-auth §3.3, appended
-		"paired_before_owner_change"} // BF §12.1 (bf-v191-bench-fixes-firmware.md), appended
+		"paired_before_owner_change", // BF §12.1 (bf-v191-bench-fixes-firmware.md), appended
+		"keys_off"}                   // v1.9.8: the API-key switch off, appended
 	if len(Refusals) != len(order) {
 		t.Fatalf("the table has %d rows, K2b's, ki-1's, page-auth's and BF §12's leave %d", len(Refusals), len(order))
 	}

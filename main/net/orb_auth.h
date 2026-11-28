@@ -26,6 +26,29 @@
 
 #include "orb_crypto.h"
 
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"   /* CONFIG_ORB_API_KEYS (absent on the host: the suite sets ORB_AUTH_KEYS) */
+#endif
+
+/* v1.9.8 (owner, 2026-11-28): API keys are a feature an owner turns on, off by default. While
+ * ORB_AUTH_KEYS is 0 the orb does not answer to keys at all: POST /api/v1/keys and every
+ * request a key makes, bearer or signed, is refused with keys_off. Pairing, the paired list and
+ * every person caller are unchanged, and the key code and its storage stay as they are, so the
+ * switch alone turns keys back on. */
+#ifndef ORB_AUTH_KEYS
+#if defined(CONFIG_ORB_API_KEYS) && CONFIG_ORB_API_KEYS
+#define ORB_AUTH_KEYS 1
+#else
+#define ORB_AUTH_KEYS 0
+#endif
+#endif
+/* The status frames' "keys" value, a JSON literal pasted into their format strings. */
+#if ORB_AUTH_KEYS
+#define ORB_AUTH_KEYS_JSON "true"
+#else
+#define ORB_AUTH_KEYS_JSON "false"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -88,6 +111,11 @@ enum { ORB_AUTH_M_GET = 1, ORB_AUTH_M_POST = 2, ORB_AUTH_M_OTHER = 3 };
 enum { ORB_RESET_NONE = 0, ORB_RESET_WAITING = 1, ORB_RESET_CONFIRMED = 2 };
 
 enum { ORB_KIND_MANAGER = 1, ORB_KIND_PHONE, ORB_KIND_SDK, ORB_KIND_KEY };
+/* v1.9.8: what a page caller (kind phone) paired from, as the page detected it. UNKNOWN is a
+ * pairing made before v1.9.8 — every one of them said "phone", a computer's too, so the record
+ * cannot be trusted and says "device" — or a page that could not tell. Kept in the blob's
+ * spare bytes, which older firmware writes as zero and never reads. */
+enum { ORB_DEV_UNKNOWN = 0, ORB_DEV_PHONE = 1, ORB_DEV_COMPUTER = 2 };
 enum { ORB_KEY_SIGNED = 1, ORB_KEY_BEARER = 2 };
 enum { ORB_SCOPE_READ = 1, ORB_SCOPE_SETTINGS = 2, ORB_SCOPE_THEMES = 4,
        ORB_SCOPE_APPS = 8, ORB_SCOPE_CONTROL = 16 };
@@ -121,6 +149,7 @@ typedef struct {
     char     name[ORB_AUTH_NAME_MAX + 1];
     uint32_t created, last_use, last_use_saved;
     uint32_t epoch;                           /* BF §12: the owner epoch it was paired in */
+    uint8_t  dev;                             /* v1.9.8: ORB_DEV_*, what a person paired from */
 } orb_caller_t;
 
 /**
@@ -161,6 +190,7 @@ typedef struct orb_auth {
      * moment an owner change commits); never in this blob. A caller paired in any other epoch
      * is refused 401 paired_before_owner_change, and orb_auth_purge_epoch drops it. */
     uint32_t epoch;
+    uint8_t  p_dev;                           /* v1.9.8: the pending pairing's ORB_DEV_* */
 } orb_auth_t;
 
 /* ---- state ---- */
@@ -180,6 +210,9 @@ int  orb_auth_purge_epoch(orb_auth_t *a);
 /* ---- vocabulary ---- */
 
 const char *orb_auth_kind_name(uint8_t kind);           /* "manager" "phone" "sdk" "key" */
+/** v1.9.8: the word a person sees for a caller: its kind name, except a page caller (kind
+ *  phone), which is what it paired from — "phone", "computer", or "device" when unknown. */
+const char *orb_auth_caller_word(uint8_t kind, uint8_t dev);
 /** design §8's sentence for a code, or NULL for an unknown one. */
 const char *orb_auth_sentence(const char *code);
 /** Its HTTP status — 409 for "full", which pair/wait answers with 410. */

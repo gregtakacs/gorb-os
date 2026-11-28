@@ -145,6 +145,9 @@ var Refusals = []Refusal{
 	{503, "no_address", "the orb could not read this request's address: try again"},
 	// BF §12 (docs/specs/bf-v191-bench-fixes-firmware.md §12.1), appended after page-auth's rows.
 	{401, "paired_before_owner_change", "this orb has a new owner since this was paired: pair again"},
+	// v1.9.8: the firmware's API-key switch (CONFIG_ORB_API_KEYS) off, its default: no key is
+	// minted and no key's request is answered. This model keeps keys on (the switch's other side).
+	{403, "keys_off", "API keys are not available on this orb"},
 }
 
 // refusalOfStatus is the table plus §3 step 4's one special case, where `full` is a 410.

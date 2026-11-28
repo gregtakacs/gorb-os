@@ -138,7 +138,8 @@ MUTATIONS = [
 
 
 # ---- page-auth-design §5 case 28: the Open button and /#open=, run under node --------------
-OPEN_FNS = ["W", "pageOpen", "withLook", "pageBox", "openAskOf", "openAsked", "pairOk", "loadStatus"]
+# v1.9.8: loadStatus words the open ask by device (devW); this driver runs as a phone (DEV below)
+OPEN_FNS = ["W", "devW", "pageOpen", "withLook", "pageBox", "openAskOf", "openAsked", "pairOk", "loadStatus"]
 
 
 def js_fn(js, name):
@@ -160,6 +161,7 @@ def js_fn(js, name):
 
 OPEN_DRIVER = r"""
 var LOG = [], ANS = null, LOOK = "dark", WIN = null, BLOCK_POPUP = false, PAIRED = null;
+var DEV = "phone";        // v1.9.8: the page's own device detection, as on a phone
 function rec(x) { LOG.push(x); }
 var location = { hash: "", pathname: "/", search: "", replace: function (u) { rec(["replace", u]); },
                  assign: function (u) { rec(["assign", u]); } };

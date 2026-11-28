@@ -654,6 +654,11 @@ int main(void)
         else if (!strcmp(w, "cepoch")) { int i = (int)LL(); A.callers[i].epoch = (uint32_t)strtoul(T(), NULL, 10); say("%u", (unsigned)A.callers[i].epoch); }
         else if (!strcmp(w, "purge")) { int n = orb_auth_purge_epoch(&A); say("%d %u %d", n, (unsigned)A.ncallers, (int)A.dirty); }
         else if (!strcmp(w, "blob")) v_blob();
+        /* v1.9.8: orb_auth_caller_word(kind, dev), and a slot's dev set as a later pairing would */
+        else if (!strcmp(w, "cword")) { int k = (int)LL(); int d = (int)LL();
+                                         const char *cw = orb_auth_caller_word((uint8_t)k, (uint8_t)d);
+                                         say("%s", cw ? cw : "-"); }
+        else if (!strcmp(w, "cdev")) { int ci = (int)LL(); A.callers[ci].dev = (uint8_t)LL(); say("1"); }
         else if (!strcmp(w, "kinit")) { A.k_tok = ORB_AUTH_KNOB_TOKENS; A.k_next = 0; A.k_last = 0; say("1"); }
         else if (!strcmp(w, "dump")) {
             orb_caller_t *c = &A.callers[(int)LL()];
@@ -675,8 +680,10 @@ int main(void)
 """
 
 
-def compile_cc(out="orb_auth_host_driver", extra=None, src=None):
-    """Builds the driver against orb_auth.c, or against the text in `src` (a mutation)."""
+def compile_cc(out="orb_auth_host_driver", extra=None, src=None, keys=True):
+    """Builds the driver against orb_auth.c, or against the text in `src` (a mutation). `keys`
+    turns the API-key switch on (-DORB_AUTH_KEYS=1, the suite's own default: every key test
+    below is the switch on); keys=False builds the firmware's v1.9.8 default, no define at all."""
     d = os.path.join(tempfile.gettempdir(), "orbauth-host")
     os.makedirs(d, exist_ok=True)
     src_c = os.path.join(d, "auth_driver.c")
@@ -689,7 +696,7 @@ def compile_cc(out="orb_auth_host_driver", extra=None, src=None):
             f.write(src)
     exe = os.path.join(d, out)
     cmd = [CC] + (list(extra) if extra else ["-std=c99", "-Wall", "-Wextra", "-Werror", "-O1"]) + \
-          ["-I", NET, "-I", APP, "-o", exe, src_c, orb_c, os.path.join(NET, "orb_crypto.c"),
+          (["-DORB_AUTH_KEYS=1"] if keys else []) + ["-I", NET, "-I", APP, "-o", exe, src_c, orb_c, os.path.join(NET, "orb_crypto.c"),
            os.path.join(APP, "orb_json.c")]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode:
@@ -1450,11 +1457,14 @@ def bodj(d):
     return hx(json.dumps(d, separators=(",", ":")).encode())
 
 
-def pair(name="Phone-One", kind="phone", kc=None, commit=None):
-    """Steps 1 and 2 of §3 against the core: returns (pair id, skC, pkC, begin, reveal)."""
+def pair(name="Phone-One", kind="phone", kc=None, commit=None, device=None):
+    """Steps 1 and 2 of §3 against the core: returns (pair id, skC, pkC, begin, reveal).
+    `device` is v1.9.8's optional field, sent only when given."""
     skc, pkc = kc if kc else o.keypair()
-    _, s1 = P.v("begin", 1, bodj({"name": name, "kind": kind,
-                                 "commit": commit if commit else o.commit(pkc)}))[:2]
+    body = {"name": name, "kind": kind, "commit": commit if commit else o.commit(pkc)}
+    if device is not None:
+        body["device"] = device
+    _, s1 = P.v("begin", 1, bodj(body))[:2]
     begin = json.loads(s1)
     _, s1 = P.v("reveal", 1, bodj({"pair": begin["pair"], "pub": hx(pkc)}))[:2]
     return begin["pair"], skc, pkc, begin, json.loads(s1)
@@ -1498,6 +1508,70 @@ def t_pair():
     st, s1 = P.v("wait", 1, bodj({"pair": pid}))[:2]
     check(st == "410" and json.loads(s1)["code"] == "no_pairing",
           "a kept answer past 30 s is not 410 no_pairing: %s %s" % (st, s1))
+
+
+def t_pair_device():
+    """v1.9.8 (owner, 2026-11-28): a Lenovo PC showed as "phone" because the page always paired
+    as one. The page now says what it runs on in begin's optional "device"; the orb keeps it in
+    the record (a spare blob byte older firmware writes zero and never reads), the paired list
+    says it as "device", and a pairing made before v1.9.8 — every one said "phone" — says
+    "device", the word for not knowing, rather than guess."""
+    def paired_as(device, name="Lenovo"):
+        clean_list()
+        pid = pair(name, device=device)[0]
+        P.v("ans", "yes", T0 + 9000)
+        w = json.loads(P.v("wait", 1, bodj({"pair": pid}))[1])
+        rows = json.loads(P.v("paired", 1)[1])["callers"]
+        return w, [c for c in rows if c["id"] == w.get("id")]
+    for device, want in [("computer", "computer"), ("phone", "phone"), ("device", "device"),
+                         (None, "device")]:
+        w, row = paired_as(device)
+        check(w.get("state") == "paired" and len(row) == 1 and row[0]["kind"] == "phone"
+              and row[0].get("device") == want,
+              "paired with device %r: the list says %r, want kind phone, device %r" % (device, row, want))
+    # the glass's own list and card say the same word
+    clean_list()
+    pair("Lenovo", device="computer")
+    g = P.v("glass", T0 + 5000)[1].split(";")
+    check(P.v("cword", 2, 2)[1] == "computer" and P.v("cword", 2, 0)[1] == "device" and
+          P.v("cword", 1, 0)[1] == "manager" and P.v("cword", 4, 1)[1] == "key",
+          "orb_auth_caller_word: %r" % [P.v("cword", k, d)[1] for k, d in ((2, 2), (2, 0), (1, 0), (4, 1))])
+    check(g[1] == "Lenovo", "the glass card for a computer: %r" % g)
+    # what begin refuses: a device for a caller that is not the page, and words it does not know
+    for kind, device in [("manager", "computer"), ("sdk", "phone"), ("phone", "laptop"),
+                         ("phone", 3), ("phone", "Computer")]:
+        clean_list()
+        st, s1 = P.v("begin", 1, bodj({"name": "X", "kind": kind, "commit": o.commit(o.keypair()[1]),
+                                       "device": device}))[:2]
+        check(st == "400" and json.loads(s1)["code"] == "bad_request",
+              "begin took kind %r device %r: %s %s" % (kind, device, st, s1))
+    # the record keeps it across a reboot; an old record (spare byte zero) and a byte this
+    # firmware does not know both read as unknown, and neither refuses the list
+    w, _ = paired_as("computer")
+    hexed = P.v("blob", "w")[2]
+    P.v("wipe"); P.v("init")
+    check(P.v("blob", "r", hexed)[1].startswith("1"), "the blob with a computer did not read back")
+    row = [c for c in json.loads(P.v("paired", 0)[1])["callers"] if c["id"] == w["id"]]
+    check(len(row) == 1 and row[0].get("device") == "computer", "a computer after a reload: %r" % row)
+    blob = bytearray.fromhex(hexed)
+    slot = [i for i in range(8) if blob[2 + i * 92 + 43] == 1 and blob[2 + i * 92 + 40] == 2][0]
+    check(blob[2 + slot * 92 + 85] == 2, "the computer is not in the record's byte 85")
+    for byte, want in [(0, "device"), (7, "device"), (1, "phone")]:
+        b2 = bytearray(blob)
+        b2[2 + slot * 92 + 85] = byte
+        b2[-32:] = hashlib.sha256(bytes(b2[:-32])).digest()
+        P.v("wipe"); P.v("init")
+        ok = P.v("blob", "r", b2.hex())[1].startswith("1")
+        row = [c for c in json.loads(P.v("paired", 0)[1])["callers"] if c["id"] == w["id"]]
+        check(ok and len(row) == 1 and row[0].get("device") == want,
+              "a record with device byte %d reads as %r, want %r" % (byte, row, want))
+    # the byte is a person's only: a key's or a manager's record writes it zero
+    clean_list()
+    P.v("setc", 2, KEY_ID, "Kettle", "key", 1, 31, hx(bytes([3] * 32)), EPOCH, 0)
+    P.v("cdev", 0, 2); P.v("cdev", 2, 2)
+    blob = bytes.fromhex(P.v("blob", "w")[2])
+    check(blob[2 + 0 * 92 + 85] == 0 and blob[2 + 2 * 92 + 85] == 0,
+          "a manager's or a key's record wrote a device byte")
 
 
 def t_pair_refusals():
@@ -2380,6 +2454,7 @@ MSGS = {  # design §8's table, verbatim, and the one thing the page shows the u
     "pairing_on_glass": (409, "a pairing is waiting on the orb's screen"),
     "not_app_on_glass": (409, "knob input goes to an app; show one first"),
     "not_armed":        (409, "a turn goes to an app that owns the knob; press first"),
+    "keys_off":         (403, "API keys are not available on this orb"),   # v1.9.8
 }
 
 
@@ -2856,11 +2931,50 @@ def t_page_lint():
 
 
 # --------------------------------------------------------------------- the run
-TESTS = [t_vectors, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair,
+TESTS = [t_vectors, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair, t_pair_device,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob, t_owner_epoch,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot, t_page_sessions, t_page_lifecycle, t_page_target, t_page_cases,
          t_page_lint]
+
+
+def t_keys_off():
+    """v1.9.8 (owner, 2026-11-28): built as the firmware ships it, no ORB_AUTH_KEYS define, the
+    orb does not answer to API keys at all — no key is minted, and neither a signed key nor a
+    bearer token opens anything, each with keys_off — while a person, a pairing and the paired
+    list are as they were. The suite's own driver (keys on) covers today's behaviour above."""
+    global P
+    on = P
+    P = Pipe(compile_cc(out="orb_auth_keys_off", keys=False))
+    try:
+        clean_list()
+        for ty, sc in [("signed", ["read"]), ("bearer", ["control"])]:
+            st, s1 = P.v("keys", 0, 1, hx(NONCE), bodj({"name": "K", "type": ty, "scopes": sc}))[:2]
+            j = json.loads(s1) if s1.startswith("{") else {}
+            check(st == "403" and j.get("code") == "keys_off" and
+                  j.get("error") == "API keys are not available on this orb",
+                  "keys off: a %s key was minted or refused otherwise: %s %s" % (ty, st, s1))
+        # a key on the list (as a later switch-on would find it) opens nothing, signed or bearer
+        P.v("setc", 2, KEY_ID, "Kettle", "key", 1, 31, hx(bytes([3] * 32)), EPOCH, 0)
+        P.v("setc", 3, "7777777788888888", "Remote", "key", 2, 16, hx(bytes([4] * 32)), EPOCH, 0)
+        v = gate("GET", "/api/v1/config", cid=KEY_ID, secret=bytes([3] * 32))
+        check(v.status == 403 and v.code == "keys_off", "keys off: a signed key read: %r" % v)
+        tok = o.bearer_header("7777777788888888", bytes([4] * 32))
+        v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}', auth=tok)
+        check(v.status == 403 and v.code == "keys_off" and not v.bearer,
+              "keys off: a bearer key reached control: %r" % v)
+        v = gate("POST", "/api/v1/control/knob", body=b'{"press":true}',
+                 auth="Bearer orbk_zzzzzzzzzzzzzzzz_" + "0" * 64)
+        check(v.status == 403 and v.code == "keys_off", "keys off: a malformed bearer token: %r" % v)
+        # people are unchanged: the manager signs, a phone pairs
+        check(gate("GET", "/api/v1/config", cid=MGR_ID, secret=MGR_SEC).status == 0,
+              "keys off: the manager could not read")
+        _, _, _, begin, rev = pair("Phone-Off")
+        check("pair" in begin and rev.get("state") == "confirm", "keys off: a phone could not pair: %r %r" % (begin, rev))
+        check(P.v("statusof", "keys_off")[1] == "403", "keys_off is not a 403")
+    finally:
+        P.close()
+        P = on
 
 
 def run_all():
@@ -2872,6 +2986,9 @@ def run_all():
             before = CHECKS[0]
             t()
             print("  %-16s %3d checks" % (t.__name__, CHECKS[0] - before), flush=True)
+        before = CHECKS[0]
+        t_keys_off()
+        print("  %-16s %3d checks" % ("t_keys_off", CHECKS[0] - before), flush=True)
     finally:
         P.close()
         P = None

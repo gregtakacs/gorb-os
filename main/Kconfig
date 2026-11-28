@@ -1,5 +1,17 @@
 menu "Orb networking"
 
+    config ORB_API_KEYS
+        bool "API keys (bearer and signed keys a paired person mints)"
+        default n
+        help
+            Off by default since v1.9.8 (a feature an owner turns on). While off
+            the orb does not answer to API keys at all: POST /api/v1/keys is
+            refused, and so is every request a key makes, bearer or signed, each
+            with keys_off ("API keys are not available on this orb"). /api/v1/status
+            says "keys":false and the settings page shows no API keys section.
+            Pairing, phones, Orb Manager and orbsdk are unchanged; the key code and
+            its storage stay, so turning this on restores today's behaviour.
+
     config ORB_NET_ENABLE
         bool "Bring up WiFi + the config-page HTTP server"
         default n

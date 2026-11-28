@@ -1770,6 +1770,12 @@ func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = append(rows, designRowsOf(t, bf)...)
+	// v1.9.8's API-key switch (v198-api-keys-switch.md) appends keys_off after BF §12's row.
+	ks, err := os.ReadFile(filepath.Join(filepath.Dir(designSpec(t)), "v198-api-keys-switch.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = append(rows, designRowsOf(t, ks)...)
 	if len(rows) != len(orbauth.Refusals) {
 		t.Fatalf("the amended design table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
 	}

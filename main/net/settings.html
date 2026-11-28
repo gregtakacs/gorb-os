@@ -194,9 +194,9 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
 </header>
 
 <div class="pairc" id="pairSec" hidden>
-  <h2>{{orb.settings.pair-this-phone}}</h2>
+  <h2 id="pairHead">{{orb.settings.pair-this-phone}}</h2>
   <div class="row">
-    <div class="lab">{{orb.settings.pairing}}<div class="help">{{orb.settings.pair-help}}</div></div>
+    <div class="lab">{{orb.settings.pairing}}<div class="help" id="pairHelp">{{orb.settings.pair-help}}</div></div>
     <div class="ctl"><input type="text" id="pairName" maxlength="32" value="{{orb.settings.pair-name-default}}" autocomplete="off" aria-label="{{orb.settings.pair-name-label}}"><button class="pri" id="pairBtn" type="button">{{orb.settings.pair-this-phone}}</button></div>
     <div class="msg" id="pairMsg"></div>
   </div>
@@ -762,17 +762,43 @@ function postJSON(url, body) {
   return call(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
+// ---- what this page runs on (v1.9.8, owner 2026-11-28) ----
+// A Lenovo PC paired as "this phone": the page said phone whatever it ran on. The browser's own
+// word when it has one (userAgentData.mobile), else the user agent: Android, iPhone, iPad or
+// Mobile is a phone, as is an iPad that calls itself a Mac (it has a touch screen; a Mac does
+// not); anything else is a computer; no user agent at all is a device. It goes with the pairing
+// as begin's "device", so the orb's list says what each caller is.
+function deviceOf(nav) {
+  var d = nav && nav.userAgentData;
+  if (d && typeof d.mobile === "boolean") return d.mobile ? "phone" : "computer";
+  var ua = String((nav && nav.userAgent) || "");
+  if (!ua) return "device";
+  if (/Android|iPhone|iPad|Mobile/.test(ua)) return "phone";
+  if (/Macintosh/.test(ua) && (nav.maxTouchPoints || 0) > 1) return "phone";
+  return "computer";
+}
+var DEV = deviceOf(typeof navigator === "undefined" ? null : navigator);
+function devW(phone, computer, device) { return DEV === "phone" ? phone : DEV === "computer" ? computer : device; }
+function pairWord() {
+  return devW(W("orb.settings.pair-this-phone"), W("orb.settings.pair-this-computer"), W("orb.settings.pair-this-device"));
+}
+
 // ---- the pairing flow, design §3: commit, reveal, six digits, the knob, wait ----
 function pairInit() {
   pairSec = $("pairSec"); pairName = $("pairName"); pairBtn = $("pairBtn");
   pairMsg = $("pairMsg"); locHint = $("locHint");
+  $("pairHead").textContent = pairWord();
+  pairBtn.textContent = pairWord();
+  $("pairHelp").textContent = devW(W("orb.settings.pair-help"), W("orb.settings.pair-help-computer"), W("orb.settings.pair-help-device"));
+  pairName.value = devW(W("orb.settings.pair-name-default"), W("orb.settings.pair-name-computer"), W("orb.settings.pair-name-device-default"));
+  pairName.setAttribute("aria-label", devW(W("orb.settings.pair-name-label"), W("orb.settings.pair-name-label-computer"), W("orb.settings.pair-name-label-device")));
   pairBtn.onclick = function () {
     var nm = pairName.value.trim();
     if (!nm.length || nm.length > 32) { say(pairMsg, W("orb.settings.name-length"), true); return; }
     pairBtn.disabled = true;
     say(pairMsg, W("orb.settings.pair-sending"));
     var skC = OA.random(32), pkC = OA.x25519Base(skC);
-    orbRawCall("/api/v1/pair/begin", { name: nm, kind: "phone", commit: OA.hex(OA.sha256(pkC)) })
+    orbRawCall("/api/v1/pair/begin", { name: nm, kind: "phone", device: DEV, commit: OA.hex(OA.sha256(pkC)) })
       .then(function (d) {
         if (d.status !== 200) throw pairErr(d);
         return orbRawCall("/api/v1/pair/reveal", { pair: d.j.pair, pub: OA.hex(pkC) })
@@ -794,7 +820,7 @@ function pairErr(d) {
 }
 function pairBack() {
   pairFlow++;
-  pairBtn.textContent = W("orb.settings.pair-this-phone");
+  pairBtn.textContent = pairWord();
   pairBtn.disabled = false;
   var conf = $("pairConf");
   if (conf) pairSec.removeChild(conf);
@@ -807,7 +833,7 @@ function pairShowCode(skC, pkC, pkoHex, id, code) {
   var conf = el("div", "row");
   conf.id = "pairConf";
   var lab = el("div", "lab");
-  lab.appendChild(el("div", "help", W("orb.settings.pair-number")));
+  lab.appendChild(el("div", "help", devW(W("orb.settings.pair-number"), W("orb.settings.pair-number-computer"), W("orb.settings.pair-number-device"))));
   lab.appendChild(el("div", "", shown));
   lab.appendChild(el("div", "help", W("orb.settings.pair-check")));
   var cancel = el("a", "", W("orb.settings.cancel"));
@@ -856,7 +882,11 @@ function kindText(c) {
   var k = c.kind;
   if (k === "manager") return W("orb.settings.kind-manager");
   if (k === "sdk") return W("orb.settings.kind-sdk");
-  if (k === "phone") return W("orb.settings.kind-phone");
+  if (k === "phone") {        /* v1.9.8: what it paired from; an older pairing cannot say: device */
+    if (c.device === "phone") return W("orb.settings.kind-phone");
+    if (c.device === "computer") return W("orb.settings.kind-computer");
+    return W("orb.settings.kind-device");
+  }
   var sc = (c.scopes || []).join(", ");             /* the scopes' own names, as the orb spells them */
   return W("orb.settings.kind-key", { scopes: c.type === "bearer" ? "control" : sc });
 }
@@ -876,7 +906,7 @@ function pairedDraw(d) {
   (d.callers || []).forEach(function (c) {
     var row = el("div", "row"), lab = el("div", "lab"), ctl = el("div", "ctl"), msg = el("div", "msg");
     var nm = el("div", "", c.name);
-    if (d.you && c.id === d.you) nm.appendChild(el("span", "", W("orb.settings.paired-you")));
+    if (d.you && c.id === d.you) nm.appendChild(el("span", "", devW(W("orb.settings.paired-you"), W("orb.settings.paired-you-computer"), W("orb.settings.paired-you-device"))));
     lab.appendChild(nm);
     lab.appendChild(el("div", "help", W("orb.settings.paired-line", { kind: kindText(c), use: useText(c) })));
     var rm = el("button", "act", W("orb.settings.remove"));
@@ -996,6 +1026,7 @@ function copyText(t) {
 // ---- the header: the orb's name, firmware, address; and the K2 gate on the rest ----
 var NAME = "";
 var STATUS_MAC = "";
+var KEYS_ON = false;     // /api/v1/status "keys": true on an orb that answers to API keys; older firmware says nothing, so off
 var MAIN = document.querySelector("main");
 function loadStatus() {
   return call("/api/v1/status").then(function (s) {
@@ -1007,13 +1038,16 @@ function loadStatus() {
     homeTip(s);
     $("wifi").textContent = s.state === "connected" ? W("orb.settings.wifi-connected", { signal: q, rssi: s.rssi }) : W("orb.settings.wifi-down", { state: s.state });
     STATUS_MAC = s.mac || "";
+    KEYS_ON = s.keys === true;              /* v1.9.8: the firmware's API-key switch, off by default */
     clockSync(s);
     ORB_NEEDS = s.auth === 1;
     if (!ORB_NEEDS) return pairedRun();           // older firmware: no pairing, unsigned as before
     CUR = pairRecall(STATUS_MAC);
     if (CUR) return OPEN_ASK ? openAsked() : pairedRun();
     authView("unpaired");
-    if (OPEN_ASK) say(pairMsg, W("orb.settings.pair-to-open", { slug: OPEN_ASK }));
+    if (OPEN_ASK) say(pairMsg, devW(W("orb.settings.pair-to-open", { slug: OPEN_ASK }),
+                                    W("orb.settings.pair-to-open-computer", { slug: OPEN_ASK }),
+                                    W("orb.settings.pair-to-open-device", { slug: OPEN_ASK })));
     return null;
   });
 }
@@ -1028,7 +1062,7 @@ function authView(mode) {
   ["tabs", "p-themes", "p-settings", "resetSec"].forEach(function (id) { $(id).hidden = unp; });
   pairSec.hidden = !unp;
   $("pairedSec").hidden = !paired;
-  $("keysSec").hidden = !paired;
+  $("keysSec").hidden = !paired || !KEYS_ON;   // keys off: no API keys section at all
   if (mode === "unpaired") {
     pairBack();
     // K2b §5: the pairing belongs to the address this page was opened at, so no mDNS name is
@@ -1040,7 +1074,7 @@ function authView(mode) {
     pairedBox = $("paired");
     keysBox = $("keysForm");
     keysBody = $("keyOut");
-    keysDraw();
+    if (KEYS_ON) keysDraw();
     loadPaired().then(null, function (e) { fail(e); });
   }
 }

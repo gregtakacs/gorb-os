@@ -170,7 +170,8 @@ async function flush(n) { for (var i = 0; i < (n || 600); i++) await Promise.res
 var REQ, FACTORY_Q, WAIT_Q, CANCEL_Q, NET_FAIL;
 var ANSWERS = {
   "/api/v1/status": { name: "Gold", fw: "1.2.3-k2b", ip: "192.168.2.34", mac: "aabbccddeeff",
-                      state: "connected", rssi: -55, epoch: 1780000000, boot: "b007cafe", auth: 1 },
+                      state: "connected", rssi: -55, epoch: 1780000000, boot: "b007cafe", auth: 1,
+                      keys: true },   // v1.9.8: an orb with the API-key switch on, so the key form is drawn
   "/api/v1/display": { dim: 0, timeout_s: 300 },
   "/api/v1/units": {},
   "/api/v1/sound": { volume: 40 },

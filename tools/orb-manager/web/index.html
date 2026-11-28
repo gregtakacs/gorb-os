@@ -191,7 +191,9 @@
     <div class="row">
       <button id="pr-pair" class="ghost" type="button" data-w-title="hub.page.pair-over-the-lan-the-orb-shows-a" data-w="hub.page.pair"></button>
       <button id="pr-cable" class="ghost" type="button" hidden data-w-title="hub.page.pair-over-the-usb-cable-this-hub" data-w="hub.page.pair-over-the-cable"></button>
-      <button id="pr-newkey" class="ghost" type="button" data-w-title="hub.page.mint-an-api-key-this-orb-will-accept" data-w="hub.page.new-api-key"></button>
+      <!-- v1.9.8: shown only for an orb whose status says "keys": true (its firmware's API-key
+           switch on; off by default since v1.9.8, and older orbs do not say). -->
+      <button id="pr-newkey" class="ghost" type="button" hidden data-w-title="hub.page.mint-an-api-key-this-orb-will-accept" data-w="hub.page.new-api-key"></button>
     </div>
     <!-- The handshake's one visible moment: six digits the orb prints too, and the
          instruction that makes the press mean yes. -->

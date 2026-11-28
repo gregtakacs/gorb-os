@@ -132,6 +132,7 @@ function orbTabsReset() {
   pairBar(false);
   $("#pr-code").hidden = true;
   $("#pr-form").hidden = true;
+  $("#pr-newkey").hidden = true;  // until this board's status says its keys are on
   $("#pr-key").hidden = true;
   $("#pr-key-value").textContent = "";
   themeFaceReset();
@@ -154,6 +155,7 @@ function orbTabsReset() {
 function orbTabsStatus(st) {
   fwStamp = (st && st.fw) || "";
   pairAuthSeen(!!(st && st.auth === 1));   // the switch-over bar reads the same line
+  pairKeysSeen(!!(st && st.keys === true));
   showTab(tabNow);   // re-assert the shape; the faces themselves refresh on press
   warmBadges();
 }
@@ -2637,6 +2639,15 @@ async function pairCablePress() {
     msg.textContent = String(e.message || e);
     pairNoticed(msg.textContent);
   }
+}
+
+// v1.9.8 (owner, 2026-11-28): API keys are a feature an orb's firmware turns on, off by default.
+// New API key is offered only to an orb whose status says "keys": true; any other orb (v1.9.8's
+// default, and every older orb, which does not say) has no mint form here, and one left open
+// from another orb closes.
+function pairKeysSeen(on) {
+  $("#pr-newkey").hidden = !on;
+  if (!on) $("#pr-form").hidden = true;
 }
 
 // --- the key door: mint once, show once, forget on Done -------------------------

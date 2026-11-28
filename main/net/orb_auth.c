@@ -72,6 +72,8 @@ static const orb_msg_t MSGS[] = {
     /* BF §12 (docs/specs/bf-v191-bench-fixes-firmware.md §12.1): the orb changed owner since
      * this caller paired, so it holds nothing here any more. */
     { "paired_before_owner_change", 401, "this orb has a new owner since this was paired: pair again" },
+    /* v1.9.8: ORB_AUTH_KEYS off (orb_auth.h) — a key, its creation and every request it makes */
+    { "keys_off",          403, "API keys are not available on this orb" },
 };
 
 const char *orb_auth_sentence(const char *code)
@@ -127,6 +129,12 @@ const char *orb_auth_kind_name(uint8_t kind)
     case ORB_KIND_KEY:     return "key";
     default:               return NULL;
     }
+}
+
+const char *orb_auth_caller_word(uint8_t kind, uint8_t dev)
+{
+    if (kind != ORB_KIND_PHONE) return orb_auth_kind_name(kind);
+    return dev == ORB_DEV_PHONE ? "phone" : dev == ORB_DEV_COMPUTER ? "computer" : "device";
 }
 
 /* ---- small helpers ---------------------------------------------------------------- */
@@ -472,6 +480,7 @@ static void pair_drop(orb_auth_t *a)
     memset(a->p_end, 0, sizeof a->p_end);
     memset(a->p_id, 0, sizeof a->p_id);
     a->p_kind = 0;
+    a->p_dev = ORB_DEV_UNKNOWN;
     a->p_st = 0;
 }
 
@@ -864,6 +873,7 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
         return refuse(v, 403, "forbidden");
     /* 5. a bearer key: replayable by anyone who watches the LAN, so control only (§5) */
     if (r->authorization && strncmp(r->authorization, "Bearer ", 7) == 0) {
+        if (!ORB_AUTH_KEYS) return refuse(v, 403, "keys_off");   /* v1.9.8: no key is read */
         const char *tok = r->authorization + 7;
         const size_t tl = strlen(tok);
         uint8_t bid[8], bsec[32];
@@ -888,6 +898,8 @@ void orb_auth_check(orb_auth_t *a, const orb_auth_req_t *r, orb_auth_verdict_t *
     i = find_id(a, id);
     if (i < 0 || (a->callers[i].kind == ORB_KIND_KEY && a->callers[i].type == ORB_KEY_BEARER))
         return refuse(v, 401, "unpaired");
+    if (!ORB_AUTH_KEYS && a->callers[i].kind == ORB_KIND_KEY)   /* v1.9.8: keys are off */
+        return refuse(v, 403, "keys_off");
     /* 7. one boot only: the nonce store dies with the boot, so must the signature */
     if (!hex_field(r->boot, boot, 16) || !orb_ct_eq(boot, a->boot, 16))
         return refuse(v, 401, "stale_boot");
@@ -1069,7 +1081,9 @@ typedef struct {
 /* Pulls one flat object whose members are exactly `keys` — each once, no extras, nothing
  * nested the route did not ask for. False is the route's 400 bad_request. A truncated key or
  * value counts as malformed rather than as a shorter one (orb_json.h). */
-static bool body_scan(const char *body, size_t n, const char *const *keys, int nk, fld_t *f)
+/* body_scan with the first nreq keys required and the rest optional (absent: type 0). */
+static bool body_scan_opt(const char *body, size_t n, const char *const *keys, int nk, int nreq,
+                          fld_t *f)
 {
     orb_json_t j;
     orb_json_tok_t t;
@@ -1105,8 +1119,13 @@ static bool body_scan(const char *body, size_t n, const char *const *keys, int n
         }
     }
     if (orb_json_next(&j, &t) != ORB_JSON_END) return false;         /* anything after the } */
-    for (i = 0; i < nk; i++) if (f[i].type == 0) return false;       /* a key nobody sent */
+    for (i = 0; i < nreq; i++) if (f[i].type == 0) return false;     /* a key nobody sent */
     return true;
+}
+
+static bool body_scan(const char *body, size_t n, const char *const *keys, int nk, fld_t *f)
+{
+    return body_scan_opt(body, n, keys, nk, nk, f);
 }
 
 /* A fixed answer, in the caller's buffer: 200, or 413 when it does not fit. */
@@ -1174,20 +1193,30 @@ static void code_of(const uint8_t pkc[32], const uint8_t pko[32], char out[7])
 int orb_auth_pair_begin(orb_auth_t *a, bool json_ct, const char *body, size_t n,
                         int64_t now, char *out, size_t cap)
 {
-    static const char *const KEYS[] = { "name", "kind", "commit" };
-    fld_t f[3];
+    /* v1.9.8: "device" is optional — "phone", "computer" or "device" (unknown), and only for
+     * kind phone, the page's own pairing; anything else is a bad request, like any field. */
+    static const char *const KEYS[] = { "name", "kind", "commit", "device" };
+    fld_t f[4];
     const char *bad = body_pre(json_ct, n);
     int kind, rc;
+    uint8_t dev = ORB_DEV_UNKNOWN;
     uint8_t commit[32];
     sb_t b;
 
     if (!out || cap == 0) return 500;
     if (bad) return deny(a, now, bad, out, cap);
-    if (!body_scan(body, n, KEYS, 3, f)) return deny(a, now, "bad_request", out, cap);
+    if (!body_scan_opt(body, n, KEYS, 4, 3, f)) return deny(a, now, "bad_request", out, cap);
     if (f[0].type != ORB_JSON_STR || f[0].trunc || !name_ok(f[0].s, strlen(f[0].s)))
         return deny(a, now, "bad_request", out, cap);
     kind = (f[1].type == ORB_JSON_STR && !f[1].trunc) ? kind_of_name(f[1].s) : 0;
     if (kind == 0 || kind == ORB_KIND_KEY) return deny(a, now, "bad_request", out, cap);
+    if (f[3].type != 0) {
+        if (kind != ORB_KIND_PHONE || f[3].type != ORB_JSON_STR || f[3].trunc)
+            return deny(a, now, "bad_request", out, cap);
+        if (strcmp(f[3].s, "phone") == 0)         dev = ORB_DEV_PHONE;
+        else if (strcmp(f[3].s, "computer") == 0) dev = ORB_DEV_COMPUTER;
+        else if (strcmp(f[3].s, "device") != 0)   return deny(a, now, "bad_request", out, cap);
+    }
     if (f[2].type != ORB_JSON_STR || !hex_field(f[2].s, commit, sizeof commit))
         return deny(a, now, "bad_request", out, cap);
     pair_prune(a, now);
@@ -1204,6 +1233,7 @@ int orb_auth_pair_begin(orb_auth_t *a, bool json_ct, const char *body, size_t n,
     memcpy(a->p_commit, commit, 32);
     memcpy(a->p_name, f[0].s, strlen(f[0].s));
     a->p_kind = (uint8_t)kind;
+    a->p_dev = dev;
     a->p_begin = now;
     a->p_st = P_BEGIN;
     b.p = out; b.n = 0; b.cap = cap; b.over = false;
@@ -1341,6 +1371,7 @@ void orb_auth_pair_answer(orb_auth_t *a, bool yes, int64_t now)
                       strlen(a->p_name), now, sec);
     orb_wipe(sec, sizeof sec);
     if (slot < 0) { pair_drop(a); return; }
+    a->callers[slot].dev = a->p_dev;          /* new_caller has set dirty: saved with it */
     memcpy(a->p_cid, a->callers[slot].id, 8);
     a->p_st = P_PAIRED;
     a->p_answer = now;
@@ -1547,6 +1578,7 @@ int orb_auth_keys_create(orb_auth_t *a, int creator, const char *nonce_hex, bool
     sb_t b;
 
     if (!out || cap == 0) return 500;
+    if (!ORB_AUTH_KEYS) return deny(a, now, "keys_off", out, cap);   /* v1.9.8: nothing minted */
     if (bad) return deny(a, now, bad, out, cap);
     /* The nonce is the wrap's second ingredient, so a malformed one is a bad request before
      * anything is looked at. */
@@ -1648,6 +1680,11 @@ int orb_auth_paired_json(const orb_auth_t *a, int you, char *out, size_t cap)
         sb_str(&b, "\",\"kind\":\"");
         sb_str(&b, orb_auth_kind_name(c->kind));
         sb_ch(&b, '"');
+        if (c->kind == ORB_KIND_PHONE) {          /* v1.9.8: what it paired from, or "device" */
+            sb_str(&b, ",\"device\":\"");
+            sb_str(&b, orb_auth_caller_word(c->kind, c->dev));
+            sb_ch(&b, '"');
+        }
         if (c->kind == ORB_KIND_KEY) {
             sb_str(&b, ",\"type\":\"");
             sb_str(&b, c->type >= 1 && c->type <= 2 ? KEY_TYPES[c->type - 1] : "");
@@ -1891,6 +1928,9 @@ bool orb_auth_knob_take(orb_auth_t *a, int64_t now_ms)
 #define BLOB_CREATED   44
 #define BLOB_USE       48
 #define BLOB_NAME      52
+#define BLOB_DEV       85          /* v1.9.8: a person's ORB_DEV_*, the first of the three spare
+                                    * bytes after the name: older firmware wrote them zero (and so
+                                    * reads as unknown here) and never reads them back */
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -1934,6 +1974,7 @@ size_t orb_auth_blob_write(const orb_auth_t *a, uint8_t *out, size_t cap)
         put32(r + BLOB_CREATED, c->created);
         put32(r + BLOB_USE, c->last_use);
         memcpy(r + BLOB_NAME, c->name, sizeof c->name);
+        if (c->kind == ORB_KIND_PHONE) r[BLOB_DEV] = c->dev;
         put32(r + BLOB_EPOCH, c->epoch);
     }
     orb_sha256(out, n - 32, out + n - 32);
@@ -2001,6 +2042,11 @@ bool orb_auth_blob_read(orb_auth_t *a, const uint8_t *in, size_t n)
         c->last_use = get32(r + BLOB_USE);
         memcpy(c->name, r + BLOB_NAME, ORB_AUTH_NAME_MAX);
         c->epoch = rec == BLOB_REC ? get32(r + BLOB_EPOCH) : 0;
+        /* v1.9.8: a value this firmware does not know reads as unknown, never as a refusal of
+         * the list: these bytes were never checked, so a later firmware may use them too */
+        c->dev = c->kind == ORB_KIND_PHONE && (r[BLOB_DEV] == ORB_DEV_PHONE ||
+                                               r[BLOB_DEV] == ORB_DEV_COMPUTER)
+                 ? r[BLOB_DEV] : ORB_DEV_UNKNOWN;
     }
     a->ncallers = (uint8_t)used;
     orb_auth_saved(a);

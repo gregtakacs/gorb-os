@@ -36,6 +36,7 @@
 #include "orb_https.h"
 #include "orb_io_window.h"     /* OM F3: the firmware fetch is heavy I/O to a live app's budget */
 #include "orb_jobs.h"
+#include "orb_sched.h"           /* v1.9.8: the dial's pace in the report */
 #include "orb_link_badge.h"    /* BF v1.9.1: the glass's notes (arriving, the cable's toasts) */
 #include "orb_net.h"           /* the bulk lane and the copy arc the LAN doors use */
 #include "orb_ota_stage.h"     /* OM F3: the one firmware stager, now also the site's door */
@@ -423,6 +424,18 @@ static void report_owed(void);
  * POST, so a power cut between the two leaves a re-send, which the site's 404 makes harmless. */
 static int report(const orb_studio_report_t *r)
 {
+    /* v1.9.8: a report that carries the holds carries the dial's pace too, once the site reads it
+     * (CONFIG_ORB_STUDIO_REPORT_PACE, off until orb-os-net takes "pace": see the v1.9.8 notes) */
+    orb_studio_report_t rp = *r;
+    r = &rp;
+#if CONFIG_ORB_STUDIO_REPORT_PACE
+    if (rp.holds && !rp.pace_app) {
+        uint32_t asks = 0, runs = 0;
+        orb_sched_pace(&asks, &runs, NULL);
+        const orb_app_t *cur = orb_app_current();
+        if (asks && runs && cur && cur->slug) { rp.pace_app = cur->slug; rp.pace_asks = (int)asks; rp.pace_runs = (int)runs; }
+    }
+#endif
     orb_studio_rpt_t rec = { 0 };
     const bool owed = journal_wants(r) && journal_before(r, &rec);
     const int n = orb_studio_core_report_body(s_body, sizeof s_body, r);

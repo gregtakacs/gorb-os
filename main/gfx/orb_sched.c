@@ -1270,6 +1270,14 @@ static void jank_book(uint32_t t_start_ms)
     s_jank_prev_ms = t_start_ms;
 }
 
+void orb_sched_pace(uint32_t *asks, uint32_t *runs, uint32_t *floor)
+{
+    const bool known = s_dial_n > 0;
+    if (asks)  *asks  = known ? orb_sched_pick_rung(s_dial_asks, s_dial_n, ORB_SCHED_FPS_CEILING) : 0;
+    if (runs)  *runs  = known ? s_rung_fps : 0;
+    if (floor) *floor = known ? s_floor_fps : 0;
+}
+
 void orb_sched_jank_snapshot(orb_sched_jank_t *out)
 {
     *out = s_jank;

@@ -1,5 +1,15 @@
 menu "Orb networking"
 
+    config ORB_STUDIO_REPORT_PACE
+        bool "Report the dial's pace to Orb Studio (asked fps, running fps)"
+        default n
+        help
+            v1.9.8: a report that carries the holds also carries
+            "pace":{"app","asks","runs"}, so the site can say "runs at 8 fps".
+            Off until orb-os-net's report reader takes the key: it refuses any
+            key it does not know, which would cost the whole report. The same
+            numbers are in /api/v1/status?full=1 ("pace") either way.
+
     config ORB_API_KEYS
         bool "API keys (bearer and signed keys a paired person mints)"
         default n

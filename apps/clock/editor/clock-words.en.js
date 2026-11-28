@@ -385,6 +385,7 @@
   "clock.flat-cut": { "text": "flat cut" },
   "clock.value-mm": { "text": " · {value} mm" },
   "clock.printed-or-applied-text-a-logo-or-a": { "text": "Printed or applied text, a logo or a mark" },
+  "clock.plan-steps-down-across-plates": { "text": "The plan asks {fps} fps, but the seconds hand crosses a moving part on {cov}% of its beats, and the orb repaints it each time: it runs at {pace} fps" },
   "clock.hide-diagnostics": { "text": "Hide diagnostics" },
   "clock.close-the-frame-inspector": { "text": "Close the frame inspector", "hint": "The x on the strip under the stage; Escape closes it too, and the stage plays again" },
   "clock.diagnostics": { "text": "Diagnostics" },

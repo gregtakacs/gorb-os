@@ -260,6 +260,7 @@ int main(void)
                 rp.work_sentence = kv("work_sentence"); rp.work_declined = kvn("work_declined", 0);
                 rp.holds = hh ? &h : NULL;
                 rp.has_worn = kvn("has_worn", 0); rp.worn = kvn("worn", 0); rp.worn_why = kv("worn_why");
+                rp.pace_app = kv("pace_app"); rp.pace_asks = (int)kvn("pace_asks", 0); rp.pace_runs = (int)kvn("pace_runs", 0);
                 r = orb_studio_core_report_body(out, cap, &rp);
             }
             if (r < 0) puts("BODY -1"); else printf("BODY %d %s\n", r, out);
@@ -958,6 +959,22 @@ def core_checks(exe):
         j = json.loads(b[1]) if b else {}
         ck("check-in body carries lan but never fetch",
            b and j.get("lan") == {"ip": "192.168.1.23"} and "fetch" not in j)
+        # ---- v1.9.8: the dial's pace rides a report beside the holds (when the build sends it) -----------
+        b = body("E", pace_app="clock", pace_asks=12, pace_runs=8, holds_fw=HF, holds_free=1)
+        j = json.loads(b[1]) if b else {}
+        ck("v1.9.8 a report carries pace {app, asks, runs} before the holds",
+           b and j.get("pace") == {"app": "clock", "asks": 12, "runs": 8} and list(j) == ["pace", "holds"])
+        for bad in [dict(pace_app="Bad Slug", pace_asks=12, pace_runs=8), dict(pace_app="clock", pace_asks=0, pace_runs=8),
+                    dict(pace_app="clock", pace_asks=12, pace_runs=61), dict(pace_app="clock", pace_asks=-1, pace_runs=4)]:
+            ck("v1.9.8 a pace out of its grammar is no body: %r" % bad, body("E", **bad) is None)
+        b = body("E", holds_fw=HF, holds_free=1)
+        ck("v1.9.8 no pace without one", b and "pace" not in json.loads(b[1]))
+        glue = open(os.path.join(ROOT, "main", "net", "orb_studio.c"), encoding="utf-8").read()
+        ck("v1.9.8 the pace is sent only under CONFIG_ORB_STUDIO_REPORT_PACE (the site refuses an unknown key)",
+           re.search(r"#if CONFIG_ORB_STUDIO_REPORT_PACE\s+if \(rp\.holds && !rp\.pace_app\)", glue) is not None and
+           "config ORB_STUDIO_REPORT_PACE" in open(os.path.join(ROOT, "main", "Kconfig")).read() and
+           re.search(r"config ORB_STUDIO_REPORT_PACE\n(.*\n){1,2}\s+default n", open(os.path.join(ROOT, "main", "Kconfig")).read()) is not None)
+
         # ---- OM F1 (§3.1): the report's work part, after app ---------------------------------------------
         b = body("E", work_id="w1", work_ok=1)
         ck("report work ok", b and json.loads(b[1]) == {"work": {"id": "w1", "ok": True}})

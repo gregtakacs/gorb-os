@@ -143,8 +143,28 @@ class Component extends DCLogic {
      * October, before ink spans) must not bill the same crossings again. b.fps stays the bank's
      * own tempo (the gears, which the preview steps through); the rate quoted is the hands'. */
     const q = b.plan || b.quote;
-    if (q) Object.assign(b.dev, { model: b.dev.pace, pace: q.fps, need: q.fps, gears: WatchEngine.gearTempo(q.gears), prepaint: !!q.prepaint, planned: true,
+    /* v1.9.8 (owner 2026-11-28, the orb's own log): the plan over-promises a sweep across plates.
+     * "Modern" baked beat sweep 12/s and the orb logged RUNG 12->8 fps (measured floor 9): the
+     * plan's frame price (EST4, fitted on dials whose wedge crossed no plate) does not see the
+     * re-composite the commit pays on every beat the wedge overlaps a plate (orb_gfx.c restores
+     * the marked rows and re-blits every layer over them; orb_sched.c's floor is that cost
+     * measured). Where the wedge crosses a plate that MOVES (covMoving: a running sub-seconds, a
+     * turning wheel; a still plate restores from the plate and the plan holds, Calendar's 15/5),
+     * the glass holds the lower of the plan's rate and the model priced AT that rate over those
+     * plates (Modern's running seconds at 12: under 9.8), and,
+     * the orb's scheduler running only its ladder's rungs below its ceiling (orb_sched.c
+     * RUNG_LADDER 12, 8, 4, 2, 1), what it says is the rung the orb would step down to (9 -> 8).
+     * A dial whose wedge crosses nothing keeps the plan's rate: Speedster (cov 0) flushes
+     * 45-53 ms a frame with its 9 moving rows, inside 15 fps's 66.7 ms less the ~17 ms of idle
+     * and TE the budget above holds back, so its 15 stands. */
+    let qPace = q ? q.fps : 0;
+    if (q && b.dev.covMoving > 0) {
+      const at = this._devPace(Object.assign({}, b, { fps: q.fps }));
+      if (at.paceMoving < q.fps) qPace = [12, 8, 4, 2, 1].find((r) => r <= at.paceMoving) || 1;
+    }
+    if (q) Object.assign(b.dev, { model: b.dev.pace, pace: qPace, need: q.fps, gears: WatchEngine.gearTempo(q.gears), prepaint: !!q.prepaint, planned: true, steps: qPace < q.fps,
       why: (q.gears ? (q.prepaint ? CW('clock.the-plan-priced-for-this-dial-hands', { fps: q.fps, geartempo: WatchEngine.gearTempo(q.gears) }) : CW('clock.the-plan-priced-for-this-dial-hands-2', { fps: q.fps, geartempo: WatchEngine.gearTempo(q.gears) })) : (q.prepaint ? CW('clock.the-plan-priced-for-this-dial-hands-3', { fps: q.fps }) : CW('clock.the-plan-priced-for-this-dial-hands-4', { fps: q.fps }))) });
+    if (q && qPace < q.fps) b.dev.why = CW('clock.plan-steps-down-across-plates', { fps: q.fps, pace: qPace, cov: Math.round(b.dev.covMoving * 100) });
     return b;
   }
   /* The tempo the preview must play at and the tempo the readout quotes: the
@@ -229,7 +249,7 @@ class Component extends DCLogic {
       // centre the sweep circles (a date ring under the dial) is crossed on every one
       const dc = Math.hypot(p[0] - 233, p[1] - 233);
       if (dc - r > tip || dc + r < 18) return;
-      crossed.push(dc <= r ? { full: true } : { angle: (Math.atan2(p[0] - 233, 233 - p[1]) * 180) / Math.PI, dist: dc, size: r * 2 });
+      crossed.push(dc <= r ? { full: true, moving: true } : { angle: (Math.atan2(p[0] - 233, 233 - p[1]) * 180) / Math.PI, dist: dc, size: r * 2, moving: true });
     });
     const n = crossed.length;
     if (!n) { out.why = CW('clock.still-dial-sweeps-clear-of-every'); return out; }
@@ -256,6 +276,13 @@ class Component extends DCLogic {
       return Math.min(1, deg / 360);
     };
     const cov = out.cov = covOf(crossed);
+    /* v1.9.8: the crossed plates that move under the sweep -- a sub-dial running its own seconds,
+     * a wheel that turns as a row: the orb cannot restore those rows from the still plate, so the
+     * wedge re-composites them on every beat it overlaps, whatever the plan priced (Modern's running
+     * seconds: 12 asked, 8 held). A still plate (Calendar's) restores from the plate and holds the
+     * plan (15/5 held on the glass). budget() reads this beside a priced plan. */
+    const runs = (x) => x.moving || (x.type === 'subdial' && (D.comps || []).some((k) => k.host === x.id && k.type === 'hand' && k.shows === 'second'));
+    out.covMoving = covOf(crossed.filter(runs));
     /* D43 P4b: a sub-dial face lifted among the hands is a still row ABOVE the sweep, so
      * on every beat the wedge crosses it the device paints the face again on top — one
      * more plate-sized blit on exactly those beats. Priced as one plain crossed-plate
@@ -305,6 +332,7 @@ class Component extends DCLogic {
     const est = (raw) => Math.max(4, Math.min(b.fps, Math.round(raw)));
     const K_LIFT = 1.16;
     out.pace = est(b.fps * (1 - (shOn ? K_TWIN : K_PLAIN) * cov - K_LIFT * covLift));
+    out.paceMoving = est(b.fps * (1 - (shOn ? K_TWIN : K_PLAIN) * out.covMoving));
     const plain = est(b.fps * (1 - K_PLAIN * cov - K_LIFT * covLift));
     if (out.pace < out.need) out.why = (tickN ? (n > 1 ? (covLift > 0 ? CW('clock.tickn-ticks-a-second-cross-n-plates', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.tickn-ticks-a-second-cross-n-plates-2', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace })) : (covLift > 0 ? CW('clock.tickn-ticks-a-second-cross-n-plate', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.tickn-ticks-a-second-cross-n-plate-2', { tickn: tickN, n: n, cov: Math.round(cov * 100), pace: out.pace }))) : (n > 1 ? (covLift > 0 ? CW('clock.sweep-crosses-n-plates-on-cov-of', { n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.sweep-crosses-n-plates-on-cov-of-2', { n: n, cov: Math.round(cov * 100), pace: out.pace })) : (covLift > 0 ? CW('clock.sweep-crosses-n-plate-on-cov-of', { n: n, cov: Math.round(cov * 100), pace: out.pace, covlift: Math.round(covLift * 100) }) : CW('clock.sweep-crosses-n-plate-on-cov-of-2', { n: n, cov: Math.round(cov * 100), pace: out.pace })))) + (shOn && plain > out.pace ? ' ' + CW('clock.cast-shadows-off-predicts-plain-fps', { plain: plain }) : '');
     return out;

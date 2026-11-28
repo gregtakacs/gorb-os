@@ -1220,6 +1220,17 @@ int orb_studio_core_report_body(char *out, size_t cap, const orb_studio_report_t
         }
         put(&w, "]}");
     }
+    if (r->pace_app) {
+        if (!orb_studio_slug_ok(r->pace_app) || r->pace_asks < 1 || r->pace_asks > 60 ||
+            r->pace_runs < 1 || r->pace_runs > 60) return -1;
+        put(&w, parts++ ? ",\"pace\":{\"app\":" : "\"pace\":{\"app\":");
+        put_str(&w, r->pace_app);
+        put(&w, ",\"asks\":");
+        putf_u(&w, (unsigned long)r->pace_asks);
+        put(&w, ",\"runs\":");
+        putf_u(&w, (unsigned long)r->pace_runs);
+        put(&w, "}");
+    }
     if (r->holds) {
         if (!r->holds->firmware) return -1;
         put(&w, parts++ ? ",\"holds\":" : "\"holds\":");

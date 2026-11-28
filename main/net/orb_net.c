@@ -2654,7 +2654,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1334 B, full 6468 B, against the
+     * frame grows past what is claimed here. Plain 1334 B, full 6540 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
      * that block beside them — %s of true or false, so the full frame moved 6364 →
@@ -2667,7 +2667,8 @@ static esp_err_t h_status(httpd_req_t *req)
      * PSRAM, which httpd copies out of, so the KB costs no internal RAM); the setup page's
      * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B; BF10's
      * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B; v1.9.8's "keys" (the
-     * API-key switch, %s of true or false) took 50 B of each, to 1334 and 6468 B: the plain
+     * API-key switch, %s of true or false) took 50 B of each, to 1334 and 6468 B, and the full frame's "pace" (v1.9.8, three u32) 72 B
+     * more, to 6540 B: the plain
      * frame keeps about 5.8 KB of headroom, the full frame about 750 B — the full frame is
      * still the one to size a new diagnostic against. */
     EXT_RAM_BSS_ATTR static char json[7168];
@@ -2990,6 +2991,8 @@ static esp_err_t h_status(httpd_req_t *req)
     int cv_state = 0;
     uint32_t cv_fails = 0, cv_rec = 0;
     orb_bg_canvas_state(&cv_state, &cv_fails, &cv_rec);
+    uint32_t pace_asks = 0, pace_runs = 0, pace_floor = 0;
+    orb_sched_pace(&pace_asks, &pace_runs, &pace_floor);
     const int n = snprintf(json, sizeof(json),
         "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
         "\"heap_internal\":%u,\"heap_internal_largest\":%u,\"heap_psram\":%u,"
@@ -3093,6 +3096,8 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"worst_dark_mg\":%d,\"stamps\":%u,\"writes_failed\":%u,"
         "\"moves\":%u,\"glass\":\"%s\"},"
         "\"rst\":%d,\"rst_name\":\"%s\",\"dev_mode\":%s,%s%s"
+        /* v1.9.8: the dial's pace (orb_sched_pace): what the theme asks, what the glass runs */
+        "\"pace\":{\"asks\":%lu,\"runs\":%lu,\"floor\":%lu},"
         "\"auth\":1,\"keys\":%s,\"boot\":\"%s\",\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
@@ -3163,6 +3168,7 @@ static esp_err_t h_status(httpd_req_t *req)
         (orb_app_current() && orb_app_current()->slug) ? orb_app_current()->slug : "",
         rst, rst_nm, orb_sigstore_devmode() ? "true" : "false", panic_json ? panic_json : "",
         photo_json ? photo_json : "",
+        (unsigned long)pace_asks, (unsigned long)pace_runs, (unsigned long)pace_floor,
         ORB_AUTH_KEYS_JSON, boot32,              /* v1.9.8: the API-key switch */
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 

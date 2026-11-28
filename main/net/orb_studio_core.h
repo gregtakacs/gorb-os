@@ -345,6 +345,10 @@ typedef struct {
     bool        has_seed;   bool seed_ok; const char *seed_sentence;   /* a sentence rides ok too */
     /* holds: NULL = absent */
     const orb_studio_holds_t *holds;
+    /* v1.9.8: the dial's pace (orb_sched_pace): pace_app NULL = absent. "pace":{"app","asks",
+     * "runs"}, asks and runs 1..60. Sent only while the build says the site reads it
+     * (CONFIG_ORB_STUDIO_REPORT_PACE): the site's report reader refuses a key it does not know. */
+    const char *pace_app;   int pace_asks;  int pace_runs;
     /* BF7/BF8 (bf-v191 firmware §7.3): the delivery's worn, false = absent. worn_why is one
      * of ORB_STUDIO_WORN_WHYS when !worn; a word outside it leaves worn out of the body.
      * v1.92 ruling 5 (design §6) adds the eighth word: "store-only" rides with worn:false for a

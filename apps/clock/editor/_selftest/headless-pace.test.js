@@ -99,5 +99,31 @@ eq(iQ.sweepBeat3(null), 0, 'an unpriced dial names no beat (the bake falls back,
 stubB({ fps: 15, dev: { model: 4, pace: 15, planned: true }, quote: { fps: 15, gears: 0 } });
 eq(iQ.sweepBeat3({ carriage: {} }), 0, 'a carriage keeps its own beat');
 
+// ---- v1.9.8: the editor quotes what the orb sustains (owner 2026-11-28, the orb's log) ----------
+// "Modern" baked beat sweep 12/s, the orb logged RUNG 12->8 fps (measured floor 9) and the editor
+// said "Fits · 12 fps". A plan's rate is checked against the crossed-plate model at that rate, and
+// a step-down is the orb's own rung. Speedster (its needle crosses nothing) keeps its 15.
+{
+  const realBudget = Comp.prototype._budget;
+  const quoted = (id, q) => {
+    const i = mount(id);
+    i._budget = () => ({ fps: 15, measured: true, car: false, plan: q.gears ? q : null, quote: q.gears ? null : q });
+    return i.budget();
+  };
+  const bm = quoted('modern', { fps: 12, gears: 4 });
+  ok(bm.dev.pace <= 9 && bm.dev.need === 12 && bm.dev.steps === true, 'Modern planned at 12 says what the orb holds: 9 or under, not the plan’s 12', JSON.stringify([bm.dev.pace, bm.dev.need]));
+  eq(bm.dev.pace, 8, 'Modern’s step-down is the orb’s own rung (RUNG 12->8, measured floor 9)');
+  ok(/crosses a moving part/.test(bm.dev.why) && /runs at 8 fps/.test(bm.dev.why), 'and the readout says why', bm.dev.why);
+  const bc = quoted('calendar', { fps: 15, gears: 5, prepaint: true });
+  eq(bc.dev.pace, 15, 'Calendar’s still plates restore from the plate: its plan’s 15 held on the glass and stands');
+  const bs = quoted('speedster', { fps: 15, gears: 0 });
+  ok(bs.dev.pace >= 13 && bs.dev.pace <= 15 && !bs.dev.steps, 'Speedster keeps its plan: 13 to 15 (45-53 ms a frame inside 15 fps’s budget)', JSON.stringify([bs.dev.pace, bs.dev.need]));
+  const ba = quoted('aviator', { fps: 15, gears: 4 });
+  eq(ba.dev.pace, 15, 'a sweep that crosses no plate keeps the plan’s rate');
+  // the host's fit reads the step-down as a slower glass, not a fit at the plan's rate
+  ok(bm.dev.pace < bm.dev.need, 'pace under need: the fit panel says it runs slower than asked');
+  Comp.prototype._budget = realBudget;
+}
+
 console.log('\n' + (fails ? fails + ' FAILED' : 'all green (' + checked + ' checks)'));
 process.exit(fails ? 1 : 0);

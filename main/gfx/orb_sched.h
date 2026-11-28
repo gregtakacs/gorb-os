@@ -223,6 +223,12 @@ typedef struct {
 } orb_sched_jank_t;
 void orb_sched_jank_snapshot(orb_sched_jank_t *out);
 
+/* v1.9.8 (owner 2026-11-28: "Modern" asked 12/s and ran 8, and nothing said so): the dial's
+ * pace as the glass holds it. asks: the rung the live theme's asks pick with no measured floor
+ * (what the bake asked for); runs: the rung the scheduler runs now; floor: the measured floor
+ * the last RUNG move answered. All 0 before the first theme's asks are read. Any task. */
+void orb_sched_pace(uint32_t *asks, uint32_t *runs, uint32_t *floor);
+
 /* A background burst the dial should ride out rather than re-rate for: a TLS
  * handshake (orb_https.c), ~2 s of PSRAM-heavy maths that slowed the flush by
  * ~20% for its length on the bench and twice cost a permanent 10->9 demote,

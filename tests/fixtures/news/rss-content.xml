@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+	<title>Agency Releases</title>
+	<item>
+		<title>Astronaut Visits the Assembly Building</title>
+		<link>https://agency.example/image-article/1/</link>
+		<dc:creator><![CDATA[Web Team]]></dc:creator>
+		<pubDate>Fri, 27 Nov 2026 15:01:00 +0000</pubDate>
+		<category><![CDATA[Rockets]]></category>
+		<guid isPermaLink="false">https://agency.example/?p=1&#038;x=2</guid>
+					<description><![CDATA[An astronaut stands inside an engine test article during a visit on Tuesday. The engines will power the core stage [&#8230;]]]></description>
+					<content:encoded><![CDATA[<div class="media"><figure><a href="https://agency.example/big.jpg"><img src="https://agency.example/big.jpg" alt="x"/></a></figure></div><p>A long body that must not become the summary.</p>]]></content:encoded>
+	</item>
+	<item>
+		<title>Probe Sends First Pictures</title>
+		<pubDate>Thu, 26 Nov 2026 09:30:00 -0500</pubDate>
+		<content:encoded><![CDATA[<p>Only a body.</p>]]></content:encoded>
+	</item>
+</channel>
+</rss>

@@ -34,9 +34,10 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..');
 const B = require(path.join(__dirname, '..', 'vendor', 'babel.min.js'));
 const HELD_FILE = path.join(__dirname, 'words-literals-held.json');
 
-// the code that draws words: the clock editor, the kit, Orb Manager's page
+// the code that draws words: the clock editor, the news editor, the kit, Orb Manager's page
 const FILES = [
   'apps/clock/editor/clock-host.js', 'apps/clock/editor/clock-logic.js', 'apps/clock/editor/stack.js',
+  'apps/news/editor/news-editor.js', 'apps/news/editor/news-bake.js', 'apps/news/editor/news-layout.js',
   'tools/orb-manager/web/runtime/host@1/host.js', 'tools/orb-manager/web/runtime/studio@1/studio.js',
   'tools/orb-manager/web/runtime/theme@1/session.js', 'tools/orb-manager/web/runtime/theme@1/send.js',
   'tools/orb-manager/web/runtime/theme@1/preview.js', 'tools/orb-manager/web/runtime/theme@1/measure.js',

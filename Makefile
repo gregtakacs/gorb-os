@@ -148,6 +148,12 @@ check-editor:
 	@# the flights arm (f1-arms-design §8): schema 3's migration, the arm every schema-2 design drew,
 	@# the picture's fit and pivot, the frame-cost estimate, and the Arm step's words
 	cd apps/flights/editor/_selftest && $(NODE) headless-arm.test.js
+	@# the news editor (docs/news-app.md §7): Scope and Paper bake every row and frame of the looks
+	@# once baked by hand, every control changes the bake and binds as main.c reads it, hostile
+	@# designs, the words (the orb's as words.h has them), and the layout port; its art as make_art.py
+	@# draws it (the browser's half, the library's faces and an own font, is bake_check.py's)
+	cd apps/news/editor/_selftest && $(NODE) news-editor.test.js
+	$(PYTHON) apps/news/art/make_art.py --check
 	@# the clock's formatter written down: the vectors tools/host_clock_text_test.py holds the app to
 	cd apps/clock/editor/_selftest && $(NODE) make_text_vectors.js --check
 	@# the orb bench steps' designs (docs/specs/clock-text-design.md, clock-bench-prototypes.md)
@@ -291,7 +297,7 @@ bake-image:
 ## deploy_test_folder.py and asked for as ?fonts=../fonts.css) instead of Google's CDN, so the clock
 ## bakes reproducibly like the rest, and bank3-drive.html's __bakeFonts line refuses a bake whose
 ## faces did not load.
-APPS ?= clock flights
+APPS ?= clock flights news
 rebake-shelf: bake-image
 	@for app in $(APPS); do \
 	  net=none; \

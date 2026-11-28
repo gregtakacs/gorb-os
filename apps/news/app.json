@@ -1,0 +1,18 @@
+{
+  "slug": "news",
+  "icon": "icon.png",
+  "title": "News",
+  "blurb": "Headlines from the publishers you pick, read by the orb itself from their public feeds. Turn the knob to move through the stories; press to read one's summary.",
+  "caps": ["net"],
+  "period_ms": 1000,
+  "memory_kb": 128,
+  "settings": [
+    {"id": "pubs", "type": "multi", "label": "Publishers", "choices": ["BBC", "The Guardian", "NPR", "CBC", "ABC Australia", "NASA"], "default": [0], "help": "Whose news to read. The orb reads each publisher's own public feed for every topic picked below that the publisher covers, and names the publisher on every story."},
+    {"id": "topics", "type": "multi", "label": "Topics", "choices": ["Top stories", "World", "Sport", "Science", "Technology", "Business", "Space"], "default": [0], "help": "Which of the publishers' feeds. Not every publisher covers every topic: The Guardian's top stories are too big for the orb to read, ABC Australia has top stories and sport, and space news comes from NASA and NPR."},
+    {"id": "lines", "type": "enum", "label": "Headlines on screen", "choices": ["3", "5", "10"], "default": 0, "help": "How many stories stand on the glass at once. With 3 a headline may take three lines; with 10 each takes one, in smaller type."},
+    {"id": "every", "type": "enum", "label": "Check every", "choices": ["10 min", "15 min", "30 min", "60 min"], "default": 1, "help": "How often each feed is read. A feed that has not changed answers in a few bytes, and one that fails is asked again less and less often."}
+  ],
+  "shelf": true,
+  "os_min": "v1.9.0",
+  "editor": "editor"
+}

@@ -7880,6 +7880,13 @@ static esp_err_t h_sd(httpd_req_t *req)
     const int n = orb_theme_scan(ent, THEME_LIST_MAX);
     uint64_t total = 0, freeb = 0;
     orb_sd_space(&total, &freeb);
+    /* v1.9.10 (Bronze, 2026-11-28: a delete on the themes page while a site theme installed
+     * drew "No themes on the card"): a mounted card the walk did not read (an upload or a
+     * store owns it, or the walk failed) is NOT an empty card. The body says listed:false
+     * and a Retry-After asks the page to come back; the 200 and every other key stay, so the
+     * hub's uploading/job_busy reading is unchanged. */
+    const bool listed = n >= 0;
+    if (!listed && orb_sd_mounted()) httpd_resp_set_hdr(req, "Retry-After", "2");
 
     /* Worst-case row, from the format strings below: ~104 B of fixed row text and
      * digits + 113 (name, JSON-escaped at ORB_THEME_NAME_MAX) + 113 (id, at the
@@ -7918,7 +7925,7 @@ static esp_err_t h_sd(httpd_req_t *req)
     uint32_t job_done = 0, job_total = 0;
     const char *job_st = orb_theme_job_stage(&job_done, &job_total);
     int off = snprintf(json, sizeof json,
-        "{\"mounted\":%s,\"card\":\"%.40s\",\"uploading\":%s,\"total_mb\":%u,\"free_mb\":%u,"
+        "{\"mounted\":%s,\"listed\":%s,\"card\":\"%.40s\",\"uploading\":%s,\"total_mb\":%u,\"free_mb\":%u,"
         "\"source\":\"%s\",\"active\":\"%s\",\"card_count\":%d,"
         "\"try_id\":\"%s\",\"try_why\":\"%s\","
         "\"staged_id\":\"%s\",\"staged_why\":\"%s\",\"refill_ms\":%u,\"refill_bytes\":%u,"
@@ -7926,6 +7933,7 @@ static esp_err_t h_sd(httpd_req_t *req)
         "\"job_stage\":\"%s\",\"job_done\":%u,\"job_total\":%u,"
         "\"themes\":[",
         orb_sd_mounted() ? "true" : "false",
+        listed ? "true" : "false",
         orb_sd_mounted() ? orb_sd_card_id() : "",
         orb_theme_upload_busy() ? "true" : "false",
         (unsigned)(total / (1024 * 1024)), (unsigned)(freeb / (1024 * 1024)),

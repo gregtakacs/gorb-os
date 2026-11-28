@@ -1825,8 +1825,24 @@ function pageOf(slug) {                       /* its page's entry URL, "" for no
     return (PAGE[slug] = typeof d.page === "string" && d.page.slice(0, 6) === "/apps/" ? d.page : "");
   }, function () { return ""; });              /* not kept: asked again at the next draw */
 }
+// v1.9.10 (Bronze, 2026-11-28): a card an upload or a store holds answers listed:false (an
+// older orb: uploading or job_busy with no rows), which is "not read", never "no themes". The
+// list says the card is busy and asks again, 1 s, 2 s, 4 s, then every 8 s, until it reads.
+var THEMES_RETRY = null, THEMES_WAIT = 0;
+function themesUnread(d) {
+  return d.mounted && (d.listed === false ||
+         (d.listed === undefined && (d.uploading || d.job_busy) && !(d.themes || []).length));
+}
 function loadThemes() {
   return call("/api/v1/sd").then(function (d) {
+    if (THEMES_RETRY) { clearTimeout(THEMES_RETRY); THEMES_RETRY = null; }
+    if (themesUnread(d)) {
+      THEMES_WAIT = THEMES_WAIT ? Math.min(THEMES_WAIT * 2, 8000) : 1000;
+      drawPanes([], {}, W("orb.settings.themes-busy"));
+      THEMES_RETRY = setTimeout(function () { THEMES_RETRY = null; loadThemes(); }, THEMES_WAIT);
+      return;
+    }
+    THEMES_WAIT = 0;
     var themes = (d.themes || []).filter(function (t) { return t.ok; });
     prevPrune(themes);
     if (!d.mounted) { drawPanes([], {}, W("orb.settings.themes-no-card")); return; }

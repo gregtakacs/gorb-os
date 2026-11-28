@@ -251,6 +251,7 @@
   "orb.settings.page-not-one": {"text": "the orb's answer was not a page of {slug}"},
   "orb.settings.themes-no-card": {"text": "No card in the orb, so no themes to choose."},
   "orb.settings.themes-none": {"text": "No themes on the card."},
+  "orb.settings.themes-busy": {"text": "The card is busy; trying again."},
   "orb.settings.theme-worn": {"text": "wearing"},
   "orb.settings.theme-card-worn": {"text": "{app} theme {name}, wearing"},
   "orb.settings.theme-card": {"text": "{app} theme {name}"},

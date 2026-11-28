@@ -662,14 +662,14 @@ Object.defineProperty(global, 'fn', { get: mkfn });
     let open = false;
     const bar = (o) => render(S.TopBar, Object.assign({ crumb: 'Clock', name: { value: 'Scope', placeholder: 'Theme name', onChange: fn },
       primary: { label: 'Send', on: pri }, versions: { label: 'Versions', tip: 'v', on: fn },
-      state: { kind: 'draft', strong: 'Draft, not saved yet', rest: 'saved to this browser 2 s ago', tip: 't' },
+      state: { kind: 'draft', strong: 'Draft, not saved yet', rest: 'kept safe 2 s ago', tip: 't' },
       save: { label: 'Save', on: sv, off: false, more: 'More ways to save', open, setOpen: (x) => { open = x; },
         menu: [{ label: 'Save as new design…', note: 'A new private design; this one isn’t touched', on: () => menuOn.push('new') }, { label: 'Discard unsaved changes', note: 'n', on: () => menuOn.push('d'), off: true }] } }, o || {}));
     let tb = bar();
     const names = by(tb, 'button').map(text);
     ok(names.slice(-4).join('|') === 'Send|Versions|Save|\u25be', 'Send, then Versions, then Save and its arrow, last', names.join('|'));
     ok(by(tb, 'button', 'st-main').length === 1 && !by(tb, 'button', 'st-main')[0].props.className.includes('ui-primary') && by(tb, 'button', 'st-save')[0].props.className.includes('ui-primary'), 'Save is the bar’s one primary; Send sits beside it');
-    ok(text(by(tb, 'span', 'st-state')[0]) === 'Draft, not saved yet · saved to this browser 2 s ago' && by(tb, 'span', 'st-state-draft').length === 1, 'the chip: a draft and where it is kept', text(by(tb, 'span', 'st-state')[0]));
+    ok(text(by(tb, 'span', 'st-state')[0]) === 'Draft, not saved yet · kept safe 2 s ago' && by(tb, 'span', 'st-state-draft').length === 1, 'the chip: a draft and where it is kept', text(by(tb, 'span', 'st-state')[0]));
     ok(by(tb, 'span', 'st-state')[0].props.role === 'status', 'the chip is a status for a screen reader');
     ok(!by(tb, 'div', 'st-smenu').length && by(tb, 'button', 'st-caret')[0].props['aria-expanded'] === 'false' && by(tb, 'button', 'st-caret')[0].props['aria-label'] === 'More ways to save', 'the menu shut, its arrow labelled');
     by(tb, 'button', 'st-caret')[0].props.onClick();

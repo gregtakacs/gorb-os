@@ -8,7 +8,7 @@
 // <runtime> and <editors> are the trees `make web` and `orb-manager extract-editors` give, as for
 // library-live.js. The owner's three scenarios, end to end, each checked and (with --shots)
 // screenshotted light, dark and at phone width:
-//   1. your private design: Saved · version N at open, an edit is a draft "saved to this browser",
+//   1. your private design: Saved · version N at open, an edit is a draft "kept safe",
 //      Save makes the next version, the arrow's menu, the Versions dialog, Use as draft, Save as
 //      new design…;
 //   2. a shared, locked design: the banner at open with the numbers, Save as new design… in Save's
@@ -349,13 +349,13 @@ async function openDesign(id, mode) {
 
   // ---- scenario 1: your private design
   for (const mode of MODES) {
-    await check('1 · your private design (' + mode.key + '): Saved, a draft saved to this browser, the menu, Versions', async () => {
+    await check('1 · your private design (' + mode.key + '): Saved, a draft kept safe, the menu, Versions', async () => {
       const tab = await openDesign(id, mode);
       await until(tab, 'Saved · version N', EX_STATE, (v) => v === SAVED());
       want(await evalIn(tab.sid, EX_SAVE_LABEL) === 'off:Save', 'Save was not off with nothing to save');
       await shot(tab, '1-saved-' + mode.key);
       want(await evalIn(tab.sid, exName('Scope bright')) === true, 'no name field');
-      const st = await until(tab, 'saved to this browser', EX_STATE, (v) => /^Draft, not saved yet · saved to this browser \d+ s ago$/.test(v || ''));
+      const st = await until(tab, 'kept safe', EX_STATE, (v) => /^Draft, not saved yet · kept safe \d+ s ago$/.test(v || ''));
       want(await evalIn(tab.sid, EX_SAVE_LABEL) === 'Save', 'Save was off on a draft: ' + st);
       await shot(tab, '1-draft-' + mode.key);
       want(await evalIn(tab.sid, EX_CARET) === true, 'no arrow beside Save');
@@ -466,7 +466,7 @@ async function openDesign(id, mode) {
       let tab = await openDesign(id, mode);
       await until(tab, 'Saved', EX_STATE, (v) => /^Saved/.test(v || ''));
       want(await evalIn(tab.sid, exName('Scope night')) === true, 'no name field');
-      await until(tab, 'saved to this browser', EX_STATE, (v) => /saved to this browser/.test(v || ''));
+      await until(tab, 'kept safe', EX_STATE, (v) => /kept safe/.test(v || ''));
       await closeTab(tab);
       tab = await openDesign(id, mode);
       const q = await until(tab, 'the question', EX_DIALOG, (v) => /You have unsaved changes/.test(v || ''), 40000);

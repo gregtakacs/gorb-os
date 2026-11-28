@@ -679,7 +679,7 @@
       root.addEventListener('keydown', on);
       return function () { root.removeEventListener('keydown', on); };
     }, [chosen]);
-    // the chip's "saved to this browser Ns ago" moves on while a draft stands
+    // the chip's "kept safe Ns ago" moves on while a draft stands
     var keptNow = chosen && ses.saveState ? ses.saveState().keptAt : null;
     R.useEffect(function () {
       if (!keptNow) return;

@@ -71,7 +71,7 @@
   "host.discard-note": { "text": "Go back to the last saved version" },
   "host.more-ways-to-save": { "text": "More ways to save" },
   "host.state-draft": { "text": "Draft, not saved yet" },
-  "host.state-kept": { "text": "saved to this browser {ago}" },
+  "host.state-kept": { "text": "kept safe {ago}" },
   "host.state-from": { "text": "Draft from version {n}, not saved yet" },
   "host.state-saved": { "text": "Saved" },
   "host.state-version": { "text": "version {n}" },

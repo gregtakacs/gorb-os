@@ -29,7 +29,7 @@ One status chip and one Save, beside a **Versions** button:
 
 | state | chip |
 |---|---|
-| the design differs from its last save | **Draft, not saved yet** · saved to this browser 2 s ago |
+| the design differs from its last save | **Draft, not saved yet** · kept safe 2 s ago |
 | the draft came from an older version (Use as draft) | **Draft from version 3, not saved yet** |
 | nothing to save | **Saved** · version 4 |
 

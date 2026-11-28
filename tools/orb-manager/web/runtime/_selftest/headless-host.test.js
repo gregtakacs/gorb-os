@@ -1496,8 +1496,8 @@ const last = () => draws[draws.length - 1];
       inp.props.onChange({ target: { value: 'Brass renamed' } }); H.render(); await H.settle();
       await wait(2800); await H.settle();
       const j = (fh.journals.get('tint') || new Map()).get('Brass');
-      ok(j && j.body && j.body.steps.length === 1 && /^Draft, not saved yet · saved to this browser \d+ s ago$/.test(chip()) && !by(H.tree, 'button', 'st-save')[0].props.disabled,
-        mode + ': a rename typed first is one journal step, a draft the chip says is saved to this browser, and Save is on', (j && j.body && j.body.steps.length) + ' ' + chip());
+      ok(j && j.body && j.body.steps.length === 1 && /^Draft, not saved yet · kept safe \d+ s ago$/.test(chip()) && !by(H.tree, 'button', 'st-save')[0].props.disabled,
+        mode + ': a rename typed first is one journal step, a draft the chip says is kept safe, and Save is on', (j && j.body && j.body.steps.length) + ' ' + chip());
       ok(!by(H.tree, 'button', 'st-saved').length && !/Unsaved changes kept/.test(text(H.tree)), mode + ': no “Unsaved changes kept” pill any more');
       H.unmount();
       delete global.GorbHost; global.fetch = realFetch; location.search = was.search; location.pathname = was.path;

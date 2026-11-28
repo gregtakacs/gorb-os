@@ -1,10 +1,16 @@
 // The news editor's words (clock-bench-phase1-design §4.2), in English, the default: every label,
+// the kit's start-sheet lines in the news app's own words (host.sheet-*: a look, not "a news"),
 // hint and sentence the editor shows, the stories its preview draws (news.sample.*), and the orb's
 // own words as apps/news/words.h spells them (news.orb.*: the preview's source lines, footer and
 // count must read as the orb's do; the editor's suite holds them to words.h). Data only: the lint
 // (tools/orb-manager/web/runtime/_selftest/data-lint.js) refuses anything but this one statement.
 (window.OrbData = window.OrbData || {})["words:news@en"] = {
   "news.app-title": { "text": "News" },
+  "host.sheet-eyebrow": { "text": "A new look for News" },
+  "host.sheet-line": { "text": "Every choice gives you a look that already works on the orb. Change anything afterwards." },
+  "host.sheet-my-designs-note": { "text": "Open a look you saved here, or one already on your Orb.", "web": "Open a look you saved on {site}, or one already on your Orb." },
+  "host.sheet-gallery": { "text": "Or start from a finished look" },
+  "host.sheet-empty-case": { "text": "Start with a blank page" },
   "news.blank-note": { "text": "Plain: dark grey, white words in DejaVu Sans, no rings and no rules. You choose the rest." },
   "news.step.plate": { "text": "Background" },
   "news.step.masthead": { "text": "Masthead" },

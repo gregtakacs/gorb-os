@@ -1283,8 +1283,10 @@
     var locked = !!(ses.lock && ses.lock.locked);
     var stateChip = svs ? (svs.dirty
       ? { kind: 'draft', strong: svs.from ? W('host.state-from', { n: svs.from }) : W('host.state-draft'), warn: !!svs.warn,
-          rest: svs.from ? '' : svs.warn ? svs.warn : svs.keptAt ? W('host.state-kept', { ago: H.keptAgo(svs.keptAt) }) : '', tip: W('host.save-tip') }
-      : { kind: 'saved', strong: W('host.state-saved'), rest: svs.version ? W('host.state-version', { n: svs.version }) : '', tip: W('host.save-tip') }) : null;
+          rest: svs.from ? '' : svs.warn ? svs.warn : svs.keptAt ? W('host.state-kept', { ago: H.keptAgo(svs.keptAt) }) : '' }
+      : { kind: 'saved', strong: W('host.state-saved'), rest: svs.version ? W('host.state-version', { n: svs.version }) : '' }) : null;
+    // the chip's whole line in its tooltip (a narrow bar cuts its second half), then what Save means
+    if (stateChip) stateChip.tip = stateChip.strong + (stateChip.rest ? ' \u00b7 ' + stateChip.rest : '') + '. ' + W('host.save-tip');
     var saveBar = svs ? {
       label: locked ? W('host.save-as-new') : W('host.save'), on: locked ? saveAsNew : saveNow, off: !locked && !svs.dirty,
       title: locked ? W('host.locked-tip') : svs.dirty ? W('host.save-tip') : W('host.save-nothing-tip'), more: W('host.more-ways-to-save'),

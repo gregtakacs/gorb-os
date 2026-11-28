@@ -17,6 +17,7 @@
 #   make check-svg-live  the SVG rules' live gate, in headless Chromium: needs Node, Chromium
 #   make check-rename-live  fu2-4's rename prompt, live in the clock editor in headless Chromium: needs Go, Node, Chromium
 #   make check-journal-live the autosave journal, live in the clock editor in headless Chromium: needs Go, Node, Chromium
+#   make check-editor-save-live the save flow's three scenarios, live in the clock editor (SHOTS=<dir> keeps screenshots): needs Go, Node, Chromium
 #   make check-journal-mutants the journal's rules mutated, kit and hub: every mutant caught (needs Node, Go)
 #   make check-runner   the migration runner against a scratch editor: needs Chromium
 #   make check-migrations  each app's schema fixtures, opened in its packed editor: needs Node and Chromium
@@ -44,7 +45,7 @@ BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # so every stage of a run shares this one writable dir under the host's uid.
 BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
-.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
+.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -251,6 +252,19 @@ check-web: web
 	  tools/orb-manager/bin/orb-manager extract-editors "$$root/apps" "$$tmp/editors" && \
 	    $(NODE) tools/orb-manager/web/runtime/_selftest/editors-smoke.js --runtime "$$root/runtime" --editors "$$tmp/editors" && \
 	    $(NODE) tools/orb-manager/web/runtime/_selftest/library-live.js --runtime "$$root/runtime" --editors "$$tmp/editors"; \
+	  rc=$$?; rm -rf "$$tmp"; exit $$rc
+
+## check-editor-save-live: the editor save flow (docs/specs/editor-save-design.md), live: the
+## release's clock editor over a stand-in site, the owner's three scenarios in headless Chromium,
+## light, dark and phone; SHOTS=<dir> keeps a screenshot of each. Like check-web it needs Go,
+## Node and Chromium, so it is not part of `check`.
+check-editor-save-live: web
+	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
+	@tmp=$$(mktemp -d); \
+	  tar -xzf "$$(ls tools/orb-manager/bin/web/orb-web-*.tar.gz | head -1)" -C "$$tmp"; \
+	  root=$$(find "$$tmp" -mindepth 1 -maxdepth 1 -type d | head -1); \
+	  tools/orb-manager/bin/orb-manager extract-editors "$$root/apps" "$$tmp/editors" && \
+	    $(NODE) tools/orb-manager/web/runtime/_selftest/editor-save-live.js --runtime "$$root/runtime" --editors "$$tmp/editors" $${SHOTS:+--shots "$$SHOTS"}; \
 	  rc=$$?; rm -rf "$$tmp"; exit $$rc
 
 ## check-runner: the migration runner, checked against a scratch editor in headless Chromium.

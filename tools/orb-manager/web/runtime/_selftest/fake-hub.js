@@ -116,7 +116,8 @@ module.exports = function fakeHub(opts) {
   // keep doc as the entry's next version: null when none was made (a repeat, or every one pinned)
   const addVersion = (app, name, doc, by, label) => {
     const V = vsOf(app, name), sum = sumOf(doc);
-    if (label == null && V.list.length && V.list[0].sum === sum) return null;
+    // the hub keeps no repeat of its newest version; the site (siteVersions) makes one of every save
+    if (label == null && !hub.siteVersions && V.list.length && V.list[0].sum === sum) return null;
     while (V.list.length >= KEPT) {
       const un = V.list.filter((v) => !v.pinned);
       if (!un.length) return null;
@@ -124,7 +125,7 @@ module.exports = function fakeHub(opts) {
       V.list.splice(V.list.indexOf(old), 1);
     }
     const n = V.next++;
-    const row = { n, label: label != null ? (cleanLabel(label) || 'Version ' + n) : '', pinned: label != null, at: ++hub.at, appVersion: doc.appVersion || '', by: label != null ? 'named' : by, sum, doc: JSON.parse(JSON.stringify(doc)) };
+    const row = { n, label: label != null ? (cleanLabel(label) || 'Version ' + n) : '', pinned: label != null, at: hub.siteVersions ? Date.now() : ++hub.at, appVersion: doc.appVersion || '', by: label != null ? 'named' : by, sum, doc: JSON.parse(JSON.stringify(doc)) };
     V.list.unshift(row);
     return row;
   };

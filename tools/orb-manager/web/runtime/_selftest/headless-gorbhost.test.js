@@ -520,7 +520,7 @@ async function scenario(host, pathname, themeQuery, map) {
       if (/\/studio-api\/theme\/design\?id=/.test(u)) return fh.fetch('/api/library/design?app=tint&name=Scope', o);
       return fh.fetch(u.replace(/^\/studio-api/, '/api'), o);
     };
-    await b.ses.openTheme();
+    await b.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
     ok(b.ses.lock && b.ses.lock.locked && b.ses.lock.saves === 14 && b.ses.lock.orbs === 9 && b.ses.lock.name === 'Scope', 'a locked design is known at open, with who has it', JSON.stringify(b.ses.lock));
     prompts.length = 0;
     const n0 = posts().length;
@@ -528,7 +528,7 @@ async function scenario(host, pathname, themeQuery, map) {
       'Save on a locked design is Save as new design: asked, “Scope 2”, a new design', JSON.stringify([prompts.map((p) => p.suggest), posts().slice(n0)]));
     ok(b.ses.opened.name === 'Scope 2' && b.ses.opened.id !== id && b.ses.lock === null && b.state.status === 'Saved as “Scope 2”, a new private design', 'the page holds the new design, unlocked', b.state.status);
     const c = mkArt(); await c.ses.boot();
-    await c.ses.openTheme();
+    await c.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
     ok(c.ses.lock && await c.ses.unlock() && c.ses.lock === null && fh.locks.get(id).locked === false && c.state.status === 'Unlocked. Save now updates Scope for everyone', 'Unlock: the studio lock door, and said', c.state.status);
     ok(calls.some((x) => x[0] === 'POST' && /\/studio-api\/design\/lock\?app=tint&id=/.test(x[1])), 'through POST /studio-api/design/lock');
     // the backstop: locked since the open
@@ -538,7 +538,7 @@ async function scenario(host, pathname, themeQuery, map) {
     // Edit a copy: no sheet, the first free name, the original's journal cleared
     prompts.length = 0;
     const d = mkArt({ renamePrompt: answer((o) => o.suggest) }); await d.ses.boot();
-    await d.ses.openTheme();
+    await d.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
     d.set({ color: 'navy' }); d.ses.track(); await new Promise((r) => setTimeout(r, 30)); d.ses.track();
     await d.ses.journalFlush();
     ok(await d.ses.saveAsNew({ name: 'Scope', doc: siteDoc('Scope') }, { name: d.ses.copyName('Scope') }) && !prompts.length && d.ses.opened.name === 'Scope 3' && d.state.status === 'You’re editing “Scope 3”, your private copy',
@@ -548,7 +548,7 @@ async function scenario(host, pathname, themeQuery, map) {
     // an older site: no info door; nothing is locked
     const e = mkArt(); await e.ses.boot();
     fetchHandler = (url, o) => (/design\/info/.test(String(url)) ? { ok: false, status: 404, json: async () => ({ ok: false, error: 'no route' }) } : (/theme\/design\?id=/.test(String(url)) ? fh.fetch('/api/library/design?app=tint&name=Scope', o) : fh.fetch(String(url).replace(/^\/studio-api/, '/api'), o)));
-    await e.ses.openTheme();
+    await e.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
     ok(e.ses.lock === null, 'a site without the info door: nothing is locked');
     location.search = '';
     delete global.GorbHost;

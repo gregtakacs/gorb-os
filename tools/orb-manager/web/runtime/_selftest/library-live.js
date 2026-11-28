@@ -17,7 +17,7 @@
 // What it checks, in the owner's own flow: under the site, an editor offers NO file input
 // and a "Your library…" button instead (clock, flights, weather, pomodoro); a flights
 // picture row's picker lists the clock's picture — thumbnail, `In Brass` and all — and not
-// the pomodoro's sound; picking it and pressing Save to library stores NOTHING NEW: the
+// the pomodoro's sound; picking it and pressing Save (the top bar's) stores NOTHING NEW: the
 // save names that one sha256 and carries no other picture. A sound row offers only sounds.
 // Under a linked Orb Manager (`{ kind: "hub", library: true }`) a row shows both the file
 // input and the button; with no host description at all it is exactly today's row. The
@@ -383,6 +383,7 @@ const EX_CLOSED = "(function(){return !document.querySelector('.st-modal .st-lib
 const exPress = (label) => "(function(){var b=[].slice.call(document.querySelectorAll('button'))"
   + ".find(function(x){return (x.textContent||'').indexOf(" + J(label) + ")>=0;});"
   + "if(!b)return false;b.click();return true;})()";
+const EX_SAVE = "(function(){var b=document.querySelector('header button.st-save');if(!b||b.disabled)return false;b.click();return true;})()";
 // the rename sheet fu2-4 puts in front of a save whose name needs it: accept it and save.
 const EX_RENAME = "(function(){var m=document.querySelector('.st-rename');if(!m)return false;"
   + "var b=[].slice.call(m.querySelectorAll('button')).find(function(x){return (x.textContent||'').indexOf('Rename and save')>=0;});"
@@ -555,7 +556,8 @@ async function fileInputAccepts(sid) {
         const mark = saves.length;
         await waitFor('the Render step', 30000, async () => await evalIn(tab.sid, exStep('Render')) === true);
         await sleep(700);
-        want(await evalIn(tab.sid, exPress('Save to library')) === true, 'no Save to library button on the Render step');
+        // the save flow (editor-save §2.1): Save is the top bar's, on every step
+        want(await evalIn(tab.sid, EX_SAVE) === true, 'no Save button in the top bar');
         await waitFor('the save to reach the site', 40000, async () => {
           if (await evalIn(tab.sid, EX_RENAME) === true) return null;
           return saves.length > mark ? true : null;

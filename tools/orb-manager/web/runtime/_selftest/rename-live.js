@@ -13,7 +13,8 @@
 // names `Nöel ✨` (accented letter + emoji) and `a/b` (a path separator), plus an ordinary
 // `Plain` control — then drives headless Chromium over CDP through the owner's flow per name:
 // list entries, open the design in the clock editor from the Themes tab, change nothing, go
-// to the Render step, press Save to library. For a bad name it asserts the rename sheet opens
+// a change that leaves the design as it was (the save flow saves only a draft: the name typed
+// away and back), press Save. For a bad name it asserts the rename sheet opens
 // with the expected suggestion, that Cancel posts nothing, and that the accept saves once
 // under the clean name while the old entry keeps listing, opening and forgetting; for `Plain`
 // it asserts the ordinary save with no sheet. It screenshots at each of those moments, reads
@@ -310,12 +311,17 @@ async function pressAndWait(driver, sid, selector, src, ms) {
     (await driver.evalIn(sid, clickByTextExpr(selector, src))) === 'clicked' ? true : null);
   return 'clicked';
 }
-async function toRenderStep(driver, sid) {
-  await waitFor('Render step tab', 30000, async () => {
-    const r = await driver.evalIn(sid, '(function(){var b=[].slice.call(document.querySelectorAll("button"))' +
-      '.find(function(x){return x.textContent.trim()==="Render";});if(!b)return "no-tab";b.click();return "clicked";})()');
-    return r === 'clicked' ? true : null;
-  });
+// the save flow: Save is on only for a draft. Type one more character into the name and take it
+// away again, each past the session's burst, so the journal holds two steps and the design is as
+// it was; then wait for the top bar's Save to come on.
+async function draftSame(driver, sid) {
+  const typed = (tail) => '(function(){var i=document.querySelector("header input.st-name");if(!i)return "no-name";' +
+    'var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;var v=i.value;' +
+    'set.call(i,' + (tail ? 'v+" "' : 'v.replace(/ $/,"")') + ');i.dispatchEvent(new Event("input",{bubbles:true}));return "typed";})()';
+  await driver.evalIn(sid, typed(true)); await sleep(900);
+  await driver.evalIn(sid, typed(false)); await sleep(900);
+  await waitFor('the top bar’s Save to come on', 20000, async () =>
+    (await driver.evalIn(sid, '(function(){var b=document.querySelector("header button.st-save");return !!b&&!b.disabled;})()')) ? true : null);
 }
 function buttonsDump(driver, sid) {
   return driver.evalIn(sid, '(function(){return [].slice.call(document.querySelectorAll("button"))' +
@@ -444,10 +450,11 @@ async function flowForName(driver, page, api, edPort, n, found) {
   found.screenshots.opened = path.join(FLAGS.out, n.label + '-1-opened.png');
   await driver.screenshot(hs, found.screenshots.opened);
 
-  // 4. change nothing, go to the Render step, press Save to library
-  await toRenderStep(driver, hs);
-  await pressAndWait(driver, hs, 'button', 'Save to library').catch(async (e) => {
-    throw new Error('no Save to library button — ' + e.message + ' — buttons: ' + await buttonsDump(driver, hs));
+  // 4. a draft that changes nothing (the name typed away and back: two steps, the same design),
+  // then the top bar's Save (docs/specs/editor-save-design.md: Save saves a draft)
+  await draftSame(driver, hs);
+  await pressAndWait(driver, hs, 'header button.st-save', '^Save$').catch(async (e) => {
+    throw new Error('no Save button in the top bar — ' + e.message + ' — buttons: ' + await buttonsDump(driver, hs));
   });
   await sleep(700);   // let the save round-trip and the status line settle before reading
   found.sheet = await sheetState(driver, hs);
@@ -473,7 +480,7 @@ async function flowForName(driver, page, api, edPort, n, found) {
     check(n.name + ': after cancelling the library holds no new name',
       !listedCancel.find((e) => e.name === n.suggest), JSON.stringify(listedCancel.map((e) => e.name)));
     // press again and accept the suggestion
-    await pressAndWait(driver, hs, 'button', 'Save to library');
+    await pressAndWait(driver, hs, 'header button.st-save', '^Save$');
     await waitFor('rename sheet a second time', 10000, async () => (await sheetState(driver, hs)).open ? true : null);
     check(n.name + ': Accept posts the save', (await sheetPress(driver, hs, 'Rename and save')) === 'clicked');
     await waitFor('the renamed save to land', 30000, () => landed(n.suggest)).catch(() => null);

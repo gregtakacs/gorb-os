@@ -112,19 +112,23 @@ On a hub, and on a site that does not answer the info door (an older site), no d
 
 Opening a design whose journal holds steps anchored to its last save asks:
 
-> **You have unsaved changes** Changes to **Scope** from **3:12 pm** aren't saved yet (4 changes).
-> [Discard them] [Keep editing them]
+> **You have unsaved changes** Changes to “Scope” from 3:12 PM aren’t saved yet: 4 changes, renamed
+> to “Scope night”.   [Discard them] [Keep editing them]
 
 Keep editing them replays the steps (the undo stack, as before); Discard them clears the journal
 and the saved design stays. The mockup's per-change summary ("new hand colour, brighter dial")
 is app knowledge the runtime does not have; the editor says the number of changes, and the new
 name when the name is one of them (D9). The rarer offers (a journal anchored to another save, a
-damaged one, a newer schema) keep their own words.
+damaged one, a newer schema) keep their own words. The old "Not now" is gone from this question:
+the two answers are the mockup's. The same question, worded for "your new design", is asked of the
+unsaved new design's steps (`?unsaved=1`).
 
 ### 2.6 How the site opens it
 
 The site's design cards and design page already open `/studio/<ver>/<app>/?theme=<id>`; the editor
-reads the lock itself after the open, so no launch URL changes.
+reads the lock itself after the open, so no launch URL changes. The lock and the current version
+are read beside the journal's own reads, not before them, so the journal anchors to the open as
+soon as it did before (a first edit made while the reads are out stays a step).
 
 ## 3. The runtime's seams
 
@@ -157,14 +161,28 @@ reads the lock itself after the open, so no launch URL changes.
   `/api/designs/<id>/lock` and the save door's refusal are unchanged.
 - **D9** The coming-back question counts changes instead of describing them.
 - **D10** Ctrl/Cmd+S is the editor's everywhere on the page, a text box included.
+- **D11** At 1280 px the clock's bar cannot hold every button and the whole chip: the chip keeps
+  its first half ("Draft, not saved yet") and its tooltip holds the whole line; the name field
+  narrows first. At phone width the chip takes its own row.
+- **D12** On a site, Save's line ("Saved version 5") is followed by the background bake's own
+  lines (BF9), as every save's line was; the chip keeps saying "Saved · version 5".
+- **D13** Discard unsaved changes is the journal cleared (`library/journal/clear`) and the last
+  save opened again; it is off for a design never saved.
 
 ## 5. Checks
 
 - `headless-studio.test.js`: the chip, the split Save and its menu, the banner, the dialog rows.
-- `headless-session.test.js` / `headless-journal.test.js`: saveState, save, save as new (the
-  original's journal cleared), discard, Use as draft, the lock read and unlock, the coming-back
-  offer's words.
+- `headless-gorbhost.test.js` §9c (the session against the fake site with versions and the lock
+  doors): saveState, Save and its line, Use as draft, nine pins, the lock read at open, Save as new
+  design on a locked design, Unlock, the 409 backstop, Edit a copy (the original's journal
+  cleared), an older site with no info door.
+- `headless-host.test.js`: the editor end to end in the hooks stand-in: the chip, Save off and on,
+  Ctrl+S, the menu, Save as new design… (the original's journal cleared), Discard, the Versions
+  dialog's rows, pins and acts, the locked design's banner, Edit a copy, Unlock and edit…, the
+  backstop. `headless-journal.test.js` (kit and clock): the coming-back question's words.
 - `editor-save-live.js` (`make check-editor-save-live`): the real clock editor in Chromium over a
   stand-in site, the three scenarios end to end, screenshots light, dark and phone.
-- The text snapshots (`kit-text-before.json`, `clock-text-before.json`) are retaken: the bar's
-  words change on purpose.
+- The text snapshots (`kit-text-before.json`, `clock-text-before.json`) lose the texts the flow
+  removes on purpose (the pill, the Render step's two saves, the old save lines).
+- The hub live gates (`rename-live.js`, `journal-live.js`, `editor-origin-live.js`) and
+  `library-live.js` press the top bar's Save; rename-live makes a draft first (Save saves a draft).

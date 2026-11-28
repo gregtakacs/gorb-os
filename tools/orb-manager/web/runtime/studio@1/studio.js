@@ -139,7 +139,7 @@
   S.SaveState = function (p) {
     return h('span', { className: cx('st-state', p.kind === 'saved' ? 'st-state-saved' : 'st-state-draft', p.warn ? 'st-state-warn' : ''), title: p.tip || '', role: 'status', 'aria-live': 'polite' },
       h('span', { className: 'st-state-dot', 'aria-hidden': 'true' }),
-      h('span', { className: 'st-state-txt' }, h('b', null, p.strong), p.rest ? ' · ' + p.rest : ''));
+      h('span', { className: 'st-state-txt' }, h('b', null, p.strong), p.rest ? ' · ' : null, p.rest ? h('span', null, p.rest) : null));
   };
   /* a locked design's banner (§2.4): {title, body, copy: {label, on}, unlock: {label, on}, close: {label, on}} */
   S.LockBanner = function (p) {

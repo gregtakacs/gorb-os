@@ -889,8 +889,8 @@
     // the chip: {saved, dirty, from, version, keptAt, warn, text} — `saved` false for a design never saved
     api.saveState = function () {
       var J = jn && !jn.dead ? jn : null, saved = !!api.savedName();
-      var dirty = !saved || (J ? J.steps.length > 0 : api.undoStack.length > 0);
-      if (!dirty) api.draftFrom = null;
+      // a version used as the draft is a draft from the moment it is on screen, before its step settles
+      var dirty = !saved || api.draftFrom != null || (J ? J.steps.length > 0 : api.undoStack.length > 0);
       var js = J ? api.journalStatus() : null;
       return { saved: saved, dirty: dirty, from: dirty ? api.draftFrom : null, version: api.current ? api.current.n : null,
         keptAt: J && !J.nostore && J.keptAt && J.written === J.ver && J.steps.length ? J.keptAt : null,
@@ -959,9 +959,8 @@
       if (!nm) return false;
       if (jn && !jn.dead) jDrop();
       if (jallowed && jstore === 'yes') { var cl = await jclear(nm); if (!cl.ok) { say(W('session.save-discard-failed', { why: cl.error || JW.hostSaid(cl.status) })); return false; } }
-      var keep = api.lock;
-      var ok = await api.openEntry(nm);
-      api.lock = keep; api.draftFrom = null;
+      var ok = await api.openEntry(nm);          // reads the lock and the current version again
+      api.draftFrom = null;
       if (ok) say(W('session.save-discarded'));
       return ok;
     };
@@ -1094,7 +1093,7 @@
       opening(W('session.opening-nm-from-the-library', { nm: nm }));
       var r;
       try { r = await openEntry(nm); } finally { opening(null); }
-      if (r) { api.draftFrom = null; await api.readLock(); await api.readCurrent(); }
+      if (r) { api.draftFrom = null; api.readLock().catch(function () {}); api.readCurrent().catch(function () {}); }
       // the journal's offer comes once the cover is down: it is a question to answer
       if (r) await jEntryOpened(nm, lastDesignHash);
       return r;
@@ -1597,6 +1596,7 @@
             J.redo = J.redo.concat(cut.reverse().map(function (s, i) { return { st: s, size: cs[cs.length - 1 - i] }; }));
             J.patch = J.sizes.reduce(function (a, b) { return a + b; }, 0);
             J.head = c.doc; J.headHash = c.hash; J.headSize = c.text.length;
+            if (!J.steps.length) api.draftFrom = null;      // undone back to the last save: no draft from a version
             jDirty(J);
             return;
           }
@@ -1874,14 +1874,20 @@
       var d = jclone(m.doc); ENV.forEach(function (k) { delete d[k]; });
       return d;
     };
-    /* the replayed steps put on screen and made this design's journal and its undo stack:
-     * `o` is {name, rev, docHash, from, jrev, clearAfter} for the journal they continue */
+    // where a design document keeps its name: an app's own shape (the clock's themeName), the
+    // host's default ({design: {name}}), or the document itself
+    var docName = function (d) {
+      if (!d || typeof d !== 'object') return null;
+      var x = typeof d.themeName === 'string' && d.themeName ? d.themeName : d.design && typeof d.design === 'object' && typeof d.design.name === 'string' ? d.design.name : d.name;
+      return typeof x === 'string' ? x : null;
+    };
     // the name the replayed steps end on, when it is not the one they started from
-    var docName = function (d) { var x = d && typeof d === 'object' ? (d.design && typeof d.design === 'object' ? d.design.name : d.name) : null; return typeof x === 'string' ? x : null; };
     var jRenamed = function (rep) {
       var a = docName(rep.docs[0]), z = docName(rep.docs[rep.docs.length - 1]);
       return z && a !== null && z !== a ? z : '';
     };
+    /* the replayed steps put on screen and made this design's journal and its undo stack:
+     * `o` is {name, rev, docHash, from, jrev, clearAfter} for the journal they continue */
     var jRestore = async function (Jd, rep, upto, o) {
       var docs = rep.docs.slice(0, upto + 1), sch = Jd.anchor.schema, ver = Jd.anchor.appVersion;
       try { docs = docs.map(function (d) { return jMigrated(d, sch, ver); }); } catch (e) { say(JW.couldNotRestore(err(e))); return false; }
@@ -2297,8 +2303,9 @@
       var r;
       jOpenedTheme = null;
       try { r = await openTheme(); } finally { opening(null); }
-      // the save flow: the lock (a site's) and the version the design is now, before any question
-      if (r) { api.draftFrom = null; await api.readLock(); await api.readCurrent(); }
+      // the save flow: the lock (a site's) and the version the design is now, read beside the
+      // journal's own reads rather than before them, so the journal anchors as soon as it did
+      if (r) { api.draftFrom = null; api.readLock().catch(function () {}); api.readCurrent().catch(function () {}); }
       if (r && jOpenedTheme && jallowed) {
         var t = jOpenedTheme;
         if (t.entry) await jEntryOpened(t.entry, t.hash);

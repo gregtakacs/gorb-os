@@ -4097,13 +4097,13 @@
       };
       pass('rgba(48,30,16,0.95)', wd, 0.9, 0.9, 1.4);
       pass('rgba(186,146,96,0.45)', wb * 0.8, 0.2, 0.2, 0.7, 0);
-      pass('rgba(242,246,252,0.95)', wb * 0.8, -0.6, -0.6, 0.7, 0.3);
+      pass('rgba(246,249,253,1)', wb, -0.6, -0.6, 0.8, 0.14);
     };
     genLayer(x, u, 0, (t) => {
       ink(t, lines, 5.4, 3, 260); ink(t, rings, 3.4, 2, 200); ink(t, web, 3, 1.8, 60);
       // the burst: dark tapering spikes round each impact, a gold glint down each
       spikes.forEach(([hx, hy, a, l]) => {
-        const w = 2.2 + l * 0.06, c = Math.cos(a), s = Math.sin(a);
+        const w = 2.6 + l * 0.085, c = Math.cos(a), s = Math.sin(a);
         t.fillStyle = 'rgba(30,20,10,0.92)'; t.beginPath(); t.moveTo(hx - s * w, hy + c * w); t.lineTo(hx + c * l, hy + s * l); t.lineTo(hx + s * w, hy - c * w); t.closePath(); t.fill();
         t.fillStyle = 'rgba(240,244,250,0.9)'; t.beginPath(); t.moveTo(hx - s * w * 0.35, hy + c * w * 0.35); t.lineTo(hx + c * l * 0.9, hy + s * l * 0.9); t.lineTo(hx + s * w * 0.2, hy - c * w * 0.2); t.closePath(); t.fill();
       });
@@ -4128,6 +4128,8 @@
         t.strokeStyle = lit ? 'rgba(30,22,14,0.9)' : 'rgba(255,250,236,0.95)'; t.lineWidth = 1; t.stroke(); t.restore();
       });
       hits.forEach(([hx, hy, k]) => {
+        // the crushed glass round the point darkened, so the star stands out of a dark heart
+        if (k > 0.6) { const dg = t.createRadialGradient(hx, hy, 0, hx, hy, 34 * k); dg.addColorStop(0, 'rgba(34,24,14,0.55)'); dg.addColorStop(1, 'rgba(34,24,14,0)'); t.fillStyle = dg; t.beginPath(); t.arc(hx, hy, 34 * k, 0, TAU); t.fill(); }
         // a pit of crushed glass, dark, with the bright point at its heart
         t.fillStyle = 'rgba(26,20,14,0.85)'; t.beginPath(); t.arc(hx, hy, 9 * k + 2, 0, TAU); t.fill();
         const g = t.createRadialGradient(hx, hy, 0, hx, hy, 4 * k + 2); g.addColorStop(0, 'rgba(255,255,250,1)'); g.addColorStop(0.5, 'rgba(255,240,200,0.95)'); g.addColorStop(1, 'rgba(255,236,190,0)');

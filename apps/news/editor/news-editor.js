@@ -73,7 +73,7 @@
       var cut = mastCut(c);
       if (cut) out.push(K.Nt('', NW('news.mast.cut', { text: cut })));
     }
-    out.push(K.Sl(NL(pre + '.face'), B.faceKnown(o.face) ? o.face : 'DejaVu Sans', faceOpts(d), function (v) { upd(part + '.face', v); }));
+    out.push(K.Sl(NL(pre + '.face'), B.faceKnown(o.face) ? o.face : B.DEFAULT_FACE, faceOpts(d), function (v) { upd(part + '.face', v); }));
     out.push(K.Fi(NL('news.own.font'), function (e) {
       var f = e.target.files && e.target.files[0]; if (f) addOwn(c, part, { file: f });
     }, '', FONT_ACCEPT, function (pk) { if (pk && pk.url) addOwn(c, part, { dataUrl: pk.url, name: pk.name }); }));

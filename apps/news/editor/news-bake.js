@@ -32,28 +32,26 @@
   var VALUES_VER = 1, VALUES_VER2 = 2, MAST_MAX = 24;
   var BOX_W = 404, SHORT_W = 300, TITLE_W = 240, COUNT_W = 160;     // layout.h's widths plus the padding
   var MARK_SLOT = 28, RULE_SLOT = 29, MAST_SLOT = 30, CARRY0 = 31, CARRY_N = 4, CARRY_LINES = 4, BODY_LINES = 12;
-  // words.h W_TITLE: the app's own masthead. A design that keeps it bakes layout 1, as the hand bake did.
-  var APP_TITLE = 'News';
+  // words.h W_TITLE, the app's own masthead (news-art.js carries it): a design that keeps it bakes
+  // layout 1, as the hand bake did
+  var ART = root.NewsArt || {}, APP_TITLE = ART.app_title;
   var OWN_FONT_MAX_BYTES = 2 * 1024 * 1024, OWN_FONTS_MAX = 4, OWN_NAME_MAX = 40, PICTURE_MAX = 1024;
   var SIZES = { head: [12, 28], small: [9, 20], meta: [9, 20], title: [16, 40], card: [10, 24], foot: [9, 20] };
 
   /* ---- faces ---- */
-  // DejaVu, the hand-baked looks' own (news-fonts.js), then the runtime's library (fonts@1)
-  var DEJAVU = ['DejaVu Sans', 'DejaVu Serif'];
-  var LIBRARY = ['Inter', 'IBM Plex Sans', 'IBM Plex Mono', 'Newsreader', 'Playfair Display', 'Bodoni Moda', 'Cormorant Garamond',
-    'DM Serif Display', 'Abril Fatface', 'Montserrat', 'Manrope', 'Poppins', 'Jost', 'Space Grotesk', 'Space Mono', 'Oswald',
-    'Barlow Condensed', 'Bebas Neue', 'Big Shoulders Display', 'Syne', 'Unbounded', 'Orbitron', 'Michroma', 'Audiowide',
-    'Righteous', 'Cinzel', 'Special Elite', 'UnifrakturMaguntia', 'Lobster', 'Pacifico', 'Shrikhand', 'VT323', 'Silkscreen',
-    'Press Start 2P', 'Major Mono Display'];
+  // DejaVu, the hand-baked looks' own (news-fonts.js), then the runtime's library (fonts@1): news-art.js's
+  var FA = ART.faces || {}, DEJAVU = Object.keys(FA.dejavu || {}), LIBRARY = FA.library || [], DEFAULT_FACE = FA.default;
   var FACES = DEJAVU.concat(LIBRARY);
   var OWN_KEY = /^own[0-9a-f]{8}$/;
   var isOwn = function (k) { return typeof k === 'string' && OWN_KEY.test(k); };
   var OWN = {};          // key -> {key, name, family, ready, failed}
   function cssFamily(face) {
     if (isOwn(face)) return '"OrbOwn-' + face.slice(3) + '"';
-    if (DEJAVU.indexOf(face) >= 0) return '"News ' + face + '"';
+    if (DEJAVU.indexOf(face) >= 0) return '"' + dejavuFamily(face) + '"';
     return '"' + face + '"';
   }
+  // the family a DejaVu face is registered under, so no local DejaVu answers for the cut one
+  var dejavuFamily = function (face) { return 'news-' + face.toLowerCase().replace(/\s+/g, '-'); };
   var faceKnown = function (f) { return FACES.indexOf(f) >= 0 || (isOwn(f) && !!OWN[f] && !OWN[f].failed); };
 
   /* ---- the author's own fonts (as the clock editor takes them, watch-engine.js ownFontAdd): a
@@ -209,30 +207,9 @@
   }
 
   /* ---- the design ---- */
-  // the hand-baked looks (the retired apps/news/art/bake_theme.py LOOKS, as they were) and a plain start
-  var PRESETS = {
-    scope: { name: 'Scope',
-      plate: { kind: 'gradient', centre: '#0E1613', rim: '#030605', picture: null, rings: true, ring: '#14281D' },
-      masthead: { text: APP_TITLE, face: 'DejaVu Sans', bold: true, px: 28, top: '#B6FF9E', foot: '#4FD94A', rule: 'short', ruleColour: '#2A6A44' },
-      head: { face: 'DejaVu Sans', bold: false, px: 17, small: 12, ink: '#E6F0EA', accent: '#7CFF6B' },
-      meta: { face: 'DejaVu Sans', bold: false, px: 12, colour: '#8A9A90', warning: '#FFB23C' },
-      card: { face: 'DejaVu Sans', bold: false, px: 17, ink: '#E6F0EA', rule: true, ruleColour: '#2A6A44' },
-      footer: { face: 'DejaVu Sans', bold: false, px: 12, colour: '#8A9A90', warning: '#FFB23C' } },
-    paper: { name: 'Paper',
-      plate: { kind: 'gradient', centre: '#F6F0E1', rim: '#E4D9C0', picture: null, rings: false, ring: '#C9BC9C' },
-      masthead: { text: APP_TITLE, face: 'DejaVu Serif', bold: true, px: 30, top: '#1E1B16', foot: '#1E1B16', rule: 'double', ruleColour: '#1E1B16' },
-      head: { face: 'DejaVu Serif', bold: false, px: 17, small: 12, ink: '#1E1B16', accent: '#A3241B' },
-      meta: { face: 'DejaVu Serif', bold: false, px: 12, colour: '#6E6455', warning: '#B85C00' },
-      card: { face: 'DejaVu Serif', bold: false, px: 17, ink: '#1E1B16', rule: true, ruleColour: '#1E1B16' },
-      footer: { face: 'DejaVu Serif', bold: false, px: 12, colour: '#6E6455', warning: '#B85C00' } },
-    blank: { name: '',
-      plate: { kind: 'flat', centre: '#101010', rim: '#101010', picture: null, rings: false, ring: '#2A2A2A' },
-      masthead: { text: APP_TITLE, face: 'DejaVu Sans', bold: true, px: 28, top: '#F2F2F2', foot: '#F2F2F2', rule: 'none', ruleColour: '#5A5A5A' },
-      head: { face: 'DejaVu Sans', bold: false, px: 17, small: 12, ink: '#EDEDED', accent: '#FFFFFF' },
-      meta: { face: 'DejaVu Sans', bold: false, px: 12, colour: '#9A9A9A', warning: '#FFB23C' },
-      card: { face: 'DejaVu Sans', bold: false, px: 17, ink: '#EDEDED', rule: false, ruleColour: '#5A5A5A' },
-      footer: { face: 'DejaVu Sans', bold: false, px: 12, colour: '#9A9A9A', warning: '#FFB23C' } },
-  };
+  // the hand-baked looks (the retired apps/news/art/bake_theme.py LOOKS, as they were) and a plain
+  // start: news-art.js's, written by make_art.py
+  var PRESETS = ART.looks || {};
   var STARTS = ['scope', 'paper'];
   var PARTS = ['plate', 'masthead', 'head', 'meta', 'card', 'footer'];
   function preset(k) { var d = clone(PRESETS[k] || PRESETS.scope); d.fonts = []; return d; }
@@ -272,7 +249,7 @@
     return null;
   }
   // a face a design names that this page cannot draw: the faces it falls back to (Scope's)
-  function faceOf(f) { return faceKnown(f) ? f : 'DejaVu Sans'; }
+  function faceOf(f) { return faceKnown(f) ? f : DEFAULT_FACE; }
 
   /* ---- the fonts the labels name ---- */
   var ROLE_ORDER = ['head', 'headA', 'small', 'smallA', 'metaQ', 'metaW', 'title', 'metaA', 'body', 'foot', 'footW'];
@@ -307,7 +284,7 @@
   // the sheet's key for a spec (news-art.js), or null when the sheets do not hold it
   function sheetKey(s) {
     if (DEJAVU.indexOf(s.face) < 0) return null;
-    var k = s.face + (s.bold ? ' Bold' : '') + '|' + s.px;
+    var k = FA.dejavu[s.face][s.bold ? 1 : 0] + '|' + s.px;
     return A() && A().sheets[k] ? k : null;
   }
   // a font's coverage: {w, h, space, cov (95 cells of w x h), adv (the OS's measure)}
@@ -342,10 +319,10 @@
       var F = root.NewsFonts || {};
       if (typeof FontFace !== 'function' || !document.fonts) return;
       for (var i = 0; i < DEJAVU.length; i++) for (var b = 0; b < 2; b++) {
-        var src = F[DEJAVU[i] + (b ? ' Bold' : '')];
+        var src = F[FA.dejavu[DEJAVU[i]][b]];
         if (!src) continue;
         try {
-          var ff = new FontFace('News ' + DEJAVU[i], bytesOf(src.slice(src.indexOf(',') + 1)).buffer, { weight: b ? '700' : '400' });
+          var ff = new FontFace(dejavuFamily(DEJAVU[i]), bytesOf(src.slice(src.indexOf(',') + 1)).buffer, { weight: b ? '700' : '400' });
           await ff.load(); document.fonts.add(ff);
         } catch (e) { /* the face stays the browser's fallback */ }
       }
@@ -355,7 +332,7 @@
   // cell of one size, from the cell's left edge, on a baseline every glyph shares
   async function drawGlyphs(s) {
     await loadFace(s);
-    var font = (s.bold ? '700 ' : '400 ') + s.px + 'px ' + cssFamily(s.face) + ', sans-serif';
+    var font = (s.bold ? '700 ' : '400 ') + s.px + 'px ' + cssFamily(s.face) + ', ' + FA.fallback;
     var P = Math.ceil(s.px * 1.5) + 4, SW = P * 4, SH = P * 3;
     var cv = canvas(SW, SH), x = cv.getContext('2d', { willReadFrequently: true });
     x.font = font; x.textBaseline = 'alphabetic';
@@ -655,7 +632,7 @@
   root.NewsBake = {
     SCHEMA: SCHEMA, G: G, CX: CX, PAD: PAD, NONE: NONE, APP_TITLE: APP_TITLE, MAST_MAX: MAST_MAX, SIZES: SIZES,
     MARK_SLOT: MARK_SLOT, RULE_SLOT: RULE_SLOT, MAST_SLOT: MAST_SLOT, CARRY0: CARRY0, CARRY_N: CARRY_N,
-    FACES: FACES, DEJAVU: DEJAVU, LIBRARY: LIBRARY, PRESETS: PRESETS, STARTS: STARTS, LAYOUT_ROLES: LAYOUT_ROLES,
+    FACES: FACES, DEFAULT_FACE: DEFAULT_FACE, DEJAVU: DEJAVU, LIBRARY: LIBRARY, PRESETS: PRESETS, STARTS: STARTS, LAYOUT_ROLES: LAYOUT_ROLES,
     OWN: OWN, OWN_FONT_MAX_BYTES: OWN_FONT_MAX_BYTES, OWN_FONTS_MAX: OWN_FONTS_MAX, OWN_NAME_MAX: OWN_NAME_MAX, PICTURE_MAX: PICTURE_MAX,
     isOwn: isOwn, cssFamily: cssFamily, ownAdd: ownAdd, ownRestore: ownRestore, fontSniff: fontSniff, nameClean: nameClean, faceKnown: faceKnown, faceOf: faceOf,
     preset: preset, complete: complete, checkDesign: checkDesign, mastText: mastText,

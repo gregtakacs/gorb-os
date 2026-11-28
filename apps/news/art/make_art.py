@@ -5,7 +5,9 @@ that were baked by hand before it (docs/news-app.md §7), and written as data th
     python3 apps/news/art/make_art.py          writes apps/news/editor/news-art.js and news-fonts.js
     python3 apps/news/art/make_art.py --check  fails when either file is not what it would write
 
-news-art.js (window.NewsArt) holds what a browser cannot draw the way Pillow drew it:
+news-art.js (window.NewsArt) holds the templates' designs (Scope and Paper as the hand bake had them,
+and the plain start), the faces the editor offers, the app's own masthead (words.h W_TITLE), and
+what a browser cannot draw the way Pillow drew it:
   - the glyph sheets of the templates' six fonts (DejaVu Sans 17 and 12, Sans Bold 28; Serif 17
     and 12, Serif Bold 30): every ASCII glyph's coverage in a cell of one size, its ink from the
     cell's left edge on a shared baseline, as FreeType drew it. A design in one of those faces at
@@ -44,6 +46,53 @@ FACES = {"DejaVu Sans": "DejaVuSans.ttf", "DejaVu Sans Bold": "DejaVuSans-Bold.t
 # the templates' fonts: Scope's and Paper's (the retired apps/news/art/bake_theme.py LOOKS, as it was)
 SHEETS = (("DejaVu Sans", 17), ("DejaVu Sans", 12), ("DejaVu Sans Bold", 28),
           ("DejaVu Serif", 17), ("DejaVu Serif", 12), ("DejaVu Serif Bold", 30))
+# the faces the editor offers: DejaVu (regular and bold, the sheets' and news-fonts.js's names),
+# then the runtime's library (fonts@1, tools/orb-manager/web/runtime/vendor/fonts.css) that
+# draws ASCII as a theme font must
+DEJAVU = {"DejaVu Sans": ["DejaVu Sans", "DejaVu Sans Bold"], "DejaVu Serif": ["DejaVu Serif", "DejaVu Serif Bold"]}
+LIBRARY = ["Inter", "IBM Plex Sans", "IBM Plex Mono", "Newsreader", "Playfair Display", "Bodoni Moda", "Cormorant Garamond",
+           "DM Serif Display", "Abril Fatface", "Montserrat", "Manrope", "Poppins", "Jost", "Space Grotesk", "Space Mono", "Oswald",
+           "Barlow Condensed", "Bebas Neue", "Big Shoulders Display", "Syne", "Unbounded", "Orbitron", "Michroma", "Audiowide",
+           "Righteous", "Cinzel", "Special Elite", "UnifrakturMaguntia", "Lobster", "Pacifico", "Shrikhand", "VT323", "Silkscreen",
+           "Press Start 2P", "Major Mono Display"]
+
+
+def app_title():
+    """The app's own masthead, words.h W_TITLE: a theme that keeps it bakes values layout 1."""
+    import re
+    m = re.search(r'#define\s+W_TITLE\s+"([^"]*)"', open(os.path.join(APP, "words.h")).read())
+    return m.group(1)
+
+
+def looks():
+    """The templates' designs: Scope and Paper as the retired apps/news/art/bake_theme.py LOOKS had
+    them (its art is this file's sheets, plate map and dot), and the plain start."""
+    t = app_title()
+    def part(face, bold, px, **kw):
+        return dict(face=face, bold=bold, px=px, **kw)
+    return {
+        "scope": {"name": "Scope",
+                  "plate": {"kind": "gradient", "centre": "#0E1613", "rim": "#030605", "picture": None, "rings": True, "ring": "#14281D"},
+                  "masthead": part("DejaVu Sans", True, 28, text=t, top="#B6FF9E", foot="#4FD94A", rule="short", ruleColour="#2A6A44"),
+                  "head": part("DejaVu Sans", False, 17, small=12, ink="#E6F0EA", accent="#7CFF6B"),
+                  "meta": part("DejaVu Sans", False, 12, colour="#8A9A90", warning="#FFB23C"),
+                  "card": part("DejaVu Sans", False, 17, ink="#E6F0EA", rule=True, ruleColour="#2A6A44"),
+                  "footer": part("DejaVu Sans", False, 12, colour="#8A9A90", warning="#FFB23C")},
+        "paper": {"name": "Paper",
+                  "plate": {"kind": "gradient", "centre": "#F6F0E1", "rim": "#E4D9C0", "picture": None, "rings": False, "ring": "#C9BC9C"},
+                  "masthead": part("DejaVu Serif", True, 30, text=t, top="#1E1B16", foot="#1E1B16", rule="double", ruleColour="#1E1B16"),
+                  "head": part("DejaVu Serif", False, 17, small=12, ink="#1E1B16", accent="#A3241B"),
+                  "meta": part("DejaVu Serif", False, 12, colour="#6E6455", warning="#B85C00"),
+                  "card": part("DejaVu Serif", False, 17, ink="#1E1B16", rule=True, ruleColour="#1E1B16"),
+                  "footer": part("DejaVu Serif", False, 12, colour="#6E6455", warning="#B85C00")},
+        "blank": {"name": "",
+                  "plate": {"kind": "flat", "centre": "#101010", "rim": "#101010", "picture": None, "rings": False, "ring": "#2A2A2A"},
+                  "masthead": part("DejaVu Sans", True, 28, text=t, top="#F2F2F2", foot="#F2F2F2", rule="none", ruleColour="#5A5A5A"),
+                  "head": part("DejaVu Sans", False, 17, small=12, ink="#EDEDED", accent="#FFFFFF"),
+                  "meta": part("DejaVu Sans", False, 12, colour="#9A9A9A", warning="#FFB23C"),
+                  "card": part("DejaVu Sans", False, 17, ink="#EDEDED", rule=False, ruleColour="#5A5A5A"),
+                  "footer": part("DejaVu Sans", False, 12, colour="#9A9A9A", warning="#FFB23C")},
+    }
 
 
 def z64(b):
@@ -95,7 +144,8 @@ def dot_mask(d=8):
 
 
 def art_js():
-    art = {"version": ART_VERSION, "glass": GLASS, "cx": CX,
+    art = {"version": ART_VERSION, "glass": GLASS, "cx": CX, "app_title": app_title(), "looks": looks(),
+           "faces": {"dejavu": DEJAVU, "library": LIBRARY, "default": "DejaVu Sans", "fallback": "sans-serif"},
            "sheets": {"%s|%d" % (face, px): sheet(face, px) for face, px in SHEETS},
            "plate": plate_maps(), "dot": dot_mask()}
     return ("/* news-art.js: written by apps/news/art/make_art.py; do not edit. */\n"

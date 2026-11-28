@@ -35,10 +35,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   // ---- 1. the 4 -> 5 step ---------------------------------------------------------------------
   const step = Comp.migrateGlassOverlay, it0 = new Comp({});
-  ok(typeof step === 'function' && it0.DESIGN_SCHEMA === 5 && it0.DESIGN_MIGRATE[4] === step && Object.keys(it0.DESIGN_MIGRATE).join() === '1,2,3,4',
-    'the clock reads schema 5 and its step from 4 is migrateGlassOverlay', it0.DESIGN_SCHEMA + ' ' + Object.keys(it0.DESIGN_MIGRATE));
+  ok(typeof step === 'function' && it0.DESIGN_SCHEMA === 6 && it0.DESIGN_MIGRATE[4] === step && it0.DESIGN_MIGRATE[5] === Comp.migrateGlassDrawn && Object.keys(it0.DESIGN_MIGRATE).join() === '1,2,3,4,5',
+    'the clock reads schema 6: its step from 4 is migrateGlassOverlay, from 5 migrateGlassDrawn', it0.DESIGN_SCHEMA + ' ' + Object.keys(it0.DESIGN_MIGRATE));
   const hostText = fs.readFileSync(path.join(__dirname, '..', 'clock-host.js'), 'utf8');
-  ok(/schema: 5,/.test(hostText) && /4: Base\.migrateGlassOverlay/.test(hostText), 'the hub’s host declares the same schema and the same step');
+  ok(/schema: 6,/.test(hostText) && /4: Base\.migrateGlassOverlay/.test(hostText) && /5: Base\.migrateGlassDrawn/.test(hostText), 'the hub’s host declares the same schema and the same steps');
+  const ej = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'editor.json'), 'utf8'));
+  ok(ej.schema === 6 && ej.runtime.indexOf('stock@1') < 0, 'editor.json: schema 6, and no stock runtime asked for', JSON.stringify([ej.schema, ej.runtime]));
   const F4 = fixture('schema-4.orbdesign'), before = JSON.stringify(F4), m4 = step(F4);
   ok(JSON.stringify(F4) === before, 'the step is pure: the document it is handed is untouched');
   ok(m4.design.glare.mode === 'luma' && m4.design.glare.scale === 442 / 466 && m4.design.glare.edge === 221 && m4.design.glare.opacity === 0.45 && m4.design.glare.art === F4.design.glare.art,
@@ -58,6 +60,42 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const canonM = E.canonDesign(clone(m4.design));
   ok(canonM.glare.scale === 442 / 466 && canonM.glare.edge === 221 && canonM.glare.mode === 'luma' && canonM.crt.edge === 221 && canonM.crt.phase === 2 && canonM.crt.over === true,
     'canonDesign keeps every number the step wrote', JSON.stringify([canonM.glare, canonM.crt]));
+
+  // ---- 1b. the 5 -> 6 step: the stock photos become the looks drawn in code --------------------
+  {
+    const six = Comp.migrateGlassDrawn, LOOK = Comp.GLASS_PHOTO_LOOK, shas = Object.keys(LOOK);
+    const big = nodeCrypto.randomBytes(200001);
+    ok([Buffer.alloc(0), Buffer.from('abc'), Buffer.alloc(55, 7), Buffer.alloc(56, 7), Buffer.alloc(64, 9), big].every((b) => Comp.sha256Hex(new Uint8Array(b)) === nodeCrypto.createHash('sha256').update(b).digest('hex')),
+      'the step’s own SHA-256 agrees with node’s (empty, abc, the 55/56/64-byte edges, 200 KB)');
+    ok(shas.length === 3 && LOOK[shas[0]] === 'room' && LOOK[shas[1]] === 'cracked' && LOOK[shas[2]] === 'cracked-top', 'three photos known by sha-256: glare, cracked-1, cracked-2', JSON.stringify(LOOK));
+    const placed = { mode: 'light', opacity: 0.61, scale: 1.3, rotate: 40, x: -12, y: 7, edge: 200 };
+    const docOf = (art, rec, extra) => ({ schema: 5, dial: 'plain', design: Object.assign({ comps: [], glare: Object.assign({ art }, placed) }, extra || {}), art: true, assets: rec ? [rec, { id: 'other-1', dataUrl: 'data:image/png;base64,AAAA' }] : [] });
+    // each photo by the three ways a document names its bytes
+    ['room', 'cracked', 'cracked-top'].forEach((look, i) => {
+      const h = shas[i], id = 'glass-x-' + h.slice(0, 8);
+      const byRef = six(docOf(id, { id, dataUrl: 'orb-asset:' + h }));
+      const bySha = six(docOf(id, { id, sha256: h }));            // a record that states the hash and carries no bytes
+      const byId = six(docOf(id, null));
+      [byRef, bySha].forEach((m) => ok(JSON.stringify(m.design.glare) === JSON.stringify(Object.assign({ gen: look }, placed)) && !m.assets.some((a) => a.id === id) && m.assets.some((a) => a.id === 'other-1'),
+        look + ': the photo becomes the look, every number kept, seed 1, the photo dropped from the assets and the rest kept', JSON.stringify([m.design.glare, m.assets.map((a) => a.id)])));
+      ok(byId.design.glare.gen === look && !('art' in byId.design.glare), look + ': a design with no asset record is known by the stock pick’s id', JSON.stringify(byId.design.glare));
+    });
+    // a picture of your own: the bytes are hashed and do not match, so nothing changes
+    const own = docOf('mine-12345678', { id: 'mine-12345678', dataUrl: 'data:image/png;base64,' + big.toString('base64') });
+    ok(JSON.stringify(six(own)) === JSON.stringify(own), 'your own picture (its bytes hashed) is left exactly as it is');
+    // bytes win over what a record claims: inline bytes that are not the photo are not the photo
+    const liar = docOf('glass-glare-' + shas[0].slice(0, 8), { id: 'glass-glare-' + shas[0].slice(0, 8), dataUrl: 'data:image/png;base64,AAAA', sha256: 'f'.repeat(64) });
+    ok(JSON.stringify(six(liar)) === JSON.stringify(liar), 'a record whose bytes and sha are not a stock photo’s is left alone, whatever its id says');
+    // a photo something else still names stays in the assets
+    const shared = docOf('glass-y-' + shas[1].slice(0, 8), { id: 'glass-y-' + shas[1].slice(0, 8), dataUrl: 'orb-asset:' + shas[1] }, { wdArt: 'glass-y-' + shas[1].slice(0, 8) });
+    const ms = six(shared);
+    ok(ms.design.glare.gen === 'cracked' && ms.assets.some((a) => a.id === 'glass-y-' + shas[1].slice(0, 8)), 'a photo the dial also wears keeps its bytes for the dial');
+    // pure and idempotent
+    const d0 = docOf('glass-z-' + shas[2].slice(0, 8), { id: 'glass-z-' + shas[2].slice(0, 8), dataUrl: 'orb-asset:' + shas[2] }), b0 = JSON.stringify(d0), once = six(d0), twice = six(once);
+    ok(JSON.stringify(d0) === b0 && JSON.stringify(twice) === JSON.stringify(once) && twice !== once, 'pure (its input untouched) and idempotent (a second pass changes nothing)');
+    ok(JSON.stringify(six({ schema: 5 })) === '{"schema":5}' && JSON.stringify(six({ schema: 5, design: { comps: [] } })) === '{"schema":5,"design":{"comps":[]}}', 'no design, or no glare: returned as it is');
+    ok(E.canonDesign(clone(once.design)).glare.gen === 'cracked-top', 'canonDesign keeps what the step wrote');
+  }
 
   // ---- 2. canonDesign, hostile numbers ---------------------------------------------------------
   const cg = (g) => E.canonDesign({ comps: [], glare: Object.assign({ art: 'p' }, g) }).glare;

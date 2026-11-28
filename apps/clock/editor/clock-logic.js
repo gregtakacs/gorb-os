@@ -55,6 +55,39 @@ const optName = (table, k, fallback) => {
 // a refusal (§4.2): its code and vars render in words, its message stays the English sentence
 const clockRefusal = (code, vars, message) => (window.OrbStudio && window.OrbStudio.refusal ? window.OrbStudio.refusal(code, vars, message)
   : Object.assign(new Error(message), { code, vars: vars || {} }));
+/* The stock glass photos the clock shipped until schema 6 (stock@1, v1.9.5 to v1.9.8), by the
+ * sha-256 of their bytes, and the look drawn in code that took each one's place (owner 2026-11-28:
+ * "eliminate all non-generative assets from the app"). The 5 -> 6 step reads this; the photos
+ * themselves are gone. */
+const GLASS_PHOTO_LOOK = {
+  '70420dec7c552cb01d21476e07dcd83324818b80d1338d4b4912a7190c58ded4': 'room',          // glare
+  'c71123dbf6771ab7e5699bac7189107f35bd8f3aeb4d8a011b2b600ea1b9e544': 'cracked',       // cracked-1
+  'b2efe1283c653b2e4e4b5bd26fa8ea282f4c067319e69aefe84b4bd1a1573e7c': 'cracked-top',   // cracked-2
+};
+// SHA-256 of bytes, synchronous: a migration step is pure and returns at once, and Web Crypto
+// answers only a promise (and nothing at all on file://)
+const sha256Hex = (u8) => {
+  const K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+  const n = u8.length, L = ((n + 9 + 63) >> 6) << 6, m = new Uint8Array(L);
+  m.set(u8); m[n] = 0x80;
+  const dv = new DataView(m.buffer); dv.setUint32(L - 8, Math.floor(n / 0x20000000)); dv.setUint32(L - 4, (n << 3) >>> 0);
+  const W = new Uint32Array(64), ro = (x, r) => (x >>> r) | (x << (32 - r));
+  for (let o = 0; o < L; o += 64) {
+    for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++) W[i] = (W[i - 16] + (ro(W[i - 15], 7) ^ ro(W[i - 15], 18) ^ (W[i - 15] >>> 3)) + W[i - 7] + (ro(W[i - 2], 17) ^ ro(W[i - 2], 19) ^ (W[i - 2] >>> 10))) >>> 0;
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (ro(e, 6) ^ ro(e, 11) ^ ro(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0, t2 = ((ro(a, 2) ^ ro(a, 13) ^ ro(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0; H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+  }
+  return H.map((x) => x.toString(16).padStart(8, '0')).join('');
+};
 class Component extends DCLogic {
   DEF = { tick: 'sweep', favour: 'sweep', plan: '', shSmooth: 0, balance: '1', plate: 'train', spokes: 'train', etching: 'none', pinion: 'on', center: 'jewel', finish: 'train', glow: 1, temp: 2200, innerAngle: 90, outerLight: 1, outerAngle: 315, outerTemp: 2200, trainAngle: 0, plateAngle: 0, plateScale: 1, hue: 30, hueSat: 0, outerHue: 210, outerSat: 0, wb: 6500, orbD: 128, orbTip: 194, cageD: 107, rearFinish: 'train', shAngle: -1 };
   state = { frame: 0, playing: true, slow: false, seam: CW('clock.rendering'), status: '', seeds: { spokes: 1, pinion: 1, center: 1, finish: 1, etching: 1 }, dial: 'skeleton', designs: {}, sel: null, selKind: null, themeName: '', artSlot: null, pickKey: null, guide: 'auto', hidden: {}, timeMode: 'live', caseStyle: 'polished', caseMetal: 'auto', caseOpen: 221.5, glassStyle: 'domed', train: 'classic', tab: 'start', cfg: {}, addOpen: false, sounds: {}, sndSim: true, sndCut: true, sndMsg: '', render: 'design', wipe: 233, step: 'start', diag: false, more: {} };
@@ -4524,8 +4557,8 @@ class Component extends DCLogic {
    * own overlay (a picture placed, turned and laid as light or as it is, lines from the top of the
    * screen to its edge); see migrateGlassOverlay. Kept a step of its own so the round's other
    * schema change can be numbered beside it at the merge. */
-  DESIGN_SCHEMA = 5;
-  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen, 3: Component.migrateHandsOwn, 4: Component.migrateGlassOverlay };
+  DESIGN_SCHEMA = 6;
+  DESIGN_MIGRATE = { 1: Component.migrateSoundFiles, 2: Component.migrateHandGen, 3: Component.migrateHandsOwn, 4: Component.migrateGlassOverlay, 5: Component.migrateGlassDrawn };
   static migrateHandGen(doc) { return JSON.parse(JSON.stringify(doc)); }
   /* The parts that tell the time as words (v1.9.5, the old Orb Studio's digital themes): a "Logo or
    * words" Date (custom format) line or a custom Date window whose format names the hour (%H %I,
@@ -4625,6 +4658,39 @@ class Component extends DCLogic {
     const v4g = !!(g && g.scale == null && g.edge == null), v4c = !!(c && c.edge == null && c.phase == null);
     if (v4g) { g.mode = g.mode === 'asis' ? 'asis' : 'luma'; g.scale = 442 / 466; g.edge = 221; }
     if (v4c) { const sp = Math.max(2, Math.min(8, Math.round(+c.spacing || 3))); c.edge = 221; c.phase = 11 % sp; if (g && g.art && v4g) c.over = true; }
+    return d;
+  }
+  /* The ONE 5 -> 6 step (the glass drawn in code). A design whose glare wears one of the stock
+   * photos the clock shipped (GLASS_PHOTO_LOOK, by the sha-256 of the picture's bytes) wears the
+   * look drawn in code that replaced it: `art` becomes `gen` (glare -> room, cracked-1 -> cracked,
+   * cracked-2 -> cracked-top), seed 1, and every other number (mode, opacity, scale, rotate, x, y,
+   * edge) is kept, since a look is laid exactly as its photo was. The photo then leaves the
+   * document's assets unless something else still names it. The picture is known by its bytes
+   * when the document carries them (a data: URL hashed here), by an `orb-asset:<sha256>` ref (the
+   * site's), by the sha256 the asset record states, and with no record at all by the id the
+   * editor gave a stock pick (its name and the first eight of the sha-256). Any other picture,
+   * your own, is left as it is. Pure: the document it is handed is never touched; idempotent. */
+  static sha256Hex(u8) { return sha256Hex(u8); }
+  static get GLASS_PHOTO_LOOK() { return Object.assign({}, GLASS_PHOTO_LOOK); }
+  static migrateGlassDrawn(doc) {
+    const d = JSON.parse(JSON.stringify(doc)), D = d.design;
+    const g = D && typeof D === 'object' && D.glare && typeof D.glare === 'object' ? D.glare : null;
+    if (!g || typeof g.art !== 'string' || !g.art || g.gen) return d;
+    const assets = Array.isArray(d.assets) ? d.assets : [], rec = assets.find((a) => a && a.id === g.art) || null;
+    const SHA = /^[0-9a-f]{64}$/;
+    let sha = '';
+    if (rec && typeof rec.dataUrl === 'string' && /^data:[^,]*;base64,/.test(rec.dataUrl)) {
+      try { const b = atob(rec.dataUrl.slice(rec.dataUrl.indexOf(',') + 1)), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); sha = sha256Hex(u); } catch (e) { sha = ''; }
+    } else if (rec && typeof rec.dataUrl === 'string' && /^orb-asset:[0-9a-f]{64}$/.test(rec.dataUrl)) sha = rec.dataUrl.slice(10);
+    else if (rec && SHA.test(String(rec.sha256))) sha = rec.sha256;
+    else if (!rec) sha = Object.keys(GLASS_PHOTO_LOOK).find((h) => g.art.endsWith('-' + h.slice(0, 8))) || '';
+    const look = Object.prototype.hasOwnProperty.call(GLASS_PHOTO_LOOK, sha) ? GLASS_PHOTO_LOOK[sha] : null;
+    if (!look) return d;
+    const art = g.art;
+    delete g.art; delete g.seed;
+    D.glare = Object.assign({ gen: look }, g);
+    // the photo leaves with its last user: nothing else in the design may still name it
+    if (rec && JSON.stringify(D).indexOf(JSON.stringify(art)) < 0) d.assets = assets.filter((a) => a !== rec);
     return d;
   }
   /* The ONE 1 → 2 step, shared by the class's session and the hub's host (clock-host.js

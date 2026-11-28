@@ -252,8 +252,11 @@ const EX_DIALOG = "(function(){var m=[].slice.call(document.querySelectorAll('.s
 const exIn = (scope, label) => "(function(){var r=" + scope + ";if(!r)return false;var b=[].slice.call(r.querySelectorAll('button'))"
   + ".find(function(x){return (x.textContent||'').trim().indexOf(" + J(label) + ")===0&&!x.disabled;});if(!b)return false;b.click();return true;})()";
 const MODAL = "[].slice.call(document.querySelectorAll('.st-modal')).pop()";
-const exRowUse = (n) => "(function(){var li=[].slice.call(document.querySelectorAll('.st-vers li')).find(function(x){var b=x.querySelector('b');return b&&(b.textContent||'').trim()==='Version " + n + "';});"
+const exRowUse = (n) => "(function(){var li=[].slice.call(document.querySelectorAll('.st-vers li')).find(function(x){var b=x.querySelector('b');var t=(b&&b.textContent||'').trim();return t==='Version " + n + "'||(" + n + "===1&&t==='First try');});"
   + "if(!li)return false;var u=[].slice.call(li.querySelectorAll('button')).find(function(x){return (x.textContent||'').trim()==='Use as draft';});if(!u)return false;u.click();return true;})()";
+// a row's own button, the row found by its "Version N" name (so: before it is renamed)
+const exRowAct = (n, label) => "(function(){var li=[].slice.call(document.querySelectorAll('.st-vers li')).find(function(x){var b=x.querySelector('b');return b&&/^Version " + n + "$/.test((b.textContent||'').trim());});"
+  + "if(!li)return false;var u=[].slice.call(li.querySelectorAll('button')).find(function(x){return (x.textContent||'').trim()===" + J(label) + ";});if(!u)return false;u.click();return true;})()";
 const EX_ESC = "(function(){window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;})()";
 const EX_CTRL_S = "(function(){var e=new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true});var i=document.querySelector('header input.st-name');(i||document.body).dispatchEvent(e);return e.defaultPrevented;})()";
 const EX_ERRS = "(function(){return JSON.stringify(window.__ERRS||[]);})()";
@@ -365,10 +368,19 @@ async function openDesign(id, mode) {
       want(await evalIn(tab.sid, EX_NAME) === 'Scope' && !hub.ids.get('clock').has('Scope bright'), 'Discard left the name ' + await evalIn(tab.sid, EX_NAME));
       // Versions
       want(await evalIn(tab.sid, "(function(){var b=document.querySelector('header .st-vbtn');if(!b)return false;b.click();return true;})()") === true, 'no Versions button');
-      const dl = await until(tab, 'the Versions dialog', EX_DIALOG, (v) => /^Versions of “Scope”/.test(v || '') && /Version 1/.test(v || ''));
-      want(new RegExp('Version ' + newest() + '\\s*\\(current\\)').test(dl) && /0 of 9 pins used/.test(dl) && /Older versions are always kept\./.test(dl), 'the dialog read: ' + dl);
+      const dl = await until(tab, 'the Versions dialog', EX_DIALOG, (v) => /^Versions of “Scope”/.test(v || '') && /pins used/.test(v || ''));
+      want(new RegExp('Version ' + newest() + '\\s*\\(current\\)').test(dl) && /[0-9] of 9 pins used/.test(dl) && /Older versions are always kept\./.test(dl), 'the dialog read: ' + dl);
       await shot(tab, '1-versions-' + mode.key);
       if (mode.key === 'light') {
+        // named and pinned versions: Rename inline (Enter keeps it) and Pin, in the dialog
+        want(await evalIn(tab.sid, exRowAct(1, 'Rename')) === true, 'no Rename on version 1');
+        want(await evalIn(tab.sid, "(function(){var i=document.querySelector('.st-vers .st-vren input');if(!i)return false;var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;"
+          + "set.call(i,'First try');i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));return true;})()") === true, 'no rename box');
+        await until(tab, 'the name kept', EX_DIALOG, (v) => /First try/.test(v || '') && !/Version 1 /.test(v || ''));
+        want(await evalIn(tab.sid, exRowAct(2, 'Pin')) === true, 'no Pin on version 2');
+        const named = await until(tab, 'two pins', EX_DIALOG, (v) => /2 of 9 pins used/.test(v || ''));
+        want(hub.versions.get('clock').get('Scope').list.filter((v) => v.pinned).map((v) => v.n).sort().join() === '1,2', 'the site holds pins on ' + named);
+        await shot(tab, '1-versions-named-light');
         want(await evalIn(tab.sid, exRowUse(1)) === true, 'no Use as draft on version 1');
         await until(tab, 'Draft from version 1', EX_STATE, (v) => v === 'Draft from version 1, not saved yet');
         await shot(tab, '1-draft-from-version-light');

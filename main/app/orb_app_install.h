@@ -351,6 +351,16 @@ esp_err_t orb_app_upload_data(orb_app_up_t *u, const void *buf, size_t n);
 esp_err_t orb_app_upload_end(orb_app_up_t **u, bool overwrite, const char **why);
 void      orb_app_upload_cancel(orb_app_up_t **u);
 
+/* The first n bytes the open upload has written, read back off the card while it is still
+ * open (Studio's staged-header check reads the container's own slug and version before
+ * anything is filed). The scratch is synced first: FatFs writes a file's size into its
+ * directory entry only at f_sync/f_close, so a second open of an unsynced scratch reads
+ * the size its O_TRUNC create left, 0 B — the v1.9.7 bench's "The site's app file could
+ * not be read" on a good container (Bronze, 2026-11-28). ESP_ERR_INVALID_STATE: not the
+ * open upload; ESP_ERR_INVALID_SIZE: fewer than n bytes written; ESP_FAIL: the card did
+ * not give them back. */
+esp_err_t orb_app_upload_head(orb_app_up_t *u, void *buf, size_t n);
+
 /* True while an upload owns the card, so orb_app_scan() and the status endpoint can
  * answer instead of blocking the httpd worker behind the write. */
 bool orb_app_upload_busy(void);

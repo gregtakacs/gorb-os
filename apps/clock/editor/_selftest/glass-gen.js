@@ -55,6 +55,8 @@ const CFG = { drawBound: DRAW_BOUND, cachedBound: CACHED_BOUND, sheet: !!SHEET, 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
 const PAGE = ['<!doctype html><meta charset="utf-8"><title>glass-gen</title>',
   '<link rel="stylesheet" href="/rt/vendor/fonts.css">',
+  // a script that will not load or parse reports at once, rather than leaving the browser to the timer
+  '<script>addEventListener("error", (e) => fetch("/done", { method: "POST", body: JSON.stringify({ checks: [{ ok: false, name: "the page ran", detail: e.message + " " + (e.filename || "") + ":" + (e.lineno || "") }], times: {}, shots: [] }) }));</script>',
   ...['/rt/ui@1/words.js', '/rt/studio@1/words.en.js', '/ed/clock-words.en.js', '/ed/dial-renderer.js', '/ed/watch-engine.js', '/ed/_selftest/glass-gen.page.js'].map((s) => '<script src="' + s + '"></script>')].join('\n');
 
 function run() {

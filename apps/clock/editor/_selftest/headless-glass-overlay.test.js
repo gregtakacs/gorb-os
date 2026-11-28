@@ -74,6 +74,18 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(JSON.stringify(cv[0]) === JSON.stringify({ strength: 0.5, spacing: 3, weight: 1, phase: 1 }), 'lines: a phase past the spacing wraps, an edge past the glass is the glass, only true is over', JSON.stringify(cv[0]));
   ok(JSON.stringify(cv[1]) === JSON.stringify({ strength: 0.35, spacing: 3, weight: 1, phase: 2, edge: 101 }), 'and NaN lines are the defaults, a negative phase wraps, the edge a whole pixel', JSON.stringify(cv[1]));
   ok(!('glare' in E.canonDesign({ comps: [], glare: { mode: 'light' } })) && !('glare' in E.canonDesign({ comps: [], glare: { art: 7 } })), 'an overlay with no picture is no field');
+  // the glass drawn in code (owner 2026-11-28): a look by name and seed stands where a picture would
+  const gg = (g) => E.canonDesign({ comps: [], glare: g }).glare;
+  ok(Object.keys(E.GLASS_GEN).join() === 'room,cracked,cracked-top' && E.GLASS_GEN.room.mode === 'light' && E.GLASS_GEN.cracked.mode === 'asis' && E.GLASS_GEN['cracked-top'].mode === 'asis',
+    'three looks drawn in code, each with the blend of the photo it stands for', Object.keys(E.GLASS_GEN).join());
+  ok(JSON.stringify(gg({ gen: 'room' })) === JSON.stringify({ gen: 'room', mode: 'light' }) && JSON.stringify(gg({ gen: 'cracked', seed: 1 })) === JSON.stringify({ gen: 'cracked', mode: 'asis' }),
+    'a look alone: its own blend, and seed 1 is no field', JSON.stringify([gg({ gen: 'room' }), gg({ gen: 'cracked', seed: 1 })]));
+  const gh = [gg({ gen: 'cracked-top', seed: 1e12, art: 'p', mode: 'light', opacity: 0.74, scale: 1.14, rotate: 30, x: -12 }), gg({ gen: 'room', seed: -4.6 }), gg({ gen: 'room', seed: 'x' }), gg({ gen: 'room', seed: 41.6 })];
+  ok(JSON.stringify(gh[0]) === JSON.stringify({ gen: 'cracked-top', seed: 999999, mode: 'light', opacity: 0.74, scale: 1.14, rotate: 30, x: -12 }),
+    'a look keeps every placement number a photo keeps, a blend it is given, and no picture; a huge seed is the last one', JSON.stringify(gh[0]));
+  ok(!('seed' in gh[1]) && !('seed' in gh[2]) && gh[3].seed === 42, 'a seed under 1 or that does not read is seed 1, and a seed is a whole number', JSON.stringify(gh.slice(1)));
+  ok(!('glare' in E.canonDesign({ comps: [], glare: { gen: 'toString' } })) && !('glare' in E.canonDesign({ comps: [], glare: { gen: '__proto__' } })) && gg({ gen: 'evil', art: 'p' }).art === 'p' && !('gen' in gg({ gen: 'evil', art: 'p' })),
+    'a look the clock has not got is no look: no field alone, the picture kept beside one');
 
   // ---- 3. the Glass pane --------------------------------------------------------------------
   const mount = (dial, st) => {

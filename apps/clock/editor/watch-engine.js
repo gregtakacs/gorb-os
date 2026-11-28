@@ -3332,7 +3332,7 @@
     if (D.openwork && D.openwork !== 'none') openwork(ctx, D, lay);
     const thost = {}; lay.subs.forEach((sb) => { if (sb.transparent) thost[sb.id] = 1; });
     drawFlares(ctx, lay.flares.filter((f) => (f.host === 'dial' || thost[f.host]) && f.icon !== 'datetext'), en, pal);
-    cutHoles(ctx, seal ? lay.dialHoles.filter((h) => !h.seal) : lay.dialHoles, pal, glow);
+    cutHoles(ctx, cutOf(lay, seal), pal, glow);
     drawBars(ctx, (lay.bars || {}).dial);
     if (kk !== 1) ctx.restore();
     return { canvas: c, en };
@@ -3353,6 +3353,10 @@
     scaleTop.finish(ctx);
     return { canvas: c, en };
   }
+  /* The dial apertures a dial build cuts: every one (seal false), every one but the sealed
+   * value apertures (seal true: the dial as it ships), or every one but the sealed apertures
+   * named (seal an array of holes: one row's own, sealed as the plate under its tiles is). */
+  const cutOf = (lay, seal) => !seal ? lay.dialHoles : lay.dialHoles.filter((h) => !h.seal || (seal !== true && seal.indexOf(h) < 0));
   function buildDial(D, lay, baseEn, pal, glow, seal, clipR, dynK) {
     const _en = surfaceEn(colorEn(baseEn, D.color), D.surface);
     const kk = dynK == null ? 1 : +dynK;
@@ -3383,7 +3387,7 @@
     // seal: an opaque date/moon disc covers its aperture, so the shipped dial keeps
     // the surface uncut there. Only genuine openings stay punched -- the seal flag
     // (layout) is set on dial-hosted windows/moons and never on an 'opening'.
-    cutHoles(ctx, seal ? lay.dialHoles.filter((h) => !h.seal) : lay.dialHoles, pal, glow);
+    cutHoles(ctx, cutOf(lay, seal), pal, glow);
     drawBars(ctx, (lay.bars || {}).dial);
     return { canvas: c, en };
   }
@@ -3415,7 +3419,7 @@
     if (D.openwork && D.openwork !== 'none') openwork(ctx, D, lay);
     const thost = {}; lay.subs.forEach((sb) => { if (sb.transparent) thost[sb.id] = 1; });
     drawFlares(ctx, lay.flares.filter((f) => (f.host === 'dial' || thost[f.host]) && f.icon !== 'datetext'), en, pal);
-    cutHoles(ctx, seal ? lay.dialHoles.filter((h) => !h.seal) : lay.dialHoles, pal, glow);
+    cutHoles(ctx, cutOf(lay, seal), pal, glow);
     drawBars(ctx, (lay.bars || {}).dial);
     unlens();
     return { canvas: c, en };
@@ -5561,6 +5565,17 @@
     // opaque static1 cull. Built only when a dial-hosted disc exists; else fall back to
     // the holed dial (no apertures to seal).
     F.dialSealed = lay.dialHoles.some((h) => h.seal) ? buildDial(design, lay, en, pal, G, true, artClipR(o), dialK).canvas : bd.canvas;
+    /* The dial with only the named comps' sealed apertures uncut (and without their rims, which
+     * cutHoles draws): what the bake's comp pass measures a row's tiles against, so the texels
+     * the plate does not carry (the row's own aperture and its frame) ride the row, while every
+     * other aperture stays cut, as the rows and wheels under it show it on the orb. */
+    const sealedFor = {};
+    F.dialSealedFor = (ids) => {
+      const want = ids.map(String), hs = lay.comps.filter((c) => want.indexOf(String(c.id)) >= 0 && c.hole && c.hole.seal && lay.dialHoles.indexOf(c.hole) >= 0).map((c) => c.hole);
+      if (!hs.length) return bd.canvas;
+      const k = want.slice().sort().join(',');
+      return sealedFor[k] || (sealedFor[k] = buildDial(design, lay, en, pal, G, hs, artClipR(o), dialK).canvas);
+    };
     /* The pictures the design names that this face could not draw, because their bytes were
      * not decoded when it was built: the stage then shows the fallback the design otherwise
      * describes, but a bake of this face would ship that fallback as the theme. The bake reads
@@ -6011,7 +6026,7 @@
     // hidden.sealed: the dial as it ships under its value rows -- its date, moon and wheel
     // apertures uncut, because the device always composites a value over them. The bake's
     // plate walk asks for it, or the train turning behind a sealed aperture reads as plate motion.
-    if (!hidden.dial) { ctx.drawImage(hidden.sealed && F.dialSealed ? F.dialSealed : F.dial, 0, 0); if (df) dz(() => ctx.drawImage(df.dial, 0, 0)); }
+    if (!hidden.dial) { ctx.drawImage(Array.isArray(hidden.sealed) && F.dialSealedFor ? F.dialSealedFor(hidden.sealed) : hidden.sealed && F.dialSealed ? F.dialSealed : F.dial, 0, 0); if (df) dz(() => ctx.drawImage(df.dial, 0, 0)); }
     if (!hidden.complications && cp.tops && cp.tops.dial) dz(() => ctx.drawImage(cp.tops.dial, 0, 0));   // exposed wheels ride over the dial
     const lifted = {}; (F.liveSeq || []).forEach((e) => { if (e.kind === 'sub') lifted[e.id] = 1; });
     const subBlock = (sl) => {

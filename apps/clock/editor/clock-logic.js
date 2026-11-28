@@ -4189,7 +4189,14 @@ class Component extends DCLogic {
       hour12: (v) => new Date(2026, 0, 1, v, 0, 0),
       hour24: (v) => new Date(2026, 0, 1, v, 0, 0)
     };
-    const base = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1 }, null, onlyBase));
+    /* Each row's base is drawn with that row's own sealed aperture uncut, as the plate under its
+     * tiles ships it (the plate walk's sealed dial), and every other aperture cut, as the rows and
+     * wheels under it show it on the orb. Measured against the holed dial, an aperture's frame
+     * (a moon's or a window's gilt rim, drawn by cutHoles around the hole and absent from the
+     * sealed plate) matched the tile texel for texel, entered transparent, and the orb showed the
+     * bare plate there: Luna's gold rim baked dark (2026-11-28). Against the whole sealed dial
+     * instead, every wheel seen through its cutout would differ and be frozen into the tile. */
+    const baseOf = (r) => pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1, sealed: [r.id] }, null, onlyBase));
     const kids = {};
     plan.rows.forEach((r) => { if (r.hosted) (kids[r.hosted] = kids[r.hosted] || []).push(r.id); });
     // D43 P5e: no hand rides a comp tile any more — every hand is its own pointer row
@@ -4199,7 +4206,7 @@ class Component extends DCLogic {
     const sx = scratch.getContext('2d');
     const out = []; let compB = 0;
     for (let ri = 0; ri < plan.rows.length; ri++) {
-      const r = plan.rows[ri];
+      const r = plan.rows[ri], base = baseOf(r);
       const only = onlyBase.concat(r.hosted ? [r.id] : [r.id].concat(kids[r.id] || []));
       let bx = W, by = W, bx2 = -1, by2 = -1;
       const rends = [];

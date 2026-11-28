@@ -23,7 +23,7 @@
 // no artwork); `drawn`, the same dial with its drawn hands; `day-turn` and `day-fan`, a day hand
 // turning a whole turn and sweeping a retrograde fan; `no-hands`, Orbit, which draws no hand; `styled`, those hands in their own
 // colours, outlined and hollow; `skeleton`, the shelf's own theme design; `styled-sub`, Skeleton
-// with its sub-dial hand coloured and outlined; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
+// with its sub-dial hand coloured and outlined; `moon-rim`, Luna, its moon's gilt frame on the tiles; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
 // words instead of baking the fallback. --design adds a design file of your own as a case
 // (Brass and Steam, Bronze's design). --out keeps the bakes and writes one sheet per case
 // (editor on screen | baked, painted as the orb | difference). Needs Chromium and python3, like
@@ -290,6 +290,12 @@ function makeCases(dir) {
      * glass overlay (Light only, 0.8, size 1.3, turned 30 degrees, moved 24 px right and 18 up),
      * under the hands and over them as the orb lays its glass; and `glass-overlay-asis`, a picture
      * with its own alpha laid as it is. Each is held to the editor's own picture like every case. */
+    /* 2026-11-28: Luna's gilt frame round its moon. The moon tiles were measured against the holed
+     * dial, which draws the frame, while the plate under them ships sealed and without it: the
+     * frame's texels entered the tiles transparent and the orb showed the plate's bare dial there,
+     * dark against the moon's sky (0.326% of the dial off). Measured against the sealed plate the
+     * frame rides the tiles; held tighter than the shared bound so a frame lost again fails here. */
+    put('moon-rim', await docOf('luna', null, 'Parity moon rim'), { offMax: 0.1 });
     put('crt', await docOf('sectional', (d) => { d.crt = { strength: 0.5, spacing: 4, weight: 1 }; }, 'Parity CRT'), { crt: { spacing: 4 } });
     const GLASS_ASSETS = [
       { id: 'pd-glare', name: 'glare.png', mime: 'image/png', kind: 'png', dataUrl: png(400, 300, (x, y) => {
@@ -507,6 +513,7 @@ function compare(cases) {
       if (c && c.words) ok(s.words.panels.length > 0 && s.words.panels.every((n) => n === 0), s.name + ': its glyph labels ship no panel (an empty frame each)', 'panels ' + s.words.panels.join(', ') + ' B');
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
+      if (c && c.offMax != null) ok(st.offPct <= c.offMax, s.name + ': within ' + c.offMax + '% of the dial off (the aperture\u2019s frame rides its tiles)', tag);
       /* a design whose movement draws no hand at all (Orbit: three rings read at an index) may
        * have no hand texels to hold; one that draws hands must show them, or a hand drawn nowhere
        * passes. Whatever the hands layer does carry (Rink's turning rings) is held all the same. */

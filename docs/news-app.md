@@ -183,7 +183,7 @@ same blocks in the theme's fonts (§7).
   selection stays on the same story (by its title's hash). Idle 20 s: home, summary closed.
 - **The press** opens the summary card: the headline whole (up to four lines, accent), the
   publisher and age, a rule, the summary in as many 18 px lines as fit (12 at most), and `5 of 60` at the
-  foot. A turn moves to the next or previous story's summary; a press returns to the list (owner 2026-11-28).
+  foot. Clockwise moves to the next (older) story's summary and anticlockwise to the previous one; a press returns to the list (owner 2026-11-28).
 - **The footer**: `Updated 14:05` (the orb's time format), or in the warning colour
   `14:05, 1 feed not read` when a feed is failing.
 - **States**: `Fetching the news...` before the first answer; `No feeds picked` and `No feed for

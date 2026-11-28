@@ -473,7 +473,9 @@ ORB_EXPORT("orb_input") void orb_input(int32_t delta, int32_t pressed)
          * moves to the next or previous story and stays in the reading view, and only a
          * press goes back to the list (owner 2026-11-28) */
         orb_dial_range(&s_dial, 0, s_ne.nstories > 0 ? s_ne.nstories - 1 : 0);
-        moved |= orb_dial_turn(&s_dial, -delta, s_last_input_ms);
+        /* in the list anticlockwise goes down (older); reading a story, clockwise goes to the
+         * next (older) story and anticlockwise to the previous one (owner 2026-11-28) */
+        moved |= orb_dial_turn(&s_dial, s_card ? delta : -delta, s_last_input_ms);
         s_hash = s_ne.nstories ? NE_STORY(&s_ne, s_dial.pos)->hash : 0;
         s_top = nl_top(s_dial.pos, s_top, s_ne.nstories, s_ladder);
     }

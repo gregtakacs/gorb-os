@@ -51,6 +51,16 @@
   function spun(src, a) { if (!a) return src; const c = cv(S), x = c.getContext('2d'); x.translate(C, C); x.rotate(a); x.translate(-C, -C); x.drawImage(src, 0, 0); x.setTransform(1, 0, 0, 1, 0, 0); return c; }
   const away = (m, L0) => { const a = (L0 || LIGHT).outer + Math.PI; return [Math.cos(a) * m, Math.sin(a) * m]; };
   const moonPhase = (d) => d && d.__moon != null ? d.__moon : ((((d.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 864e5 / 29.530588853) % 1) + 1) % 1;
+  /* The phase a rendered moon (a moon display: a window of 30 tiles) shows on the orb. The orb
+   * picks tile k of 30, drawn at phase k / 30, by the moon's age in whole days, from the same new
+   * moon and a synodic month in whole seconds (apps/clock/main.c comp_value, MOON_NEW_MOON_S and
+   * MOON_SYNODIC_S; orb_stage.c comp_frame_index over moon_age's domain 0..30). Live, the editor
+   * draws that tile, not the true phase, so its moon never runs up to a day ahead of the orb's. A
+   * moon wheel turns continuously on the orb too and keeps moonPhase; a held pose (previewDate's
+   * PREVIEW_MOON, cycleDate, a bake's tile) carries __moon and is drawn as it says. */
+  const MOON_NEW_MOON_S = 947182440, MOON_SYNODIC_S = 2551443;
+  const moonTile = (d) => { let m = (Math.floor(d.getTime() / 1000) - MOON_NEW_MOON_S) % MOON_SYNODIC_S; if (m < 0) m += MOON_SYNODIC_S; return Math.floor(m / 86400); };
+  const moonShown = (d) => d && d.__moon != null ? d.__moon : moonTile(d) / 30;
   // preview helper: every calendar complication steps once per n (date, weekday, month, moon), time stays live
   function cycleDate(base, n) {
     const d = new Date(base.getTime()), dd = (n % 31) + 1, wd = n % 7, mo = n % 12;
@@ -3610,7 +3620,7 @@
   function drawComp(ctx, c, date, en, pal, seed, ph) {
     const h = c.hole;
     if (c.type === 'moon') {
-      const p = ph == null ? moonPhase(date) : ph;
+      const p = ph == null ? moonShown(date) : ph;
       if (!ROUND_MOON[c.style]) return moonDisc(ctx, h.x, h.y, h.a, p, pal, seed, h.rot, c.style);
       // a rendered moon turns its terminator by its Rotation (the lit limb faces where the author sets it)
       if (!c.rrot) return moonRound(ctx, h.x, h.y, h.r, p, c.style, en, seed, c);
@@ -5639,9 +5649,11 @@
     /* view (the stage's eye, D43 P5d.3d): { except: { id: 1 } } parts switched off one by one, and
      * { whole: { dial | <sub id>: 1 } } faces switched off, whose wheels then show whole -- the
      * disc itself, not the patch its cutouts frame. The bake never passes one. */
+    // a rendered moon's tile turns at the moon's day, not at midnight: the cache keys on it too
+    const moonLive = lay.comps.some((c) => c.type === 'moon');
     F.comps = (date, only, view) => {
       const ex = (view && view.except) || {}, wh = (view && view.whole) || {};
-      const key = (only ? 'only[' + (only.join(',') || '-') + ']' : '*') + '|' + date.toDateString() + (wheelTick ? '|' + Math.floor(date.getTime() / wheelTick) : '') + '|' + (F.wheelFill || '') + (F.wheelFill && F.wheelFillIds ? '[' + Object.keys(F.wheelFillIds).join(',') + ']' : '') + '|' + (view ? JSON.stringify(view) : '');
+      const key = (only ? 'only[' + (only.join(',') || '-') + ']' : '*') + '|' + date.toDateString() + (moonLive ? '|m' + moonShown(date) : '') + (wheelTick ? '|' + Math.floor(date.getTime() / wheelTick) : '') + '|' + (F.wheelFill || '') + (F.wheelFill && F.wheelFillIds ? '[' + Object.keys(F.wheelFillIds).join(',') + ']' : '') + '|' + (view ? JSON.stringify(view) : '');
       if (key === ck) return cvals;
       const a = cv(S), subs = {};
       /* P5d.3h: everything under a face is drawn in the stack's own order (design.comps, bottom
@@ -6451,7 +6463,7 @@
    * second copy of the number exists to drift. */
   window.WatchEngine = { SIZE: S, DIAL_R: DR, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, moonTile, moonShown, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     ownFontAdd, ownFontRestore, ownFontsReady, ownFontsOf, ownFontDump, ownFontGet, ownFontClear, isOwnFont, fontSniff, fontNameClean, OWN_FONT_MAX_BYTES, OWN_FONTS_MAX,

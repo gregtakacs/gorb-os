@@ -90,7 +90,7 @@
       };
       for (const pair of cfg.pairs) {
         const base = { opacity: pair.opacity, scale: pair.scale, mode: pair.mode };
-        const variants = { photo: Object.assign({ art: photos[pair.photo] }, base), code: Object.assign({ gen: pair.gen }, base) };
+        const variants = Object.assign(pair.photo ? { photo: Object.assign({ art: photos[pair.photo] }, base) } : {}, { code: Object.assign({ gen: pair.gen }, base) });
         for (const v of Object.keys(variants)) {
           for (const f of cfg.faces) res.shots.push({ name: pair.gen + '__' + f + '__' + v, url: shot(faceOf(f, variants[v])) });
           res.shots.push({ name: pair.gen + '__black__' + v, url: shot(faceOf('plain', variants[v]), '#000') });

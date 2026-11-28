@@ -3,16 +3,18 @@
 // from the app"; watch-engine.js GLASS_GEN / glassGen), in a real browser, since its pixels are the
 // point.
 //
-//   node glass-gen.js [--chrome <path>] [--sheet <dir>]
+//   node glass-gen.js [--chrome <path>] [--sheet <dir> [--photos <dir>]]
 //
 // Each look (room, cracked, cracked-top) is held to: the same seed draws the same pixels when drawn
 // afresh, another seed draws others; the drawn look is kept and reused; it is drawn within
 // DRAW_BOUND ms and, once drawn, adds under CACHED_BOUND ms to building a face; the face's glass
 // carries it and nothing past the round screen (nor past a narrower edge); opacity lays light in
 // proportion; rotate and x move it; canonDesign keeps it by name and seed with no picture.
-// --sheet <dir> also writes the comparison: every stock photo (stock@1/glass) and the look that
-// replaces it, over the Skeleton, Aviator and Plain faces at 10:10:30 and alone on black and mid
-// grey, 466 px PNGs named <look>__<face>__<photo|code>.png, and the timings as times.json.
+// --sheet <dir> also writes the pictures: each look over the Skeleton, Aviator and Plain faces at
+// 10:10:30 and alone on black and mid grey, 466 px PNGs named <look>__<face>__code.png, and the
+// timings as times.json. The stock photos the looks replaced left the tree with schema 6; --photos
+// <dir> names a folder holding their glass.json and glass/*.png (git show 9e5aa822:tools/orb-manager/
+// web/runtime/stock@1/...) and draws each beside its look as <look>__<face>__photo.png.
 // Needs Chromium, like bake-parity.js, and runs it in real time (no virtual time: the timings are
 // real); `make check-editor` runs it. Deliberately not
 // headless-*.test.js (those run under node alone).
@@ -26,7 +28,7 @@ const { spawn, spawnSync } = require('child_process');
 const HERE = __dirname, ED = path.dirname(HERE);
 const RUNTIME = require('./runtime-paths.js').RUNTIME;
 const arg = (n, f) => { const i = process.argv.indexOf('--' + n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : f; };
-const SHEET = arg('sheet', '');
+const SHEET = arg('sheet', ''), PHOTOS = arg('photos', '');
 // the bounds: a look is drawn once per seed and size when its face is built (a photo is decoded
 // once too), so it is held to a face build's budget, not a frame's; once drawn it costs a copy
 const DRAW_BOUND = 250, CACHED_BOUND = 30;
@@ -45,13 +47,12 @@ if (!CHROME) {
   console.log('no Chromium: pass --chrome <path>, set CHROME, or put chromium, chromium-browser or google-chrome on PATH');
   process.exit(2);
 }
-const STOCK = JSON.parse(fs.readFileSync(path.join(RUNTIME, 'stock@1', 'glass.json'), 'utf8')).glass;
-const PAIRS = [['room', 'glare'], ['cracked', 'cracked-1'], ['cracked-top', 'cracked-2']].map(([gen, photo]) => {
-  const p = STOCK.find((s) => s.id === photo);
-  return { gen, photo, mode: p.mode, opacity: p.opacity, scale: p.scale };
-});
+const STOCK = PHOTOS ? JSON.parse(fs.readFileSync(path.join(PHOTOS, 'glass.json'), 'utf8')).glass : [];
+// each look at the numbers its photo started at (Orb Studio's: strength 0.74, size 1.14)
+const PAIRS = [['room', 'glare', 'light'], ['cracked', 'cracked-1', 'asis'], ['cracked-top', 'cracked-2', 'asis']].map(([gen, photo, mode]) => (
+  { gen, photo: STOCK.some((s) => s.id === photo) ? photo : null, mode, opacity: 0.74, scale: 1.14 }));
 const CFG = { drawBound: DRAW_BOUND, cachedBound: CACHED_BOUND, sheet: !!SHEET, faces: ['skeleton', 'aviator', 'plain'], seeds: [2, 3], pairs: PAIRS,
-  photos: STOCK.map((s) => ({ id: s.id, sha256: s.sha256, url: '/rt/stock@1/' + s.file })) };
+  photos: STOCK.map((s) => ({ id: s.id, sha256: s.sha256, url: '/photos/' + s.file })) };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
 const PAGE = ['<!doctype html><meta charset="utf-8"><title>glass-gen</title>',
   '<link rel="stylesheet" href="/rt/vendor/fonts.css">',
@@ -75,6 +76,7 @@ function run() {
       let f = null;
       if (u.startsWith('/ed/')) f = file(ED, u.slice(4));
       else if (u.startsWith('/rt/')) f = file(RUNTIME, u.slice(4));
+      else if (PHOTOS && u.startsWith('/photos/')) f = file(path.resolve(PHOTOS), u.slice(8));
       if (!f) return send(404, 'no ' + u);
       send(200, fs.readFileSync(f), TYPES[path.extname(f)] || 'application/octet-stream');
     });

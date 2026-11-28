@@ -164,8 +164,6 @@ check-editor:
 	$(PYTHON) tools/host_disc_test.py
 	@# the hub's map tool (maps@1) against tools/orbmap.py's bytes and orb_map_raster.c's pixels
 	$(PYTHON) tools/host_orbmap_js_test.py
-	@# the stock glass overlays the runtime ships (stock@1): every file as glass.json lists it, in its stock form
-	$(PYTHON) tools/make_stock_glass.py --check
 	@# the data files (words, templates, depth) are data: the strict shape, the keys, the limits,
 	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
 	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js

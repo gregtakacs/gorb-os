@@ -77,8 +77,11 @@ glass (beat against the panel's own rows, moiré near the rim).
 > moved, `light` being Orb Studio's Light only. The CRT lines run from the top of the screen to its
 > edge, under the overlay. The 4 -> 5 step keeps a schema-4 design's pixels (white light as `luma`,
 > the 442 px cover, the 221 px edge, the lines' phase). The stock overlays (Orb Studio's glare and
-> two cracked-glass photos) ship as the runtime `stock@1` (tools/make_stock_glass.py). What follows
-> is the prototype as the v1.9.2 bench measured it.
+> two cracked-glass photos) shipped as the runtime `stock@1` until schema 6, which replaced them with
+> looks drawn in code (`design.glare.gen` room, cracked, cracked-top with a `seed`; watch-engine.js
+> GLASS_GEN) and turns a design wearing a photo into its look (clock-logic.js migrateGlassDrawn; the
+> site's half is docs/specs/glass-drawn-site.md). What follows is the prototype as the v1.9.2 bench
+> measured it.
 
 `design.glare { art, mode light | asis, opacity }` cover-fits a photo to the dial in the
 **glass layer**:

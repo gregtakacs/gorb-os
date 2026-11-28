@@ -491,6 +491,8 @@ bool orb_app_card_has(const char *slug) { return g_row_slug[0] && !strcmp(g_row_
 static int g_upsert_calls;
 int orb_app_card_upsert(const orb_app_t *row) { (void)row; g_upsert_calls++; return 1; }
 esp_err_t orb_svc_forget_row(int svc_id) { (void)svc_id; g_forget_calls++; return ESP_OK; }
+/* v1.9.8: a new build into its own slot clears the slot's fault record (host_install_faults_test pins when) */
+esp_err_t orb_svc_clear_faults(orb_app_t *a) { (void)a; return ESP_OK; }
 void orb_sig_app_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
                        const char *slug, const char *version,
                        const orb_trusted_key_t *keys, size_t nkeys, orb_sig_verdict_t *v)
@@ -872,7 +874,8 @@ def rx(text, pat, where):
 
 LIFT_FNS = ("static ssize_t rd_at(", "static ssize_t src_read(", "static size_t src_len(",
             "static int sig_src_read(", "static esp_err_t install_failed(",
-            "bool install_decide(", "static const char *read_and_check_header(",
+            "bool install_decide(", "F13?bool install_new_build(",   # v1.9.8, where the tree has it
+            "static const char *read_and_check_header(",
             "static const char *verify_payload(", "static bool resolve_entry(",
             "static void install_close(", "F13?static esp_err_t src_digest(",
             "F13?static void card_park(", "F13?static const char *card_resume(",

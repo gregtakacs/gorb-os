@@ -36,6 +36,7 @@ idf_component_register(
         # sigstore's flag, its box claimed in the keep-out registry.
         "app/orb_dev_badge.c"
         "app/orb_link_badge.c"   # O3: Studio Mode's link mark on the glass
+        "app/orb_pill_core.c"    # v1.9.8: that mark laid into the carousel's pushed frames
         "app/orb_jobs.c"
         # §43: the HTTPS service a wasm app fetches through (the flight feed's gate
         # and TLS discipline, with no idea what a flight is) and the per-app

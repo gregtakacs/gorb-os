@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "lvgl.h"
+#include "orb_link_badge.h"   /* v1.9.8: the Studio Mode pill over these frames */
 
 #include "board_config.h"
 #include "display.h"
@@ -578,6 +579,7 @@ static void compose(int y0, int rows, uint16_t *dst, void *arg)
             }
         }
     }
+    orb_link_badge_overlay(y0, rows, dst, W);   /* v1.9.8: the pill on every screen */
 }
 
 /* Lay the strip out at position pos: neighbours first, the centre last, on top. */

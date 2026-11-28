@@ -42,4 +42,11 @@ void orb_link_badge_studio_close(void);
  * dial is up; the router raises it again on a refused switch to a held app. LVGL task. */
 void orb_link_badge_held(void);
 
+/* v1.9.8 (owner, 2026-11-28): the pill on every screen. The views that hold the glass and push
+ * whole frames of their own (the carousel, Settings card included, and the theme strip) call
+ * this last on each band of rows they compose, dst_w pixels a row: while the pill stands its
+ * copy is laid over the band in its capsule (orb_pill_core), and while it is hidden nothing is.
+ * Any task; it never blocks (a spinlock around two pointers). */
+void orb_link_badge_overlay(int y0, int rows, uint16_t *dst, int dst_w);
+
 #endif /* ORB_LINK_BADGE_H */

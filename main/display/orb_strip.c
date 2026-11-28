@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "lvgl.h"
+#include "orb_link_badge.h"   /* v1.9.8: the Studio Mode pill over these frames */
 
 #include "board_config.h"
 #include "display.h"
@@ -783,6 +784,7 @@ static void compose(int y0, int rows, uint16_t *dst, void *arg)
             memcpy(d + (CX - NAME_W / 2), s_label + (size_t)(y - NAME_Y) * NAME_W,
                    (size_t)NAME_W * 2);
     }
+    orb_link_badge_overlay(y0, rows, dst, W);   /* v1.9.8: the pill on every screen */
 }
 
 /* Wire-order RGB565 blend, a of 32 toward b (orb_fx.c's, one multiply pair a pixel). */
@@ -810,6 +812,7 @@ static void compose_fade(int y0, int rows, uint16_t *dst, void *arg)
         const uint16_t *mr = m + (size_t)y * W;
         for (int x = 0; x < W; x++) d[x] = mix_wire(d[x], mr[x], a);
     }
+    orb_link_badge_overlay(y0, rows, dst, W);   /* v1.9.8: the pill on every screen */
 }
 
 /* Lay the strip out at position pos, zoom z (the centre's growth toward the glass) and

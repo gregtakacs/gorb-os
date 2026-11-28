@@ -22,6 +22,8 @@
 #include "orb_app.h"
 #include "orb_studio_core.h"   /* BF8: an app's title is cleaned like any untrusted name */
 #include "orb_claim_words.h"
+#include "orb_pill_core.h"     /* v1.9.8: the pill laid into the frames the carousel pushes */
+#include "orb_glass.h"
 
 #define TAG "linkbadge"
 
@@ -222,6 +224,81 @@ void orb_link_badge_held(void)
     orb_link_badge_note(text, 10000);
 }
 
+/* ---- v1.9.8: the pill's copy for the frame-pushing views ------------------------------ */
+
+/* The pill as a wire-order plane, made on the LVGL task each time its words change, in one of
+ * two buffers so a composer reading the live one is never written under: the swap is the only
+ * thing the spinlock guards. PLANE_W bounds the widest words ("receiving 1/3 43%" is ~150 px). */
+#define PLANE_W 220
+static uint16_t *s_plane[2];
+static int       s_plane_live = -1;               /* -1: hidden, nothing laid */
+static int16_t   s_plane_x, s_plane_y, s_plane_w, s_plane_h;
+static portMUX_TYPE s_plane_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void plane_hide(void)
+{
+    portENTER_CRITICAL(&s_plane_mux);
+    s_plane_live = -1;
+    portEXIT_CRITICAL(&s_plane_mux);
+}
+
+/* Draw the pill as it stands (box a, words txt) into the spare plane and make it the live one.
+ * LVGL task. A plane that cannot be made leaves the pill to the LVGL screens alone. */
+static void plane_make(const lv_area_t *a, const char *txt)
+{
+    const int w = a->x2 - a->x1 + 1, h = a->y2 - a->y1 + 1;
+    if (w <= 0 || h <= 0 || w > PLANE_W || h > LINK_H) { plane_hide(); return; }
+    const int spare = s_plane_live == 0 ? 1 : 0;
+    if (!s_plane[spare]) s_plane[spare] = orb_glass_alloc((size_t)PLANE_W * LINK_H * 2);
+    if (!s_plane[spare]) { plane_hide(); return; }
+    lv_draw_buf_t *db = lv_draw_buf_create((uint32_t)w, (uint32_t)h, LV_COLOR_FORMAT_RGB565, 0);
+    lv_obj_t *cv = db ? lv_canvas_create(lv_layer_sys()) : NULL;
+    if (!cv) {
+        if (db) lv_draw_buf_destroy(db);
+        plane_hide();
+        return;
+    }
+    lv_obj_add_flag(cv, LV_OBJ_FLAG_HIDDEN);
+    lv_canvas_set_draw_buf(cv, db);
+    lv_canvas_fill_bg(cv, lv_color_make(0x2E, 0x6F, 0x5E), LV_OPA_COVER);   /* the pill's own */
+    lv_layer_t layer;
+    lv_canvas_init_layer(cv, &layer);
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.color = lv_color_white();
+    d.font  = &lv_font_montserrat_14;
+    d.align = LV_TEXT_ALIGN_CENTER;
+    d.text  = txt;
+    const int32_t th = lv_font_get_line_height(&lv_font_montserrat_14);
+    lv_area_t ar = { 0, (h - th) / 2, w - 1, (h - th) / 2 + th - 1 };
+    lv_draw_label(&layer, &d, &ar);
+    lv_canvas_finish_layer(cv, &layer);
+    uint16_t *pl = s_plane[spare];
+    for (int y = 0; y < h; y++) {
+        const uint16_t *src = (const uint16_t *)(db->data + (size_t)y * db->header.stride);
+        for (int x = 0; x < w; x++) pl[y * w + x] = (uint16_t)((src[x] << 8) | (src[x] >> 8));
+    }
+    lv_obj_delete(cv);
+    lv_draw_buf_destroy(db);
+    portENTER_CRITICAL(&s_plane_mux);
+    s_plane_x = (int16_t)a->x1; s_plane_y = (int16_t)a->y1;
+    s_plane_w = (int16_t)w;     s_plane_h = (int16_t)h;
+    s_plane_live = spare;
+    portEXIT_CRITICAL(&s_plane_mux);
+}
+
+void orb_link_badge_overlay(int y0, int rows, uint16_t *dst, int dst_w)
+{
+    portENTER_CRITICAL(&s_plane_mux);
+    const int live = s_plane_live;
+    const uint16_t *pl = live >= 0 ? s_plane[live] : NULL;
+    const int x = s_plane_x, y = s_plane_y, w = s_plane_w, h = s_plane_h;
+    portEXIT_CRITICAL(&s_plane_mux);
+    /* the plane read here is never the one plane_make writes: it writes the spare only, and a
+     * second change of words within one band's compose is 500 ms away */
+    if (pl) orb_pill_blit_rows(pl, x, y, w, h, y0, rows, dst, dst_w);
+}
+
 static void badge_tick(lv_timer_t *t)
 {
     (void)t;
@@ -240,6 +317,7 @@ static void badge_tick(lv_timer_t *t)
     if (!want[0]) {
         lv_obj_set_hidden(s_pill, true);
         gfx_keepout_clear(GFX_KO_LINK);
+        plane_hide();                            /* v1.9.8: off the pushed frames too */
         return;
     }
     lv_label_set_text(s_text, want);
@@ -249,6 +327,7 @@ static void badge_tick(lv_timer_t *t)
     lv_obj_get_coords(s_pill, &a);
     gfx_keepout_clear(GFX_KO_LINK);          /* the box may have shrunk: the old one repaints */
     gfx_keepout_set(GFX_KO_LINK, a.x1, a.y1, a.x2, a.y2);
+    plane_make(&a, want);                     /* v1.9.8: and on the frames the carousel pushes */
 }
 
 /* The note card: built hidden; not fatal when it cannot be (the notes just go unseen). */

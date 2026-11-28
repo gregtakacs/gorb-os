@@ -237,6 +237,7 @@ void menu_view_apply_input(int32_t d, bool p) { T("menu_input(%d,%d)", (int)d, p
 bool menu_view_armed(void)              { return g_menu_armed != 0; }
 void menu_view_set_armed(bool a)        { g_menu_armed = a ? 1 : 0; T(a ? "menu_arm(1)" : "menu_arm(0)"); }
 void menu_view_service(void)            { g_service_calls++; T("menu_service"); }
+void menu_view_empty_tick(void)         { }   /* v1.9.8: the empty orb's landing, its own tick */
 
 /* The broker's revoke door — §4.2's auto-revoke, called by the registry when
  * an entry leaves the glass. Recorded, and asserted below: a swap that stops

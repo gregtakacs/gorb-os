@@ -1723,11 +1723,10 @@ static int run_seed(const orb_studio_seed_t *sd)
     if (!why) {
         seed_mark(0);
         order_clear("the seed is done");
-        s_seed_trouble[0] = '\0';
     } else {
         ESP_LOGW(TAG, "seed: %s", why);
-        snprintf(s_seed_trouble, sizeof s_seed_trouble, "%s", why);   /* v1.9.8: the empty landing */
     }
+    snprintf(s_seed_trouble, sizeof s_seed_trouble, "%s", why ? why : "");   /* v1.9.8: the empty landing */
     if (!s_anon) {
         /* BF20 (§20): with the holdings, the way a delivery reports: after a factory reset this
          * is the first thing the orb says, and the site's picture of it starts here. */

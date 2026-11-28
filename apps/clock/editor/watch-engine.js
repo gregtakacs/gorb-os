@@ -3883,6 +3883,9 @@
     genLayer(x, u, 34, (t) => {
       arcBand(t, 320, 90, 140 + j(6), 262 + j(6), 'rgb(200,200,205)', 0.12);
       arcBand(t, 330, 90, -60 + j(6), 60 + j(6), 'rgb(200,198,195)', 0.12);
+      // the bubble's own inner curve, a C round the right of the dome
+      arcBand(t, 352, 34, -70 + j(5), 75 + j(5), 'rgb(210,206,200)', 0.16);
+      arcBand(t, 340, 30, 115 + j(5), 165 + j(5), 'rgb(205,200,195)', 0.10);
       arcBand(t, 300, 70, 270 + j(5), 340 + j(5), 'rgb(190,180,170)', 0.09);
     }, 'lighter');
     // the dome's edge: a soft glow inside the rim all round, stronger on the right and the top
@@ -3925,7 +3928,6 @@
     genLayer(x, u, 1.4, (t) => {
       arcBand(t, 443, 3, 0, 360, 'rgb(165,165,168)', 0.5, () => 1);
       arcBand(t, 443, 4, 180, 285, 'rgb(220,220,225)', 0.45);
-      arcBand(t, 436, 2, 0, 360, 'rgb(140,140,145)', 0.22, () => 1);
     }, 'lighter');
   }
   // one crack: a wandering line from (x0, y0) at angle a, `len` units long or to the glass's edge

@@ -143,6 +143,9 @@ check-editor:
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
+	@# the glass drawn in code (room, cracked, cracked-top): same seed same pixels, inside the round
+	@# screen, opacity in proportion, drawn within its bound and reused
+	cd apps/clock/editor/_selftest && $(NODE) glass-gen.js
 	@# E4: every case tile, as the round tile shows it, measurably apart from every other
 	cd apps/clock/editor/_selftest && $(PYTHON) case_distinguishability.py
 	@# the flights arm (f1-arms-design §8): schema 3's migration, the arm every schema-2 design drew,

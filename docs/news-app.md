@@ -178,7 +178,7 @@ same blocks in the theme's fonts (§7).
   three lines, with 5 two, with 10 one line in the 14 px face. Under each headline, its
   publisher and age in the small face. The selected story is drawn in the accent colour with a
   dot by its first line. The list is centred in the room between the masthead and the footer.
-- **The dial**: home is the newest story; clockwise is older. The list scrolls only as far as
+- **The dial**: home is the newest story; anticlockwise is older (as the orb's own menus, owner 2026-11-28). The list scrolls only as far as
   it must to keep the selection on the glass. When a feed lands and the list re-sorts, the
   selection stays on the same story (by its title's hash). Idle 20 s: home, summary closed.
 - **The press** opens the summary card: the headline whole (up to four lines, accent), the

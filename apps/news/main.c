@@ -7,7 +7,8 @@
  * often the feeds are read; the OS draws those settings from app.json.
  *
  * The dial (apps/README.md, "The knob"): home is the newest story at the top of the list;
- * turning clockwise moves down the list to older stories, the ends stop, a fast spin stops on
+ * turning anticlockwise moves down the list to older stories, as in the orb's own menus (greg,
+ * 2026-11-28); the ends stop, a fast spin stops on
  * home and 20 s without a turn returns there. A press opens the selected story's summary;
  * a press or a turn closes it again, on the same story. A hold leaves the app (the OS).
  *
@@ -471,7 +472,8 @@ ORB_EXPORT("orb_input") void orb_input(int32_t delta, int32_t pressed)
         if (s_card) { s_card = false; moved = true; }   /* a turn closes the story first */
         else {
             orb_dial_range(&s_dial, 0, s_ne.nstories > 0 ? s_ne.nstories - 1 : 0);
-            moved |= orb_dial_turn(&s_dial, delta, s_last_input_ms);
+            /* anticlockwise goes down the list, as the orb's menus do (owner 2026-11-28) */
+            moved |= orb_dial_turn(&s_dial, -delta, s_last_input_ms);
             s_hash = s_ne.nstories ? NE_STORY(&s_ne, s_dial.pos)->hash : 0;
             s_top = nl_top(s_dial.pos, s_top, s_ne.nstories, s_ladder);
         }

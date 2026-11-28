@@ -3833,8 +3833,8 @@
    * the suite), so a design pays the draw when its face is built, never per frame. */
   const GLASS_GEN = {
     room: { mode: 'light' },
-    cracked: { mode: 'asis', hits: [[290, 370, 1], [830, 742, 0.5]] },
-    'cracked-top': { mode: 'asis', hits: [[652, 290, 1], [287, 822, 0.55]] },
+    cracked: { mode: 'asis', hits: [[290, 370, 1], [830, 742, 0.36]] },
+    'cracked-top': { mode: 'asis', hits: [[652, 290, 1], [287, 822, 0.38]] },
   };
   const GLASS_SEED_MAX = 999999, GEN_KEEP = 8, genCache = new Map();
   const seedOf = (v) => (v == null || !isFinite(+v) ? 1 : Math.max(1, Math.min(GLASS_SEED_MAX, Math.round(+v))));
@@ -3962,10 +3962,11 @@
           if (b.length > 6 && rnd() < 0.35) { const at2 = along(b, 0.4 + rnd() * 0.4), c = crackPath(rnd, at2[0], at2[1], a + (rnd() - 0.5) * 1.6, 40 + rnd() * 100, 0.14); c.w0 = 0.5; lines.push(c); }
         }
         // and the burst at the core: short bright spikes between the cracks
-        spikes.push([hx, hy, a + Math.PI / n, (14 + rnd() * 22) * (0.5 + k * 0.5)]);
+        spikes.push([hx, hy, a + (rnd() - 0.5) * 0.25, (30 + rnd() * 70) * k * k + 8]);
+        spikes.push([hx, hy, a + Math.PI / n + (rnd() - 0.5) * 0.4, (16 + rnd() * 40) * k * k + 5]);
       }
       // ring cracks between neighbouring cracks, the web round the impact
-      const R = hi === 0 ? [18 + rnd() * 6, 38 + rnd() * 10, 72 + rnd() * 20, 130 + rnd() * 30, 220 + rnd() * 40] : [15 + rnd() * 5, 32 + rnd() * 8, 60 + rnd() * 15];
+      const R = hi === 0 ? [18 + rnd() * 6, 38 + rnd() * 10, 72 + rnd() * 20, 130 + rnd() * 30, 220 + rnd() * 40] : [(15 + rnd() * 5) * k * 1.6, (34 + rnd() * 8) * k * 1.6];
       R.forEach((rr, ri) => {
         for (let i = 0; i < rad0.length; i++) {
           // close in the web is dense; further out the rings break off
@@ -3984,14 +3985,14 @@
       });
       // the star break: a dense web of short jagged shards round the point of impact, spokes and
       // the rings between them, tighter toward the centre
-      const ns = Math.round(26 * k + 10), sp = [];
+      const ns = Math.round(30 * k + 4), sp = [];
       for (let i = 0; i < ns; i++) {
-        const a = (i / ns) * TAU + (rnd() - 0.5) * (TAU / ns) * 0.8, r1 = (20 + rnd() * 50) * (0.5 + k * 0.5), q = [[hx + Math.cos(a) * 3, hy + Math.sin(a) * 3]];
+        const a = (i / ns) * TAU + (rnd() - 0.5) * (TAU / ns) * 0.8, r1 = (18 + Math.pow(rnd(), 1.6) * 90) * k + 6, q = [[hx + Math.cos(a) * 3, hy + Math.sin(a) * 3]];
         for (let r = 3 + 6 + rnd() * 4; r < r1; r += 6 + rnd() * 6) { const aa = a + (rnd() - 0.5) * 0.25; q.push([hx + Math.cos(aa) * r, hy + Math.sin(aa) * r]); }
         q.push([hx + Math.cos(a) * r1, hy + Math.sin(a) * r1]); web.push(q); sp.push({ a, r1 });
       }
-      [7, 13, 20, 28, 38, 50].forEach((rr0) => {
-        const rr = rr0 * (0.55 + k * 0.45);
+      [8, 15, 23, 33, 45, 60].forEach((rr0) => {
+        const rr = rr0 * k + 2;
         for (let i = 0; i < ns; i++) {
           const A = sp[i], B = sp[(i + 1) % ns];
           if (A.r1 < rr || B.r1 < rr * 0.9 || rnd() > 0.9) continue;
@@ -4007,12 +4008,19 @@
         chips.push({ pane: [[hx + Math.cos(A.a) * r0, hy + Math.sin(A.a) * r0], [hx + Math.cos(A.a) * r1, hy + Math.sin(A.a) * r1], [hx + Math.cos(B.a) * r1, hy + Math.sin(B.a) * r1], [hx + Math.cos(B.a) * r0, hy + Math.sin(B.a) * r0]], lit: rnd() });
       }
       // chipped shards in the web: dark, lit white, gold or frosted, each with its edge
-      const nc = Math.round(46 * k + 8);
+      const nc = Math.round(60 * k * k + 4);
       for (let i = 0; i < nc; i++) {
-        const a = rnd() * TAU, d = 4 + Math.pow(rnd(), 1.2) * 50 * (0.55 + k * 0.45), s = 2 + rnd() * 6 * (1 - d / 90);
+        const a = rnd() * TAU, d = 4 + Math.pow(rnd(), 1.2) * 62 * k, s = (2 + rnd() * 6 * (1 - d / 100)) * (0.6 + 0.4 * k);
         chips.push({ x: hx + Math.cos(a) * d, y: hy + Math.sin(a) * d, s, a: rnd() * TAU, lit: rnd() });
       }
     });
+    // every crack's width wavers along it and its light comes and goes
+    lines.concat(rings, web).forEach((p) => { p.wv = p.map(() => 0.55 + rnd() * 0.95); p.lit = p.map(() => rnd()); });
+    // small chips and frost flakes along the whole length of the long cracks
+    lines.forEach((p) => p.forEach((q, i) => {
+      if (!i || rnd() > 0.1) return;
+      chips.push({ x: q[0] + (rnd() - 0.5) * 6, y: q[1] + (rnd() - 0.5) * 6, s: 1.5 + rnd() * 3, a: rnd() * TAU, lit: rnd() });
+    }));
     // the haze: greyer toward the rim, open in the middle, bitten unevenly
     genLayer(x, u, 18, (t) => {
       const g = t.createRadialGradient(512, 512, 250, 512, 512, 512);
@@ -4053,8 +4061,8 @@
     // the frosted bloom round each impact, where the glass is crushed milky
     genLayer(x, u, 4, (t) => {
       hits.forEach(([hx, hy, k]) => {
-        const r = 44 * k + 14, g = t.createRadialGradient(hx, hy, 0, hx, hy, r);
-        g.addColorStop(0, 'rgba(222,230,242,0.55)'); g.addColorStop(0.6, 'rgba(210,220,236,0.3)'); g.addColorStop(1, 'rgba(210,220,236,0)');
+        const r = 64 * k + 8, g = t.createRadialGradient(hx, hy, 0, hx, hy, r), al = k > 0.6 ? 1 : 0.45;
+        g.addColorStop(0, 'rgba(228,234,244,' + (0.55 * al).toFixed(2) + ')'); g.addColorStop(0.6, 'rgba(216,224,238,' + (0.28 * al).toFixed(2) + ')'); g.addColorStop(1, 'rgba(216,224,238,0)');
         t.fillStyle = g; t.beginPath(); t.arc(hx, hy, r, 0, TAU); t.fill();
       });
     });
@@ -4062,7 +4070,7 @@
     const near = (q) => hits.reduce((m, h) => Math.min(m, Math.hypot(q[0] - h[0], q[1] - h[1]) / (h[2] + 0.2)), 1e9);
     genLayer(x, u, 0.3, (t) => {
       lines.concat(rings).forEach((p) => p.forEach((q, i) => {
-        const dn = near(q); if (!i || rnd() > 0.9 * Math.exp(-dn / 55)) return;
+        const dn = near(q); if (!i || rnd() > 0.12 + 0.8 * Math.exp(-dn / 55)) return;
         const side = rnd() < 0.5 ? -1 : 1, o = 2 + rnd() * 6, s = 2.5 + rnd() * 6 * Math.max(0.3, 1 - dn / 300), a = rnd() * TAU;
         const nx = q[0] + side * o * Math.cos(a), ny = q[1] + side * o * Math.sin(a);
         t.fillStyle = 'rgba(' + (190 + rnd() * 50 | 0) + ',' + (200 + rnd() * 40 | 0) + ',' + (215 + rnd() * 35 | 0) + ',' + (0.35 + rnd() * 0.4).toFixed(2) + ')';
@@ -4074,28 +4082,30 @@
     // along its upper left, so each crack reads as one bright edge on a dark break
     const ink = (t, list, wd, wb, run) => {
       t.lineJoin = 'round'; t.lineCap = 'round';
-      const pass = (col, wk, ox, oy, lo) => {
+      // gap: the share of a crack's length its light leaves out, so the edge catches the light in places
+      const pass = (col, wk, ox, oy, lo, gap) => {
         t.strokeStyle = col;
         list.forEach((p) => {
           let d = 0; const w0 = p.w0 || 1;
           for (let i = 1; i < p.length; i++) {
             d += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
-            t.lineWidth = Math.max(lo, wk * w0 * Math.max(0.42, 1.35 - d / run) * (0.8 + ((i * 7919) % 13) / 30));
+            if (gap && p.lit[i] < gap) continue;
+            t.lineWidth = Math.max(lo, wk * w0 * Math.max(0.42, 1.35 - d / run) * p.wv[i]);
             t.beginPath(); t.moveTo(p[i - 1][0] + ox, p[i - 1][1] + oy); t.lineTo(p[i][0] + ox, p[i][1] + oy); t.stroke();
           }
         });
       };
-      pass('rgba(22,16,10,0.97)', wd, 0.9, 0.9, 1.6);
-      pass('rgba(200,154,86,0.75)', wb * 1.05, 0.2, 0.2, 0.9);
-      pass('rgba(255,253,246,1)', wb * 0.75, -0.6, -0.6, 0.8);
+      pass('rgba(48,30,16,0.95)', wd, 0.9, 0.9, 1.4);
+      pass('rgba(186,146,96,0.45)', wb * 0.8, 0.2, 0.2, 0.7, 0);
+      pass('rgba(242,246,252,0.95)', wb * 0.8, -0.6, -0.6, 0.7, 0.3);
     };
     genLayer(x, u, 0, (t) => {
       ink(t, lines, 5.4, 3, 260); ink(t, rings, 3.4, 2, 200); ink(t, web, 3, 1.8, 60);
       // the burst: dark tapering spikes round each impact, a gold glint down each
       spikes.forEach(([hx, hy, a, l]) => {
-        const w = 3.6, c = Math.cos(a), s = Math.sin(a);
-        t.fillStyle = 'rgba(30,20,10,0.9)'; t.beginPath(); t.moveTo(hx - s * w, hy + c * w); t.lineTo(hx + c * l, hy + s * l); t.lineTo(hx + s * w, hy - c * w); t.closePath(); t.fill();
-        t.fillStyle = 'rgba(236,196,120,0.9)'; t.beginPath(); t.moveTo(hx - s * w * 0.35, hy + c * w * 0.35); t.lineTo(hx + c * l * 0.9, hy + s * l * 0.9); t.lineTo(hx + s * w * 0.2, hy - c * w * 0.2); t.closePath(); t.fill();
+        const w = 2.2 + l * 0.06, c = Math.cos(a), s = Math.sin(a);
+        t.fillStyle = 'rgba(30,20,10,0.92)'; t.beginPath(); t.moveTo(hx - s * w, hy + c * w); t.lineTo(hx + c * l, hy + s * l); t.lineTo(hx + s * w, hy - c * w); t.closePath(); t.fill();
+        t.fillStyle = 'rgba(240,244,250,0.9)'; t.beginPath(); t.moveTo(hx - s * w * 0.35, hy + c * w * 0.35); t.lineTo(hx + c * l * 0.9, hy + s * l * 0.9); t.lineTo(hx + s * w * 0.2, hy - c * w * 0.2); t.closePath(); t.fill();
       });
     });
     // the hairlines: dotted, as a fine crack catches the light
@@ -4114,12 +4124,12 @@
         t.save(); t.translate(c.x, c.y); t.rotate(c.a); t.beginPath();
         t.moveTo(-c.s, -c.s * 0.4); t.lineTo(c.s * 0.7, -c.s * 0.7); t.lineTo(c.s, c.s * 0.5); t.lineTo(-c.s * 0.3, c.s * 0.8); t.closePath();
         const lit = c.lit > 0.6;
-        t.fillStyle = c.lit > 0.8 ? 'rgba(252,250,242,0.95)' : lit ? 'rgba(180,194,210,0.85)' : c.lit > 0.4 ? 'rgba(214,164,90,0.9)' : 'rgba(26,20,14,0.92)'; t.fill();
+        t.fillStyle = c.lit > 0.8 ? 'rgba(246,248,252,0.95)' : lit ? 'rgba(196,208,222,0.85)' : c.lit > 0.45 ? 'rgba(170,130,80,0.85)' : 'rgba(30,22,14,0.92)'; t.fill();
         t.strokeStyle = lit ? 'rgba(30,22,14,0.9)' : 'rgba(255,250,236,0.95)'; t.lineWidth = 1; t.stroke(); t.restore();
       });
       hits.forEach(([hx, hy, k]) => {
         // a pit of crushed glass, dark, with the bright point at its heart
-        t.fillStyle = 'rgba(26,20,14,0.85)'; t.beginPath(); t.arc(hx, hy, 6 * k + 2.5, 0, TAU); t.fill();
+        t.fillStyle = 'rgba(26,20,14,0.85)'; t.beginPath(); t.arc(hx, hy, 9 * k + 2, 0, TAU); t.fill();
         const g = t.createRadialGradient(hx, hy, 0, hx, hy, 4 * k + 2); g.addColorStop(0, 'rgba(255,255,250,1)'); g.addColorStop(0.5, 'rgba(255,240,200,0.95)'); g.addColorStop(1, 'rgba(255,236,190,0)');
         t.fillStyle = g; t.beginPath(); t.arc(hx, hy, 4 * k + 2, 0, TAU); t.fill();
       });

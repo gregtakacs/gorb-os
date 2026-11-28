@@ -1,7 +1,7 @@
 DejaVu fonts (https://dejavu-fonts.github.io/), as news-fonts.js carries them cut to ASCII and
 news-art.js carries the glyphs drawn from them.
 
-Copyright: Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. 
+Copyright: Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
 Bitstream Vera is a trademark of Bitstream, Inc.
 DejaVu changes are in public domain.
 License: bitstream-vera
@@ -45,9 +45,3 @@ otherwise to promote the sale, use or other dealings in this Font Software
 without prior written authorization from the Gnome Foundation or Bitstream
 Inc., respectively. For further information, contact: fonts at gnome dot
 org.
-
-Files: debian/*
-Copyright: (C) 2005-2006 Peter Cernak <pce@users.sourceforge.net> 
-          (C) 2006-2011 Davide Viti <zinosat@tiscali.it>
-          (C) 2011-2013 Christian Perrier <bubulle@debian.org>
-          (C) 2013 Fabian Greffrath <fabian+debian@greffrath.com>

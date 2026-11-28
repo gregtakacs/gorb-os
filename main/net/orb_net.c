@@ -115,6 +115,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "idle_dim.h" /* h_status: the dim's countdown and its motion high-water */
 #include "orb_sound.h"  /* D39: /api/v1/sound, the owner's level and quiet hours */
 #include "orb_mdns.h"  /* the _orb._tcp advertisement the hub browses for */
+#include "orb_loc_core.h" /* v1.9.8: the LOC verb's operand */
 #include "orb_auth.h"  /* K2 (ruling 55): every decision about a LAN request lives there; this file is the gate */
 
 /* K2: the authentication gate (docs/specs/k2-design.md §4).  Every URI in the
@@ -1500,6 +1501,20 @@ static bool s_setup_reboot_wait;
 /* RADIO TASK ONLY. §66: setup ends at its one door, a lease, with a reboot into the dial. */
 static void setup_reboot(const char *why)
 {
+    /* v1.9.8 (owner 2026-11-28: a wiped orb fell back to its hotspot after setup): the pair a
+     * lease vouched for is written by NET_CMD_STORE_CREDS, which on_ip() posts without waiting,
+     * and a full queue drops it with a warning ("the pair survives to the next lease"). In a
+     * setup boot there is no next lease: this reboot would lose it. So the reboot writes it
+     * first when it is still pending and is the very network the station holds a lease on. */
+    if (pend_any() && s_sta_up) {
+        wifi_config_t cur = { 0 };
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK &&
+            strncmp((const char *)cur.sta.ssid, s_pend_ssid, sizeof cur.sta.ssid) == 0) {
+            ESP_LOGW(TAG, "setup done: the leased pair was still pending; storing it before the reboot");
+            creds_commit(s_pend_ssid, s_pend_pass);
+            pend_clear();
+        }
+    }
     ESP_LOGW(TAG, "setup done (%s): rebooting into the dial", why);
     vTaskDelay(pdMS_TO_TICKS(300));      /* the page's close request gets its reply */
     orb_svc_note_clean_reboot();
@@ -5316,6 +5331,27 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
             ESP_LOGI(TAG, "%s", info);
         else
             ESP_LOGW(TAG, "info: the line could not be made");
+        return true;
+    }
+
+    if (vlen == 3 && !memcmp(line, "LOC", 3)) {
+        /* v1.9.8 (orb-os-net docs/specs/setup-location-verb.md): /setup's Location step, in a
+         * setup boot and on the dial alike. The place is stored by orb_home_set, the call POST
+         * /api/v1/home makes: the same validation, the city list's name, the zone table key
+         * whose IANA name the browser gave (else the nearest city's zone), persisted before the
+         * answer. No secret, no network. */
+        int32_t la = 0, lo = 0;
+        char zone[ORB_LOC_ZONE_MAX + 1];
+        const char *nak = orb_loc_parse(operand, &la, &lo, zone, sizeof zone);
+        if (!nak) {
+            const int zi = zone[0] ? orb_net_tz_find_iana(zone) : -1;
+            const char *why = orb_home_set(la, lo, NULL, zi >= 0 ? orb_net_tz_key(zi) : NULL,
+                                           zone[0] ? zone : NULL);
+            if (why) ESP_LOGW(TAG, "loc: refused (%s)", why);
+            nak = orb_loc_why_word(why);
+        }
+        if (nak) ESP_LOGI(TAG, "LOC-NAK %s", nak);
+        else ESP_LOGI(TAG, "LOC-ACK");
         return true;
     }
 

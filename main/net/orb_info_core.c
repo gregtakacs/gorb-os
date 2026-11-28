@@ -34,7 +34,7 @@ int orb_info_line(char *out, size_t cap, bool wifi, bool link, uint32_t themes, 
     if (s_counted_apps_ok)     apps = s_counted_apps;
     const int n = snprintf(out, cap,
                            "ORB-INFO v=1 wifi=%d link=%d themes=%lu apps=%lu sd=%d "
-                           "hw=%02x:%02x:%02x:%02x:%02x:%02x",
+                           "hw=%02x:%02x:%02x:%02x:%02x:%02x loc=1",   /* v1.9.8: this orb takes LOC */
                            wifi ? 1 : 0, link ? 1 : 0, (unsigned long)themes, (unsigned long)apps,
                            sd ? 1 : 0, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     if (n < 0 || (size_t)n >= cap || n > ORB_INFO_LINE_MAX) {

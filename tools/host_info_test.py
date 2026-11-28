@@ -97,7 +97,7 @@ def run(exe, lines):
     return r.stdout.splitlines()
 
 
-LINE_RE = re.compile(r"^ORB-INFO v=1 wifi=[01] link=[01] themes=\d+ apps=\d+ sd=[01] hw=([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+LINE_RE = re.compile(r"^ORB-INFO v=1 wifi=[01] link=[01] themes=\d+ apps=\d+ sd=[01] hw=([0-9a-f]{2}:){5}[0-9a-f]{2} loc=1$")
 
 
 def core_checks(exe):
@@ -108,10 +108,10 @@ def core_checks(exe):
             fails.append(name)
 
     cases = [
-        ("I 121 1 1 3 7 1 %s" % MAC, "ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1"),
-        ("I 121 0 0 0 0 0 %s" % MAC, "ORB-INFO v=1 wifi=0 link=0 themes=0 apps=0 sd=0 hw=34:85:18:0a:bb:c1"),
-        ("I 121 1 0 0 2 0 ffffffffffff", "ORB-INFO v=1 wifi=1 link=0 themes=0 apps=2 sd=0 hw=ff:ff:ff:ff:ff:ff"),
-        ("I 121 5 9 1 1 7 000000000001", "ORB-INFO v=1 wifi=1 link=1 themes=1 apps=1 sd=1 hw=00:00:00:00:00:01"),
+        ("I 121 1 1 3 7 1 %s" % MAC, "ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1 loc=1"),
+        ("I 121 0 0 0 0 0 %s" % MAC, "ORB-INFO v=1 wifi=0 link=0 themes=0 apps=0 sd=0 hw=34:85:18:0a:bb:c1 loc=1"),
+        ("I 121 1 0 0 2 0 ffffffffffff", "ORB-INFO v=1 wifi=1 link=0 themes=0 apps=2 sd=0 hw=ff:ff:ff:ff:ff:ff loc=1"),
+        ("I 121 5 9 1 1 7 000000000001", "ORB-INFO v=1 wifi=1 link=1 themes=1 apps=1 sd=1 hw=00:00:00:00:00:01 loc=1"),
     ]
     out = run(exe, [c for c, _ in cases])
     for (c, want), got in zip(cases, out):
@@ -120,28 +120,28 @@ def core_checks(exe):
     big = run(exe, ["I 121 1 1 4294967295 4294967295 1 %s" % MAC])[0]
     n, line = big.split("|", 1)
     ck("A4.1 the longest line (every count at its max) fits 120 bytes", 0 < int(n) <= 120 and len(line) == int(n))
-    ck("A4.1 the key order is fixed", [k.split("=")[0] for k in line.split()[1:]] == ["v", "wifi", "link", "themes", "apps", "sd", "hw"])
-    ck("A4.1 hw is lowercase with colons", re.search(r"hw=34:85:18:0a:bb:c1$", line) is not None)
-    small = run(exe, ["I 40 1 1 3 7 1 %s" % MAC, "I 68 1 1 3 7 1 %s" % MAC, "I 69 1 1 3 7 1 %s" % MAC, "I 1 1 1 3 7 1 %s" % MAC])
+    ck("A4.1 the key order is fixed", [k.split("=")[0] for k in line.split()[1:]] == ["v", "wifi", "link", "themes", "apps", "sd", "hw", "loc"])  # v1.9.8: loc last
+    ck("A4.1 hw is lowercase with colons", re.search(r"hw=34:85:18:0a:bb:c1 loc=1$", line) is not None)
+    small = run(exe, ["I 40 1 1 3 7 1 %s" % MAC, "I 74 1 1 3 7 1 %s" % MAC, "I 75 1 1 3 7 1 %s" % MAC, "I 1 1 1 3 7 1 %s" % MAC])
     ck("A4.1 a buffer too small is refused whole (no cut line)", small[0] == "-1|" and small[3] == "-1|")
     ck("A4.1 one byte short of the line is refused", small[1] == "-1|")
-    ck("A4.1 exactly the line and its NUL fits", small[2] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1")
+    ck("A4.1 exactly the line and its NUL fits", small[2] == "74|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1 loc=1")
     ck("A4.1 no MAC, no line", run(exe, ["I 121 1 1 3 7 1 -"])[0] == "-1|")
 
     # BF35 (v1.9.2 §4): the two counts are the gatherer's — the report's reader, now INFO's too.
-    want = "ORB-INFO v=1 wifi=1 link=1 themes=9 apps=4 sd=1 hw=34:85:18:0a:bb:c1"
+    want = "ORB-INFO v=1 wifi=1 link=1 themes=9 apps=4 sd=1 hw=34:85:18:0a:bb:c1 loc=1"
     got = run(exe, ["H 9 4", "I 121 1 1 3 7 1 %s" % MAC])
     ck("BF35 the gatherer's counts win the line over the caller's (same set, same counts as the report)",
        got[1] == "%d|%s" % (len(want), want) and LINE_RE.match(got[1].split("|", 1)[1]) is not None)
     got = run(exe, ["H -1 5", "I 121 1 1 3 7 1 %s" % MAC])
     ck("BF35 a card that would not list moves only the apps: the themes count printed stays the caller's",
-       got[1] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=5 sd=1 hw=34:85:18:0a:bb:c1")
+       got[1] == "74|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=5 sd=1 hw=34:85:18:0a:bb:c1 loc=1")
     got = run(exe, ["H 9 4", "H -1 5", "I 121 1 1 3 7 1 %s" % MAC])
     ck("BF35 and a later unlistable gather keeps the last counted themes rather than print zero",
-       got[2] == "68|ORB-INFO v=1 wifi=1 link=1 themes=9 apps=5 sd=1 hw=34:85:18:0a:bb:c1")
+       got[2] == "74|ORB-INFO v=1 wifi=1 link=1 themes=9 apps=5 sd=1 hw=34:85:18:0a:bb:c1 loc=1")
     got = run(exe, ["I 121 1 1 3 7 1 %s" % MAC])
     ck("BF35 before the first gather of a boot the line prints what the caller passed, as ever",
-       got[0] == "68|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1")
+       got[0] == "74|ORB-INFO v=1 wifi=1 link=1 themes=3 apps=7 sd=1 hw=34:85:18:0a:bb:c1 loc=1")
     return fails
 
 

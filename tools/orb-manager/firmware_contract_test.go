@@ -320,8 +320,8 @@ func TestFirmwarePingAnswerCarriesTheStampTheHubParses(t *testing.T) {
 func TestFirmwareInfoAnswerKeepsItsKeyOrder(t *testing.T) {
 	src := firmwareFile(t, filepath.Join("main", "net", "orb_info_core.c"))
 	if !strings.Contains(src, "\"ORB-INFO v=1 wifi=%d link=%d themes=%lu apps=%lu sd=%d \"\n"+
-		"                           \"hw=%02x:%02x:%02x:%02x:%02x:%02x\"") {
-		t.Error("orb_info_core.c no longer prints ORB-INFO v=1 wifi= link= themes= apps= sd= hw=<mac> in that order")
+		"                           \"hw=%02x:%02x:%02x:%02x:%02x:%02x loc=1\"") {
+		t.Error("orb_info_core.c no longer prints ORB-INFO v=1 wifi= link= themes= apps= sd= hw=<mac> loc=1 in that order")
 	}
 	net := firmwareFile(t, filepath.Join("main", "net", "orb_net.c"))
 	if !strings.Contains(net, "vlen == 4 && !memcmp(line, \"INFO\", 4)") || !strings.Contains(net, "orb_info_line(info, sizeof info,") {

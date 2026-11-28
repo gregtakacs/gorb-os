@@ -148,6 +148,7 @@ idf_component_register(
         # token; the core is pure C, compiled verbatim by tools/host_claim_test.py.
         "net/orb_claim_core.c"
         "net/orb_info_core.c"
+        "net/orb_loc_core.c"     # v1.9.8: the LOC console verb's operand
         # WL (docs/specs/wl-wifi-link-firmware.md): the Wi-Fi link's decisions, pure C, compiled
         # verbatim by tools/host_link_test.py; its glue is in orb_claim.c.
         "net/orb_link_core.c"

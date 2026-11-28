@@ -2,7 +2,10 @@
 /**
  * orb_info_core — the INFO verb's one line (docs/specs/bf-v191-bench-fixes-firmware.md §4):
  *
- *   ORB-INFO v=1 wifi=<0|1> link=<0|1> themes=<n> apps=<n> sd=<0|1> hw=<mac>
+ *   ORB-INFO v=1 wifi=<0|1> link=<0|1> themes=<n> apps=<n> sd=<0|1> hw=<mac> loc=1
+ *
+ * loc=1 (v1.9.8): this orb takes the LOC verb (orb_loc_core.h); the site's Location step shows
+ * only when it is there.
  *
  * What is on this orb, so /setup can offer keep or wipe before it writes anything. The key
  * order is fixed; readers skip keys they do not know. No secret and no name: the orb's name,

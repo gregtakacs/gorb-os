@@ -189,6 +189,10 @@ static void setup_boot(void)
     orb_boot_overlay_release();
     ESP_ERROR_CHECK(knob_init());
     ESP_ERROR_CHECK(setup_view_start());
+    /* v1.9.8: /setup's LOC verb stores the first home in this boot too (orb_home_set, and the
+     * units the first home picks): both read NVS once, nothing else starts */
+    orb_home_init();
+    orb_units_init();
     /* BF5: the note card on the glass (the seed's and the claim's notes) in a setup boot too */
     if (orb_link_badge_init() != ESP_OK)
         ESP_LOGW("linkbadge", "no note card on the glass this boot");

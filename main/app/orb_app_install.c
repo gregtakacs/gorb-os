@@ -169,6 +169,25 @@ bool install_decide(const orbapp_hdr_t *h, const orbapp_install_slots_t *sl,
     return true;
 }
 
+/* v1.9.8 (Bronze, 2026-11-28): is the container about to go into a slug's own slot a
+ * DIFFERENT build from the one that slot held? Two consecutive crashes mark a slot
+ * "FAILED until reinstall" (orb_svc.c), and that word lives in NVS per slot, so before
+ * this a new build of the app went into the slot and inherited the old build's verdict:
+ * the promise said reinstall, the reinstall changed nothing. A new build earns a clean
+ * fault record; the identical bytes again (the menu's re-copy of the same card) keep it,
+ * because nothing about the code that crashed has changed. The build is the D37/S6
+ * identity tuple the upload's duplicate policy compares (geometry, the code pair, the
+ * editor, the release stamp); serial is the slot's, kept on reuse, so it says nothing
+ * about the build. An unknown previous build (`was` NULL or !known) is a new one. PURE:
+ * host_install_faults_test.py lifts it. */
+bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h)
+{
+    if (!was || !was->known) return true;
+    return was->geom_crc != h->geom_crc || was->code_crc != h->code_crc ||
+           was->code_size != h->code_size || was->editor_crc != h->editor_crc ||
+           strcmp(was->version, h->version) != 0;
+}
+
 /* =========================================================================== *
  * The device half. Nothing below install_decide() is lifted by the host suite —
  * it is the ladder that mirrors orb_theme_install_bundle() (orb_theme.c:1456), reached
@@ -1339,6 +1358,23 @@ static esp_err_t install_ladder(const esp_partition_t *p, appsrc_t *src,
                           "check this app's PERMISSIONS ladder after the install", v.slot);
     }
 
+    /* v1.9.8: the build the slug's own slot held, read before the copy overwrites it, so
+     * the row below can tell a new build (its fault record cleared) from the same bytes
+     * again (kept). A fresh slot's words were forgotten above already. */
+    orbapp_build_t was;
+    memset(&was, 0, sizeof was);
+    if (v.slot == sl.existing_slot) {
+        const orb_app_t *old = orb_app_find_slug(h->slug);
+        if (old && old->installed) {
+            was.known      = true;
+            was.geom_crc   = old->geom_crc;
+            was.code_crc   = old->code_crc;
+            was.code_size  = old->code_size;
+            was.editor_crc = old->editor_crc;
+            strlcpy(was.version, old->version ? old->version : "", sizeof was.version);
+        }
+    }
+
     /* Erase + copy + read-back CRC; the header goes live only once the geometry
      * came back intact (orb_theme.c:1494's ordering — a slot never goes live on
      * bytes nobody read back). The card lock comes off with install_close. */
@@ -1405,6 +1441,22 @@ static esp_err_t install_ladder(const esp_partition_t *p, appsrc_t *src,
                              "it reached flash but the app registry is full — uninstall one",
                              why, whysz);
         goto out;
+    }
+
+    /* v1.9.8 (Bronze, 2026-11-28): "marked FAILED until reinstall" holds for a new build.
+     * The fault words are per slot in NVS and outlive the copy, so a slot that failed twice
+     * stayed failed under a new build until the APPS page's clear. Cleared here, once the
+     * new module is on flash and its row is in the registry, before the reboot the install
+     * ends in reads them; the identical build again keeps its record. */
+    if (v.slot == sl.existing_slot && install_new_build(&was, h)) {
+        orb_app_t *nr = (orb_app_t *)orb_app_find_slug(h->slug);
+        if (nr && orb_svc_clear_faults(nr) == ESP_OK) {
+            nr->failed = false;
+            nr->fault_count = 0;
+        } else {
+            ESP_LOGW(TAG, "\"%s\": a new build, but its old fault record would not clear — "
+                          "clear it on the APPS page", h->slug);
+        }
     }
 
     ESP_LOGI(TAG, "installed \"%s\" (%s) into app slot %d in %lld ms",

@@ -97,6 +97,21 @@ typedef struct {
 bool install_decide(const orbapp_hdr_t *h, const orbapp_install_slots_t *sl,
                     orbapp_install_verdict_t *v);
 
+/* v1.9.8: the build a slot held before an install over it, as its registry row says
+ * (the D37/S6 identity tuple). known false = no row to say. */
+typedef struct {
+    bool     known;
+    uint32_t geom_crc;
+    uint32_t code_crc;
+    uint32_t code_size;
+    uint32_t editor_crc;
+    char     version[ORBAPP_VERSION_MAX];
+} orbapp_build_t;
+
+/* True when `h` is a different build from `was` (or `was` is unknown): the install
+ * then clears the slot's fault record (orb_svc_clear_faults). PURE. */
+bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h);
+
 /* Install /sd/apps/<stem>.orbapp. Worker task only. On success the app is
  * resident: slot header live, caps/settings in the registry. On failure the slot
  * is headerless (reads absent) and `why` carries the row's sentence. */

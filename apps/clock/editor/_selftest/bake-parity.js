@@ -13,9 +13,11 @@
 //      and the site serve) and every case is baked through the migration runner
 //      (_runner/migrate.js --bake): host@1's page, clock-host.js's bake, the real door;
 //   2. bake-parity.page.js opens each design in the editor class, draws it with the engine at
-//      10:10:30 (the stage's compose, every layer on), paints the .orbtheme as the orb does at
-//      the same time (plate, rows turned about their pivots by their drive columns), and
-//      compares the two texel for texel.
+//      10:10:30 on 2026-01-06 (the stage's compose, every layer on), paints the .orbtheme as the
+//      orb does at the same date and time (plate, windows at the frame the dial picks — the moon
+//      at its tile of the day's age, 17 here, waning gibbous — rows turned about their pivots
+//      and moved by their drive columns), and compares the two texel for texel. A design with a
+//      rendered moon holds the stage at that tile's phase, so both panels show one moon.
 //
 // Cases: `pictures`, a whole-dial picture and two picture hands (drawn here, so the suite needs
 // no artwork); `drawn`, the same dial with its drawn hands; `styled`, those hands in their own
@@ -39,7 +41,7 @@ const ROOT = RP.ROOT, RUNTIME = RP.RUNTIME, ED = path.dirname(HERE);
 const arg = (n, f) => { const i = process.argv.indexOf('--' + n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : f; };
 const args = (n) => process.argv.map((a, i) => (a === '--' + n ? process.argv[i + 1] : null)).filter(Boolean);
 const ONLY = arg('only', ''), OUT = arg('out', ''), PY = process.env.PY || 'python3', SCRAMBLE = process.argv.includes('--scramble');
-// 10:10:30 on a Tuesday: every hand apart, the seconds on the half
+// 10:10:30 on a Tuesday: every hand apart, the seconds on the half; the moon 17 days old
 const WHEN = [2026, 0, 6, 10, 10, 30];
 // the tolerances: a texel is "off" when every one of the baked texel and its eight neighbours
 // differs from it by more than 48 of 255 in a channel (the page's BAD): the orb samples a turned

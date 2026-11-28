@@ -970,10 +970,10 @@ def core_checks(exe):
         b = body("E", holds_fw=HF, holds_free=1)
         ck("v1.9.8 no pace without one", b and "pace" not in json.loads(b[1]))
         glue = open(os.path.join(ROOT, "main", "net", "orb_studio.c"), encoding="utf-8").read()
-        ck("v1.9.8 the pace is sent only under CONFIG_ORB_STUDIO_REPORT_PACE (the site refuses an unknown key)",
+        ck("v1.9.9 the pace is sent under CONFIG_ORB_STUDIO_REPORT_PACE, on by default (the site reads it)",
            re.search(r"#if CONFIG_ORB_STUDIO_REPORT_PACE\s+if \(rp\.holds && !rp\.pace_app\)", glue) is not None and
            "config ORB_STUDIO_REPORT_PACE" in open(os.path.join(ROOT, "main", "Kconfig")).read() and
-           re.search(r"config ORB_STUDIO_REPORT_PACE\n(.*\n){1,2}\s+default n", open(os.path.join(ROOT, "main", "Kconfig")).read()) is not None)
+           re.search(r"config ORB_STUDIO_REPORT_PACE\n(.*\n){1,2}\s+default y", open(os.path.join(ROOT, "main", "Kconfig")).read()) is not None)
 
         # ---- OM F1 (§3.1): the report's work part, after app ---------------------------------------------
         b = body("E", work_id="w1", work_ok=1)

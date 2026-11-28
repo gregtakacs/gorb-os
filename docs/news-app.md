@@ -29,6 +29,8 @@ through his server; here the orb asks the publishers itself.
 | `text.c` | UTF-8 folded to ASCII, words fitted to the round glass, ages (§4) |
 | `engine.c` | the fetch scheduler and the story pool (§5) |
 | `layout.c` | where each word stands, for the app's face and a theme's (§6) |
+| `editor/` | the theme editor: its words, templates, depth table, bake and preview (§7) |
+| `art/make_art.py` | the editor's art and DejaVu cut to ASCII (§7) |
 | `main.c` | the SDK glue: settings, the dial, drawing |
 | `words.h` | every word on the glass |
 | `faces.h` | the system faces' widths (LVGL's Montserrat 14, 18, 28) |
@@ -192,38 +194,62 @@ same blocks in the theme's fonts (§7).
   answer` with the first trouble, as `The Guardian World: too big to read`; `No stories in these
   feeds yet`.
 
-## 7. Looks
+## 7. Looks and the editor
 
-Every app's face is a theme (app-design-rules "Looks"), and the news app has no editor yet, so
-its two looks are baked by hand, as flights' were before its editor:
-`apps/news/art/bake_theme.py` draws the art with Pillow and assembles the theme with the OS's own
-stage bake (baker@1 `stage3`) under node.
+Every app's face is a theme (app-design-rules "Looks"). The news app's theme editor
+(`apps/news/editor/`, a hosted editor on host@1 like flights': `editor.json`, the words, the
+templates, the depth table) opens from Orb Studio and Orb Manager; its two starting looks are the
+ones the app first shipped baked by hand (owner ruling, 2026-11-28), reproduced exactly, and a
+plain one is the blank start.
 
 | Look | Typeface | Colours | Plate |
 |---|---|---|---|
 | **Scope** (`news-scope.orbtheme`, the shelf default) | DejaVu Sans, a bold masthead | pale ink, phosphor-green accent and masthead, amber warning | near-black, lighter in the middle, two faint range rings; a short green rule under the masthead |
-| **Paper** (`news-paper.orbtheme`) | DejaVu Serif, a bold serif masthead | black ink, deep red accent, brown quiet, orange warning | cream newsprint shading to the rim; a newspaper's double rule under the masthead |
+| **Paper** | DejaVu Serif, a bold serif masthead | black ink, deep red accent, brown quiet, orange warning | cream newsprint shading to the rim; a newspaper's double rule under the masthead |
 
-- A theme carries seven fonts (ASCII: headline 17 px and its accent, the small face 12 px and
-  its accent, quiet, warning, the masthead) and a label for every block `layout.h` numbers
-  (slots 0 to 27), baked at the top of the glass and posed by the app to each block's height;
-  slot 28 is the selection's dot, 29 the card's rule, 30 the masthead's rule.
-- **Fitting to a theme's fonts**: a theme's values (layout 1, 578 B) carry the labels' padding
-  and, for each of the six faces, its line height and the 95 ASCII advances exactly as the OS
-  measures them (`orb_font_measure`). The app fits its words with those, so a theme's lines are
-  cut to the round glass just as the system faces' are. A theme without those values (not a
-  news layout) is not used: the app draws its own face.
-- **Shipping**: Scope is the shelf default, `tools/orb-manager/themes/news-scope.orbtheme`, held
-  by `rebake_shelf.py` like the clock's and flights' (`python3 tools/rebake_shelf.py news`
-  re-bakes it in the gorb3 image, which has node and Pillow; the baker image has neither, so
-  `make rebake-shelf` leaves news out). The shelf takes one default per app
-  (`vendored_apps.verify_themes`), so Paper is baked into `apps/news/build/themes/` for a bench
-  install from the hub's Themes page, and reaches owners with the editor's start sheet later.
+- **What a person changes** (six steps, each a part of what `layout.c` draws): the background
+  (shaded from the middle, one colour, or a picture from the computer or the library, cut to the
+  glass; the range rings and their colour); the masthead (its word, up to 24 printable ASCII
+  bytes, its face, weight, size, colour and the colour it fades to, the rule under it); the
+  headlines (face, weight, the size for 3 and 5 on the glass and the size for 10, colour, and the
+  accent the selection wears: its headline, source line and dot); the source lines (face,
+  weight, size, colour, warning colour); the summary card (face, weight, size, colour, the rule);
+  the footer (face, weight, size, colour, warning colour). Faces are DejaVu Sans and Serif (cut
+  to ASCII in `news-fonts.js`), the runtime's library (fonts@1), and the owner's own fonts (up to
+  4, 2 MB each, sniffed and loaded as bytes, as the clock editor takes them).
+- **The stage** draws the glass as the orb would with the selected look: `news-layout.js` ports
+  `layout.c` and `text.c` (the wrap, the chords, the ladders), `main.c`'s label posing and
+  `orb_label_compose`, over twelve bundled stories (`news.sample.*` in the words file), at true
+  size; the views are the list (3, 5 or 10 on the glass, any story selected, the footer read or
+  in trouble), a story's card, and a message.
+- **The bake** (`news-bake.js`, baker@1 `stage3`): a font for every (face, size, colour) a label
+  tone names, deduplicated in the order Scope and Paper always had them (headline and accent,
+  the small face and accent, quiet, warning, masthead, then any the design adds); a label for
+  every block `layout.h` numbers (slots 0 to 27); the dot (28), the card's rule (29) and the
+  masthead's (30); the values. Where a design uses the hand-baked looks' faces at their sizes it
+  bakes from `news-art.js`, which `apps/news/art/make_art.py` drew with Pillow as the hand bake
+  did (the glyph sheets, the plate's disc map, the dot), shrunk with a copy of Pillow's LANCZOS:
+  so Scope and Paper bake every row and frame of the hand-baked files
+  (`editor/_selftest/hand-baked.json`, taken before `art/bake_theme.py` retired). Anything else
+  the browser draws, measured exactly as the OS measures it.
+- **Values**: layout 1 (578 B) carries the labels' padding and, for each of the six faces, its
+  line height and the 95 ASCII advances (`orb_font_measure`); layout 2 is the same followed by
+  the masthead's own word (1 to 24 bytes), when it is not the app's `News`. A theme whose summary
+  has a face or colour of its own (not the headlines') carries four more labels in that font at
+  31 to 34, and `main.c` carries the summary on those instead of the headline labels.
+- **What the bake refuses**: a picture background with no picture; a list too tall for its ladder
+  (layout.c would leave a story off: the Headlines and Source lines steps say so as it happens).
+- **Shipping**: Scope is the shelf default, `tools/orb-manager/themes/news-scope.orbtheme`,
+  re-baked by the editor through `rebake_shelf.py` like the clock's and flights'
+  (`editor/_selftest/bake_check.py` bakes in Chrome and gates each theme); Paper and the blank
+  reach owners from the editor's start sheet.
 - With no theme bound the app draws its own face (§6): the system faces in its own colours (dark,
   amber accent).
-- **Memory**: a theme file is about 540 KB (Scope) and 580 KB (Paper). While the app shows, the
-  stage holds a PSRAM plane for each label, about 1.25 MB in all (the card's summary box is 300
-  KB of it); the app then makes no canvas. Watch it on the bench (§10).
+- **Memory**: a theme file is about 545 KB (Scope) and 580 KB (Paper). While the app shows, the
+  stage holds a PSRAM plane for each label: 1249 KB for Scope, 1252 KB for Paper (the card's
+  summary box is 300 KB of it); the app then makes no canvas. An own summary face adds its four
+  labels (Scope with only the summary's colour changed: 1467 KB); the largest sizes that still fit
+  the list come to about 1.7 MB. Every step reads the design's figure (Label memory).
 
 ## 8. Tests
 
@@ -248,9 +274,22 @@ and comments, `>` in a quoted attribute, 5000 items, NULs and escape codes, bidi
 invalid UTF-8, a 5000-byte element name, out-of-range character references, a nested item,
 random bytes), the fold of every code point to printable ASCII, every line of every screen
 inside the glass, the scheduler against a fake network, and faces.h against LVGL's sources.
-The shelf's Scope (and any look baked into `apps/news/build/themes/`) is checked too: its
-values equal what the shipped `main/stage/orb_label.c` measures of its fonts, and every screen
-fits the glass in them. `--mutations` proves nine of the checks bite. `host_orbelems_test.py`
+The shelf's Scope (and any look baked into `apps/news/build/themes/`) is checked too: each face's
+values equal what the shipped `main/stage/orb_label.c` measures of the font its labels name, and
+every screen fits the glass in them. The wasm run covers a third theme, the editor's own
+(`editor/_selftest/bake_variant.js`): the masthead's own word (values layout 2) and the summary on
+its own labels.
+
+The editor: `editor/_selftest/news-editor.test.js` (node, in `make check-editor`): Scope and Paper
+bake every row and frame of the hand-baked looks, every control changes the bake and binds as
+`main.c` reads it, hostile designs (a 100 000-byte or non-ASCII masthead, unknown faces, sizes
+that are not numbers, a missing or scripted picture, colours that are not colours) clamp or are
+refused for their reason, the orb's words equal `words.h`, the depth table names only fields its
+steps draw, and the layout port keeps every line inside the glass. `bake_check.py` (Chrome) bakes
+the browser's cases (the library's faces, every size and weight alone, an own font, a picture,
+a hostile font file) and runs each through `orb_clock3.c` and `check_theme`. `news-live.js`
+drives the editor in Chromium over an extracted release tree (every step and view, a library face,
+the masthead's word, the keyboard, 390 px) and shoots each state. `--mutations` proves nine of the checks bite. `host_orbelems_test.py`
 (in `rebake_shelf.py --check`) binds news-scope through the dial's reader: 31 rows, 28 labels,
 0 refused.
 
@@ -292,15 +331,13 @@ What the SDK does not do, and how v1 lives with it (none needs an OS change):
 6. Leave the app for 20 minutes and come back: the list is current, nothing was drawn off the
    glass.
 7. The looks: with Scope (the shelf default) bound, the log says `the theme's labels`; read
-   PSRAM free with the list and the card on the glass (about 1.25 MB of label planes). Import
-   `apps/news/build/themes/news-paper.orbtheme` from the hub's Themes page, switch to it, and
-   check every screen's words stand inside the glass in its serif face; with no theme the app's
-   own face draws.
+   PSRAM free with the list and the card on the glass (about 1.25 MB of label planes). From the
+   editor, send Paper, then a look with its own masthead word and a summary in another face (the
+   card's summary on labels 31 to 34), and check every screen's words stand inside the glass;
+   with no theme the app's own face draws.
 
 ## 11. Next steps (not in v1)
 
-- A theme editor on Orb Studio for the news app (v1 ships its looks baked by hand, §7); with it
-  Paper (and the other looks) reach owners from the editor's start sheet.
 - Importing old Orb Studio news settings: orb-os-net's converter drops headline screens today.
 - Publisher-terms review of each feed's reuse terms (greg).
 - The hardware bench (§10).

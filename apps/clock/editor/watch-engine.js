@@ -3946,7 +3946,7 @@
   }
   const along = (pts, f) => { const i = Math.min(pts.length - 1, Math.max(0, Math.round(f * (pts.length - 1)))); return pts[i]; };
   function genCracked(x, u, rnd, hits) {
-    const lines = [], rings = [], hairs = [], chips = [], spikes = [];
+    const lines = [], rings = [], hairs = [], chips = [], spikes = [], web = [];
     hits.forEach(([hx, hy, k], hi) => {
       const n = Math.round(5 + k * 6 + rnd() * 2), a0 = rnd() * TAU, rad0 = [];
       for (let i = 0; i < n; i++) {
@@ -3956,7 +3956,11 @@
         const p = crackPath(rnd, hx, hy, a, len, 0.1);
         lines.push(p); rad0.push({ a, p });
         // a branch or two off the longer cracks
-        if (p.length > 6 && rnd() < 0.35) { const at = along(p, 0.3 + rnd() * 0.5); lines.push(crackPath(rnd, at[0], at[1], a + (rnd() < 0.5 ? -1 : 1) * (0.35 + rnd() * 0.5), 60 + rnd() * 200, 0.12)); }
+        if (p.length > 6 && rnd() < 0.6) {
+          const at = along(p, 0.2 + rnd() * 0.6), b = crackPath(rnd, at[0], at[1], a + (rnd() < 0.5 ? -1 : 1) * (0.35 + rnd() * 0.5), 60 + rnd() * 200, 0.12);
+          b.w0 = 0.7; lines.push(b);
+          if (b.length > 6 && rnd() < 0.35) { const at2 = along(b, 0.4 + rnd() * 0.4), c = crackPath(rnd, at2[0], at2[1], a + (rnd() - 0.5) * 1.6, 40 + rnd() * 100, 0.14); c.w0 = 0.5; lines.push(c); }
+        }
         // and the burst at the core: short bright spikes between the cracks
         spikes.push([hx, hy, a + Math.PI / n, (14 + rnd() * 22) * (0.5 + k * 0.5)]);
       }
@@ -3977,15 +3981,27 @@
           (ri >= 3 && rnd() < 0.5 ? hairs : rings).push(seg);
         }
       });
-      // the shattered core: small chips round the impact
-      const nc = Math.round(80 * k + 14);
-      // the crushed core is criss-crossed by short cracks of its own
-      for (let i = 0, m = Math.round(26 * k + 6); i < m; i++) {
-        const a = rnd() * TAU, d = rnd() * 52 * k + 6, sx = hx + Math.cos(a) * d, sy = hy + Math.sin(a) * d, b = rnd() * TAU, l = 8 + rnd() * 22;
-        rings.push([[sx, sy], [sx + Math.cos(b) * l * 0.5 + (rnd() - 0.5) * 3, sy + Math.sin(b) * l * 0.5 + (rnd() - 0.5) * 3], [sx + Math.cos(b) * l, sy + Math.sin(b) * l]]);
+      // the star break: a dense web of short jagged shards round the point of impact, spokes and
+      // the rings between them, tighter toward the centre
+      const ns = Math.round(26 * k + 10), sp = [];
+      for (let i = 0; i < ns; i++) {
+        const a = (i / ns) * TAU + (rnd() - 0.5) * (TAU / ns) * 0.8, r1 = (14 + rnd() * 46) * (0.5 + k * 0.5), q = [[hx + Math.cos(a) * 3, hy + Math.sin(a) * 3]];
+        for (let r = 3 + 6 + rnd() * 4; r < r1; r += 6 + rnd() * 6) { const aa = a + (rnd() - 0.5) * 0.25; q.push([hx + Math.cos(aa) * r, hy + Math.sin(aa) * r]); }
+        q.push([hx + Math.cos(a) * r1, hy + Math.sin(a) * r1]); web.push(q); sp.push({ a, r1 });
       }
+      [7, 13, 21, 31, 44].forEach((rr0) => {
+        const rr = rr0 * (0.55 + k * 0.45);
+        for (let i = 0; i < ns; i++) {
+          const A = sp[i], B = sp[(i + 1) % ns];
+          if (A.r1 < rr || B.r1 < rr * 0.9 || rnd() > 0.75) continue;
+          const r2 = rr * (0.9 + rnd() * 0.2), am = (A.a + B.a + (B.a < A.a ? TAU : 0)) / 2;
+          web.push([[hx + Math.cos(A.a) * rr, hy + Math.sin(A.a) * rr], [hx + Math.cos(am) * r2 * 0.94, hy + Math.sin(am) * r2 * 0.94], [hx + Math.cos(B.a) * r2, hy + Math.sin(B.a) * r2]]);
+        }
+      });
+      // chipped shards in the web: dark, lit white, gold or frosted, each with its edge
+      const nc = Math.round(46 * k + 8);
       for (let i = 0; i < nc; i++) {
-        const a = rnd() * TAU, d = Math.pow(rnd(), 1.15) * 64 * (0.55 + k * 0.45), s = 1.5 + rnd() * 6 * (1 - d / 80);
+        const a = rnd() * TAU, d = 4 + Math.pow(rnd(), 1.2) * 50 * (0.55 + k * 0.45), s = 2 + rnd() * 6 * (1 - d / 90);
         chips.push({ x: hx + Math.cos(a) * d, y: hy + Math.sin(a) * d, s, a: rnd() * TAU, lit: rnd() });
       }
     });
@@ -4013,7 +4029,7 @@
     genLayer(x, u, 9, (t) => {
       t.lineJoin = 'round'; t.lineCap = 'round'; t.strokeStyle = 'rgba(200,196,188,0.06)'; t.lineWidth = 12;
       lines.forEach((p) => strokePts(t, p));
-      hits.forEach(([hx, hy, k]) => { const g = t.createRadialGradient(hx, hy, 0, hx, hy, 60 * k + 20); g.addColorStop(0, 'rgba(235,235,240,0.28)'); g.addColorStop(1, 'rgba(235,235,240,0)'); t.fillStyle = g; t.fillRect(hx - 160, hy - 160, 320, 320); });
+      hits.forEach(([hx, hy, k]) => { const g = t.createRadialGradient(hx, hy, 0, hx, hy, 60 * k + 20); g.addColorStop(0, 'rgba(235,235,240,0.12)'); g.addColorStop(1, 'rgba(235,235,240,0)'); t.fillStyle = g; t.fillRect(hx - 160, hy - 160, 320, 320); });
     });
     // the rust at the rim, and specks of it
     genLayer(x, u, 1.2, (t) => {
@@ -4028,34 +4044,37 @@
     });
     // frost: milky blue-grey flakes lifted beside the cracks, thick near an impact and thinning out
     const near = (q) => hits.reduce((m, h) => Math.min(m, Math.hypot(q[0] - h[0], q[1] - h[1]) / (h[2] + 0.2)), 1e9);
-    genLayer(x, u, 0.8, (t) => {
+    genLayer(x, u, 0.3, (t) => {
       lines.concat(rings).forEach((p) => p.forEach((q, i) => {
-        const dn = near(q); if (!i || rnd() > 0.7 * Math.exp(-dn / 80)) return;
+        const dn = near(q); if (!i || rnd() > 0.5 * Math.exp(-dn / 70)) return;
         const side = rnd() < 0.5 ? -1 : 1, o = 2 + rnd() * 6, s = 2.5 + rnd() * 6 * Math.max(0.3, 1 - dn / 300), a = rnd() * TAU;
         const nx = q[0] + side * o * Math.cos(a), ny = q[1] + side * o * Math.sin(a);
         t.fillStyle = 'rgba(' + (165 + rnd() * 50 | 0) + ',' + (178 + rnd() * 40 | 0) + ',' + (195 + rnd() * 40 | 0) + ',' + (0.3 + rnd() * 0.35).toFixed(2) + ')';
         t.beginPath(); t.moveTo(nx - s, ny); t.lineTo(nx, ny - s * (0.4 + rnd() * 0.6)); t.lineTo(nx + s * (0.5 + rnd() * 0.5), ny + s * 0.2); t.lineTo(nx - s * 0.2, ny + s * (0.4 + rnd() * 0.5)); t.closePath(); t.fill();
       }));
     });
-    // the cracks: dark and jagged, wider near where they start, with a gold edge on one side and a
-    // fine silver light on the other
-    const ink = (t, list, wd, wb) => {
+    // the cracks: a dark line, thick where the crack starts and thinning along it (a branch starts
+    // thinner), its shadow to the lower right, with the gold and then the bright refracted edge laid
+    // along its upper left, so each crack reads as one bright edge on a dark break
+    const ink = (t, list, wd, wb, run) => {
       t.lineJoin = 'round'; t.lineCap = 'round';
-      const pass = (col, wk, ox, oy) => {
+      const pass = (col, wk, ox, oy, lo) => {
         t.strokeStyle = col;
         list.forEach((p) => {
+          let d = 0; const w0 = p.w0 || 1;
           for (let i = 1; i < p.length; i++) {
-            const f = i / p.length; t.lineWidth = Math.max(0.6, wk * (1.25 - 0.75 * f) * (0.8 + ((i * 7919) % 13) / 30));
+            d += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+            t.lineWidth = Math.max(lo, wk * w0 * Math.max(0.42, 1.35 - d / run) * (0.8 + ((i * 7919) % 13) / 30));
             t.beginPath(); t.moveTo(p[i - 1][0] + ox, p[i - 1][1] + oy); t.lineTo(p[i][0] + ox, p[i][1] + oy); t.stroke();
           }
         });
       };
-      pass('rgba(28,20,12,0.9)', wd, 0, 0);
-      pass('rgba(200,152,84,0.8)', wb, 0.9, 0.9);
-      pass('rgba(244,242,236,0.9)', wb * 0.6, -0.7, -0.7);
+      pass('rgba(22,16,10,0.97)', wd, 0.9, 0.9, 1.6);
+      pass('rgba(196,148,80,0.85)', wb * 1.3, 0.2, 0.2, 0.9);
+      pass('rgba(255,253,246,1)', wb * 0.75, -0.6, -0.6, 0.8);
     };
-    genLayer(x, u, 0.5, (t) => {
-      ink(t, lines, 4.6, 1.9); ink(t, rings, 3.4, 1.3);
+    genLayer(x, u, 0, (t) => {
+      ink(t, lines, 6.4, 2.6, 260); ink(t, rings, 4, 1.8, 200); ink(t, web, 3.4, 1.6, 60);
       // the burst: dark tapering spikes round each impact, a gold glint down each
       spikes.forEach(([hx, hy, a, l]) => {
         const w = 3.6, c = Math.cos(a), s = Math.sin(a);
@@ -4068,23 +4087,22 @@
       t.setLineDash([2.2, 3.4]); t.lineCap = 'round'; t.strokeStyle = 'rgba(248,240,222,0.75)'; t.lineWidth = 1.6; hairs.forEach((p) => strokePts(t, p));
       t.setLineDash([]);
     });
-    // the shattered core: chips frosted blue-grey, gold and dark, a few lit white, and a gold glint at the centre
-    genLayer(x, u, 0.5, (t) => {
+    // the chipped shards: sharp polygons, dark, lit white, gold or frosted, each edged in light or
+    // shadow, and the bright point of impact
+    genLayer(x, u, 0, (t) => {
       chips.forEach((c) => {
         t.save(); t.translate(c.x, c.y); t.rotate(c.a); t.beginPath();
         t.moveTo(-c.s, -c.s * 0.4); t.lineTo(c.s * 0.7, -c.s * 0.7); t.lineTo(c.s, c.s * 0.5); t.lineTo(-c.s * 0.3, c.s * 0.8); t.closePath();
-        t.fillStyle = c.lit > 0.82 ? 'rgba(250,246,234,0.92)' : c.lit > 0.4 ? 'rgba(170,184,202,0.75)' : c.lit > 0.2 ? 'rgba(206,158,86,0.85)' : 'rgba(34,28,24,0.85)'; t.fill();
-        t.strokeStyle = 'rgba(30,24,18,0.65)'; t.lineWidth = 0.8; t.stroke(); t.restore();
+        const lit = c.lit > 0.6;
+        t.fillStyle = c.lit > 0.8 ? 'rgba(252,250,242,0.95)' : lit ? 'rgba(180,194,210,0.85)' : c.lit > 0.4 ? 'rgba(214,164,90,0.9)' : 'rgba(26,20,14,0.92)'; t.fill();
+        t.strokeStyle = lit ? 'rgba(30,22,14,0.9)' : 'rgba(255,250,236,0.95)'; t.lineWidth = 1; t.stroke(); t.restore();
       });
       hits.forEach(([hx, hy, k]) => {
-        const g = t.createRadialGradient(hx, hy, 0, hx, hy, 10 * k + 4); g.addColorStop(0, 'rgba(255,232,170,0.95)'); g.addColorStop(1, 'rgba(255,232,170,0)');
-        t.fillStyle = g; t.beginPath(); t.arc(hx, hy, 10 * k + 4, 0, TAU); t.fill();
+        // a pit of crushed glass, dark, with the bright point at its heart
+        t.fillStyle = 'rgba(26,20,14,0.85)'; t.beginPath(); t.arc(hx, hy, 6 * k + 2.5, 0, TAU); t.fill();
+        const g = t.createRadialGradient(hx, hy, 0, hx, hy, 4 * k + 2); g.addColorStop(0, 'rgba(255,255,250,1)'); g.addColorStop(0.5, 'rgba(255,240,200,0.95)'); g.addColorStop(1, 'rgba(255,236,190,0)');
+        t.fillStyle = g; t.beginPath(); t.arc(hx, hy, 4 * k + 2, 0, TAU); t.fill();
       });
-    });
-    // glints where the cracks meet the rings, and sparks of light along the cracks
-    genLayer(x, u, 1.5, (t) => {
-      lines.forEach((p) => p.forEach((q, i) => { if (!i || rnd() > 0.07) return; const g = t.createRadialGradient(q[0], q[1], 0, q[0], q[1], 5); g.addColorStop(0, 'rgba(255,246,222,0.85)'); g.addColorStop(1, 'rgba(255,246,222,0)'); t.fillStyle = g; t.fillRect(q[0] - 7, q[1] - 7, 14, 14); }));
-      rings.forEach((p) => { if (rnd() < 0.5) return; const q = p[rnd() < 0.5 ? 0 : p.length - 1]; const g = t.createRadialGradient(q[0], q[1], 0, q[0], q[1], 7); g.addColorStop(0, 'rgba(255,250,235,0.9)'); g.addColorStop(1, 'rgba(255,250,235,0)'); t.fillStyle = g; t.fillRect(q[0] - 8, q[1] - 8, 16, 16); });
     });
     // nothing past the glass's rim
     x.save(); x.setTransform(u, 0, 0, u, 0, 0); x.globalCompositeOperation = 'destination-in'; x.beginPath(); x.arc(512, 512, 505, 0, TAU); x.fillStyle = '#000'; x.fill(); x.restore();

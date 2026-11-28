@@ -3509,7 +3509,14 @@ class Component extends DCLogic {
       const r = { id: c.id, type: 'hand', host: host ? host.id : 'dial', src: p[0], vmin: p[1], vmax: p[2], span: hd.dir === 'ccw' ? -3600 : 3600, zero: 0, motion: 'rotate', pivot: { x: hd.x, y: hd.y } };
       const dc = this.driveCols3(c.shows, hd.motion || c.motion);
       if (dc) Object.assign(r, dc, { freeze: true });
-      else if (c.shows === 'date' || c.shows === 'day') { r.cadence = 3; r.cad_arg = 0; }   // a month hand sweeps: the dial's month fraction is the preview's day-by-day creep
+      /* A GMT hand with a motion of its own is lifted at its rest pose, so its zone offset is not in
+       * its plane (a still one's is: it is lifted at hour 0 of its own zone). A whole turn wraps
+       * t = (h - vmin) / 24, so the domain moved back by the offset, vmin = -offset mod 24, reads
+       * (h + offset) / 24 round the turn on every orb. An arc clamps, so no domain carries a zone
+       * across midnight; it reads local time (owner's ruling pending, 2026-11-28). */
+      const zone = Math.round(+c.offset || 0);
+      if (dc && c.shows === 'gmt' && zone && Math.abs(r.span) === 3600) { r.vmin = ((-zone % 24) + 24) % 24; r.vmax = r.vmin + 24; }
+      if (!dc && (c.shows === 'date' || c.shows === 'day')) { r.cadence = 3; r.cad_arg = 0; }   // a month hand sweeps: the dial's month fraction is the preview's day-by-day creep
       rows.push(r);
     });
     const cap = window.GorbBake && window.GorbBake.caps ? window.GorbBake.caps.aux : 0;

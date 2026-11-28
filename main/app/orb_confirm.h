@@ -31,7 +31,11 @@ typedef enum {
     ORB_CONFIRM_YES = 1,     /* the knob was pressed */
     ORB_CONFIRM_NO,          /* turned or long-pressed: the ask was refused */
     ORB_CONFIRM_TIMEOUT,     /* nobody answered in time */
-    ORB_CONFIRM_BUSY         /* refused at once: one ask at a time */
+    ORB_CONFIRM_BUSY,        /* refused at once: one ask at a time */
+    ORB_CONFIRM_BAD          /* refused at once: the ask itself was malformed (a title over
+                              * ORB_CONFIRM_TITLE_MAX, a body over ORB_CONFIRM_BODY_MAX, empty or
+                              * non-ASCII). Never the owner's no: nobody saw a card (v1.9.9
+                              * bench B2: a 16-char title read as a turned knob) */
 } orb_confirm_t;
 
 /* ------------------------------------------------------------------------- */

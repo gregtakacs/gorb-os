@@ -359,7 +359,8 @@ def lint_rest(bad):
     hdr = read(HDR)
     if "#define ORB_CONFIRM_WAIT_MS 60000" not in hdr:
         bad.append("orb_confirm.h: ORB_CONFIRM_WAIT_MS must be 60000")
-    for tok in ("ORB_CONFIRM_YES = 1", "ORB_CONFIRM_NO", "ORB_CONFIRM_TIMEOUT", "ORB_CONFIRM_BUSY"):
+    for tok in ("ORB_CONFIRM_YES = 1", "ORB_CONFIRM_NO", "ORB_CONFIRM_TIMEOUT", "ORB_CONFIRM_BUSY",
+                "ORB_CONFIRM_BAD"):
         if tok not in hdr:
             bad.append("orb_confirm.h: %r missing from the answer enum" % tok)
     sdk = read(os.path.join(ROOT, "sdkconfig.defaults"))
@@ -394,6 +395,14 @@ def lint_confirm(bad, glue=None, hdr=None):
                  "bool orb_confirm_busy(void);"):
         if decl not in hdr:
             bad.append("orb_confirm.h: %r missing — the guard is the ki-1 contract" % decl)
+
+    # v1.9.9 bench B2: a 16-character title was refused as malformed and the glue answered
+    # ORB_CONFIRM_NO, which the studio stores as the owner's decline. The only NO the glue may
+    # return is the core's own answer (the knob), in the closing switch.
+    if (glue.count("return ORB_CONFIRM_NO;") != 1 or
+            "case ORB_CONFIRM_CORE_NO:  return ORB_CONFIRM_NO;" not in glue or
+            glue.count("return ORB_CONFIRM_BAD;") != 1):
+        bad.append("confirm: a malformed ask must answer ORB_CONFIRM_BAD; NO is the knob's alone")
 
     # BF §16: the ask and the notice share one body, ask_card; every rule below is its.
     if (re.search(r"orb_confirm_t orb_confirm_ask\(const char \*title, const char \*body, uint32_t timeout_ms\)\n\{\s*"
@@ -468,7 +477,9 @@ GLUE_MUTATIONS = [
      "false                                /* mutate: the guard is never consulted */"),
     ("an ask arms under a pairing card", "if (held) {", "if (0) {   /* mutate */"),
     ("the malformed-ask path keeps the guard's lock",
-     "        s_guard_leave();\n        return ORB_CONFIRM_NO;", "        return ORB_CONFIRM_NO;"),
+     "        s_guard_leave();\n        return ORB_CONFIRM_BAD;", "        return ORB_CONFIRM_BAD;"),
+    ("a malformed ask reads as the owner's no (v1.9.9 bench B2)",
+     "        s_guard_leave();\n        return ORB_CONFIRM_BAD;", "        s_guard_leave();\n        return ORB_CONFIRM_NO;"),
     ("the ask holds s_auth_mu through the knob wait",
      "    s_guard_leave();                            /* never hold s_auth_mu through the wait */\n",
      ""),

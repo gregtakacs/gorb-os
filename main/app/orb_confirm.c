@@ -110,10 +110,12 @@ static orb_confirm_t ask_card(const char *title, const char *body, uint32_t time
     if (e < 0) {
         /* A malformed ask is a programming error, not an owner's no. Log-free
          * by design: the caller built the words, so the caller can ESP_LOGE it
-         * with its own context; the answer the caller gets is the safe one. */
+         * with its own context. The answer is its own (BAD): never YES, and never
+         * NO either, which a caller may store as the owner's refusal (v1.9.9
+         * bench B2: a firmware offer declined with no hand on the knob). */
         pthread_mutex_unlock(&s_mux);
         s_guard_leave();
-        return ORB_CONFIRM_NO;
+        return ORB_CONFIRM_BAD;
     }
     s_asker = xTaskGetCurrentTaskHandle();
     s_notice = notice;

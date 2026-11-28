@@ -177,6 +177,13 @@
   // measure a hand can show, so a fan or a slider can carry any of them
   const DRIVE_DOM = { hour: ['hour12', 12], minute: ['minute', 60], second: ['second', 60], hours24: ['hour24', 24], gmt: ['hour24', 24],
     day: ['weekday', 7], date: ['date', 31, 1], month: ['month', 12] };
+  /* A day hand on an arc (a retrograde fan, a slide) reads Monday first, Monday at its start and
+   * Sunday at its far end, and its printed track does too (TRACK.day); one that turns a whole
+   * turn reads Sunday first, as every round day scale prints. The orb's weekday runs Monday 0 ..
+   * Sunday 6 (apps/clock/main.c comp_value) and an arc clamps rather than wraps, so this is the
+   * order the orb can show on an arc (owner, 2026-11-28); a whole turn the baker turns by six
+   * days of its domain instead. */
+  const dayArc = (m) => !!m && (m.path === 'retrograde' || m.path === 'slide' || m.path === 'slide-x' || m.path === 'slide-y');
   const motionOn = (m) => !!m && ((m.path && m.path !== 'rotate') || (m.cadence && m.cadence !== 'inherit'));
   function driveUnits(kind, m, t) {
     const h = t.getHours() % 12, mi = t.getMinutes(), s = t.getSeconds(), fr = t.getMilliseconds() / 1000;
@@ -184,7 +191,7 @@
     // calendar measures move once a day (their TURN has no fraction either)
     const h24 = kind === 'gmt' ? ((t.getHours() + Math.round(+m.off || 0)) % 24 + 24) % 24 : t.getHours();
     const v = kind === 'hour' ? h : kind === 'minute' ? mi : kind === 'second' ? s : kind === 'hours24' || kind === 'gmt' ? h24
-      : kind === 'day' ? t.getDay() : kind === 'date' ? t.getDate() - 1 : kind === 'month' ? t.getMonth() : s;
+      : kind === 'day' ? (dayArc(m) ? (t.getDay() + 6) % 7 : t.getDay()) : kind === 'date' ? t.getDate() - 1 : kind === 'month' ? t.getMonth() : s;
     const f = kind === 'hour' || kind === 'hours24' || kind === 'gmt' ? (mi * 60 + s + fr) / 3600 : kind === 'minute' ? (s + fr) / 60
       : kind === 'second' ? fr : kind === 'month' ? (t.getDate() - 1) / 31 : 0;
     switch (m.cadence) {
@@ -2343,7 +2350,7 @@
     hours: { n: 12, top: true, maj: () => true, lab: (i) => String(i || 12) },
     hours24: { n: 24, top: true, maj: (i) => i % 3 === 0, lab: (i) => (i % 6 === 0 ? String(i || 24) : null) },
     date: { n: 31, top: false, maj: (i) => (i + 1) % 5 === 0 || i === 0 || i === 30, lab: (i) => ((i + 1) % 5 === 0 || i === 0 ? String(i + 1) : null) },
-    day: { n: 7, top: false, maj: () => true, lab: (i) => DAYS[i] },
+    day: { n: 7, top: false, maj: () => true, lab: (i) => DAYS[(i + 1) % 7] },   // Monday first (dayArc)
     month: { n: 12, top: false, maj: () => true, lab: (i) => MONTHS[i] },
   };
   function printTrack(ctx, s, st, o) {

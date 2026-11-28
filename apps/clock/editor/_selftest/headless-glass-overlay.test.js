@@ -6,10 +6,10 @@
 //      442 px cover, the 221 px edge, the lines' phase and order), a converter's schema-5 glare in an
 //      older document is left alone, and the step is pure;
 //   2. canonDesign: every overlay and line number held to its control, hostile ones included;
-//   3. the Glass pane: the overlay's choice (None, the stock, your own picture) and your own picture
-//      in Look, its numbers in Fine-tune, the CRT lines, the readout, and what each pick writes;
-//   4. the stock loader: glass.json read, every picture held to its sha-256, the site's own glass
-//      stock merged on a web host, everything hostile left out.
+//   1b. the 5 -> 6 step: the stock glass photos become the looks drawn in code, numbers kept;
+//   3. the Glass pane: the glass's choice (None, the three looks drawn in code, your own picture),
+//      its numbers and a look's pattern in Fine-tune, the CRT lines, the readout, and what each
+//      pick writes (the stock photos and their loader are gone since schema 6).
 // The pixels (the old look kept, Orb Studio's light, the lines in the baked glass) are bake-parity's
 // crt and glass-overlay cases and glass-pixels.page's.
 //
@@ -131,18 +131,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     it.ready = true; it.rendering = false; it.budget = () => ({ fps: 8, dev: { pace: 8, cross: 0, cov: 0, why: '' } });
     Object.assign(it.state, { dial, playing: false, hidden: {}, tab: 'glass', step: 'finish', sel: null, selKind: null }, st || {});
     it.state.designs = { [dial]: E.canonDesign(clone(E.PRESETS[dial].design)) };
-    it._gsAsked = true;                                  // the loader is section 4's
     return it;
   };
-  const PX = 'data:image/png;base64,' + Buffer.from('glass-stock-glare').toString('base64');
-  const SHA = nodeCrypto.createHash('sha256').update('glass-stock-glare').digest('hex');
-  S.SIZES && (S.SIZES[PX] = [1024, 1024]);
-  const STOCK = [{ key: 'stock:glare', id: 'glare', sha256: SHA, name: W('clock.stock-glass-glare'), url: PX, mediaType: 'image/png', bytes: 17, el: null, mode: 'light', opacity: 0.74, scale: 1.14 }];
   const rows = (it) => it.renderVals().fields.filter((f) => f && f.isRow);
   const byKey = (it, k) => rows(it).find((f) => f.key === k);
   const it = mount('sectional');
-  it._glassStock = STOCK;
-  // v1.9.8 (owner 2026-11-28): one Glass picker, the crystal and the photo in one grid of tiles
+  // v1.9.8 (owner 2026-11-28): one Glass picker, the crystal and the glass in one grid of tiles
   const gp = (x) => x.renderVals().glassPick;
   const tiles = (x, g) => gp(x)[g].opts;
   const photoOn = (x) => (tiles(x, 'photo').find((o) => o.on) || {}).key;
@@ -151,46 +145,54 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     'the Glass pane has one picker: Crystal, then In the glass', gp(it) && JSON.stringify([gp(it).label, gp(it).crystal.label, gp(it).photo.label]));
   ok(tiles(it, 'crystal').map((o) => o.key).join() === Object.keys(E.GLASS_STYLES).map((k) => 'c:' + k).join() && crystalOn(it) === 'c:' + (it.state.glassStyle || 'domed'),
     'a crystal tile each, the design’s crystal marked', tiles(it, 'crystal').map((o) => o.key + (o.on ? '*' : '')).join());
-  ok(tiles(it, 'photo').map((o) => o.key).join() === 'p:none,p:stock:glare,p:own' && photoOn(it) === 'p:none',
-    'the photo tiles: No photo, the stock, Your own picture last; No photo marked', tiles(it, 'photo').map((o) => o.key + ':' + o.label).join(' | '));
-  ok(tiles(it, 'photo')[1].label === 'Orb Studio glare' && tiles(it, 'photo').every((o) => typeof o.ref === 'function'), 'a stock tile is named in words, and every tile draws the real result');
-  const ownT = tiles(it, 'photo')[2];
+  ok(tiles(it, 'photo').map((o) => o.key).join() === 'p:none,p:gen:room,p:gen:cracked,p:gen:cracked-top,p:own' && photoOn(it) === 'p:none',
+    'the glass tiles: No photo, the three looks drawn in code, Your own picture last; No photo marked', tiles(it, 'photo').map((o) => o.key + ':' + o.label).join(' | '));
+  ok(tiles(it, 'photo').slice(1, 4).map((o) => o.label).join('|') === 'Room glare|Cracked glass|Cracked glass (top)' && tiles(it, 'photo').every((o) => typeof o.ref === 'function'),
+    'each look is named in words, and every tile draws the real result', tiles(it, 'photo').map((o) => o.label).join('|'));
+  ok(typeof it.loadGlassStock === 'undefined' && typeof it.pickGlassStock === 'undefined' && !('GLASS_STOCK_BASE' in it), 'no stock pictures are fetched: the stock loader is gone');
+  const ownT = tiles(it, 'photo')[4];
   ok(ownT.own && !ownT.has && typeof ownT.onFile === 'function' && typeof ownT.lib === 'function' && /image\/png/.test(ownT.accept) && /svg/.test(ownT.accept) && ownT.label === W('clock.your-own-overlay'),
     'Your own picture: a file (where the host takes one) and Your library (where it offers it)', JSON.stringify(ownT.accept));
   ok(!byKey(it, 'clock.glass-overlay') && !byKey(it, 'clock.your-own-overlay'), 'the two old rows are gone: the picker is the choice');
-  ok(!byKey(it, 'clock.overlay-strength') && !byKey(it, 'clock.on-the-orb'), 'with no overlay and no lines there are no numbers to set and nothing to cost');
+  ok(!byKey(it, 'clock.overlay-strength') && !byKey(it, 'clock.on-the-orb') && !byKey(it, 'clock.glass-pattern'), 'with no overlay and no lines there are no numbers to set and nothing to cost');
   const g = OrbStudio.depthGroups(it.renderVals().fields, it.renderVals().depth);
   ok(g.look.some((r) => r.key === 'clock.screen-lines'), 'the screen lines show first (Look)', g.look.filter((r) => r.isRow).map((r) => r.key).join());
-  // the crystal: a pick writes glassStyle and nothing of the photo
+  // the crystal: a pick writes glassStyle and nothing of the glass
   Object.assign(it.state, { glassStyle: 'domed' });
   tiles(it, 'crystal').find((o) => o.key === 'c:flat').pick();
   ok(it.state.glassStyle === 'flat' && crystalOn(it) === 'c:flat' && !('glare' in it.design()), 'picking a crystal sets it, marks it, and lays no photo');
-  // a stock pick: the bytes through assetFromUrl, the stock's own defaults, placed at the centre
-  E.assetFromUrl = ((orig) => (pk) => { it._picked = pk; return Promise.resolve({ id: 'glass-glare-' + SHA.slice(0, 8), el: {}, name: pk.name }); })(E.assetFromUrl);
+  // a look: drawn in code, at Orb Studio's own start (0.74, 1.14) and the look's blend, the old placement gone
   it.upd((d) => { d.glare = { art: 'x', mode: 'asis', opacity: 0.2, rotate: 40, x: 9 }; });
-  tiles(it, 'photo').find((o) => o.key === 'p:stock:glare').pick();
-  await wait(5);
-  const gl = it.design().glare;
-  ok(it._picked && it._picked.sha256 === SHA && it._picked.url === PX && gl.art === 'glass-glare-' + SHA.slice(0, 8) && gl.mode === 'light' && gl.opacity === 0.74 && gl.scale === 1.14 && !('rotate' in gl) && !('x' in gl),
-    'picking a stock overlay lays its own picture at its own defaults, the old placement gone', JSON.stringify(gl));
-  ok(photoOn(it) === 'p:stock:glare' && it.state.glassStyle === 'flat' && crystalOn(it) === 'c:flat',
-    'and its tile is the one chosen, the crystal kept under it and still marked', JSON.stringify([photoOn(it), crystalOn(it)]));
-  const fine = ['clock.overlay-blend', 'clock.overlay-strength', 'clock.overlay-size', 'clock.overlay-rotate', 'clock.overlay-across', 'clock.overlay-up'];
-  ok(fine.every((k) => byKey(it, k)), 'an overlay brings its numbers: laid as, strength, size, rotate, move across, move up', fine.filter((k) => !byKey(it, k)).join());
+  tiles(it, 'photo').find((o) => o.key === 'p:gen:room').pick();
+  let gl = it.design().glare;
+  ok(JSON.stringify(gl) === JSON.stringify({ gen: 'room', mode: 'light', opacity: 0.74, scale: 1.14 }), 'picking Room glare lays the look at its own start, the old picture and placement gone', JSON.stringify(gl));
+  ok(photoOn(it) === 'p:gen:room' && it.state.glassStyle === 'flat' && crystalOn(it) === 'c:flat', 'and its tile is the one chosen, the crystal kept under it and still marked', JSON.stringify([photoOn(it), crystalOn(it)]));
+  tiles(it, 'photo').find((o) => o.key === 'p:gen:cracked').pick();
+  gl = it.design().glare;
+  ok(gl.gen === 'cracked' && gl.mode === 'asis' && photoOn(it) === 'p:gen:cracked' && /Cracked glass/.test(it.state.status), 'Cracked glass: laid as it is, chosen, and said on the status line', JSON.stringify([gl, it.state.status]));
+  const fine = ['clock.glass-pattern', 'clock.overlay-blend', 'clock.overlay-strength', 'clock.overlay-size', 'clock.overlay-rotate', 'clock.overlay-across', 'clock.overlay-up'];
+  ok(fine.every((k) => byKey(it, k)), 'a look brings its numbers: pattern, laid as, strength, size, rotate, move across, move up', fine.filter((k) => !byKey(it, k)).join());
   const g2 = OrbStudio.depthGroups(it.renderVals().fields, it.renderVals().depth);
   ok(fine.every((k) => g2.fine.some((r) => r.key === k)), 'and they are in Fine-tune', g2.fine.filter((r) => r.isRow).map((r) => r.key || r.label).join());
+  // the pattern: the slider writes the seed; Shuffle always moves to another one
+  ok(byKey(it, 'clock.glass-pattern').valText === 'No. 1', 'the pattern reads No. 1 for a fresh look', byKey(it, 'clock.glass-pattern').valText);
+  byKey(it, 'clock.glass-pattern').on({ target: { value: '37' } });
+  ok(it.design().glare.seed === 37 && byKey(it, 'clock.glass-pattern').valText === 'No. 37', 'the pattern slider writes the seed', JSON.stringify(it.design().glare));
+  const shuf = rows(it).concat(it.renderVals().fields.filter((f) => f && f.isChips)).find((f) => f.isChips && f.opts && f.opts.some((o) => o.label === W('clock.glass-shuffle')));
+  const seen = new Set();
+  for (let i = 0; i < 20; i++) { const was = it.design().glare.seed; shuf.opts[0].pick(); const now = it.design().glare.seed; seen.add(now); if (now === was || !(now >= 1 && now <= 999) || now !== Math.round(now)) { seen.add('bad'); break; } }
+  ok(!!shuf && !seen.has('bad') && seen.size > 3, 'Shuffle the pattern always gives another whole pattern from 1 to 999', [...seen].join(','));
+  ok(E.canonDesign(clone(it.design())).glare.seed === it.design().glare.seed, 'and the seed survives canonDesign');
   byKey(it, 'clock.overlay-rotate').on({ target: { value: '90' } });
   byKey(it, 'clock.overlay-up').on({ target: { value: '30' } });
   byKey(it, 'clock.overlay-size').on({ target: { value: '1.5' } });
-  byKey(it, 'clock.overlay-blend').opts.find((o) => o.label === W('clock.as-it-is')).pick();
+  byKey(it, 'clock.overlay-blend').opts.find((o) => o.label === W('clock.light-only')).pick();
   const g3 = it.design().glare;
-  ok(g3.rotate === 90 && g3.y === -30 && g3.scale === 1.5 && g3.mode === 'asis', 'the sliders write the design: rotate 90, up 30 px is y -30, size 1.5, laid as it is', JSON.stringify(g3));
-  ok(byKey(it, 'clock.overlay-blend').opts.length === 2, 'Light only or As it is: two choices for an overlay of this release');
-  it.upd((d) => { d.glare.mode = 'luma'; });
-  ok(byKey(it, 'clock.overlay-blend').opts.length === 3, 'a design from v1.9.4 keeps its white light as a third choice it can leave');
-  // the readout: the dial's own glass carries it; a dial with neither glass nor case gains the row
+  ok(g3.rotate === 90 && g3.y === -30 && g3.scale === 1.5 && g3.mode === 'light' && g3.gen === 'cracked', 'the sliders write the design: rotate 90, up 30 px is y -30, size 1.5, laid as Light only', JSON.stringify(g3));
+  ok(byKey(it, 'clock.overlay-blend').opts.length === 2, 'Light only or As it is: two choices');
+  // the readout: a look carries no picture bytes; the dial's own glass carries it
   let rd = byKey(it, 'clock.on-the-orb');
-  ok(!!rd && /No extra work per frame/.test(rd.valText) && /515,604 B/.test(rd.valText) && /KB more in the theme file/.test(rd.valText), 'the readout: no extra work in a glass that is drawn anyway, and the picture’s bytes in the theme', rd && rd.valText);
+  ok(!!rd && /No extra work per frame/.test(rd.valText) && /515,604 B/.test(rd.valText) && !/KB more in the theme file/.test(rd.valText), 'the readout: no extra work in a glass drawn anyway, and no picture in the theme for a look', rd && rd.valText);
   Object.assign(it.state, { glassStyle: 'none', caseStyle: 'none' });
   rd = byKey(it, 'clock.on-the-orb');
   ok(!!rd && /^Adds the glass row/.test(rd.valText), 'with no glass or case of its own the readout says the overlay adds the glass row', rd && rd.valText);
@@ -201,88 +203,39 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   // your own picture: pickArt's tail, laid as light when the picture has no alpha of its own
   it.pickGlassOwn('mine-1234abcd');
   const own = it.design().glare;
-  ok(own.art === 'mine-1234abcd' && own.mode === 'light' && own.opacity === 0.74 && !('scale' in own), 'your own picture starts at the full glass, Light only, 0.74', JSON.stringify(own));
-  ok(photoOn(it) === 'p:own' && tiles(it, 'photo')[tiles(it, 'photo').length - 1].has === true, 'and its tile, last, is drawn and chosen');
+  ok(own.art === 'mine-1234abcd' && own.mode === 'light' && own.opacity === 0.74 && !('scale' in own) && !('gen' in own), 'your own picture starts at the full glass, Light only, 0.74', JSON.stringify(own));
+  ok(photoOn(it) === 'p:own' && tiles(it, 'photo')[tiles(it, 'photo').length - 1].has === true && !byKey(it, 'clock.glass-pattern'), 'and its tile, last, is drawn and chosen; a picture has no pattern');
+  rd = byKey(it, 'clock.on-the-orb');
+  E.assetRestore([{ id: 'mine-1234abcd', dataUrl: 'data:image/png;base64,' + Buffer.alloc(3000).toString('base64') }]);
+  rd = byKey(it, 'clock.on-the-orb');
+  ok(!!rd && /KB more in the theme file/.test(rd.valText), 'your own picture’s bytes ride in the theme, and the readout says so', rd && rd.valText);
   tiles(it, 'photo').find((o) => o.key === 'p:none').pick();
   ok(!('glare' in it.design()) && 'crt' in it.design(), 'None takes the overlay away and leaves the lines');
-
-  // v1.9.8 (owner 2026-11-28): the stock names are the site's, letter for letter. The site files a
-  // stock picture under assetName (orb-os-net src/lib/asset-library.ts): every run of anything
-  // outside [A-Za-z0-9 ._'()-] becomes a space, so "Cracked glass, top" was "Cracked glass top"
-  // there. Each name the editor gives a stock photo must come through that rule unchanged.
+  // v1.9.8: the names are the site's, letter for letter (orb-os-net assetName keeps [A-Za-z0-9 ._'()-])
   {
     const siteName = (raw) => raw.normalize('NFC').replace(/[^A-Za-z0-9 ._'()-]+/g, ' ').replace(/ {2,}/g, ' ').replace(/^[ .]+|[ .]+$/g, '').slice(0, 60).replace(/^[ .]+|[ .]+$/g, '');
-    const names = ['glare', 'cracked-1', 'cracked-2'].map((id, i) => it.glassStockName(id, i));
-    ok(names.every((n) => siteName(n) === n), 'every stock photo’s name is one the site keeps as it is', names.map((n) => n + ' -> ' + siteName(n)).join(' | '));
-    ok(names[2] === 'Cracked glass (top)', 'the top crack is Cracked glass (top) on both', names[2]);
+    const names = Object.keys(E.GLASS_GEN).map((g0) => it.glassLookName(g0));
+    ok(names.every((n) => siteName(n) === n) && names[2] === 'Cracked glass (top)', 'every look’s name is one the site keeps as it is', names.join(' | '));
   }
-  // the tiles draw the real result: a crystal tile with the design's photo laid in it, a photo tile
+  // the tiles draw the real result: a crystal tile with the design's glass laid in it, a glass tile
   // under the design's crystal (the engine's glassLayer is asked for the tile's own crystal)
   {
     const T = mount('sectional', { glassStyle: 'box' });
-    T._glassStock = [Object.assign({}, STOCK[0], { el: { width: 8, height: 8 } })];
     const asked = [], laid = [];
     const gL = E.glassLayer; E.glassLayer = (o) => { asked.push(o.glassStyle); return gL(o); };
-    T.layGlassPhoto = (x, ph) => laid.push(ph.opacity);
+    T.layGlassPhoto = (x, ph) => laid.push(ph.gen + ':' + ph.opacity + ':' + ph.seed);
     T.face = () => ({ outer: document.createElement('canvas') }); T.gt = [{}]; T.base = {};
     const cmp = E.compose; E.compose = () => {};
     const el = () => { const c = document.createElement('canvas'); c.width = c.height = 96; return c; };
-    T.gpEls = { 'c:flat': el(), 'p:stock:glare': el(), 'p:none': el() };
-    T.drawGlassPick('p:stock:glare'); T.drawGlassPick('p:none');
-    ok(asked.join() === 'box,box' && laid.join() === '0.74', 'a photo tile sits under the design’s crystal, at its own strength; No photo lays nothing', JSON.stringify([asked, laid]));
+    T.gpEls = { 'c:flat': el(), 'p:gen:cracked-top': el(), 'p:none': el() };
+    T.drawGlassPick('p:gen:cracked-top'); T.drawGlassPick('p:none');
+    ok(asked.join() === 'box,box' && laid.join() === 'cracked-top:0.74:1', 'a look’s tile sits under the design’s crystal, at its own start; No photo lays nothing', JSON.stringify([asked, laid]));
     asked.length = 0; laid.length = 0;
+    T.upd((d) => { d.glare = { gen: 'room', seed: 9, mode: 'light', opacity: 0.5 }; });
     T.drawGlassPick('c:flat');
-    ok(asked.join() === 'flat' && laid.length === 0, 'a crystal tile is that crystal (the design wears no photo)', JSON.stringify([asked, laid]));
+    ok(asked.join() === 'flat' && laid.join() === 'room:0.5:9', 'a crystal tile wears the look the design wears, at its own numbers and pattern', JSON.stringify([asked, laid]));
     E.compose = cmp; E.glassLayer = gL;
   }
-
-  // ---- 4. the stock loader ------------------------------------------------------------------
-  const bytes = { 'glass/glare.png': Buffer.from('PNG-glare'), 'glass/cracked-1.png': Buffer.from('PNG-crack'), 'glass/odd.png': Buffer.from('odd') };
-  const sha = (b) => nodeCrypto.createHash('sha256').update(b).digest('hex');
-  const LIST = { format: 1, glass: [
-    { id: 'glare', file: 'glass/glare.png', sha256: sha(bytes['glass/glare.png']), mode: 'light', opacity: 0.74, scale: 1.14 },
-    { id: 'cracked-1', file: 'glass/cracked-1.png', sha256: sha(Buffer.from('another file')), mode: 'asis' },        // the bytes lie: left out
-    { id: '../x', file: 'glass/../x.png', sha256: sha(bytes['glass/odd.png']) },                                       // no id: left out
-    { id: 'odd', file: '/etc/passwd', sha256: sha(bytes['glass/odd.png']) },                                          // its file is not its own: left out
-    { id: 'big', file: 'glass/big.png', sha256: 'z'.repeat(64) },                                                     // no sha-256: left out
-    { id: 'hostile', file: 'glass/hostile.png', sha256: sha(Buffer.from('h')), opacity: 1e9, scale: -4, mode: '<script>' },
-  ] };
-  bytes['glass/hostile.png'] = Buffer.from('h');
-  const asked = [];
-  const resp = (b, okk = true) => ({ ok: okk, status: okk ? 200 : 404, json: async () => JSON.parse(b.toString()), arrayBuffer: async () => { const u = new Uint8Array(b.length); u.set(b); return u.buffer; } });
-  global.fetch = async (u) => { asked.push(u); const rel = String(u).replace('/runtime/stock@1/', ''); if (rel === 'glass.json') return resp(Buffer.from(JSON.stringify(LIST))); return bytes[rel] ? resp(bytes[rel]) : resp(Buffer.from(''), false); };
-  // the site's own glass stock, offered through the library on a web host
-  const siteSha = sha(Buffer.from('site-glass'));
-  const libAssets = [
-    { sha256: siteSha, kind: 'picture', mediaType: 'image/png', prefix: 'data:image/png;base64', name: 'Site frost', stock: true, glass: true, size: 10 },
-    { sha256: sha(bytes['glass/glare.png']), kind: 'picture', mediaType: 'image/png', name: 'dup', stock: true, glass: true },          // the runtime's own: once
-    { sha256: sha(Buffer.from('j')), kind: 'picture', mediaType: 'image/jpeg', name: 'jpeg', stock: true, glass: true },               // not a picture the dial holds
-    { sha256: sha(Buffer.from('mine')), kind: 'picture', mediaType: 'image/png', name: 'mine', stock: false, glass: true },            // not stock
-    { sha256: sha(Buffer.from('pic')), kind: 'picture', mediaType: 'image/png', name: 'pic', stock: true },                            // stock, but no glass
-  ];
-  const prevT = window.OrbTheme;
-  window.OrbTheme = Object.assign({}, prevT || {}, { hostInfo: () => ({ kind: 'web', library: true }),
-    library: { list: async () => ({ ok: true, assets: libAssets }), pick: async (a) => ({ ok: true, url: 'data:image/png;base64,' + Buffer.from('site-glass').toString('base64'), sha256: a.sha256 }) } });
-  const L = mount('sectional');
-  L._gsAsked = false;
-  L.loadGlassStock(); L.loadGlassStock();
-  for (let i = 0; i < 50 && !L._glassStock; i++) await wait(10);
-  const got = (L._glassStock || []).map((x) => x.key);
-  ok(asked.filter((u) => /glass\.json$/.test(u)).length === 1, 'glass.json is asked once, however often the pane draws');
-  ok(got.join() === 'stock:glare,stock:hostile,site:' + siteSha, 'offered: the runtime’s pictures whose bytes are what glass.json names, then the site’s own glass stock once', got.join());
-  const h = (L._glassStock || []).find((x) => x.id === 'hostile');
-  ok(h && h.opacity === 1 && h.scale === 0.1 && h.mode === 'light' && h.name === 'Stock overlay 2', 'a hostile entry’s numbers are held to the sliders, its mode to the two, its name the clock’s own words', h && JSON.stringify([h.opacity, h.scale, h.mode, h.name]));
-  ok(!asked.some((u) => /passwd|\.\.\//.test(u)), 'no fetch leaves glass/ by a listed path', asked.join(' '));
-  const site = (L._glassStock || []).find((x) => x.key.startsWith('site:'));
-  ok(site && site.name === 'Site frost' && site.mode === null, 'the site’s glass is named by the site and laid by what its picture is');
-  // a host that answers nothing: no stock, and the pane still offers None and your own picture
-  global.fetch = async () => { throw new Error('offline'); };
-  window.OrbTheme = Object.assign({}, prevT || {}, { hostInfo: () => ({ kind: 'hub', library: false }) });
-  const L2 = mount('sectional'); L2._gsAsked = false; L2.loadGlassStock();
-  for (let i = 0; i < 50 && !L2._glassStock; i++) await wait(10);
-  ok(Array.isArray(L2._glassStock) && !L2._glassStock.length && L2.renderVals().glassPick.photo.opts.map((o) => o.key).join() === 'p:none,p:own',
-    'offline: no stock is offered, and None and your own picture still are');
-  window.OrbTheme = prevT;
 
   console.log(fails ? 'RESULT: FAIL ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);

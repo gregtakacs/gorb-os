@@ -1024,67 +1024,27 @@ class Component extends DCLogic {
     this.upd((d) => { d[p + 'Key'] = hex; });
     this.setState({ status: CW('clock.see-through-colour-hex-picked-off', { hex: hex }) });
   }
-  /* ---- the glass overlay (owner, 2026-11-27, v1.9.5) ----
-   * "Implement the glass overlay": the Glass pane's main choice is the picture laid in the glass --
-   * None, one of the stock overlays (Orb Studio's own glass photos), or your own picture, taken the
-   * way every other picture is (a file under Orb Manager, Your library... on the site). What it
-   * draws is design.glare (watch-engine.js glassExtras): Orb Studio's overlay, placed, turned and
-   * laid as light or as it is; its numbers are in Fine-tune. Baked into the glass plane the orb
-   * draws over everything, so the readout says what that costs. */
-  /* The stock overlays: the runtime stock@1 (glass.json and glass/<id>.png, the same bytes the site
-   * stocks and Orb Manager carries, served by both at /runtime/), and on the site any glass the
-   * site stocks besides (its library lists them as stock with glass: true). Asked once, when the
-   * Glass pane first draws; a picture is offered only when its bytes hash to the sha-256 glass.json
-   * names. A page that cannot fetch (a file:// selftest) is offered None and your own picture. */
-  GLASS_STOCK_BASE = '/runtime/stock@1/';
-  glassStockName(id, i) {
-    const named = { glare: CW('clock.stock-glass-glare'), 'cracked-1': CW('clock.stock-glass-cracked-1'), 'cracked-2': CW('clock.stock-glass-cracked-2') };
-    return Object.prototype.hasOwnProperty.call(named, id) ? named[id] : CW('clock.stock-glass-n', { n: i + 1 });
+  /* ---- the glass overlay (owner, 2026-11-27, v1.9.5; drawn in code since schema 6) ----
+   * "Implement the glass overlay": the Glass pane's main choice is what lies in the glass -- None,
+   * one of the looks drawn in code (watch-engine.js GLASS_GEN: the room's reflection and the two
+   * cracked glasses that replaced Orb Studio's glass photos, owner 2026-11-28: "eliminate all
+   * non-generative assets from the app"), or your own picture, taken the way every other picture
+   * is (a file under Orb Manager, Your library... on the site). What it draws is design.glare
+   * (watch-engine.js glassExtras): placed, turned and laid as light or as it is; its numbers, and
+   * a look's Pattern, are in Fine-tune. Baked into the glass plane the orb draws over everything,
+   * so the readout says what that costs. */
+  // a look's name, in the words
+  glassLookName(gen) {
+    const named = { room: CW('clock.glass-look-room'), cracked: CW('clock.glass-look-cracked'), 'cracked-top': CW('clock.glass-look-cracked-top') };
+    return Object.prototype.hasOwnProperty.call(named, gen) ? named[gen] : String(gen);
   }
-  loadGlassStock() {
-    if (this._gsAsked || typeof fetch !== 'function') return;
-    this._gsAsked = true;
-    const SHA = /^[0-9a-f]{64}$/, base = this.GLASS_STOCK_BASE;
-    const b64 = (u8) => { let t = ''; for (let i = 0; i < u8.length; i += 32768) t += String.fromCharCode.apply(null, u8.subarray(i, i + 32768)); return btoa(t); };
-    const hex = async (u8) => { try { const b = await crypto.subtle.digest('SHA-256', u8); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join(''); } catch (e) { return ''; } };
-    const decoded = (url) => new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; });
-    const num = (v, lo, hi, d) => (typeof v === 'number' && isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
-    (async () => {
-      const out = [];
-      let list = [];
-      try { const r = await fetch(base + 'glass.json', { cache: 'no-cache' }); const j = r && r.ok ? await r.json() : null; list = j && j.format === 1 && Array.isArray(j.glass) ? j.glass : []; } catch (e) { list = []; }
-      for (const e of list.slice(0, 24)) {
-        if (!e || typeof e.id !== 'string' || !/^[a-z][a-z0-9-]{0,23}$/.test(e.id) || e.file !== 'glass/' + e.id + '.png' || !SHA.test(String(e.sha256))) continue;
-        try {
-          const r = await fetch(base + e.file);
-          if (!r || !r.ok) continue;
-          const u8 = new Uint8Array(await r.arrayBuffer());
-          if (await hex(u8) !== e.sha256) continue;
-          const url = 'data:image/png;base64,' + b64(u8), el = await decoded(url);
-          if (!el) continue;
-          out.push({ key: 'stock:' + e.id, id: e.id, sha256: e.sha256, name: this.glassStockName(e.id, out.length), url, mediaType: 'image/png', bytes: u8.length, el,
-            mode: e.mode === 'asis' ? 'asis' : 'light', opacity: num(e.opacity, 0.05, 1, 0.74), scale: num(e.scale, 0.1, 2.5, 1.14) });
-        } catch (er) { /* that one is not offered */ }
-      }
-      // the site's own glass stock, for a glass it added after this editor was released
-      const T = window.OrbTheme, H = T && T.hostInfo ? T.hostInfo() : null;
-      if (H && H.library && T.library && typeof T.library.list === 'function') {
-        try {
-          const l = await T.library.list();
-          for (const a of (l && l.ok ? l.assets : []).slice(0, 200)) {
-            if (!a || a.stock !== true || a.glass !== true || a.kind !== 'picture' || a.mediaType !== 'image/png' || out.some((o) => o.sha256 === a.sha256)) continue;
-            const p = await T.library.pick(a);
-            const el = p && p.ok ? await decoded(p.url) : null;
-            if (!el) continue;
-            out.push({ key: 'site:' + a.sha256, id: 'site-' + a.sha256.slice(0, 8), sha256: a.sha256, name: String(a.name || '') || this.glassStockName('', out.length), url: p.url, mediaType: 'image/png', bytes: +a.size || 0, el,
-              mode: null, opacity: 0.74, scale: 1.14 });
-          }
-        } catch (er) { /* the runtime's stock stands alone */ }
-      }
-      this._glassStock = out;
-      this.setState({ glassStockN: out.length });
-    })();
+  // the glare the design wears, a picture or a look, or null
+  glareOf(D) {
+    const gl = D && D.glare;
+    return gl && (gl.art || (gl.gen && window.WatchEngine.GLASS_GEN[gl.gen])) ? gl : null;
   }
+  // which photo tile the design wears: 'none', 'gen:<look>' or 'own'
+  glassWearing(gl) { return !gl ? 'none' : gl.gen && window.WatchEngine.GLASS_GEN[gl.gen] ? 'gen:' + gl.gen : 'own'; }
   /* Whether a picture has no transparency of its own: Orb Studio's hint is the rule a fresh pick
    * starts from -- a photo of light on black is taken as light, a picture with alpha as it is. */
   artOpaque(el) {
@@ -1096,77 +1056,57 @@ class Component extends DCLogic {
       return true;
     } catch (e) { return true; }
   }
-  // the overlay as a whole: a new picture starts at its own defaults, placed at the centre
+  // the overlay as a whole: a new pick starts at its own defaults, placed at the centre
   setGlare(g) { this.upd((d) => { d.glare = g || undefined; }); }
   putGlare(p) { this.upd((d) => { if (d.glare) d.glare = Object.assign({}, d.glare, p); }); }
-  pickGlassStock(st) {
-    const E = window.WatchEngine;
-    E.assetFromUrl({ url: st.url, name: 'glass-' + st.id + '.png', sha256: st.sha256, mediaType: st.mediaType }).then((a) => {
-      if (!a || a.error) { this.setState({ status: a && a.error ? a.error : CW('clock.that-library-picture-was-not-usable') }); return; }
-      const mode = st.mode || (this.artOpaque(a.el) ? 'light' : 'asis');
-      this.setGlare({ art: a.id, mode, opacity: st.opacity, scale: st.scale });
-      this.setState({ status: CW('clock.the-glass-now-wears-name', { name: st.name }) });
-    });
+  // a look starts where Orb Studio started its photo: strength 0.74, size 1.14, the look's own blend
+  pickGlassLook(gen) {
+    const L = window.WatchEngine.GLASS_GEN[gen];
+    if (!L) return;
+    this.setGlare({ gen, mode: L.mode, opacity: 0.74, scale: 1.14 });
+    this.setState({ status: CW('clock.the-glass-now-wears-name', { name: this.glassLookName(gen) }) });
   }
   pickGlassOwn(id) {
     const a = window.WatchEngine.assetGet(id);
     this.setGlare({ art: id, mode: a && a.el && !this.artOpaque(a.el) ? 'asis' : 'light', opacity: 0.74, scale: 1 });
   }
-  // which stock overlay the design wears: the asset id ends in the first eight of its sha-256
-  glassStockOf(art) {
-    const id = String(art || ''), list = this._glassStock || [];
-    return list.find((st) => id.endsWith('-' + st.sha256.slice(0, 8))) || null;
+  // a new pattern of the look the design wears, never the one it has
+  shuffleGlass() {
+    const gl = this.glareOf(this.design());
+    if (!gl || !gl.gen) return;
+    const was = gl.seed == null ? 1 : +gl.seed;
+    let n = was;
+    while (n === was) n = 1 + Math.floor(Math.random() * this.GLASS_PATTERNS);
+    this.putGlare({ seed: n });
   }
-  // a tile's picture: the overlay at its own defaults over this dial at 10:09:36, as it lies in the glass
-  drawGlassTile(c, el, mode, opacity) {
-    if (!c || !el) return;
-    const E = window.WatchEngine, x = c.getContext('2d'), w = c.width, h = c.height, fc = this.face();
-    x.clearRect(0, 0, w, h);
-    x.save(); x.beginPath(); x.arc(w / 2, h / 2, w / 2, 0, Math.PI * 2); x.clip();
-    if (fc && this.gt && this.gt[0]) {
-      const sc = this.scr(), d = new Date(); d.setHours(10, 9, 36, 0);
-      E.compose(sc.getContext('2d'), this.base, this.gt[0], fc, d, { glass: 1, outer: 1 });
-      x.drawImage(sc, 0, 0, 466, 466, 0, 0, w, h);
-    }
-    const t = document.createElement('canvas'); t.width = w; t.height = h;
-    const tx = t.getContext('2d'), k = Math.max(w / (el.naturalWidth || el.width || 1), h / (el.naturalHeight || el.height || 1));
-    const dw = (el.naturalWidth || el.width) * k, dh = (el.naturalHeight || el.height) * k;
-    tx.drawImage(el, (w - dw) / 2, (h - dh) / 2, dw, dh);
-    if (mode !== 'asis') {
-      try {
-        const id = tx.getImageData(0, 0, w, h), d = id.data;
-        for (let i = 0; i < d.length; i += 4) { const m = Math.max(d[i], d[i + 1], d[i + 2]); if (!m) { d[i + 3] = 0; continue; } const q = 255 / m; d[i] = Math.min(255, Math.round(d[i] * q)); d[i + 1] = Math.min(255, Math.round(d[i + 1] * q)); d[i + 2] = Math.min(255, Math.round(d[i + 2] * q)); d[i + 3] = Math.round((d[i + 3] * m) / 255); }
-        tx.putImageData(id, 0, 0);
-      } catch (e) { /* the photo as it is */ }
-    }
-    x.globalAlpha = opacity == null ? 0.74 : opacity; x.drawImage(t, 0, 0); x.restore();
-  }
+  GLASS_PATTERNS = 999;
   /* ---- v1.9.8 (owner 2026-11-28): one Glass picker ----
    * The Glass pane had two pickers: the crystal (Domed, Flat sapphire, Box acrylic, No glass) and a
    * Glass overlay row whose tiles showed the plain clock, so they read as a second, unrelated choice.
-   * Now one picker: the crystal tiles, then the photo tiles (None, the stock, Your own picture last),
-   * each tile the real result at 10:09:36 -- a crystal tile with the photo the design wears laid in
-   * it, a photo tile under the crystal the design has -- so picking a photo keeps the crystal. The
-   * crystal and the photo are each marked. The design's fields are unchanged (glassStyle and
-   * schema 5's glare): a pick writes exactly what the two old rows wrote. */
-  // what a photo tile lays in the glass: the design's own numbers for the photo it wears, a
-  // stock photo's defaults otherwise; null for None or a photo whose picture is not here
+   * Now one picker: the crystal tiles, then the glass tiles (None, the looks, Your own picture last),
+   * each tile the real result at 10:09:36 -- a crystal tile with what the design wears laid in it,
+   * a glass tile under the crystal the design has -- so picking a look keeps the crystal. The
+   * crystal and the glass are each marked. */
+  // what a glass tile lays in the glass: the design's own numbers for what it wears, a look's
+  // defaults otherwise; null for None or a picture that is not here
   glassPhotoOf(key) {
-    const E = window.WatchEngine, D = this.design() || {}, gl = D.glare && D.glare.art ? D.glare : null;
-    const wearing = !gl ? 'none' : (this.glassStockOf(gl.art) || {}).key || 'own';
+    const E = window.WatchEngine, gl = this.glareOf(this.design());
     if (key === 'none') return null;
-    if (gl && key === wearing) {
+    const place = (g) => ({ mode: g.mode, opacity: g.opacity == null ? 0.5 : +g.opacity, scale: g.scale == null ? 1 : +g.scale, rotate: +g.rotate || 0, x: +g.x || 0, y: +g.y || 0 });
+    if (gl && key === this.glassWearing(gl)) {
+      if (gl.gen) return Object.assign({ gen: gl.gen, seed: gl.seed }, place(gl));
       const a = E.assetGet(gl.art);
-      return a && a.el ? { el: a.el, mode: gl.mode, opacity: gl.opacity == null ? 0.5 : +gl.opacity, scale: gl.scale == null ? 1 : +gl.scale, rotate: +gl.rotate || 0, x: +gl.x || 0, y: +gl.y || 0 } : null;
+      return a && a.el ? Object.assign({ el: a.el }, place(gl)) : null;
     }
-    const st = (this._glassStock || []).find((x) => x.key === key);
-    return st && st.el ? { el: st.el, mode: st.mode || (this.artOpaque(st.el) ? 'light' : 'asis'), opacity: st.opacity, scale: st.scale, rotate: 0, x: 0, y: 0 } : null;
+    const gen = key.startsWith('gen:') ? key.slice(4) : '';
+    return E.GLASS_GEN[gen] ? { gen, seed: 1, mode: E.GLASS_GEN[gen].mode, opacity: 0.74, scale: 1.14, rotate: 0, x: 0, y: 0 } : null;
   }
-  // a photo laid as the engine lays design.glare (glareLayer): the cover box at its scale, turned and
-  // moved, Light only or as it is, at its strength, inside the round glass
+  // what lies in the glass laid as the engine lays design.glare (glareLayer): the cover box at its
+  // scale, turned and moved, Light only or as it is, at its strength, inside the round glass
   layGlassPhoto(x, ph) {
-    const S = 466, C = 233, el = ph.el, w = el.naturalWidth || el.width || 1, h = el.naturalHeight || el.height || 1;
-    const cov = S * Math.max(0.1, Math.min(2.5, ph.scale || 1)), k = Math.max(cov / w, cov / h), dw = w * k, dh = h * k;
+    const S = 466, C = 233, cov = S * Math.max(0.1, Math.min(2.5, ph.scale || 1));
+    const el = ph.gen ? window.WatchEngine.glassGen(ph.gen, ph.seed, cov).el : ph.el, w = el.naturalWidth || el.width || 1, h = el.naturalHeight || el.height || 1;
+    const k = Math.max(cov / w, cov / h), dw = w * k, dh = h * k;
     const t = document.createElement('canvas'); t.width = t.height = S;
     const tx = t.getContext('2d');
     tx.translate(C + (ph.x || 0), C + (ph.y || 0)); tx.rotate(((ph.rotate || 0) * Math.PI) / 180); tx.drawImage(el, -dw / 2, -dh / 2, dw, dh); tx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1175,17 +1115,17 @@ class Component extends DCLogic {
         const id = tx.getImageData(0, 0, S, S), d = id.data;
         for (let i = 0; i < d.length; i += 4) { const m = Math.max(d[i], d[i + 1], d[i + 2]); if (!m) { d[i + 3] = 0; continue; } const q = 255 / m; d[i] = Math.min(255, Math.round(d[i] * q)); d[i + 1] = Math.min(255, Math.round(d[i + 1] * q)); d[i + 2] = Math.min(255, Math.round(d[i + 2] * q)); d[i + 3] = Math.round((d[i + 3] * m) / 255); }
         tx.putImageData(id, 0, 0);
-      } catch (e) { /* the photo as it is */ }
+      } catch (e) { /* the picture as it is */ }
     }
     x.save(); x.beginPath(); x.arc(C, C, 221, 0, Math.PI * 2); x.clip();
     x.globalAlpha = ph.opacity == null ? 0.74 : ph.opacity; x.drawImage(t, 0, 0); x.restore();
   }
-  // one tile: 'c:<crystal>' wears the design's photo, 'p:<photo>' sits under the design's crystal
+  // one tile: 'c:<crystal>' wears the design's glass, 'p:<glass>' sits under the design's crystal
   drawGlassPick(key) {
     const el = this.gpEls[key], fc = this.face(); if (!el || !fc || !this.gt || !this.gt[0]) return;
-    const E = window.WatchEngine, s = this.state, D = this.design() || {}, gl = D.glare && D.glare.art ? D.glare : null;
+    const E = window.WatchEngine, s = this.state, gl = this.glareOf(this.design());
     const crystal = key.startsWith('c:') ? key.slice(2) : s.glassStyle || 'domed';
-    const photo = key.startsWith('p:') ? key.slice(2) : !gl ? 'none' : (this.glassStockOf(gl.art) || {}).key || 'own';
+    const photo = key.startsWith('p:') ? key.slice(2) : this.glassWearing(gl);
     const sc = this.scr(), x = sc.getContext('2d'), d = new Date(); d.setHours(10, 9, 36, 0);
     E.compose(x, this.base, this.gt[0], fc, d, { glass: 1, outer: 1 });
     x.drawImage(E.glassLayer({ ...this.opts(), glassStyle: crystal }), 0, 0);
@@ -1197,7 +1137,7 @@ class Component extends DCLogic {
     out.drawImage(sc, 0, 0, 466, 466, 0, 0, el.width, el.height); out.restore();
     this.primeStage();   // glassLayer set the engine's lights for that crystal
   }
-  // every tile again, one per tick, when the watch, the crystal, the photo or the stock moved
+  // every tile again, one per tick, when the watch, the crystal or the glass moved
   glassPickThumbs() {
     const tok = (this._gpTok = (this._gpTok || 0) + 1), keys = Object.keys(this.gpEls).filter((k) => this.gpEls[k]);
     const run = (i) => { if (i >= keys.length || tok !== this._gpTok) return; setTimeout(() => { if (tok !== this._gpTok) return; this.drawGlassPick(keys[i]); run(i + 1); }, 20); };
@@ -1205,14 +1145,12 @@ class Component extends DCLogic {
   }
   // the picker's two groups, as the host draws them
   glassPickVals(optName) {
-    const E = window.WatchEngine, s = this.state, D = this.design() || {}, gl = D.glare && D.glare.art ? D.glare : null;
-    this.loadGlassStock();
-    const stock = this._glassStock || [], cur = gl ? this.glassStockOf(gl.art) : null, own = gl && !cur ? E.assetGet(gl.art) : null;
-    const wearing = !gl ? 'none' : cur ? cur.key : 'own';
+    const E = window.WatchEngine, s = this.state, gl = this.glareOf(this.design());
+    const wearing = this.glassWearing(gl), own = wearing === 'own' ? E.assetGet(gl.art) : null;
     const tile = (key, label, on, pick, extra) => Object.assign({ key, label, on, pick, ref: this.cb('gpEls', key, (k) => this.drawGlassPick(k)) }, extra || {});
     const crystal = Object.entries(E.GLASS_STYLES).map(([id, label]) => tile('c:' + id, optName(E.GLASS_STYLES, id, label), id === (s.glassStyle || 'domed'), () => this.setState({ glassStyle: id })));
     const photo = [tile('p:none', CW('clock.no-photo'), wearing === 'none', () => this.setGlare(null))]
-      .concat(stock.map((st) => tile('p:' + st.key, st.name, wearing === st.key, () => this.pickGlassStock(st))));
+      .concat(Object.keys(E.GLASS_GEN).map((g) => tile('p:gen:' + g, this.glassLookName(g), wearing === 'gen:' + g, () => this.pickGlassLook(g))));
     // Your own picture, last: a file (where the host takes one) or Your library (where it offers it);
     // while the design wears one it is drawn and marked, and choosing again replaces it
     photo.push(tile('p:own', CW('clock.your-own-overlay'), wearing === 'own', null, {
@@ -1223,17 +1161,22 @@ class Component extends DCLogic {
       lib: (pk) => this.pickLibraryArt(pk, CW('clock.the-glass-overlay'), (id) => this.pickGlassOwn(id)) }));
     return { label: CW('layer.glass'), crystal: { label: CW('clock.glass-crystal'), opts: crystal }, photo: { label: CW('clock.glass-overlay-head'), opts: photo } };
   }
-  /* The Glass pane's rows below the picker: the photo's numbers (Fine-tune), the CRT lines, and
+  /* The Glass pane's rows below the picker: the glass's numbers (Fine-tune), the CRT lines, and
    * what both cost on the orb. */
   glassFields(K) {
-    const { H, Rg, Ch, Nt, mk, Rd } = K, E = window.WatchEngine, s = this.state, G = window.GorbBake;
-    this.loadGlassStock();
-    const D3 = this.design() || {}, crt = D3.crt || null, gl = D3.glare && D3.glare.art ? D3.glare : null;
+    const { H, Rg, Ch, mk, Rd } = K, E = window.WatchEngine, s = this.state, G = window.GorbBake;
+    const D3 = this.design() || {}, crt = D3.crt || null, gl = this.glareOf(D3);
     const putC = (p) => this.upd((d) => { d.crt = p === null ? undefined : Object.assign({ strength: 0.35, spacing: 3, weight: 1 }, d.crt || {}, p); });
-    // v1.9.8: the choice is the picker's (glassPickVals); the photo's numbers head under its name
+    // v1.9.8: the choice is the picker's (glassPickVals); the glass's numbers head under its name
     const out = gl ? [H(CW.label('clock.glass-overlay-head'), 'case-glare')] : [];
     if (gl) {
       const op = gl.opacity == null ? 0.5 : +gl.opacity, sc = gl.scale == null ? 1 : +gl.scale;
+      // a look's pattern: the seed its random choices come from, the same number the same glass
+      if (gl.gen) {
+        const seed = gl.seed == null ? 1 : +gl.seed;
+        out.push(Rg(CW.label('clock.glass-pattern'), Math.min(seed, this.GLASS_PATTERNS), 1, this.GLASS_PATTERNS, 1, (v) => this.putGlare({ seed: +v }), CW('clock.glass-pattern-n', { n: seed })),
+          mk({ label: ' ', isChips: true, opts: [{ label: CW('clock.glass-shuffle'), bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: () => this.shuffleGlass() }] }));
+      }
       const modes = [{ v: 'light', label: CW('clock.light-only') }, { v: 'asis', label: CW('clock.as-it-is') }].concat(gl.mode === 'luma' ? [{ v: 'luma', label: CW('clock.white-light') }] : []);
       out.push(Ch(CW.label('clock.overlay-blend'), gl.mode, modes, (v) => this.putGlare({ mode: v })),
         Rg(CW.label('clock.overlay-strength'), op, 0.05, 1, 0.01, (v) => this.putGlare({ opacity: +v }), Math.round(op * 100) + '%'),
@@ -1247,14 +1190,15 @@ class Component extends DCLogic {
     out.push(H(CW.label('clock.screen-lines-head')), Ch(CW.label('clock.screen-lines'), crt ? 'on' : 'off', [{ v: 'off', label: CW('clock.off') }, { v: 'on', label: CW('clock.crt-lines') }], (v) => putC(v === 'on' ? {} : null)));
     if (crt) out.push(Rg(CW.label('clock.line-strength'), +crt.strength, 0, 1, 0.05, (v) => putC({ strength: +v }), Math.round(+crt.strength * 100) + '%'),
       Rg(CW.label('clock.line-spacing'), +crt.spacing, 2, 8, 1, (v) => putC({ spacing: +v }), CW('clock.spacing-px', { spacing: crt.spacing })), Rg(CW.label('clock.line-weight'), +crt.weight, 0.5, 3, 0.5, (v) => putC({ weight: +v }), CW('clock.weight-px', { weight: crt.weight })));
-    // what it costs on the orb, honestly: the glass row, and the picture's bytes in the theme
+    // what it costs on the orb, honestly: the glass row, and a picture's bytes in the theme (a look
+    // drawn in code carries none)
     if (crt || gl) {
       const plane = G && G.discPx ? G.discPx(466) * 3 : 515604, adds = s.glassStyle === 'none' && s.caseStyle === 'none';
-      const a = gl ? E.assetGet(gl.art) : null;
+      const a = gl && gl.art ? E.assetGet(gl.art) : null;
       // the design carries the picture as its data URL text, so that is what the theme file grows by
       const kb = a && a.dataUrl ? Math.round(String(a.dataUrl).length / 1024) : 0;
       const row = adds ? CW('clock.glass-cost-adds-the-row', { b: plane.toLocaleString('en-US') }) : CW('clock.glass-cost-in-the-row', { b: plane.toLocaleString('en-US') });
-      out.push(Rd(CW.label('clock.on-the-orb'), gl ? CW('clock.glass-cost-and-picture', { row, kb }) : row, CW('clock.glass-cost-why')));
+      out.push(Rd(CW.label('clock.on-the-orb'), gl && gl.art ? CW('clock.glass-cost-and-picture', { row, kb }) : row, CW('clock.glass-cost-why')));
     }
     return out;
   }
@@ -1786,7 +1730,7 @@ class Component extends DCLogic {
     const ck = JSON.stringify([this.opts(), this.state.dial, !!this.gt[0]]);
     if (ck !== this._ck && this.gt[0] && !this.drag) { this._ck = ck; this.caseThumbs(); }
     // v1.9.8: the Glass picker's tiles follow the watch, the crystal, the photo and the stock
-    const gk = this.state.tab === 'glass' ? JSON.stringify([this.opts(), this.design(), this.state.glassStockN || 0, !!this.gt[0], this._fk]) : '';
+    const gk = this.state.tab === 'glass' ? JSON.stringify([this.opts(), this.design(), !!this.gt[0], this._fk]) : '';
     if (gk && gk !== this._gk && this.gt[0] && !this.drag) { this._gk = gk; this.glassPickThumbs(); }
     const tk = JSON.stringify([this.opts(), this.state.designs, !!this.gt[0]]);
     if (tk !== this._tk && this.gt[0] && !this.drag) { this._tk = tk; this.dialThumbs(); }

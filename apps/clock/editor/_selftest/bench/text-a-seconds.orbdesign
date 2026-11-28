@@ -1,6 +1,6 @@
 {
  "format": "wc-design",
- "schema": 5,
+ "schema": 6,
  "app": "clock",
  "dial": "sectional",
  "design": {

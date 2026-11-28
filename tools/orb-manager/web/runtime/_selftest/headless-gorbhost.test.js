@@ -227,7 +227,8 @@ async function scenario(host, pathname, themeQuery, map) {
       if (u.pathname === '/studio-api/design/save') {
         let d = null; try { d = JSON.parse(o.body); } catch (e) { return res(400, { ok: false, error: 'that is not a design document' }); }
         st.bodies.push(d);
-        const a = cfg.save ? cfg.save(String(url), d, st.bodies.length - 1) : { design: 'D' + st.bodies.length };
+        // a save by id answers that design's id, as the site does; a new design answers a new one
+        const a = cfg.save ? cfg.save(String(url), d, st.bodies.length - 1) : { design: u.searchParams.get('id') || 'D' + st.bodies.length };
         if (a.status) return res(a.status, { ok: false, error: a.error });
         return res(200, { ok: true, data: Object.assign({ name: u.searchParams.get('name') }, a.design ? { design: a.design } : {}) });
       }
@@ -343,10 +344,13 @@ async function scenario(host, pathname, themeQuery, map) {
     ok(b.ses.opened === null, 'and a save that did not land named nothing');
     const bad = siteFetch({ entries: [{ name: 'One', state: 'draft', at: 1 }], designs: { One: siteDoc('teal') }, save: () => ({}) });
     calls = []; fetchHandler = (url, o) => bad.fetch(url, o);
-    const c = mkArt(); await c.ses.boot();
+    // v1.9.7 (on purpose): a new design under a name the library holds asks first (owner 2026-11-27,
+    // never a silent overwrite or suffix); the answer it is given is a new design, never that entry
+    let askedC = null;
+    const c = mkArt({ renamePrompt: (o) => { askedC = o; return Promise.resolve('One fresh'); } }); await c.ses.boot();
     await c.ses.openEntry('One');
     await c.ses.saveDraft({ name: 'One', doc: siteDoc('One') });
-    ok(c.ses.opened === null && /&saveAs=1$/.test(saveUrl(calls)) && !/&id=/.test(saveUrl(calls)) && JSON.stringify(calls.filter((x) => /asset/.test(x[1]))) === '[]',
+    ok(askedC && /You already have a design called “One”/.test(askedC.bodyOf(askedC.suggest)) && c.ses.opened === null && /&name=One%20fresh&saveAs=1$/.test(saveUrl(calls)) && !/&id=/.test(saveUrl(calls)) && JSON.stringify(calls.filter((x) => /asset/.test(x[1]))) === '[]',
       'an entry with no design id asks for a new design, not an overwrite', saveUrl(calls));
     // the Edit door on a site: under designIds the id is a design and the library says its name
     const door = siteFetch({ entries: [{ name: 'Card one', state: 'theme', at: 1, design: 'D5' }], themes: { D5: siteDoc('teal') } });
@@ -386,6 +390,87 @@ async function scenario(host, pathname, themeQuery, map) {
     const side5 = tiny.bodies[2].orbAssets;
     ok(tiny.bodies[2].art[1] === 'orb-asset:' + await sha256(b5) && tiny.bodies[2].art[0] === 'data:,' && side5.length === 1 && side5[0].size === 600 && side5[0].prefix === 'data:image/png;base64',
       'and the save after that posts its ref with its sidecar entry', JSON.stringify(side5));
+  }
+  // ---- 9b. v1.9.7 (owner 2026-11-27): renaming renames, a copy is its own act, a taken name asks.
+  // The fake hub as the site (fake-hub.js keeps library.ts's rules for saves by id: rename=1 renames
+  // the design, saveAs=1 never overwrites, a taken name is 409 with the nearest free one).
+  {
+    location.pathname = '/v1.4.2/'; location.search = '';
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true };
+    const fh = fakeHub({ site: true });
+    const posts = () => calls.filter((c) => /design\/save/.test(c[1])).map((c) => c[1]);
+    calls = []; fetchHandler = (url, o) => fh.fetch(String(url).replace(/^\/studio-api/, '/api'), o);
+    const prompts = [];
+    const answer = (v) => (o) => { prompts.push(o); return Promise.resolve(typeof v === 'function' ? v(o) : v); };
+    // the site holds “Mine” and “Taken”, each saved by id
+    const seedUp = mkArt(); await seedUp.ses.boot();
+    await seedUp.ses.saveDraft({ name: 'Taken', doc: siteDoc('Taken') });
+    const a = mkArt({ renamePrompt: answer((o) => o.suggest) }); await a.ses.boot();
+    await a.ses.saveDraft({ name: 'Mine', doc: siteDoc('Mine') });
+    const mineId = a.ses.opened && a.ses.opened.id;
+    ok(mineId && /&saveAs=1$/.test(posts().pop()), 'a fresh design’s first save makes it, by saveAs=1', posts().join(' '));
+    // a rename: the same design, by id, saying rename=1; the file under the new name
+    await a.ses.saveDraft({ name: 'Mine renamed', doc: siteDoc('Mine renamed') });
+    ok(posts().pop() === '/studio-api/design/save?app=tint&name=Mine%20renamed&id=' + mineId + '&rename=1', 'a save under a new name renames the design it holds (rename=1 beside its id)', posts().join(' '));
+    ok(a.ses.opened.id === mineId && a.ses.opened.name === 'Mine renamed' && !fh.drafts.get('tint').has('Mine') && fh.drafts.get('tint').get('Mine renamed').name === 'Mine renamed',
+      'and the page holds that same design under its new name; no copy was made', JSON.stringify([a.ses.opened, [...fh.drafts.get('tint').keys()]]));
+    ok(a.state.status === 'Renamed “Mine” to “Mine renamed” and saved', 'the line says it was renamed', a.state.status);
+    await a.ses.saveDraft({ name: 'Mine renamed', doc: siteDoc('Mine renamed') });
+    ok(!/rename=1/.test(posts().pop()), 'a save under the name it has says no rename', posts().pop());
+    // onto a name another design holds: asked before anything is posted, with the nearest free name
+    const n0 = posts().length;
+    prompts.length = 0;
+    ok(await a.ses.saveDraft({ name: 'taken', doc: siteDoc('taken') }) && prompts.length === 1 && prompts[0].suggest === 'taken 2' &&
+      /You already have a design called “Taken”\. Save as “taken 2”\?/.test(prompts[0].bodyOf(prompts[0].suggest)),
+      'a rename onto another design’s name, any case, asks “You already have a design called …. Save as …?”', JSON.stringify(prompts.map((p) => p.bodyOf && p.bodyOf(p.suggest))));
+    ok(posts().length === n0 + 1 && posts().pop() === '/studio-api/design/save?app=tint&name=taken%202&id=' + mineId + '&rename=1' && fh.drafts.get('tint').get('Taken').name === 'Taken',
+      'the name chosen is the one saved, the same design renamed, and the other design untouched', posts().slice(n0).join(' '));
+    ok(prompts[0].check('Taken') && prompts[0].check('TAKEN') && !prompts[0].check('Fresh name'), 'the sheet refuses a name another design holds as it is typed', String(prompts[0].check('Taken')));
+    const no = mkArt({ renamePrompt: answer(null) }); await no.ses.boot();
+    await no.ses.openEntry('taken 2');
+    const n1 = posts().length;
+    ok(!(await no.ses.saveDraft({ name: 'Taken', doc: siteDoc('Taken') })) && posts().length === n1 && no.state.status === 'Not saved: “Taken” is still the name of another of your designs',
+      'answered No, nothing is posted and the line says why', no.state.status);
+    // the site's own 409 (a name this page's list did not hold yet): the same question with its suggestion
+    await seedUp.ses.saveAs({ name: 'Late', doc: siteDoc('Late') });
+    prompts.length = 0;
+    ok(await a.ses.saveDraft({ name: 'Late', doc: siteDoc('Late') }) && prompts.length === 1 && prompts[0].suggest === 'Late 2' && a.ses.opened.name === 'Late 2' && a.ses.opened.id === mineId,
+      'a 409 from the site asks with the site’s free name, and the rename lands under the name chosen', JSON.stringify([prompts.map((p) => p.suggest), a.ses.opened]));
+    // Save this version under a new name: a named version of the same design, never a copy
+    const ver = mkArt({ renamePrompt: answer(null) }); await ver.ses.boot();
+    await ver.ses.openEntry('Late 2');
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, versions: true };
+    await ver.ses.saveVersion({ name: 'Versioned', doc: siteDoc('Versioned') }, 'Before');
+    ok(/&name=Versioned&id=[^&]+&rename=1&version=named&label=Before$/.test(posts().pop()) && ver.ses.opened.id === mineId,
+      'Save this version under a new name renames the design and keeps the version, no copy', posts().pop());
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true };
+    // Save as a copy: asked for the copy's name, pre-filled “<name> copy”, a new design; the original stays
+    const cp = mkArt({ renamePrompt: answer((o) => o.suggest) }); await cp.ses.boot();
+    await cp.ses.openEntry('Versioned');
+    prompts.length = 0;
+    const before = JSON.stringify(fh.drafts.get('tint').get('Versioned'));
+    ok(await cp.ses.saveCopy({ name: 'Versioned', doc: siteDoc('Versioned copy') }) && prompts.length === 1 && prompts[0].suggest === 'Versioned copy' &&
+      /&name=Versioned%20copy&saveAs=1$/.test(posts().pop()) && cp.ses.opened.id !== mineId && cp.ses.opened.name === 'Versioned copy',
+      'Save as a copy asks for the copy’s name (“Versioned copy”) and makes a new design the page now holds', JSON.stringify([prompts.map((p) => p.suggest), posts().pop(), cp.ses.opened]));
+    ok(JSON.stringify(fh.drafts.get('tint').get('Versioned')) === before && /Saved a copy of “Versioned” as “Versioned copy”/.test(cp.state.status),
+      'and the design it came from is exactly as it was', cp.state.status);
+    prompts.length = 0;
+    await cp.ses.saveCopy({ name: 'Versioned copy', doc: siteDoc('Versioned copy') });
+    ok(prompts[0].suggest === 'Versioned copy copy' && prompts[0].check('Versioned copy') && prompts[0].check('versioned COPY'),
+      'a copy may not take the name of the design it copies, or any other', JSON.stringify(prompts.map((p) => p.suggest)));
+    const cx = mkArt({ renamePrompt: answer(null) }); await cx.ses.boot();
+    await cx.ses.openEntry('Versioned');
+    const n2 = posts().length;
+    ok(!(await cx.ses.saveCopy({ name: 'Versioned', doc: siteDoc('Versioned') })) && posts().length === n2 && cx.state.status === 'Not copied: nothing saved',
+      'a copy cancelled posts nothing', cx.state.status);
+    // Start over: a fresh design is nobody's, so its first save never lands on the design left
+    const so = mkArt({ renamePrompt: answer(null) }); await so.ses.boot();
+    await so.ses.openEntry('Versioned');
+    so.ses.restart({ from: 'template:sea' });
+    ok(so.ses.opened === null && so.ses.savedName() === null, 'Start over lets go of the design it was on', JSON.stringify(so.ses.opened));
+    await so.ses.saveDraft({ name: 'Sea', doc: siteDoc('Sea') });
+    ok(/&name=Sea&saveAs=1$/.test(posts().pop()) && fh.drafts.get('tint').has('Versioned'), 'and its first save makes a new design', posts().pop());
+    delete global.GorbHost;
   }
   // ---- 10. the shared download (?shared=<id>[&download=1])
   {

@@ -129,16 +129,32 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     const doc = (color, ver) => ({ format: 'wc-design', schema: 1, app: 'tint', appVersion: ver || 'v1.3.0', color, size: 5, assets: [{ id: 'a1', dataUrl: 'data:,x' }] });
     const a = mk();
     ok(await a.ses.saveDraft({ name: 'One', doc: doc('teal'), dial: 'round' }) && said(a.state.status) === 'session.saved-as-a-draft', 'a design is saved to the library as a draft', a.state.status);
-    await a.ses.saveDraft({ name: 'Two', doc: doc('plum') });
+    // v1.9.7 (on purpose): a page's saves are of the design on it, and one saved under another
+    // entry's name is a rename of its own; other designs are other pages here
+    await mk().ses.saveDraft({ name: 'Two', doc: doc('plum') });
     await a.ses.saveDraft({ name: 'One', doc: doc('gold'), dial: 'square' });
     const l = a.ses.library();
     ok(l.length === 2 && l[0].name === 'One' && l[0].state === 'draft' && l[0].dial === 'square', 'a save under a draft’s name replaces it, newest first, with the app’s listing extras', JSON.stringify(l.map((e) => [e.name, e.state, e.dial])));
     ok(fh.drafts.get('tint').get('One').assets[0].dataUrl === 'data:,x', 'the hub holds the draft with its art');
     // a theme on the shelf, and a draft saved under its name: one entry, with unsent changes
     fh.themes.get('tint').set('Reef', { design: doc('coral', 'v1.2.0+1111111'), at: 5 });
-    await a.ses.saveDraft({ name: 'Reef', doc: doc('navy') });
-    const reef = a.ses.libraryEntry('Reef');
-    ok(reef && reef.state === 'changed' && said(a.state.status) === 'session.saved-as-unsent-changes', 'a draft under a theme’s name is that theme’s unsent changes', a.state.status);
+    const rf = mk(); await rf.ses.libraryRefresh();
+    await rf.ses.saveDraft({ name: 'Reef', doc: doc('navy') });
+    const reef = rf.ses.libraryEntry('Reef');
+    ok(reef && reef.state === 'changed' && said(rf.state.status) === 'session.saved-as-unsent-changes', 'a draft under a theme’s name is that theme’s unsent changes', rf.state.status);
+    // v1.9.7: the page that saved “One” renaming it onto “Two” asks first, and writes nothing unasked
+    let clash = null;
+    const one = mk({ renamePrompt: (o) => { clash = o; return Promise.resolve(null); } });
+    await one.ses.libraryRefresh();
+    ok(await one.ses.openEntry('One') && !(await one.ses.saveDraft({ name: 'two', doc: doc('plum') })) && clash && clash.suggest === 'two 2' &&
+      said(one.state.status) === 'session.not-saved-name-kept' && fh.drafts.get('tint').get('Two').color === 'plum',
+      'on a hub, renaming the entry on screen onto another entry’s name (any case) asks, and a No writes nothing', JSON.stringify(clash && clash.suggest) + ' ' + one.state.status);
+    ok(!(await one.ses.saveDraft({ name: 'Two', doc: doc('plum') }, true)) && one.ses.saveRefused === 'name-held' && clash.suggest === 'two 2' &&
+      said(one.state.status) === 'session.not-saved-name-held', 'a send’s quiet save asks nothing: it refuses, and says the send stops on it', one.state.status);
+    ok(await one.ses.saveDraft({ name: 'One b', doc: doc('gold') }) && fh.drafts.get('tint').has('One') && fh.drafts.get('tint').has('One b') &&
+      one.state.status === 'Saved “One b” to the library. “One” is still there under its old name.' && one.ses.savedName() === 'One b',
+      'a hub files by name: a rename is saved under the new name and says the old entry stays', one.state.status);
+    fh.drafts.get('tint').delete('One b');
     const b = mk(); await b.ses.boot();
     ok(b.ses.library().length === 3, 'another page of the same app sees the same library');
     b.ses.track(); edit(b, { size: 6 }); edit(b, { size: 7 });
@@ -491,7 +507,8 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
       const out = {};
       out.refused = (a.ses.check({ format: 'wc-design', schema: 9, app: 'tint', appVersion: 'v9.9.9' }) || {}).why || '';
       await a.ses.saveDraft({ name: 'One', doc: dsg('teal') }); out.savedChanged = a.state.status;
-      await a.ses.saveDraft({ name: 'Two', doc: dsg('teal') }); out.savedDraft = a.state.status;
+      const a2 = mk(); await a2.ses.boot();
+      await a2.ses.saveDraft({ name: 'Two', doc: dsg('teal') }); out.savedDraft = a2.state.status;
       const keep = global.fetch;
       global.fetch = async () => ({ ok: false, status: 404, json: async () => ({ ok: false }) });   // /library/design with no sentence of its own
       await a.ses.openEntry('Missing'); out.missing = a.state.status;
@@ -551,7 +568,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     const UPD = { status: 409, body: { ok: false, error: "Clock's editor was updated", updated: { version: 'v9.9.9' } } };
     const dsg = (c, extra) => Object.assign({ format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v1.0.0', color: c, size: 5 }, extra || {});
     const stashOf = () => JSON.parse(sstore.get(KEY) || 'null');
-    const reset = () => { sstore.clear(); store.clear(); replaced.length = 0; fh.drafts.clear(); fh.themes.clear(); fh.calls.length = 0; fh.refuse = null; fh.source = { source: 'library', relation: 'same' }; location.pathname = '/v1.0.0/'; location.search = ''; };
+    const reset = () => { sstore.clear(); store.clear(); replaced.length = 0; fh.drafts.clear(); fh.themes.clear(); fh.ids.clear(); fh.calls.length = 0; fh.refuse = null; fh.source = { source: 'library', relation: 'same' }; location.pathname = '/v1.0.0/'; location.search = ''; };
     // the fake hub as a site at /studio-api, with /design/save answered as `ans` says (null: as usual)
     const site = (ans) => async (url, o) => {
       const u = String(url).replace(/^\/studio-api/, '/api');
@@ -595,7 +612,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
       fh.drafts.get('tint').get('One').art[0] === 'orb-asset:' + sha,
       'a site with the assets flag was sent that image as a ref once it knew it', String(fh.drafts.get('tint').get('One').art[0]).slice(0, 22));
     global.fetch = site(UPD);
-    wt.ses.opened = { id: ID, name: 'One' };
+    ok(wt.ses.opened && wt.ses.opened.name === 'One', 'the page holds the design its first save made', JSON.stringify(wt.ses.opened));
     ok(!(await wt.ses.saveDraft({ name: 'One', doc: artDoc })) && stashOf().doc.art[0] === pic && artDoc.art[0] === pic,
       'and the stash carries the document as the editor built it, its art inline and its own copy unchanged', String(stashOf().doc.art[0]).slice(0, 24));
     // 2. a design the browser will not hold is not carried, and the tab does not reload
@@ -651,6 +668,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     m5.schema = 2; m5.steps = { 1: (d) => Object.assign(d, { color: 'migrated-' + d.color }) };
     const urls5 = arm(of5(), '?entry=One');
     fh.drafts.set('tint', new Map([['One', { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v1.0.0', color: 'plum', size: 5, saved: { name: 'One', at: 4, extra: {} } }]]));
+    fh.ids.set('tint', new Map([['One', ID]]));   // the site's id for it, as its listing names it
     ok((await m5.ses.boot()) === true, 'a boot that reopened a design still says it booted');
     ok(seen5.length === 1 && seen5[0].from === 'the design you were editing' && seen5[0].o.schema === 2 && seen5[0].o.color === 'migrated-teal',
       'the stashed design came through this editor’s check and its step up to this schema', JSON.stringify(seen5[0] && seen5[0].o));

@@ -48,11 +48,11 @@ MARK_SLOT, RULE_SLOT, MAST_SLOT = 28, 29, 30
 
 # The looks. Each is its own (app-design-rules "Looks": nothing borrowed between looks).
 LOOKS = {
-    "scope": dict(name="News Scope", face="DejaVuSans.ttf", title_face="DejaVuSans-Bold.ttf",
+    "scope": dict(name="Scope", face="DejaVuSans.ttf", title_face="DejaVuSans-Bold.ttf",
                   bg=("#0E1613", "#030605"), ink="#E6F0EA", accent="#7CFF6B", quiet="#8A9A90",
                   warning="#FFB23C", title=("#B6FF9E", "#4FD94A"), rule="#2A6A44", ring="#14281D",
                   head_px=17, small_px=12, title_px=28),
-    "paper": dict(name="News Paper", face="DejaVuSerif.ttf", title_face="DejaVuSerif-Bold.ttf",
+    "paper": dict(name="Paper", face="DejaVuSerif.ttf", title_face="DejaVuSerif-Bold.ttf",
                   bg=("#F6F0E1", "#E4D9C0"), ink="#1E1B16", accent="#A3241B", quiet="#6E6455",
                   warning="#B85C00", title=("#1E1B16", "#1E1B16"), rule="#1E1B16", ring=None,
                   head_px=17, small_px=12, title_px=30),

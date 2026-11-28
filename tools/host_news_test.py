@@ -27,7 +27,7 @@ driver that checks (docs/news-app.md §8):
             a settings change dropping a feed's stories and its request in flight, the pool's
             order, its cap and its de-duplication, the header room, the screen's states
   faces     faces.h's widths equal LVGL's montserrat sources, where this machine has them
-  themes    the shelf's News Scope (and any look in apps/news/build/themes): its values are the
+  themes    the shelf's Scope (and any look in apps/news/build/themes): its values are the
             widths the OS measures of its own fonts (main/stage/orb_label.c), and every screen
             fits the glass in them
 """

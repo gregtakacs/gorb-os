@@ -170,7 +170,7 @@ same blocks in the theme's fonts (§7).
   it must to keep the selection on the glass. When a feed lands and the list re-sorts, the
   selection stays on the same story (by its title's hash). Idle 20 s: home, summary closed.
 - **The press** opens the summary card: the headline whole (up to four lines, accent), the
-  publisher and age, a rule, the summary in as many 18 px lines as fit, and `5 of 60` at the
+  publisher and age, a rule, the summary in as many 18 px lines as fit (12 at most), and `5 of 60` at the
   foot. A press or any turn closes it, on the same story.
 - **The footer**: `Updated 14:05` (the orb's time format), or in the warning colour
   `14:05, 1 feed not read` when a feed is failing.
@@ -189,8 +189,8 @@ stage bake (baker@1 `stage3`) under node.
 
 | Look | Typeface | Colours | Plate |
 |---|---|---|---|
-| **Scope** (`News Scope`, the shelf default) | DejaVu Sans, a bold masthead | pale ink, phosphor-green accent and masthead, amber warning | near-black, lighter in the middle, two faint range rings; a short green rule under the masthead |
-| **Paper** (`News Paper`) | DejaVu Serif, a bold serif masthead | black ink, deep red accent, brown quiet, orange warning | cream newsprint shading to the rim; a newspaper's double rule under the masthead |
+| **Scope** (`news-scope.orbtheme`, the shelf default) | DejaVu Sans, a bold masthead | pale ink, phosphor-green accent and masthead, amber warning | near-black, lighter in the middle, two faint range rings; a short green rule under the masthead |
+| **Paper** (`news-paper.orbtheme`) | DejaVu Serif, a bold serif masthead | black ink, deep red accent, brown quiet, orange warning | cream newsprint shading to the rim; a newspaper's double rule under the masthead |
 
 - A theme carries seven fonts (ASCII: headline 17 px and its accent, the small face 12 px and
   its accent, quiet, warning, the masthead) and a label for every block `layout.h` numbers
@@ -225,7 +225,7 @@ inside the glass, the scheduler against a fake network, and faces.h against LVGL
 The shelf's Scope (and any look baked into `apps/news/build/themes/`) is checked too: its
 values equal what the shipped `main/stage/orb_label.c` measures of its fonts, and every screen
 fits the glass in them. `--mutations` proves nine of the checks bite. `host_orbelems_test.py`
-(in `rebake_shelf.py --check`) binds News Scope through the dial's reader: 31 rows, 28 labels,
+(in `rebake_shelf.py --check`) binds news-scope through the dial's reader: 31 rows, 28 labels,
 0 refused.
 
 ## 9. Memory and the SDK
@@ -265,7 +265,7 @@ What the SDK does not do, and how v1 lives with it (none needs an OS change):
 5. NASA alone at 10 min: the second read is a 304 (log `HTTP 304`).
 6. Leave the app for 20 minutes and come back: the list is current, nothing was drawn off the
    glass.
-7. The looks: with News Scope (the shelf default) bound, the log says `the theme's labels`; read
+7. The looks: with Scope (the shelf default) bound, the log says `the theme's labels`; read
    PSRAM free with the list and the card on the glass (about 1.25 MB of label planes). Import
    `apps/news/build/themes/news-paper.orbtheme` from the hub's Themes page, switch to it, and
    check every screen's words stand inside the glass in its serif face; with no theme the app's

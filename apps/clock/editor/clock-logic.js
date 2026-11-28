@@ -3189,7 +3189,8 @@ class Component extends DCLogic {
     const F = [];
     F.push(this.nameField(hc, r.defaultName, Tx));
     F.push(H(CW.label('clock.reading')), Sl(CW.label('clock.shows'), selOf(r.showsOpts), opts(r.showsOpts), ev(r.onShows)));
-    if (r.isGmt) F.push(Rg(CW.label('clock.zone-offset'), r.offset, -12, 14, 1, (v) => r.onOffset({ target: { value: v } }), r.offsetText));
+    if (r.isGmt) F.push(r.offsetArc ? Nt(CW.label('clock.zone-offset'), CW('clock.zone-offset-needs-a-full-turn'))
+      : Rg(CW.label('clock.zone-offset'), r.offset, -12, 14, 1, (v) => r.onOffset({ target: { value: v } }), r.offsetText));
     if (r.showsNote) F.push(Nt('', r.showsNote));
     F.push(H(CW.label('clock.placement')), Sl(CW.label('clock.aligned-to'), selOf(r.hostOpts, 'dial'), opts(r.hostOpts), ev(r.onHost)),
       Nt('', CW('clock.the-centre-this-hand-stands-about')),
@@ -3509,7 +3510,14 @@ class Component extends DCLogic {
       const r = { id: c.id, type: 'hand', host: host ? host.id : 'dial', src: p[0], vmin: p[1], vmax: p[2], span: hd.dir === 'ccw' ? -3600 : 3600, zero: 0, motion: 'rotate', pivot: { x: hd.x, y: hd.y } };
       const dc = this.driveCols3(c.shows, hd.motion || c.motion);
       if (dc) Object.assign(r, dc, { freeze: true });
-      else if (c.shows === 'date' || c.shows === 'day') { r.cadence = 3; r.cad_arg = 0; }   // a month hand sweeps: the dial's month fraction is the preview's day-by-day creep
+      /* A GMT hand with a motion of its own is lifted at its rest pose, so its zone offset is not in
+       * its plane (a still one's is: it is lifted at hour 0 of its own zone). A whole turn wraps
+       * t = (h - vmin) / 24, so the domain moved back by the offset, vmin = -offset mod 24, reads
+       * (h + offset) / 24 round the turn on every orb. An arc clamps, so no domain carries a zone
+       * across midnight; an arc takes no zone, in the editor too (gmtZone; owner, 2026-11-28). */
+      const zone = WatchEngine.gmtZone(c);
+      if (dc && c.shows === 'gmt' && zone && Math.abs(r.span) === 3600) { r.vmin = ((-zone % 24) + 24) % 24; r.vmax = r.vmin + 24; }
+      if (!dc && (c.shows === 'date' || c.shows === 'day')) { r.cadence = 3; r.cad_arg = 0; }   // a month hand sweeps: the dial's month fraction is the preview's day-by-day creep
       rows.push(r);
     });
     const cap = window.GorbBake && window.GorbBake.caps ? window.GorbBake.caps.aux : 0;
@@ -4181,7 +4189,14 @@ class Component extends DCLogic {
       hour12: (v) => new Date(2026, 0, 1, v, 0, 0),
       hour24: (v) => new Date(2026, 0, 1, v, 0, 0)
     };
-    const base = pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1 }, null, onlyBase));
+    /* Each row's base is drawn with that row's own sealed aperture uncut, as the plate under its
+     * tiles ships it (the plate walk's sealed dial), and every other aperture cut, as the rows and
+     * wheels under it show it on the orb. Measured against the holed dial, an aperture's frame
+     * (a moon's or a window's gilt rim, drawn by cutHoles around the hole and absent from the
+     * sealed plate) matched the tile texel for texel, entered transparent, and the orb showed the
+     * bare plate there: Luna's gold rim baked dark (2026-11-28). Against the whole sealed dial
+     * instead, every wheel seen through its cutout would differ and be frozen into the tile. */
+    const baseOf = (r) => pixOf(this.frameCanvas(0, { hands: 1, glass: 1, outer: 1, liveWords: 1, sealed: [r.id] }, null, onlyBase));
     const kids = {};
     plan.rows.forEach((r) => { if (r.hosted) (kids[r.hosted] = kids[r.hosted] || []).push(r.id); });
     // D43 P5e: no hand rides a comp tile any more — every hand is its own pointer row
@@ -4191,7 +4206,7 @@ class Component extends DCLogic {
     const sx = scratch.getContext('2d');
     const out = []; let compB = 0;
     for (let ri = 0; ri < plan.rows.length; ri++) {
-      const r = plan.rows[ri];
+      const r = plan.rows[ri], base = baseOf(r);
       const only = onlyBase.concat(r.hosted ? [r.id] : [r.id].concat(kids[r.id] || []));
       let bx = W, by = W, bx2 = -1, by2 = -1;
       const rends = [];
@@ -5870,7 +5885,7 @@ class Component extends DCLogic {
           canFit: !!hostFace && (hostFace.form === 'slider' || !!+hostFace.rot),
           fitLabel: (hostFace ? (hostFace.form === 'slider' ? CW('clock.fit-to-its-track') : CW('clock.fit-to-its-zero')) : ''),
           onFit: () => { if (hostFace) this.setHand(id, E.faceFit(hc, hostFace)); },
-          isGmt: k === 'gmt', offset: off, offsetText: (off === 0 ? CW('clock.local') : (off > 0 ? CW('clock.off-h', { off: off }) : CW('clock.off-h-2', { off: off }))),
+          isGmt: k === 'gmt', offsetArc: k === 'gmt' && WatchEngine.onArc(hc.motion), offset: off, offsetText: (off === 0 ? CW('clock.local') : (off > 0 ? CW('clock.off-h', { off: off }) : CW('clock.off-h-2', { off: off }))),
           // the hand's own direction (else the dial's) and zero, and a calibration about its own arbour
           ...(() => {
             const path = (hc.motion && hc.motion.path) || 'rotate', dialDir = D.dir === 'ccw' ? 'ccw' : 'cw';

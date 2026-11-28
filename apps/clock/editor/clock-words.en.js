@@ -562,6 +562,7 @@
   "clock.12-typeface": { "text": "12 typeface" },
   "clock.on-the-edge": { "text": "On the edge" },
   "clock.zone-offset": { "text": "Zone offset" },
+  "clock.zone-offset-needs-a-full-turn": { "text": "An hour offset needs a full turn: this hand sweeps an arc." },
   "clock.weight-size": { "text": "Weight size" },
   "clock.on-the-lines": { "text": "On the lines" },
   "clock.a-set-radius": { "text": "A set radius" },

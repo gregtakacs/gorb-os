@@ -6,9 +6,11 @@
  * its pictures decode, and draws it with the editor's own engine (frameCanvas: the stage's
  * compose, every layer on, white-balanced as the stage shows it) at one fixed time. Then it
  * reads the baked theme back with the baker's own verifyBundle3 and paints it the way the orb
- * does: the stored plate, the value rows at the day's frame, every hand and pointer row turned
- * about its own pivot column to the angle its drive columns give at that time (apps/clock/main.c
- * drive_units, drive_t and row_pose, mirrored for the time sources), sampled nearest as the L4
+ * does: the stored plate, every window (date, day, month, the moon's 30 tiles) at the frame the
+ * dial picks for that date (main.c comp_value, orb_stage.c comp_frame_index), every hand,
+ * pointer and wheel row turned about its own pivot column to the angle and moved by the travel
+ * its drive columns give at that time, riding its parent's pose (apps/clock/main.c drive_units,
+ * drive_t, row_pose and rows_pose, ported for every source and cadence), sampled nearest as the L4
  * painter does, the case and crystal rows over them, in row order, blended with the device's
  * 565 blend (GorbBake.blendPx). The two pictures are compared texel for texel; the driver holds
  * the numbers to its tolerances and writes the side-by-side sheets. */
@@ -92,23 +94,132 @@
     });
     return { els, spr, sprite, artSize: s.art.length, texts, fonts };
   }
-  /* A row's angle in tenths at `when`, for the time sources: the clock app's drive (main.c
-   * drive_units: the unit's value plus the cadence's share of the finer one; drive_t; row_pose). */
-  function poseOf(e, when) {
-    const src = G.SOURCES[e.src], cad = G.CADENCES[e.cadence];
-    const h = when.getHours(), m = when.getMinutes(), s = when.getSeconds();
-    let v, f;
-    if (src === 'hour12') { v = h % 12 || 12; f = (m * 60 + s) / 3600; } else if (src === 'hour24') { v = h; f = (m * 60 + s) / 3600; } else if (src === 'minute') { v = m; f = s / 60; } else if (src === 'second') { v = s; f = 0; } else return null;
-    let units;
-    if (cad === 'stop-to-go') units = Math.min((v + f) * 600 / (e.cad_arg || 585), e.vmax);
-    else if (cad === 'sweep') units = v + f;
-    else if (cad === 'step') { const n = e.cad_arg || 1; units = v + Math.floor(f * n) / n; }
-    else units = v;
-    const span = e.vmax - e.vmin;
-    let t = span > 0 ? (units - e.vmin) / span : 0;
+  /* The clock app's own values at `when`, ported from apps/clock/main.c so this page predicts
+   * the orb rather than the editor: comp_value (every source a row or window reads, the moon's
+   * age from the same new moon and synodic month in whole seconds), drive_finer, digit_of,
+   * comp_next, drive_units (every cadence), drive_t and row_pose (angle and travel). `t` is the
+   * epoch second the orb reads, `when`'s getters its local tm. */
+  const MOON_NEW_MOON_S = 947182440, MOON_SYNODIC_S = 2551443;        // main.c, 2000-01-06 18:14 UTC; 29.530588853 d
+  const epochOf = (when) => Math.floor(when.getTime() / 1000);
+  const moonSecs = (t) => { let m = (t - MOON_NEW_MOON_S) % MOON_SYNODIC_S; if (m < 0) m += MOON_SYNODIC_S; return m; };
+  const leap = (y) => (y % 4 === 0) && (y % 100 !== 0 || y % 400 === 0);
+  const DIM = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const ydayOf = (when) => Math.round((Date.UTC(when.getFullYear(), when.getMonth(), when.getDate()) - Date.UTC(when.getFullYear(), 0, 1)) / 864e5);
+  function isoWeek(when) {                                   // main.c comp_iso_week
+    const yday1 = ydayOf(when) + 1, wd7 = (when.getDay() + 6) % 7 + 1, y = when.getFullYear();
+    const pdays = leap(y) ? 366 : 365, th = yday1 + 4 - wd7;
+    if (th > pdays) return 1;
+    if (th >= 1) return Math.trunc((yday1 + 10 - wd7) / 7);
+    const pyd = leap(y - 1) ? 366 : 365, m7 = (a) => ((a % 7) + 7) % 7;
+    const jan1 = m7(wd7 - 1 - (ydayOf(when) % 7)) + 1, d31 = m7(jan1 - 2) + 1, d28 = m7(d31 - 4) + 1;
+    return Math.trunc((pyd - 3 + 10 - d28) / 7);
+  }
+  function compValue(src, when) {                            // main.c comp_value; null: no input on this device
+    switch (src) {
+      case 'none': return 0;
+      case 'weekday': return (when.getDay() + 6) % 7;
+      case 'month': return when.getMonth();
+      case 'date': return when.getDate();
+      case 'hour12': return when.getHours() % 12;
+      case 'hour24': return when.getHours();
+      case 'minute': return when.getMinutes();
+      case 'second': return when.getSeconds();
+      case 'ampm': return when.getHours() >= 12 ? 1 : 0;
+      case 'week': return isoWeek(when);
+      case 'day_of_year': return ydayOf(when) + 1;
+      case 'quarter': return Math.floor(when.getMonth() / 3) + 1;
+      case 'year': return when.getFullYear();
+      case 'moon_age': return Math.floor(moonSecs(epochOf(when)) / 86400);
+      default: return null;
+    }
+  }
+  function driveFiner(src, when) {                           // main.c drive_finer: [fraction, unit_min]
+    const frac = (when.getTime() % 1000) / 1000, h = when.getHours(), m = when.getMinutes(), s = when.getSeconds();
+    const day = (h * 3600 + m * 60 + s + frac) / 86400, y = when.getFullYear();
+    switch (src) {
+      case 'second': return [frac, 1 / 60];
+      case 'minute': return [(s + frac) / 60, 1];
+      case 'hour12': case 'hour24': return [(m * 60 + s + frac) / 3600, 60];
+      case 'date': case 'weekday': case 'day_of_year': return [day, 1440];
+      case 'month': { const dim = when.getMonth() === 1 && leap(y) ? 29 : DIM[when.getMonth()]; return [(when.getDate() - 1 + day) / dim, 1440 * dim]; }
+      case 'moon_age': return [((moonSecs(epochOf(when)) % 86400) + frac) / 86400, 1440];
+      case 'year': { const yd = leap(y) ? 366 : 365; return [(ydayOf(when) + day) / yd, 1440 * yd]; }
+      default: return [0, 0];
+    }
+  }
+  function digitOf(src, digit, v) {                          // main.c digit_of
+    if (digit === 'whole') return v;
+    if (src === 'hour12') v = v || 12; else if (src === 'month') v = v + 1;
+    return digit === 'units' ? v % 10 : digit === 'tens' ? Math.floor(v / 10) % 10 : digit === 'hundreds' ? Math.floor(v / 100) % 10 : Math.floor(v / 1000) % 10;
+  }
+  function compNext(src, when, v) {                          // main.c comp_next; null: none
+    const y = when.getFullYear();
+    switch (src) {
+      case 'weekday': return (v + 1) % 7;
+      case 'month': return (v + 1) % 12;
+      case 'date': { const dim = when.getMonth() === 1 && leap(y) ? 29 : DIM[when.getMonth()]; return v >= dim ? 1 : v + 1; }
+      case 'hour12': return (v + 1) % 12;
+      case 'hour24': return (v + 1) % 24;
+      case 'minute': case 'second': return (v + 1) % 60;
+      case 'day_of_year': return v >= (leap(y) ? 366 : 365) ? 1 : v + 1;
+      case 'year': case 'moon_age': return v + 1;
+      default: return null;
+    }
+  }
+  function driveUnits(e, when) {                             // main.c drive_units; null: not drawn
+    const src = G.SOURCES[e.src], cad = G.CADENCES[e.cadence], digit = G.DIGITS[e.digit] || 'whole';
+    let v = compValue(src, when);
+    if (v === null) return null;
+    let [f, unitMin] = driveFiner(src, when);
+    if (cad === 'roll') {
+      const figs = e.vmax - e.vmin, a = digitOf(src, digit, v), nx = compNext(src, when, v);
+      if (figs <= 0 || nx === null) return a;
+      const b = digitOf(src, digit, nx);
+      return a + ((((b - a) % figs) + figs) % figs) * f;
+    }
+    if (digit === 'units') v = digitOf(src, digit, v);
+    else if (digit !== 'whole') {
+      const place = digit === 'tens' ? 10 : digit === 'hundreds' ? 100 : 1000;
+      const w = src === 'hour12' ? (v || 12) : src === 'month' ? v + 1 : v;
+      f = ((w % place) + f) / place; unitMin *= place; v = digitOf(src, digit, v);
+    }
+    let shown = 0;
+    if (cad === 'sweep') shown = f;
+    else if (cad === 'step') { const n = e.cad_arg || 1; shown = Math.floor(f * n) / n; }
+    else if (cad === 'stop-to-go') { const run = (v + f) * 600 / (e.cad_arg || 585); return run < e.vmax ? run : e.vmax; }
+    else if (cad === 'drag') {
+      const w = e.cad_arg || 120;
+      if (unitMin > 0) { const ww = Math.min(w, unitMin), into = f * unitMin - (unitMin - ww); shown = into > 0 ? into / ww : 0; }
+    }
+    return v + shown;
+  }
+  const rnd = (a) => (a >= 0 ? Math.floor(a + 0.5) : -Math.floor(-a + 0.5));
+  function rowPose(e, units) {                               // main.c drive_t and row_pose: {a, ox, oy}
+    const w = e.vmax - e.vmin;
+    let t = w > 0 ? (units - e.vmin) / w : 0;
     if (G.ENDS[e.end] === 'wrap') t -= Math.floor(t); else t = Math.max(0, Math.min(1, t));
-    let a = Math.round(e.zero + t * e.span) % 3600; if (a < 0) a += 3600;
-    return a;
+    let a = rnd(e.zero + t * e.span) % 3600; if (a < 0) a += 3600;
+    return { a, ox: rnd(t * e.dx), oy: rnd(t * e.dy) };
+  }
+  /* A window's frame (main/stage/orb_stage.c comp_frame_index over orb_clock3.c's projection):
+   * the source's fixed domain (WINDOW_DOMAIN) or the row's own count, the value's offset from
+   * its first value at scale16 (0 reads 16), round to nearest, clamped below and wrapped at the
+   * count; an instanced row reads its one plane for every value. null: a source with no input. */
+  const WINDOW_DOMAIN = { weekday: [0, 7], month: [0, 12], date: [1, 31], hour12: [0, 12], hour24: [0, 24], minute: [0, 60], second: [0, 60],
+    moon_age: [0, 30], ampm: [0, 2], week: [1, 53], day_of_year: [1, 366], quarter: [1, 4] };
+  const EF_INSTANCE = 32;
+  function windowFrame(e, when) {
+    const src = G.SOURCES[e.src];
+    if (src === 'none') return 0;
+    const v = compValue(src, when);
+    if (v === null) return null;
+    const dom = WINDOW_DOMAIN[src], count = dom ? dom[1] : e.n_frames | 0, vmin = dom ? dom[0] : 0, s = e.scale16 || 16;
+    if (!count) return 0;
+    let idx = (v - vmin) * s;
+    idx = idx >= 0 ? Math.trunc((idx + 8) / 16) : -Math.trunc((-idx + 8) / 16);
+    if (idx < 0) idx = 0;
+    if (idx >= count) idx %= count;
+    return (e.flags & EF_INSTANCE) ? 0 : idx;
   }
   // the orb's picture at `when`: RGB565 codes, the plate and every row over it in row order
   function paint(b, when) {
@@ -121,9 +232,9 @@
       const ra = e.alpha === undefined ? 255 : e.alpha;
       for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) { const i = y * r.w + x; blend(e.x + x, e.y + y, r.codes[i], Math.round(r.alpha[i] * ra / 255)); }
     };
-    const turned = (e, r, a10) => {
+    const turned = (e, r, a10, ox, oy) => {
       const th = a10 * Math.PI / 1800, cs = Math.cos(th), sn = Math.sin(th), ra = e.alpha === undefined ? 255 : e.alpha;
-      const cx = e.x + e.pivot_x, cy = e.y + e.pivot_y;
+      const cx = e.x + (ox | 0) + e.pivot_x, cy = e.y + (oy | 0) + e.pivot_y;
       let R = 0; [[0, 0], [r.w, 0], [0, r.h], [r.w, r.h]].forEach((q) => { R = Math.max(R, Math.hypot(q[0] - e.pivot_x, q[1] - e.pivot_y)); });
       R = Math.ceil(R) + 1;
       for (let Y = cy - R; Y <= cy + R; Y++) for (let X = cx - R; X <= cx + R; X++) {
@@ -139,11 +250,36 @@
     const tw = (e) => (CLS(e) === 8 && (e.flags & SHADOW) ? 0 : 1);
     rows.sort((p, q) => (p.e.order - q.e.order) || (tw(p.e) - tw(q.e)) || (p.i - q.i));
     const unposed = [];
+    /* every moving row's pose as main.c rows_pose leaves it: its own (a still row and a label
+     * unturned, a source with no input hidden), then the poses it rides (its parent's by tag, two
+     * links at most), then each shadow twin takes its hand's, the row before it */
+    const own = b.els.map((e) => {
+      if (CLS(e) !== 8) return null;
+      const src = G.SOURCES[e.src];
+      if (src === 'none' || src === 'text') return { a: 0, ox: 0, oy: 0 };
+      const u = driveUnits(e, when);
+      return u === null ? null : rowPose(e, u);
+    });
+    const byTag = {}; b.els.forEach((e, i) => { if (CLS(e) === 8) byTag[e.n] = i; });
+    const pose = own.map((p, i) => {
+      const e = b.els[i];
+      if (!p || e.parent === undefined || e.parent === 0xFFFF) return p;
+      const q = Object.assign({}, p);
+      for (let tag = e.parent, hops = 0; tag && tag !== 0xFFFF && hops < 2; hops++) {
+        const pi = byTag[tag];
+        if (pi === undefined || !own[pi]) break;
+        q.a = (q.a + own[pi].a) % 3600; q.ox += own[pi].ox; q.oy += own[pi].oy;
+        tag = b.els[pi].parent;
+      }
+      return q;
+    });
+    for (let i = 1; i < pose.length; i++) if (CLS(b.els[i]) === 8 && (b.els[i].flags & SHADOW)) pose[i] = pose[i - 1];
     rows.forEach(({ e, i }) => {
       if (e.flags & 8) return;                                          // EF_HIDDEN
       if (CLS(e) === 3) return flat(e, b.sprite(e.frame0));
       if (CLS(e) === 5) {
-        const f = G.SOURCES[e.src] === 'date' && (e.n_frames | 0) === 31 ? when.getDate() - 1 : 0;
+        const f = windowFrame(e, when);                 // the frame the dial picks (orb_stage.c), not frame 0
+        if (f === null || f >= (e.n_frames | 0)) { unposed.push(i); return; }
         return flat(e, b.sprite((e.frame0 | 0) + f));
       }
       const tx = b.texts[e.slot];
@@ -166,10 +302,10 @@
         for (let y = 0; y < e.h; y++) for (let x = 0; x < e.w; x++) { const i4 = (y * e.w + x) * 4; blend(e.x + x, e.y + y, to565(pl[i4], pl[i4 + 1], pl[i4 + 2]), pl[i4 + 3]); }
         return;
       }
-      const of = (e.flags & SHADOW) ? b.els[i - 1] : e;
-      const a = of && of.src ? poseOf(of, when) : 0;
-      if (a === null) { unposed.push(i); return; }
-      turned(e, b.sprite(e.frame0), a);
+      const p = pose[i];
+      // a drum is the OS's roll of a strip about its radius (orb_stage.c gfx_drum), not drawn here
+      if (!p || G.SHAPES[e.kind] === 'drum') { unposed.push(i); return; }
+      turned(e, b.sprite(e.frame0), p.a, p.ox, p.oy);
     });
     return { codes: out, unposed };
   }
@@ -241,8 +377,19 @@
     return !hs || hs.transparent ? dial : { x: hs.x, y: hs.y, r: hs.r };
   }
 
-  async function one(c, when) {
+  async function one(c, at) {
     const doc = await (await fetch(c.doc)).json();
+    /* The one date both panels read. The orb shows a rendered moon (a moon display, a window of
+     * 30 tiles) as the tile of the moon's whole day of age (main.c comp_value) and the editor drew
+     * tile v at phase v / 30 (clock-logic.js compPass3), so the stage is held at that tile's phase
+     * (the engine's __moon, as previewDate holds it) and the two moons are one. A moon wheel turns
+     * by the age itself, which the engine's own phase of the date already is, so a design with no
+     * rendered moon keeps it. toDateString carries the phase: the engine caches by it. */
+    const when = new Date(at.getTime());
+    if ((doc.design.comps || []).some((q) => q && q.type === 'moon')) {
+      const v = compValue('moon_age', when), ds = when.toDateString();
+      when.__moon = v / 30; when.toDateString = () => ds + ' moon-' + v;
+    }
     const bytes = new Uint8Array(await (await fetch(c.bake)).arrayBuffer());
     const why = IT.applyDesignContent(doc, 'the parity check');
     if (why) throw new Error(c.name + ': ' + why);
@@ -289,7 +436,7 @@
       for (let y = 0; y < g.h; y++) { let t = 0; for (let x = 213; x < 253; x++) t += g.alpha[y * g.w + x]; prof.push(Math.round(t / 40)); }
       glass = { w: g.w, h: g.h, inked, prof, bytes: b.spr[glassEl.frame0].size };
     }
-    return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
+    return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), hands: (fc.hands || []).length, stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
              probe, glass, rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 

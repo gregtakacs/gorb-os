@@ -51,6 +51,16 @@
   function spun(src, a) { if (!a) return src; const c = cv(S), x = c.getContext('2d'); x.translate(C, C); x.rotate(a); x.translate(-C, -C); x.drawImage(src, 0, 0); x.setTransform(1, 0, 0, 1, 0, 0); return c; }
   const away = (m, L0) => { const a = (L0 || LIGHT).outer + Math.PI; return [Math.cos(a) * m, Math.sin(a) * m]; };
   const moonPhase = (d) => d && d.__moon != null ? d.__moon : ((((d.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 864e5 / 29.530588853) % 1) + 1) % 1;
+  /* The phase a rendered moon (a moon display: a window of 30 tiles) shows on the orb. The orb
+   * picks tile k of 30, drawn at phase k / 30, by the moon's age in whole days, from the same new
+   * moon and a synodic month in whole seconds (apps/clock/main.c comp_value, MOON_NEW_MOON_S and
+   * MOON_SYNODIC_S; orb_stage.c comp_frame_index over moon_age's domain 0..30). Live, the editor
+   * draws that tile, not the true phase, so its moon never runs up to a day ahead of the orb's. A
+   * moon wheel turns continuously on the orb too and keeps moonPhase; a held pose (previewDate's
+   * PREVIEW_MOON, cycleDate, a bake's tile) carries __moon and is drawn as it says. */
+  const MOON_NEW_MOON_S = 947182440, MOON_SYNODIC_S = 2551443;
+  const moonTile = (d) => { let m = (Math.floor(d.getTime() / 1000) - MOON_NEW_MOON_S) % MOON_SYNODIC_S; if (m < 0) m += MOON_SYNODIC_S; return Math.floor(m / 86400); };
+  const moonShown = (d) => d && d.__moon != null ? d.__moon : moonTile(d) / 30;
   // preview helper: every calendar complication steps once per n (date, weekday, month, moon), time stays live
   function cycleDate(base, n) {
     const d = new Date(base.getTime()), dd = (n % 31) + 1, wd = n % 7, mo = n % 12;
@@ -177,6 +187,17 @@
   // measure a hand can show, so a fan or a slider can carry any of them
   const DRIVE_DOM = { hour: ['hour12', 12], minute: ['minute', 60], second: ['second', 60], hours24: ['hour24', 24], gmt: ['hour24', 24],
     day: ['weekday', 7], date: ['date', 31, 1], month: ['month', 12] };
+  /* A day hand on an arc (a retrograde fan, a slide) reads Monday first, Monday at its start and
+   * Sunday at its far end, and its printed track does too (TRACK.day); one that turns a whole
+   * turn reads Sunday first, as every round day scale prints. The orb's weekday runs Monday 0 ..
+   * Sunday 6 (apps/clock/main.c comp_value) and an arc clamps rather than wraps, so this is the
+   * order the orb can show on an arc (owner, 2026-11-28); a whole turn the baker turns by six
+   * days of its domain instead. */
+  const dayArc = (m) => !!m && (m.path === 'retrograde' || m.path === 'slide' || m.path === 'slide-x' || m.path === 'slide-y');
+  /* A GMT hand's zone: its stored offset on a whole turn, none on an arc (owner, 2026-11-28). An arc
+   * clamps rather than wraps, so the orb cannot carry a zone across midnight on one; the stored
+   * value is kept, and returns the moment the hand turns a whole turn again. */
+  const gmtZone = (hc) => (dayArc(hc && hc.motion) ? 0 : Math.round(+(hc && hc.offset) || 0));
   const motionOn = (m) => !!m && ((m.path && m.path !== 'rotate') || (m.cadence && m.cadence !== 'inherit'));
   function driveUnits(kind, m, t) {
     const h = t.getHours() % 12, mi = t.getMinutes(), s = t.getSeconds(), fr = t.getMilliseconds() / 1000;
@@ -184,7 +205,7 @@
     // calendar measures move once a day (their TURN has no fraction either)
     const h24 = kind === 'gmt' ? ((t.getHours() + Math.round(+m.off || 0)) % 24 + 24) % 24 : t.getHours();
     const v = kind === 'hour' ? h : kind === 'minute' ? mi : kind === 'second' ? s : kind === 'hours24' || kind === 'gmt' ? h24
-      : kind === 'day' ? t.getDay() : kind === 'date' ? t.getDate() - 1 : kind === 'month' ? t.getMonth() : s;
+      : kind === 'day' ? (dayArc(m) ? (t.getDay() + 6) % 7 : t.getDay()) : kind === 'date' ? t.getDate() - 1 : kind === 'month' ? t.getMonth() : s;
     const f = kind === 'hour' || kind === 'hours24' || kind === 'gmt' ? (mi * 60 + s + fr) / 3600 : kind === 'minute' ? (s + fr) / 60
       : kind === 'second' ? fr : kind === 'month' ? (t.getDate() - 1) / 31 : 0;
     switch (m.cadence) {
@@ -2343,7 +2364,7 @@
     hours: { n: 12, top: true, maj: () => true, lab: (i) => String(i || 12) },
     hours24: { n: 24, top: true, maj: (i) => i % 3 === 0, lab: (i) => (i % 6 === 0 ? String(i || 24) : null) },
     date: { n: 31, top: false, maj: (i) => (i + 1) % 5 === 0 || i === 0 || i === 30, lab: (i) => ((i + 1) % 5 === 0 || i === 0 ? String(i + 1) : null) },
-    day: { n: 7, top: false, maj: () => true, lab: (i) => DAYS[i] },
+    day: { n: 7, top: false, maj: () => true, lab: (i) => DAYS[(i + 1) % 7] },   // Monday first (dayArc)
     month: { n: 12, top: false, maj: () => true, lab: (i) => MONTHS[i] },
   };
   function printTrack(ctx, s, st, o) {
@@ -3311,7 +3332,7 @@
     if (D.openwork && D.openwork !== 'none') openwork(ctx, D, lay);
     const thost = {}; lay.subs.forEach((sb) => { if (sb.transparent) thost[sb.id] = 1; });
     drawFlares(ctx, lay.flares.filter((f) => (f.host === 'dial' || thost[f.host]) && f.icon !== 'datetext'), en, pal);
-    cutHoles(ctx, seal ? lay.dialHoles.filter((h) => !h.seal) : lay.dialHoles, pal, glow);
+    cutHoles(ctx, cutOf(lay, seal), pal, glow);
     drawBars(ctx, (lay.bars || {}).dial);
     if (kk !== 1) ctx.restore();
     return { canvas: c, en };
@@ -3332,6 +3353,10 @@
     scaleTop.finish(ctx);
     return { canvas: c, en };
   }
+  /* The dial apertures a dial build cuts: every one (seal false), every one but the sealed
+   * value apertures (seal true: the dial as it ships), or every one but the sealed apertures
+   * named (seal an array of holes: one row's own, sealed as the plate under its tiles is). */
+  const cutOf = (lay, seal) => !seal ? lay.dialHoles : lay.dialHoles.filter((h) => !h.seal || (seal !== true && seal.indexOf(h) < 0));
   function buildDial(D, lay, baseEn, pal, glow, seal, clipR, dynK) {
     const _en = surfaceEn(colorEn(baseEn, D.color), D.surface);
     const kk = dynK == null ? 1 : +dynK;
@@ -3362,7 +3387,7 @@
     // seal: an opaque date/moon disc covers its aperture, so the shipped dial keeps
     // the surface uncut there. Only genuine openings stay punched -- the seal flag
     // (layout) is set on dial-hosted windows/moons and never on an 'opening'.
-    cutHoles(ctx, seal ? lay.dialHoles.filter((h) => !h.seal) : lay.dialHoles, pal, glow);
+    cutHoles(ctx, cutOf(lay, seal), pal, glow);
     drawBars(ctx, (lay.bars || {}).dial);
     return { canvas: c, en };
   }
@@ -3394,7 +3419,7 @@
     if (D.openwork && D.openwork !== 'none') openwork(ctx, D, lay);
     const thost = {}; lay.subs.forEach((sb) => { if (sb.transparent) thost[sb.id] = 1; });
     drawFlares(ctx, lay.flares.filter((f) => (f.host === 'dial' || thost[f.host]) && f.icon !== 'datetext'), en, pal);
-    cutHoles(ctx, seal ? lay.dialHoles.filter((h) => !h.seal) : lay.dialHoles, pal, glow);
+    cutHoles(ctx, cutOf(lay, seal), pal, glow);
     drawBars(ctx, (lay.bars || {}).dial);
     unlens();
     return { canvas: c, en };
@@ -3599,7 +3624,7 @@
   function drawComp(ctx, c, date, en, pal, seed, ph) {
     const h = c.hole;
     if (c.type === 'moon') {
-      const p = ph == null ? moonPhase(date) : ph;
+      const p = ph == null ? moonShown(date) : ph;
       if (!ROUND_MOON[c.style]) return moonDisc(ctx, h.x, h.y, h.a, p, pal, seed, h.rot, c.style);
       // a rendered moon turns its terminator by its Rotation (the lit limb faces where the author sets it)
       if (!c.rrot) return moonRound(ctx, h.x, h.y, h.r, p, c.style, en, seed, c);
@@ -4592,7 +4617,10 @@
     // units come off the hand's own reading before any direction was applied: a fan's or a
     // slider's direction is the sign of its span, never a negated turn
     const vmax = dom[1], raw = hd.rawTurn || hd.turn, explicit = m.cadence && m.cadence !== 'inherit';
-    const units = explicit ? (t) => driveUnits(hd.kind, m, t)
+    // a GMT hand's zone offset is the hand's own (hc.offset, canonDesign keeps it there); the drive
+    // twin reads it as m.off, so an own cadence keeps the zone rather than falling back to local time
+    const mz = hd.kind === 'gmt' ? Object.assign({}, m, { off: gmtZone(hc) }) : m;
+    const units = explicit ? (t) => driveUnits(hd.kind, mz, t)
       : hd.kind === 'second' ? (t) => secT(t) * 60 : (t) => raw(t) * vmax;
     hd.motion = Object.assign({ path: 'rotate', cadence: 'inherit' }, m);
     const slides = isSlide(m), V = slides ? slideVec(m) : null;
@@ -4774,7 +4802,7 @@
     const secT = tickTurn(tick === 'sweep' || !tick ? 0 : +tick);
     const all = {};
     const pickS = (hc, df) => (hc.style && hc.style !== 'auto' ? hc.style : df || defStyle), pickF = (hc) => (hc.finish && hc.finish !== 'auto' ? hc.finish : defFin), pickL = (hc) => (hc.lume && hc.lume !== 'auto' ? hc.lume : design.handLume), pickFlat = (hc) => (hc.shade && hc.shade !== 'auto' ? hc.shade : design.handShade || '3d') === 'flat';
-    const baseTurn = (k, hc) => (k === 'second' ? secT : k === 'gmt' ? gmtTurn(hc.offset) : TURN[k]);
+    const baseTurn = (k, hc) => (k === 'second' ? secT : k === 'gmt' ? gmtTurn(gmtZone(hc)) : TURN[k]);
     const subOf = {}; lay.subs.forEach((s) => { subOf[s.id] = s; });
     // Uploaded art replaces the drawn hand wholesale. It still answers { c, px, py },
     // so drawHands, the shadow silhouette and the manifest record need no branch --
@@ -5537,6 +5565,17 @@
     // opaque static1 cull. Built only when a dial-hosted disc exists; else fall back to
     // the holed dial (no apertures to seal).
     F.dialSealed = lay.dialHoles.some((h) => h.seal) ? buildDial(design, lay, en, pal, G, true, artClipR(o), dialK).canvas : bd.canvas;
+    /* The dial with only the named comps' sealed apertures uncut (and without their rims, which
+     * cutHoles draws): what the bake's comp pass measures a row's tiles against, so the texels
+     * the plate does not carry (the row's own aperture and its frame) ride the row, while every
+     * other aperture stays cut, as the rows and wheels under it show it on the orb. */
+    const sealedFor = {};
+    F.dialSealedFor = (ids) => {
+      const want = ids.map(String), hs = lay.comps.filter((c) => want.indexOf(String(c.id)) >= 0 && c.hole && c.hole.seal && lay.dialHoles.indexOf(c.hole) >= 0).map((c) => c.hole);
+      if (!hs.length) return bd.canvas;
+      const k = want.slice().sort().join(',');
+      return sealedFor[k] || (sealedFor[k] = buildDial(design, lay, en, pal, G, hs, artClipR(o), dialK).canvas);
+    };
     /* The pictures the design names that this face could not draw, because their bytes were
      * not decoded when it was built: the stage then shows the fallback the design otherwise
      * describes, but a bake of this face would ship that fallback as the theme. The bake reads
@@ -5625,9 +5664,11 @@
     /* view (the stage's eye, D43 P5d.3d): { except: { id: 1 } } parts switched off one by one, and
      * { whole: { dial | <sub id>: 1 } } faces switched off, whose wheels then show whole -- the
      * disc itself, not the patch its cutouts frame. The bake never passes one. */
+    // a rendered moon's tile turns at the moon's day, not at midnight: the cache keys on it too
+    const moonLive = lay.comps.some((c) => c.type === 'moon');
     F.comps = (date, only, view) => {
       const ex = (view && view.except) || {}, wh = (view && view.whole) || {};
-      const key = (only ? 'only[' + (only.join(',') || '-') + ']' : '*') + '|' + date.toDateString() + (wheelTick ? '|' + Math.floor(date.getTime() / wheelTick) : '') + '|' + (F.wheelFill || '') + (F.wheelFill && F.wheelFillIds ? '[' + Object.keys(F.wheelFillIds).join(',') + ']' : '') + '|' + (view ? JSON.stringify(view) : '');
+      const key = (only ? 'only[' + (only.join(',') || '-') + ']' : '*') + '|' + date.toDateString() + (moonLive ? '|m' + moonShown(date) : '') + (wheelTick ? '|' + Math.floor(date.getTime() / wheelTick) : '') + '|' + (F.wheelFill || '') + (F.wheelFill && F.wheelFillIds ? '[' + Object.keys(F.wheelFillIds).join(',') + ']' : '') + '|' + (view ? JSON.stringify(view) : '');
       if (key === ck) return cvals;
       const a = cv(S), subs = {};
       /* P5d.3h: everything under a face is drawn in the stack's own order (design.comps, bottom
@@ -5985,7 +6026,7 @@
     // hidden.sealed: the dial as it ships under its value rows -- its date, moon and wheel
     // apertures uncut, because the device always composites a value over them. The bake's
     // plate walk asks for it, or the train turning behind a sealed aperture reads as plate motion.
-    if (!hidden.dial) { ctx.drawImage(hidden.sealed && F.dialSealed ? F.dialSealed : F.dial, 0, 0); if (df) dz(() => ctx.drawImage(df.dial, 0, 0)); }
+    if (!hidden.dial) { ctx.drawImage(Array.isArray(hidden.sealed) && F.dialSealedFor ? F.dialSealedFor(hidden.sealed) : hidden.sealed && F.dialSealed ? F.dialSealed : F.dial, 0, 0); if (df) dz(() => ctx.drawImage(df.dial, 0, 0)); }
     if (!hidden.complications && cp.tops && cp.tops.dial) dz(() => ctx.drawImage(cp.tops.dial, 0, 0));   // exposed wheels ride over the dial
     const lifted = {}; (F.liveSeq || []).forEach((e) => { if (e.kind === 'sub') lifted[e.id] = 1; });
     const subBlock = (sl) => {
@@ -6437,10 +6478,10 @@
    * second copy of the number exists to drift. */
   window.WatchEngine = { SIZE: S, DIAL_R: DR, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, moonTile, moonShown, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     ownFontAdd, ownFontRestore, ownFontsReady, ownFontsOf, ownFontDump, ownFontGet, ownFontClear, isOwnFont, fontSniff, fontNameClean, OWN_FONT_MAX_BYTES, OWN_FONTS_MAX,
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,
-    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
+    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, gmtZone, onArc: dayArc, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
 })();

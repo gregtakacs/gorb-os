@@ -13,14 +13,17 @@
 //      and the site serve) and every case is baked through the migration runner
 //      (_runner/migrate.js --bake): host@1's page, clock-host.js's bake, the real door;
 //   2. bake-parity.page.js opens each design in the editor class, draws it with the engine at
-//      10:10:30 (the stage's compose, every layer on), paints the .orbtheme as the orb does at
-//      the same time (plate, rows turned about their pivots by their drive columns), and
-//      compares the two texel for texel.
+//      10:10:30 on 2026-01-06 (the stage's compose, every layer on), paints the .orbtheme as the
+//      orb does at the same date and time (plate, windows at the frame the dial picks — the moon
+//      at its tile of the day's age, 17 here, waning gibbous — rows turned about their pivots
+//      and moved by their drive columns), and compares the two texel for texel. A design with a
+//      rendered moon holds the stage at that tile's phase, so both panels show one moon.
 //
 // Cases: `pictures`, a whole-dial picture and two picture hands (drawn here, so the suite needs
-// no artwork); `drawn`, the same dial with its drawn hands; `styled`, those hands in their own
+// no artwork); `drawn`, the same dial with its drawn hands; `day-turn` and `day-fan`, a day hand
+// turning a whole turn and sweeping a retrograde fan; `no-hands`, Orbit, which draws no hand; `styled`, those hands in their own
 // colours, outlined and hollow; `skeleton`, the shelf's own theme design; `styled-sub`, Skeleton
-// with its sub-dial hand coloured and outlined; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
+// with its sub-dial hand coloured and outlined; `moon-rim`, Luna, its moon's gilt frame on the tiles; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
 // words instead of baking the fallback. --design adds a design file of your own as a case
 // (Brass and Steam, Bronze's design). --out keeps the bakes and writes one sheet per case
 // (editor on screen | baked, painted as the orb | difference). Needs Chromium and python3, like
@@ -39,7 +42,7 @@ const ROOT = RP.ROOT, RUNTIME = RP.RUNTIME, ED = path.dirname(HERE);
 const arg = (n, f) => { const i = process.argv.indexOf('--' + n); return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : f; };
 const args = (n) => process.argv.map((a, i) => (a === '--' + n ? process.argv[i + 1] : null)).filter(Boolean);
 const ONLY = arg('only', ''), OUT = arg('out', ''), PY = process.env.PY || 'python3', SCRAMBLE = process.argv.includes('--scramble');
-// 10:10:30 on a Tuesday: every hand apart, the seconds on the half
+// 10:10:30 on a Tuesday: every hand apart, the seconds on the half; the moon 17 days old
 const WHEN = [2026, 0, 6, 10, 10, 30];
 // the tolerances: a texel is "off" when every one of the baked texel and its eight neighbours
 // differs from it by more than 48 of 255 in a channel (the page's BAD): the orb samples a turned
@@ -165,6 +168,17 @@ function makeCases(dir) {
     if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
     put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true, pace: capPic.pace });
     put('drawn', await docOf('sectional', null, 'Parity drawn', null, capDrawn), { pace: capDrawn.pace });
+    /* the day of the week (2026-11-28): a day hand on a small dial at 9, turning a whole turn (Sunday
+     * first, the clock's Monday-first week moved on six days by the baker) and as a retrograde fan
+     * (Monday first, as the clock reads it), painted on a Tuesday; and Orbit, whose movement draws
+     * no hand at all, so the hand check has nothing to hold and must say so rather than fail */
+    const dayHand = (motion) => (d) => {
+      d.comps.push({ id: 'dd', type: 'subdial', host: 'dial', angle: 270, dist: 106, size: 58, style: 'azure', open: 0 },
+        Object.assign({ id: 'hdd', type: 'hand', host: 'dd', shows: 'day', length: 49.29, width: 4.06, cap: 4.872, proportion: 'small', scale: { style: 'classic', gap: 8.71 } }, motion ? { motion } : {}));
+    };
+    put('day-turn', await docOf('sectional', dayHand(null), 'Parity day turn'));
+    put('day-fan', await docOf('sectional', dayHand({ path: 'retrograde', start: 240, span: 240, cadence: 'jump' }), 'Parity day fan'));
+    put('no-hands', await docOf('orbit', null, 'Parity no hands'), { noHands: true });
     // the dial's shadow colour: the same twin rows as drawn's, recoloured (owner, 2026-11-21)
     put('shadow-colour', await docOf('sectional', null, 'Parity shadow colour', { shColor: '#802040' }), { sameShadowsAs: 'drawn' });
     // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
@@ -276,6 +290,12 @@ function makeCases(dir) {
      * glass overlay (Light only, 0.8, size 1.3, turned 30 degrees, moved 24 px right and 18 up),
      * under the hands and over them as the orb lays its glass; and `glass-overlay-asis`, a picture
      * with its own alpha laid as it is. Each is held to the editor's own picture like every case. */
+    /* 2026-11-28: Luna's gilt frame round its moon. The moon tiles were measured against the holed
+     * dial, which draws the frame, while the plate under them ships sealed and without it: the
+     * frame's texels entered the tiles transparent and the orb showed the plate's bare dial there,
+     * dark against the moon's sky (0.326% of the dial off). Measured against the sealed plate the
+     * frame rides the tiles; held tighter than the shared bound so a frame lost again fails here. */
+    put('moon-rim', await docOf('luna', null, 'Parity moon rim'), { offMax: 0.1 });
     put('crt', await docOf('sectional', (d) => { d.crt = { strength: 0.5, spacing: 4, weight: 1 }; }, 'Parity CRT'), { crt: { spacing: 4 } });
     const GLASS_ASSETS = [
       { id: 'pd-glare', name: 'glare.png', mime: 'image/png', kind: 'png', dataUrl: png(400, 300, (x, y) => {
@@ -493,7 +513,12 @@ function compare(cases) {
       if (c && c.words) ok(s.words.panels.length > 0 && s.words.panels.every((n) => n === 0), s.name + ': its glyph labels ship no panel (an empty frame each)', 'panels ' + s.words.panels.join(', ') + ' B');
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
-      ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      if (c && c.offMax != null) ok(st.offPct <= c.offMax, s.name + ': within ' + c.offMax + '% of the dial off (the aperture\u2019s frame rides its tiles)', tag);
+      /* a design whose movement draws no hand at all (Orbit: three rings read at an index) may
+       * have no hand texels to hold; one that draws hands must show them, or a hand drawn nowhere
+       * passes. Whatever the hands layer does carry (Rink's turning rings) is held all the same. */
+      if (c && c.noHands) ok(s.hands === 0, s.name + ': the editor draws no hand on it (the case the hand check must pass without hand texels)', s.hands + ' hands');
+      ok((s.hands === 0 || st.handPx > 0) && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands' + (s.hands === 0 ? ' (it draws none)' : ''), tag);
       if (c && c.sameShadowsAs) {
         const o = shown.find((x) => x.name === c.sameShadowsAs);
         ok(!!o && s.shadows.length > 0 && JSON.stringify(s.shadows) === JSON.stringify(o.shadows), s.name + ': its shadow rows are ' + c.sameShadowsAs + '\u2019s, sizes and bytes, recoloured',

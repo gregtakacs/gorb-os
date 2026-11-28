@@ -4782,6 +4782,15 @@
         throw refusal('baker.a-pointer-driven-by-q-is-w-x-h', { q: q(s4), w: apr.w|0, h: apr.h|0, wx: a5.w|0, hx: a5.h|0 }, 'a pointer driven by ' + q(s4) + ' is ' + (apr.w|0) + 'x' + (apr.h|0) +
           ' against the row’s ' + (a5.w|0) + 'x' + (a5.h|0) + ': one row, one extent');
       var av5 = v6Drive(a5.motion, a5, a5.x, a5.y);
+      /* A day pointer's dial is printed Sunday first (the editor's weekday 0 is Sunday, and the
+       * plane is lifted at Sunday), while the clock's weekday runs Monday 0 .. Sunday 6 (main.c
+       * comp_value). On a whole turn the dial wraps t = (v - vmin) / 7, so the domain moved on six
+       * days, 6..13, is (v + 1) / 7 round the turn: Sunday at P0, Monday a seventh on, the order
+       * printed, with no angle moved (the day wheel's off: 1 is the same day, as an angle). An arc
+       * (a fan, a slide) clamps rather than wraps, so no domain reorders it: the editor reads a day
+       * arc Monday first, as the clock does (watch-engine.js dayArc; owner, 2026-11-28), and it
+       * bakes over the clock's own 0..7. */
+      if (s4 === 'weekday' && av5.end === END_WRAP) { av5.vmin += 6; av5.vmax += 6; }
       var ac5 = secBeat(s4, v6Cadence(a5.cadence, a5.cad_arg, { cadence: CAD_SWEEP, cad_arg: 0 }));
       if (av5.jump && ac5.cadence === CAD_SWEEP) ac5 = { cadence: CAD_JUMP, cad_arg: 0 };
       var aid5 = a5.id ? String(a5.id) : null;

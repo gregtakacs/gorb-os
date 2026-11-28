@@ -18,7 +18,7 @@
 #define NL_R       233
 #define NL_EDGE    10          /* px kept clear of the rim on each side of a line */
 #define NL_MAXW    400         /* no line wider, even across the middle: it reads better */
-#define NL_SHORT_W 296         /* a source line, the footer: a theme's narrower boxes (bake_theme.py) */
+#define NL_SHORT_W 296         /* a source line, the footer: a theme's narrower boxes (editor/news-bake.js) */
 #define NL_TITLE_W 236
 #define NL_COUNT_W 156
 
@@ -28,7 +28,7 @@ enum { NL_F_TITLE, NL_F_HEAD, NL_F_HEAD_S, NL_F_META, NL_F_BODY, NL_F_FOOT, NL_F
 /* Tones, the theme's vocabulary (orb_stage.h ORB_TONE_*): a headline's own two pairs. */
 enum { NL_T_NORMAL = 0, NL_T_ACCENT = 1, NL_T_WARNING = 2, NL_T_QUIET = 3 };
 
-/* The blocks, numbered as the theme's label rows are (art/bake_theme.py LABELS). */
+/* The blocks, numbered as the theme's label rows are (editor/news-bake.js labelPlan). */
 enum {
     NL_HEAD0 = 0,              /* 0..9: the headlines on the glass, top to bottom */
     NL_META0 = 10,             /* 10..19: each one's "BBC, 12 min ago" */
@@ -51,7 +51,7 @@ extern const nl_ladder_t NL_LADDER[3];   /* 3, 5 and 10 on the glass */
 #define NL_FOOT_Y      410
 #define NL_CARD_TOP    64      /* the summary card's headline */
 #define NL_CARD_BOTTOM 396     /* the card's last line ends above this */
-#define NL_BODY_LINES  12      /* the card's summary at most: a theme's box holds 12 (bake_theme.py) */
+#define NL_BODY_LINES  12      /* the card's summary at most: a theme's box holds 12 (editor/news-bake.js) */
 #define NL_TEXT_MAX    224
 #define NL_BODY_MAX    720
 

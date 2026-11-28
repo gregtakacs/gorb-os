@@ -4,8 +4,8 @@ so two .orbtheme files can be held equal row by row and pixel by pixel without c
 
     python3 apps/news/editor/_selftest/theme_plan.py THEME.orbtheme...   prints {name: plan}
 
-hand-baked.json beside this file is the plan of the two looks apps/news/art/bake_theme.py baked
-by hand (Scope, the shelf's news-scope.orbtheme, and Paper), taken before the editor replaced
+hand-baked.json beside this file is the plan of the two looks apps/news/art/bake_theme.py (retired
+with the editor; it is in git history) baked by hand (Scope, the shelf's news-scope.orbtheme, and Paper), taken before the editor replaced
 that script: bake_check.py holds the editor's templates to it. The preview (the picker's
 picture) is listed apart, since the hand bake drew it with Pillow's text and the editor draws
 it from the theme's own glyphs.

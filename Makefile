@@ -291,7 +291,7 @@ bake-image:
 ## deploy_test_folder.py and asked for as ?fonts=../fonts.css) instead of Google's CDN, so the clock
 ## bakes reproducibly like the rest, and bank3-drive.html's __bakeFonts line refuses a bake whose
 ## faces did not load.
-APPS ?= clock flights
+APPS ?= clock flights news
 rebake-shelf: bake-image
 	@for app in $(APPS); do \
 	  net=none; \

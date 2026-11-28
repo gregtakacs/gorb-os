@@ -209,7 +209,7 @@
   }
 
   /* ---- the design ---- */
-  // the hand-baked looks (apps/news/art/bake_theme.py LOOKS, as they were) and a plain start
+  // the hand-baked looks (the retired apps/news/art/bake_theme.py LOOKS, as they were) and a plain start
   var PRESETS = {
     scope: { name: 'Scope',
       plate: { kind: 'gradient', centre: '#0E1613', rim: '#030605', picture: null, rings: true, ring: '#14281D' },
@@ -421,7 +421,7 @@
       im.src = url;
     });
   }
-  // the whole glass, RGBA 466 x 466: the hand bake's plate (bake_theme.py plate())
+  // the whole glass, RGBA 466 x 466: the hand bake's plate (the retired bake_theme.py plate())
   async function plateRGBA(d) {
     var M = await plateMaps(), n = M.n, P = d.plate, big = new Uint8Array(n * n * 4);
     var a = hex(P.centre), b = P.kind === 'flat' ? a : hex(P.rim), ring = hex(P.ring), lut = [];
@@ -443,7 +443,7 @@
     }
     return pilResize(big, n, n, G, G);
   }
-  // the selection's dot: a disc drawn at four times its size, shrunk (bake_theme.py dot())
+  // the selection's dot: a disc drawn at four times its size, shrunk (the retired bake_theme.py dot())
   async function dotRGBA(col) {
     var D = A().dot, m = await once('dot', function () { return inflate(D.z); }), c = hex(col), big = new Uint8Array(D.n * D.n * 4);
     for (var i = 0; i < D.n * D.n; i++) if (m[i]) { big[i * 4] = c[0]; big[i * 4 + 1] = c[1]; big[i * 4 + 2] = c[2]; big[i * 4 + 3] = 255; }

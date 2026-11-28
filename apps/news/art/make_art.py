@@ -41,7 +41,7 @@ ART_VERSION = 1
 # the faces, as the editor names them, and their files
 FACES = {"DejaVu Sans": "DejaVuSans.ttf", "DejaVu Sans Bold": "DejaVuSans-Bold.ttf",
          "DejaVu Serif": "DejaVuSerif.ttf", "DejaVu Serif Bold": "DejaVuSerif-Bold.ttf"}
-# the templates' fonts: Scope's and Paper's (apps/news/art/bake_theme.py LOOKS, as it was)
+# the templates' fonts: Scope's and Paper's (the retired apps/news/art/bake_theme.py LOOKS, as it was)
 SHEETS = (("DejaVu Sans", 17), ("DejaVu Sans", 12), ("DejaVu Sans Bold", 28),
           ("DejaVu Serif", 17), ("DejaVu Serif", 12), ("DejaVu Serif Bold", 30))
 
@@ -51,7 +51,7 @@ def z64(b):
 
 
 def sheet(face, px):
-    """One font's glyphs exactly as the hand bake made them (bake_theme.py font())."""
+    """One font's glyphs exactly as the hand bake made them (the retired bake_theme.py font())."""
     f = ImageFont.truetype(FONT_DIR + FACES[face], px)
     boxes = {c: f.getbbox(c) for c in ASCII}
     top = min(b[1] for b in boxes.values() if b[2] > b[0])
@@ -72,7 +72,7 @@ def sheet(face, px):
 
 
 def plate_maps():
-    """Which disc each pixel of the doubled glass took (bake_theme.py plate()), and the rings."""
+    """Which disc each pixel of the doubled glass took (the retired bake_theme.py plate()), and the rings."""
     n = GLASS * K
     disc = Image.new("L", (n, n), 0)
     g = ImageDraw.Draw(disc)

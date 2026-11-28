@@ -17,12 +17,12 @@ beside flights v1.2.6 and offered an Update that changed nothing.
 
 The bakes are the apps' own headless drivers, so a shelf theme is the bytes the editor's
 Send would make: the clock's through _selftest/bank3-drive.html (with the editor's sound
-engine, D39), flights' through _selftest/bake_check.py. Both apps bake offline, under
+engine, D39), flights' and news' through their editors' _selftest/bake_check.py. Every app bakes offline, under
 `--network none` (Makefile's rebake-shelf): since v1.9.2-ed step 5 the clock's bake page loads the
 repo's own sheet — the hub's vendor/fonts.css, staged one level above the page as fonts.css — and
 says which faces it drew, so a bake with no network cannot ship fallback metrics by accident
 (bake_clock refuses the dial that does not report them). Each new copy passes its gate before
-it replaces the old one: make_default_theme.py's for Skeleton, bake_check.py's for flights.
+it replaces the old one: make_default_theme.py's for Skeleton, bake_check.py's for flights and news.
 
 A vendored app (tools/orb-manager/apps/vendored.json) is baked in its own repository by the editor
 inside its container, and its default ships as a vendored theme held to
@@ -51,10 +51,8 @@ CLOCK_STAGE_NAME, CLOCK_PROFILE_NAME = "rebake-shelf-clock", "rebake-shelf-profi
 
 # app slug -> the shelf file of its default theme
 DEFAULTS = {"clock": "skeleton.orbtheme", "flights": "flights-scope.orbtheme", "news": "news-scope.orbtheme"}
-# the apps whose bake needs no browser: news bakes with Pillow and node (apps/news/art/bake_theme.py,
-# no editor yet), in the gorb3 toolchain image (the canonical bake machine); the baker image has
-# neither, so `make rebake-shelf` leaves it out and `python3 tools/rebake_shelf.py news` bakes it
-NO_BROWSER = {"news"}
+# the apps whose bake needs no browser (none: since news has its editor, every default bakes in Chrome)
+NO_BROWSER = set()
 
 
 def app_version(slug):
@@ -171,12 +169,13 @@ def _bake_flights(v, keep):
 
 
 def bake_news(v):
-    """Both news looks through apps/news/art/bake_theme.py, stamped with news' version.txt; Scope
-    is the shelf default (one default per app: vendored_apps.verify_themes), Paper stays the
-    bake's own, for a bench install, until the app has an editor to offer its looks from."""
+    """Every news theme through the editor's bake_check.py (which stamps news' version.txt into
+    each design and gates each one: Scope and Paper the hand-baked looks row for row, the dial's
+    reader, main.c's binding), keeping Scope, the shelf default (one default per app:
+    vendored_apps.verify_themes); Paper reaches owners from the editor's start sheet."""
     with tempfile.TemporaryDirectory(prefix="rebake.") as keep:
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "apps", "news", "art", "bake_theme.py"),
-                            "--out", keep, "--version", v], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "apps", "news", "editor", "_selftest", "bake_check.py")],
+                           env=dict(os.environ, NEWS_BAKE_KEEP=keep), capture_output=True, text=True)
         got = os.path.join(keep, "news-scope.orbtheme")
         if r.returncode or not os.path.exists(got):
             print("  the bake failed:\n    " + (r.stdout + r.stderr).strip()[-1500:].replace("\n", "\n    "))

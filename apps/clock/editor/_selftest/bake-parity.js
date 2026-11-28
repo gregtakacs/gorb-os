@@ -507,11 +507,11 @@ function compare(cases) {
       if (c && c.words) ok(s.words.panels.length > 0 && s.words.panels.every((n) => n === 0), s.name + ': its glyph labels ship no panel (an empty frame each)', 'panels ' + s.words.panels.join(', ') + ' B');
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
-      /* a design whose movement draws no hand at all (Orbit: three rings read at an index) has no
-       * hand texels to hold; one that draws hands must show them, or a hand drawn nowhere passes */
+      /* a design whose movement draws no hand at all (Orbit: three rings read at an index) may
+       * have no hand texels to hold; one that draws hands must show them, or a hand drawn nowhere
+       * passes. Whatever the hands layer does carry (Rink's turning rings) is held all the same. */
       if (c && c.noHands) ok(s.hands === 0, s.name + ': the editor draws no hand on it (the case the hand check must pass without hand texels)', s.hands + ' hands');
-      if (s.hands === 0) ok(st.handPx === 0, s.name + ': it draws no hands, and no texel is counted as one', tag);
-      else ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      ok((s.hands === 0 || st.handPx > 0) && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands' + (s.hands === 0 ? ' (it draws none)' : ''), tag);
       if (c && c.sameShadowsAs) {
         const o = shown.find((x) => x.name === c.sameShadowsAs);
         ok(!!o && s.shadows.length > 0 && JSON.stringify(s.shadows) === JSON.stringify(o.shadows), s.name + ': its shadow rows are ' + c.sameShadowsAs + '\u2019s, sizes and bytes, recoloured',

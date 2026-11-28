@@ -172,6 +172,8 @@
       p.status ? (S.noteKind(p.status) === 'error'
         ? h('div', { className: 'st-toast st-err', title: p.status }, h('span', null, p.status),
             p.onDismiss ? h('button', { className: 'st-x', onClick: p.onDismiss, title: W('studio.dismiss') }, '\u00d7') : null)
+        : p.act ? h('div', { key: p.status, className: 'st-toast st-acted', title: p.status, role: 'status' }, h('span', null, p.status),
+            h('button', { type: 'button', className: 'st-act', onClick: p.act.on }, p.act.label))       // v1.9.8: Undo replace
         : h('div', { key: p.status, className: cx('st-toast', S.noteKind(p.status) === 'note' && 'st-fade'), title: p.status }, p.status)) : null);
   };
   /* A status note's kind (owner, 2026-11-09): an error stays until dismissed (its ×) or a new

@@ -38,6 +38,8 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-glass canvas{display:block;touch-action:none}
 .st-ztag{position:absolute;top:10px;left:12px;color:var(--dim);font:11px var(--mono);pointer-events:none}
 .st-toast.st-err{border-color:var(--danger);background:var(--bad-bg);color:var(--fg);pointer-events:auto;display:flex;gap:10px;align-items:center;white-space:normal}
+.st-toast.st-acted{color:var(--fg);pointer-events:auto;display:flex;gap:10px;align-items:center;white-space:normal}
+.st-toast .st-act{flex:0 0 auto;background:var(--prim);color:var(--prim-fg);border:0;border-radius:6px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer}.st-toast .st-act:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 .st-toast .st-x{background:none;border:0;color:var(--mut);font-size:16px;line-height:1;padding:0 2px;cursor:pointer}.st-toast .st-x:hover{color:var(--fg)}
 .st-fade{animation:st-note 4s forwards}@keyframes st-note{0%,85%{opacity:1}100%{opacity:0}}
 .st-toast{position:absolute;top:10px;left:50%;transform:translateX(-50%);max-width:min(80%,640px);background:var(--card);border:1px solid var(--line-2);box-shadow:var(--shadow);padding:5px 12px;border-radius:var(--r);color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}

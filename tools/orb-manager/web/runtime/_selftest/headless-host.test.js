@@ -731,9 +731,30 @@ const last = () => draws[draws.length - 1];
     tile(H, 'Sea').props.onClick();
     await askedUp();
     await answer(H, 'Replace it');
-    ok(last().color === 'blue' && /Started a new tint from Sea\./.test(text(by(H.tree, 'div', 'st-toast')[0] || {})) && !/library/.test(text(by(H.tree, 'div', 'st-toast')[0] || {})),
-      'Replace it starts the new one, and says so without claiming a library copy', last().color);
+    // v1.9.8 (owner 2026-11-28): the store kept what it replaced, so the line says so with an Undo
+    // (it was "Started a new tint from Sea." before: changed on purpose)
+    await H.settle(10);
+    const toast = () => by(H.tree, 'div', 'st-toast')[0] || {};
+    ok(last().color === 'blue' && /^Your unsaved design \(1 step\) was replaced\. It is kept for 24 hours/.test(text(toast())) && !/library/.test(text(toast())),
+      'Replace it starts the new one, and says the replaced design is kept, without claiming a library copy', last().color + ' ' + text(toast()));
+    const undo = by(toast(), 'button', 'st-act')[0];
+    ok(!!undo && text(undo) === 'Undo replace', 'the line carries its Undo replace button', undo && text(undo));
+    undo.props.onClick(); H.render(); await H.settle(20);
+    ok(last().color === 'gold' && steps('') === 1, 'Undo replace puts the replaced design back on screen, its step with it', last().color + ' ' + steps(''));
+    ok(!by(H.tree, 'button', 'st-act').length, 'and the Undo is gone with its line');
+    // the start screen offers a replaced design back while it is kept
+    await press(H, 'Start over…');
+    way(H, 'From a template').props.onClick(); H.render(); await H.settle();
+    tile(H, 'Sea').props.onClick();
+    await askedUp(); await answer(H, 'Replace it'); await H.settle(10);
+    await press(H, 'Start over…'); H.render(); await H.settle();
+    way(H, 'From a template').props.onClick(); H.render(); await H.settle();
+    const back = by(H.tree, 'button').filter((b) => /^Bring back the design you replaced \(1 step, Sun, \d\d:\d\d\)$/.test(text(b)))[0];
+    ok(!!back, 'the start screen offers: Bring back the design you replaced (1 step, Sun, time)', by(H.tree, 'button').map(text).filter((t) => /back|Carry/.test(t)).join(' | '));
+    if (back) { back.props.onClick(); H.render(); await H.settle(20); }
+    ok(last().color === 'gold', 'and it brings the design back', last().color);
     H.unmount(); location.search = '';
+    fh.previous.clear();
     await fh.fetch('/api/library/journal/clear?app=tint&name=');       // the block's own steps leave the slot with it
   }
 

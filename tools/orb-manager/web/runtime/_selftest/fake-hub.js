@@ -61,6 +61,8 @@ module.exports = function fakeHub(opts) {
     return d ? d.saved.at : t ? t.at || 0 : 0;
   };
   const slotOf = (app, name) => { const m = of(journals, app); if (!m.has(name)) m.set(name, { jrev: 0, body: null, art: new Map() }); return m.get(name); };
+  // v1.9.8: the replaced unsaved slot, kept until its expiry (hub.now(), a test may move it)
+  const prevOf = (app) => { const P = hub.previous.get(app); if (P && P.expires <= hub.now()) { hub.previous.delete(app); return null; } return P || null; };
   const end = (app, name) => { const m = of(journals, app); if (m.has(name)) { const j = m.get(name); j.jrev++; j.body = null; j.art = new Map(); } };
   const refuse = (status, error, extra) => res(status, Object.assign({ ok: false, error }, extra || {}));
   const POINTER = /^(\/([^~/]|~[01])*)*$/;
@@ -132,6 +134,7 @@ module.exports = function fakeHub(opts) {
   const hub = {
     drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, held, ids, site: !!opts.site,
     journalStore: opts.journal !== false,   // false: a host with no journal routes (the site before its half)
+    previous: new Map(), previousDoors: opts.previous, now: () => Date.now(),   // v1.9.8: Undo replace
     source: opts.source || { source: 'library', relation: 'same' },
     refuse: null,                       // a sentence: every save and keep answers with it
     at: 1000,
@@ -269,12 +272,38 @@ module.exports = function fakeHub(opts) {
           if (pin !== null) v.pinned = pin === '1';
           return env(rowOut(v));
         }
+        case '/api/library/journal/set-aside':
+        case '/api/library/journal/bring-back': {
+          // v1.9.8 (docs/specs/v198-undo-replace-site.md): the replaced unsaved slot, kept 24 h.
+          // opts.previous === false is a host without these doors (an older site): no route.
+          if (!hub.journalStore || hub.previousDoors === false) return no('no route ' + u.pathname);
+          if (name) return no('only an unsaved new design is kept when it is replaced');
+          const U = slotOf(app, ''), P = prevOf(app);
+          const headOut = (x) => x ? { steps: x.body.steps.length, at: x.body.at, expires: x.expires, from: x.body.anchor.from } : null;
+          if (u.pathname === '/api/library/journal/set-aside') {
+            if (!U.body || !U.body.steps.length) return env({ jrev: U.jrev, previous: headOut(P) });
+            const kept = { body: U.body, art: U.art, expires: hub.now() + 24 * 3600 * 1000 };
+            hub.previous.set(app, kept);
+            end(app, '');
+            return env({ jrev: slotOf(app, '').jrev, previous: headOut(kept) });
+          }
+          if (!P) return refuse(404, 'the design you replaced is not kept any more', { code: 'no-previous' });
+          const swap = U.body && U.body.steps.length ? { body: U.body, art: U.art, expires: hub.now() + 24 * 3600 * 1000 } : null;
+          U.jrev++; U.body = Object.assign({}, P.body, { jrev: U.jrev }); U.art = P.art;
+          if (swap) hub.previous.set(app, swap); else hub.previous.delete(app);
+          return env({ jrev: U.jrev, steps: U.body.steps.length, at: U.body.at, previous: headOut(swap) });
+        }
         case '/api/library/journal':
         case '/api/library/journal/put':
         case '/api/library/journal/clear': {
           if (!hub.journalStore) return no('no route ' + u.pathname);
           if (hub.journalDown) return res(503, { ok: false, error: 'the hub is busy' });
           const slot = name || '', J = slotOf(app, slot);
+          if (u.pathname === '/api/library/journal' && !slot && u.searchParams.get('previous') === '1' && hub.previousDoors !== false) {
+            const P = prevOf(app);
+            return env({ store: 'journal@1', slot: 'previous', design: null, name: '', jrev: 0, steps: P ? P.body.steps.length : 0, at: P ? P.body.at : null,
+              expires: P ? P.expires : null, anchor: null, journal: null });
+          }
           if (u.pathname === '/api/library/journal') {
             const served = slot ? servedOf(app, slot) : null;
             const b = J.body;

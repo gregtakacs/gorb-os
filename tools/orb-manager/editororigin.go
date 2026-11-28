@@ -611,6 +611,8 @@ func (s *Server) routesEditorListener(mux *http.ServeMux) {
 	mux.Handle("/api/library/journal", editorMethod(http.MethodGet, s.editorScopeApp(s.handleJournalGet)))
 	mux.Handle("/api/library/journal/put", editorMethod(http.MethodPost, s.editorScopeApp(s.handleJournalPut)))
 	mux.Handle("/api/library/journal/clear", editorMethod(http.MethodPost, s.editorScopeApp(s.handleJournalClear)))
+	mux.Handle("/api/library/journal/set-aside", editorMethod(http.MethodPost, s.editorScopeApp(s.handleJournalSetAside)))
+	mux.Handle("/api/library/journal/bring-back", editorMethod(http.MethodPost, s.editorScopeApp(s.handleJournalBringBack)))
 	// Y1a: the versions of the editor's own app's entries (versions.go); Save over's body is a
 	// design document, so it is scoped the way a save is, by ?app= and by its envelope's app
 	mux.Handle("/api/library/versions", editorMethod(http.MethodGet, s.editorScopeApp(s.handleVersions)))

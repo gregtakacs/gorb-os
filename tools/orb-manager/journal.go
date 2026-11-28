@@ -37,6 +37,7 @@ package main
 //	                                                and the hub's own: store, art (sha256 -> base64), damaged
 //	POST /api/library/journal/put?app=&name=&jrev=  replace it (jrev: the one this window last saw)
 //	POST /api/library/journal/clear?app=&name=      end it: the steps go, jrev moves on
+//	POST /api/library/journal/set-aside|bring-back?app=  v1.9.8's replaced slot (journal_previous.go)
 //
 // No name (or an empty one) is the app's unsaved slot. /api/design/save, /api/library/keep and
 // a send's shelf keep end the entry's journal under the same lock as their own write
@@ -507,6 +508,8 @@ func (s *Server) routesJournal(mux *http.ServeMux) {
 	mux.Handle("/api/library/journal", s.requireControl(http.HandlerFunc(s.handleJournalGet)))
 	mux.Handle("/api/library/journal/put", s.requireControl(http.HandlerFunc(s.handleJournalPut)))
 	mux.Handle("/api/library/journal/clear", s.requireControl(http.HandlerFunc(s.handleJournalClear)))
+	mux.Handle("/api/library/journal/set-aside", s.requireControl(http.HandlerFunc(s.handleJournalSetAside)))
+	mux.Handle("/api/library/journal/bring-back", s.requireControl(http.HandlerFunc(s.handleJournalBringBack)))
 }
 
 // handleJournalGet answers the slot in the site's shape — {design, name, jrev, steps, bytes, at,
@@ -520,6 +523,10 @@ func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 	}
 	app, designs, name, ok := s.journalSlot(w, r)
 	if !ok {
+		return
+	}
+	if name == "" && r.URL.Query().Get("previous") == "1" { // v1.9.8: the replaced slot (journal_previous.go)
+		s.handleJournalPrevious(w, r, designs)
 		return
 	}
 	headOnly := r.URL.Query().Get("head") == "1"

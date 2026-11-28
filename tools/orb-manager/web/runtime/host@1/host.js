@@ -529,6 +529,7 @@
       return function () { clearInterval(t); };
     }, [!!sp]);
     var stS = u(''), status = stS[0], setStatus = stS[1];
+    var actS = u(null), act = actS[0], setAct = actS[1];   // v1.9.8: a status line's one button (Undo replace)
     var viewS = u(function () { return H.viewInit(A, d); }), view = viewS[0], setView = viewS[1];
     var hidS = u({}), hidden = hidS[0], setHidden = hidS[1];
     var envS = u({}), env = envS[0], setEnv = envS[1];
@@ -575,6 +576,12 @@
       fadeT.current = setTimeout(fade, S.NOTE_MS);
     }, []);
     R.useEffect(function () { return function () { clearTimeout(fadeT.current); }; }, []);
+    // v1.9.8: a line with a button (Undo replace): it stays twelve seconds, and the button goes with it
+    var UNDO_MS = 12000;
+    var sayAct = function (text, label, on) {
+      setAct({ text: text, label: label, on: on }); setStatus(text); clearTimeout(fadeT.current);
+      fadeT.current = setTimeout(function () { setStatus(function (cur) { return cur === text ? '' : cur; }); setAct(null); }, UNDO_MS);
+    };
     var redraw = R.useCallback(function () { setTick(function (n) { return n + 1; }); }, []);
     var setUi = R.useCallback(function (x) { setUiS(function (o) { return Object.assign({}, o, typeof x === 'function' ? x(o) : x); }); }, []);
     stateRef.current = { d: d, pal: pal, status: status, sending: sending };
@@ -1146,7 +1153,15 @@
           if (!yes) return;
         }
         go(over, leftName);
+        // v1.9.8: a replace the store kept says so, with its Undo
+        var rp = ses.takeReplaced ? ses.takeReplaced() : null;
+        if (rp) sayAct(rp.text, rp.undo, bringBack);
       })();
+    };
+    // v1.9.8: Undo replace, and the start screen's Bring back: the replaced design on screen again
+    var bringBack = function () {
+      setAct(null); say('');
+      ses.bringBack().then(function (okd) { if (okd) { setOverAt(null); setChosen(true); setStep(landOn(stateRef.current.d)); } });
     };
     // the line a start says: the sheet's own, or Start over…'s (§3.3), which tells the owner the
     // design they left is safe (and, when it is an unsaved one, only that a new one was started)
@@ -1208,7 +1223,8 @@
           })(); }, forget: function (nm, what) { ses.forgetEntry(nm, what); } }),
         empty: W('host.nothing-saved-yet-this-list-holds') },
       importFile: { accept: '.orbtheme,.orbdesign,.json', on: function (e) { var fl = e.target.files[0]; e.target.value = ''; if (fl) importFile(fl); } },
-      foot: (ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)), carry: true,
+      foot: (ses.previousSlot && ses.previousSlot() ? [{ label: ses.previousLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.previousSlot().from)),
+        carry: true, previous: true, on: bringBack }] : []).concat(ses.unsavedSlot && ses.unsavedSlot() ? [{ label: ses.carryLabel((function (f) { var t = /^template:/.test(f || '') && tmpl(A, f.slice(9)); return t ? t.name : ''; })(ses.unsavedSlot().from)), carry: true,
         on: function () { ses.carryOn(false).then(function (okd) { if (okd) { setChosen(true); setStep(landOn(stateRef.current.d)); } }); } }] : [])
         .concat([{ label: W('host.continue-with-name', { name: d.name }), primary: true, on: function () { setChosen(true); setStep(landOn(stateRef.current.d)); } }]),
     }) : null;
@@ -1280,7 +1296,7 @@
         if (step === 'render' && !(t && typeof t.closest === 'function' && t.closest('.st-lrender, .st-eye, .st-ph'))) setLeftPick(function (n) { return n + 1; });
       } }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
       h(S.Stage, null,
-        h(S.Glass, Object.assign({ status: status, onDismiss: function () { say(''); } }, g),
+        h(S.Glass, Object.assign({ status: status, act: act && act.text === status ? act : null, onDismiss: function () { say(''); } }, g),
           PN.stage ? PN.stage(Object.assign(paneCtx(), { size: g.size })) :
           h('canvas', { ref: canvasRef, width: G, height: G, onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp, onPointerCancel: onUp,
             style: { width: g.size + 'px', height: g.size + 'px', cursor: cursor, touchAction: P ? 'none' : undefined } })),

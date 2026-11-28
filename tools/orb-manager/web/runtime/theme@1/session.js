@@ -1096,6 +1096,13 @@
       get undoRestored() { return W('session.journal.undo-restored'); },
       get undoneRestored() { return W('session.journal.undone-restored'); },
       copyName: function (n) { return W('session.journal.copy-name', { name: n }); },
+      // v1.9.8: Undo replace (docs/specs/v198-undo-replace-site.md)
+      replaced: function (n) { return W('session.journal.replaced', { steps: JW.steps(n) }); },
+      get undoReplace() { return W('session.journal.undo-replace'); },
+      bringBack: function (n, from, at) { return from ? W('session.journal.bring-back-from', { steps: JW.steps(n), from: from, at: JW.clock(at) }) : W('session.journal.bring-back', { steps: JW.steps(n), at: JW.clock(at) }); },
+      broughtBack: function (n) { return W('session.journal.brought-back', { steps: JW.steps(n) }); },
+      get noPrevious() { return W('session.journal.no-previous'); },
+      couldNotBringBack: function (why) { return W('session.journal.could-not-bring-back', { why: why }); },
       carry: function (n, from, at) { return from ? W('session.journal.carry-from', { steps: JW.steps(n), from: from, at: JW.clock(at) }) : W('session.journal.carry', { steps: JW.steps(n), at: JW.clock(at) }); },
       get fromJournal() { return W('session.journal.from-journal'); },
       get noBase() { return W('session.journal.no-base'); },
@@ -1121,6 +1128,8 @@
     var jallowed = false;       // boot decided this page keeps journals at all
     var jstore = 'unknown';     // 'yes' (the host has the store), 'none' (it does not answer it), 'unknown'
     var jslot = null;           // the unsaved slot as boot (or the last look) read it: {jrev, steps, at, anchor}
+    var jprev = null;           // v1.9.8: the replaced unsaved slot the store keeps 24 h: {steps, at, expires, from}
+    var jreplaced = null;       // v1.9.8: a Replace it the store just kept, for the page's Undo: {steps, at}
     var jpay = new Map();       // every picture and sound this page has seen: sha256 -> {prefix, size, pay}
     var artSeen = new Map();    // a data URL -> its {hex, prefix, size, pay}, or null: hashing one costs once
     var jlib = new Set();       // the site: hashes the owner's asset library held when its listing was last read
@@ -1291,6 +1300,36 @@
       return { jrev: d.jrev, steps: steps, at: +d.at || (jj && +jj.at) || 0, from: jj && jj.anchor && typeof jj.anchor.from === 'string' ? jj.anchor.from : '' };
     };
     api.unsavedSlot = function () { return jallowed && jstore === 'yes' && jslot && jslot.steps > 0 ? jslot : null; };
+    /* v1.9.8 (owner 2026-11-28): Undo replace. A Replace it asks the store to keep the slot it
+     * replaces for 24 hours (set-aside), the start screen offers it back while it is kept, and the
+     * page's Undo brings it back right after (bring-back: the two slots swap, so the new design's
+     * steps are kept the same way). A store without the doors (an older site) answers 404 to the
+     * set-aside: the replace is then what it always was, and no Undo is offered. */
+    var prevOf = function (d) {
+      if (!d || typeof d !== 'object' || !Number.isInteger(d.steps) || d.steps <= 0 || !(+d.expires > 0)) return null;
+      return { steps: d.steps, at: +d.at || 0, expires: +d.expires, from: typeof d.from === 'string' ? d.from : '' };
+    };
+    api.previousSlot = function () { return jallowed && jstore === 'yes' && jprev && jprev.expires > Date.now() ? jprev : null; };
+    api.previousLabel = function (from) { var p = api.previousSlot(); return p ? JW.bringBack(p.steps, from, p.at) : ''; };
+    // the Replace it the store just kept, once: the page says it with its Undo
+    api.takeReplaced = function () { var r = jreplaced; jreplaced = null; return r ? { text: JW.replaced(r.steps), undo: JW.undoReplace } : null; };
+    api.bringBack = async function () {
+      if (!jallowed || jstore !== 'yes') return false;
+      jreplaced = null;
+      if (jn && !jn.name && !jn.dead) { try { await api.journalKeep(); } catch (e) { /* what is kept is what swaps */ } }
+      var r = await jcall(jurl('bring-back', ''), { method: 'POST' });
+      if (!r.ok || !r.data || !Number.isInteger(r.data.jrev)) {
+        if (r.status === 404) { jprev = null; say(JW.noPrevious); }
+        else say(JW.couldNotBringBack(r.error || JW.hostSaid(r.status)));
+        return false;
+      }
+      jprev = prevOf(r.data.previous);
+      jslot = { jrev: r.data.jrev, steps: Number.isInteger(r.data.steps) ? r.data.steps : 0, at: +r.data.at || 0, from: '' };
+      jDrop();                                    // the design on screen was the other slot's: it is kept now
+      var okd = await api.carryOn(false);
+      if (okd) say(JW.broughtBack(jslot ? jslot.steps : 0));
+      return okd;
+    };
     // the start screen's line for it; `from` the name of the start it came from, when the app knows one
     api.carryLabel = function (from) { var s = api.unsavedSlot(); return s ? JW.carry(s.steps, from, s.at) : ''; };
 
@@ -1755,7 +1794,17 @@
       if (onScreen && o && typeof o.save === 'function') b.splice(1, 0, { label: JW.saveIt, value: 'save', primary: true });
       var v = await api.offer({ title: JW.replaceTitle, body: JW.replaceBody(jslot.steps), buttons: b });
       if (v === 'save') return !!(await o.save());
-      return v === 'replace';
+      if (v !== 'replace') return false;
+      // v1.9.8: the store keeps what is replaced for 24 h; what the page holds unwritten goes first
+      if (onScreen) { try { await api.journalKeep(); } catch (e) { /* the store keeps what it has */ } }
+      var sa = await jcall(jurl('set-aside', ''), { method: 'POST' });
+      if (sa.ok && sa.data && Number.isInteger(sa.data.jrev)) {
+        jslot = { jrev: sa.data.jrev, steps: 0, at: 0, from: '' };
+        jprev = prevOf(sa.data.previous);
+        jreplaced = jprev ? { steps: jprev.steps, at: jprev.at } : null;
+        if (jn && !jn.name) jDrop();               // the design replaced: its journal is the kept one now
+      }
+      return true;
     };
     // ?unsaved=1, and the start screen's Carry on: the slot's steps replayed as the design on screen
     api.carryOn = async function (ask) {
@@ -1894,6 +1943,10 @@
       if (jstore !== 'yes') return;
       var g = await jget('', false);
       if (g.ok) jslot = headOf(g.data);
+      // v1.9.8: the replaced slot the store keeps (an older store answers its unsaved slot without
+      // slot "previous", which is no previous one)
+      var gp = await jcall(jurl('', '', '&previous=1&head=1'), { cache: 'no-store' });
+      jprev = gp.ok && gp.data && gp.data.slot === 'previous' ? prevOf(gp.data) : null;
       if (typeof root.addEventListener === 'function') {
         root.addEventListener('beforeunload', function (e) { if (api.journalUnkept()) { e.preventDefault(); e.returnValue = ''; return ''; } });
         root.addEventListener('pagehide', function () { if (jn && jn.ver !== jn.written) jFlush(true); });

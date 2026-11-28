@@ -224,6 +224,64 @@ const quiet = () => advance(20000);
     ok(!fh.drafts.has('tint') || fh.drafts.get('tint').size === 0, 'and journaling made no entry');
   }
 
+  // ---- v1.9.8 (owner 2026-11-28): Undo replace. greg lost a 41-step design to Replace it: the
+  // store keeps the replaced slot 24 h, the page offers Undo at once and the start screen offers it
+  // back while it is kept; a bring-back swaps, so the new design's steps are kept the same way.
+  {
+    fresh();
+    const a = await boot('');
+    a.ses.restart({ from: 'template:sun' }); a.ses.track(); await advance(10);
+    await edits(a, 4);
+    await quiet();
+    a.answers = ['replace'];
+    ok(await a.ses.beforeFresh(), 'Replace it goes on');
+    ok(fh.calls.some((u) => /\/library\/journal\/set-aside\?/.test(u)), 'and asks the store to keep what it replaces', fh.calls.filter((u) => /journal/.test(u)).join(' '));
+    const rp = a.ses.takeReplaced();
+    ok(rp && rp.text === 'Your unsaved design (4 steps) was replaced. It is kept for 24 hours' && rp.undo === 'Undo replace', 'the page has a line and an Undo to say, once', JSON.stringify(rp));
+    ok(a.ses.takeReplaced() === null, 'and only once');
+    const pv = a.ses.previousSlot();
+    ok(pv && pv.steps === 4 && pv.expires === NOW + 24 * 3600 * 1000, 'the start screen knows the replaced design for 24 hours', JSON.stringify(pv));
+    ok(/^Bring back the design you replaced \(4 steps, \d\d:\d\d\)$/.test(a.ses.previousLabel()), 'and offers it: “Bring back the design you replaced (4 steps, time)”', a.ses.previousLabel());
+    a.ses.restart({ from: 'blank' }); a.ses.track(); await advance(10);
+    await edits(a, 2, (i) => ({ color: 'c' + i }));
+    await quiet();
+    ok(body('').steps.length === 2 && body('').anchor.from === 'blank', 'the new design journals into the unsaved slot from its first step', body('') && body('').steps.length);
+    // Undo: the 4 steps come back on screen, the 2 new ones are kept as the replaced design now
+    ok(await a.ses.bringBack(), 'Undo replace brings the design back');
+    ok(body('').steps.length === 4 && body('').anchor.from === 'template:sun' && a.state.size === 103, 'its four steps are on screen and in the unsaved slot', JSON.stringify([body('').steps.length, a.state.size]));
+    ok(/The design you replaced is back \(4 steps\)/.test(a.said.join(' | ')), 'and the page says so', a.said.slice(-2).join(' | '));
+    ok(a.ses.previousSlot() && a.ses.previousSlot().steps === 2, 'the design it replaced in turn is kept, so the undo lost nothing', JSON.stringify(a.ses.previousSlot()));
+    a.ses.track(); await advance(10);          // as the host's effect does after the design it is handed
+    edit(a, { size: 999 }); await quiet();
+    ok(body('').steps.length === 5, 'and work carries on in the brought-back design', body('').steps.length);
+    // 24 hours on the kept design is gone, and a late Undo says so
+    NOW += 24 * 3600 * 1000 + 1;
+    ok(!a.ses.previousSlot(), 'after 24 hours nothing is offered');
+    ok(!(await a.ses.bringBack()) && /not kept any more/.test(a.said[a.said.length - 1]), 'a late bring-back says the design is not kept any more', a.said[a.said.length - 1]);
+  }
+  // a boot reads the kept design, so the start screen offers it after a reload
+  {
+    fresh();
+    const a = await boot('');
+    a.ses.restart({ from: 'template:sun' }); a.ses.track(); await advance(10);
+    await edits(a, 3); await quiet();
+    a.answers = ['replace']; await a.ses.beforeFresh();
+    const b2 = await boot('');
+    ok(b2.ses.previousSlot() && b2.ses.previousSlot().steps === 3, 'a reload offers the replaced design back', JSON.stringify(b2.ses.previousSlot()));
+  }
+  // an older store (no set-aside door): Replace it is what it was, and nothing is offered
+  {
+    fresh({ previous: false });
+    const a = await boot('');
+    a.ses.restart({ from: 'template:sun' }); a.ses.track(); await advance(10);
+    await edits(a, 3); await quiet();
+    a.answers = ['replace'];
+    ok(await a.ses.beforeFresh() && a.ses.takeReplaced() === null && !a.ses.previousSlot(), 'a store without the doors: the replace goes on, no Undo, nothing kept');
+    a.ses.restart({ from: 'blank' }); a.ses.track(); await advance(10);
+    await edits(a, 1, () => ({ color: 'x' })); await quiet();
+    ok(body('').steps.length === 1, 'and the new design replaces the slot as before', body('') && body('').steps.length);
+  }
+
   // ---- slider drags and typing: one step per burst, one write per pause, at most one per 15 s
   {
     fresh();

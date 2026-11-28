@@ -122,6 +122,8 @@ named in their row — see [NOTICE](NOTICE) and
 flight tracker, the OS, the SDK and Orb Manager are MIT. The gallery, radar, weather, pomodoro
 and HSB apps are proprietary, free to use with gorb-os; the radar, weather, pomodoro and HSB
 versions released before v1.9.0 were MIT, and their source is in this repository's history.
+Their default themes (radar, weather and pomodoro's Scope) are CC0 1.0, shared by @gregtakacs
+on Orb Studio; the apps' code stays proprietary.
 gorb-os began as a rewrite of the Arduino
 [Orb OS](https://github.com/gregtakacs/orb-os) (also MIT) onto ESP-IDF. Comments that
 cite `orb-os/src/...` point at that upstream. Third-party licences for what Orb Manager

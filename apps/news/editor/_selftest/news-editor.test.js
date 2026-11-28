@@ -210,7 +210,8 @@ function words() {
     for (const m of src.matchAll(/['"](news\.[a-z0-9.-]+[a-z0-9])['"]/g)) {
       if (/\.$/.test(m[1]) || /news\.sample\.$/.test(m[1])) continue;
       named++;
-      ok(W[m[1]] || /^news\.(plate\.kind|mast\.rule|weight|view)\.?$/.test(m[1]), f + ' names ' + m[1] + ', which the words file lacks');
+      // a prefix the code completes (PREFIX's 'news.mast' + '.face') names the keys under it
+      ok(W[m[1]] || Object.keys(W).some((k) => k.startsWith(m[1] + '.')), f + ' names ' + m[1] + ', which the words file lacks');
     }
   }
   // no em dash in the editor's words

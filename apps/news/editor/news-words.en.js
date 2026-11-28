@@ -130,6 +130,7 @@
   "news.bake.picture-unreadable": { "text": "The background picture could not be read" },
   "news.bake.no-glyphs": { "text": "{face} drew no letters in this browser" },
   "news.bake.font-too-big": { "text": "A font is too big for the theme" },
+  "news.bake.list-too-tall": { "text": "With {per} stories on the glass only {shown} fit: make the headlines or the source lines smaller" },
 
   "news.orb.meta-sep": { "text": ", " },
   "news.orb.updated": { "text": "Updated {t}" },

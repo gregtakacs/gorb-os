@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>News bake check</title>
+<!-- Staged by bake_check.py beside the runtime's baker, words and fonts and the editor's own
+     files: bakes both templates, the plain start and the variants only a browser can bake (the
+     library's faces, sizes the glyph sheets do not hold, an own font, a picture background), each
+     printed as "B64 <name> <psram B> <fonts> <base64>" in #out for the driver to check; a design
+     refused for its reason prints "REFUSED <name> <code>", an own font refused "OWNERR <name> <code>". -->
+<link rel="stylesheet" href="fonts.css">
+<script src="words.js"></script>
+<script src="orbtheme-baker.js"></script>
+<script src="news-words.en.js"></script>
+<script src="news-art.js"></script>
+<script src="news-fonts.js"></script>
+<script src="news-layout.js"></script>
+<script src="news-bake.js"></script>
+<pre id="out"></pre>
+<script>
+(async function () {
+  const out = document.getElementById('out'), B = window.NewsBake;
+  const APPV = new URLSearchParams(location.search).get('appv') || '';
+  const say = (s) => { out.textContent += s + '\n'; };
+  const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  // a picture: a 600 x 400 PNG drawn here, so the bake has a real file to cut to the glass
+  const pic = (() => { const c = document.createElement('canvas'); c.width = 600; c.height = 400; const x = c.getContext('2d');
+    const g = x.createLinearGradient(0, 0, 600, 400); g.addColorStop(0, '#1b3a5c'); g.addColorStop(1, '#c8742c'); x.fillStyle = g; x.fillRect(0, 0, 600, 400);
+    x.fillStyle = '#ffffff'; x.beginPath(); x.arc(300, 200, 80, 0, 7); x.fill(); return c.toDataURL('image/png'); })();
+  // an own font: DejaVu Serif Bold's bytes, offered as a file the owner picked
+  const own = await B.ownAdd({ dataUrl: window.NewsFonts['DejaVu Serif Bold'], name: 'My Serif.ttf' }, []);
+  const bad = await B.ownAdd({ dataUrl: 'data:font/ttf;base64,' + btoa('<html><script>alert(1)</scr' + 'ipt></html>'), name: 'evil.ttf' }, []);
+  say('OWNERR evil ' + (bad.error || 'accepted'));
+  if (own.error) say('ERR own ' + own.error);
+  const VARIANTS = {
+    'library-faces': (d) => { d.head.face = 'Inter'; d.card.face = 'Newsreader'; d.masthead.face = 'Playfair Display'; d.masthead.px = 32;
+      d.meta.face = 'IBM Plex Mono'; d.meta.px = 11; d.footer.face = 'Space Grotesk'; d.footer.px = 13; },
+    'own-sizes': (d) => { d.head.px = 18; d.head.small = 11; d.masthead.px = 36; d.meta.px = 11; d.card.px = 19; d.footer.px = 10; d.head.bold = true; },
+    'largest-that-fit': (d) => { d.head.px = 18; d.head.small = 13; d.masthead.px = 40; d.meta.px = 13; d.card.px = 24; d.footer.px = 20; },
+    'smallest': (d) => { d.head.px = 12; d.head.small = 9; d.masthead.px = 16; d.meta.px = 9; d.card.px = 10; d.footer.px = 9; },
+    'own-font': (d) => { if (own.rec) { d.fonts = [own.rec]; d.masthead.face = own.key; d.card.face = own.key; } },
+    'picture': (d) => { d.plate.kind = 'picture'; d.plate.picture = pic; d.plate.rings = true; },
+    'own-masthead': (d) => { d.masthead.text = 'The Daily Orb'; },
+    'masthead-too-wide': (d) => { d.masthead.text = 'WWWWWWWWWWWWWWWWWWWWWWWW'; d.masthead.px = 40; },
+    'huge-masthead': (d) => { d.masthead.text = 'X'.repeat(100000); },
+    'unknown-face': (d) => { d.head.face = 'No Such Face'; d.card.face = 'own00000000'; },
+    'card-colour-only': (d) => { d.card.ink = '#FFD27A'; },
+    // each size control alone, changing the bake (bake_check.py holds each apart from Scope)
+    'size-head': (d) => { d.head.px = 16; }, 'size-head-small': (d) => { d.head.small = 11; }, 'size-meta': (d) => { d.meta.px = 11; },
+    'size-masthead': (d) => { d.masthead.px = 26; }, 'size-card': (d) => { d.card.px = 15; }, 'size-footer': (d) => { d.footer.px = 13; },
+    'bold-head': (d) => { d.head.bold = true; }, 'bold-meta': (d) => { d.meta.bold = true; }, 'regular-masthead': (d) => { d.masthead.bold = false; },
+    'bold-card': (d) => { d.card.bold = true; }, 'bold-footer': (d) => { d.footer.bold = true; },
+  };
+  const REFUSED = { 'picture-missing': (d) => { d.plate.kind = 'picture'; d.plate.picture = null; },
+    'headlines-too-tall': (d) => { d.head.px = 28; d.head.small = 20; d.meta.px = 20; } };
+  const jobs = [['scope', B.preset('scope')], ['paper', B.preset('paper')], ['blank', B.preset('blank')]];
+  for (const k in VARIANTS) { const d = B.preset('scope'); VARIANTS[k](d); jobs.push([k, d]); }
+  for (const k in REFUSED) { const d = B.preset('scope'); REFUSED[k](d); jobs.push([k, d]); }
+  for (const [name, d] of jobs) {
+    try {
+      const doc = new TextEncoder().encode(JSON.stringify(Object.assign({ format: 'wc-design', schema: B.SCHEMA, app: 'news' }, APPV ? { appVersion: APPV } : {}, { design: d })));
+      const r = await B.bake(d, { design: doc });
+      say('B64 ' + name + ' ' + r.psram + ' ' + r.fonts + ' ' + b64(r.bytes));
+    } catch (e) {
+      say((REFUSED[name] ? 'REFUSED ' : 'ERR ') + name + ' ' + (e && e.code ? e.code : e && e.message ? e.message : String(e)));
+    }
+  }
+  say('DONE');
+})();
+</script>

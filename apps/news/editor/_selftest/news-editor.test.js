@@ -4,7 +4,8 @@
 //     of hand-baked.json (the plan theme_plan.py took of apps/news/art/bake_theme.py's two files
 //     before the editor replaced it): every field and every frame's bytes, the preview apart;
 //   - every control the editor offers changes the bake (the ones node can bake: colours, rules,
-//     rings, the masthead's word, the faces and sizes the glyph sheets hold);
+//     rings, the masthead's word, the faces and sizes the glyph sheets hold; the size of ten on
+//     the glass and of the source lines change only to sizes the sheets lack: bake_check.py's);
 //   - hostile designs: a huge or non-ASCII masthead, an unknown face, a missing picture, colours
 //     that are not colours, sizes that are not numbers, a design that is not a news one;
 //   - the words: the orb's words as words.h spells them, every key the code names is in the file,
@@ -98,11 +99,9 @@ const CONTROLS = {
   'masthead.ruleColour': (d) => { d.masthead.ruleColour = '#FFFFFF'; },
   'head.face': (d) => { d.head.face = 'DejaVu Serif'; },
   'head.px': (d) => { d.head.px = 12; },
-  'head.small': (d) => { d.head.small = 17; },
   'head.ink': (d) => { d.head.ink = '#FFFFFF'; },
   'head.accent': (d) => { d.head.accent = '#FF00FF'; },
   'meta.face': (d) => { d.meta.face = 'DejaVu Serif'; },
-  'meta.px': (d) => { d.meta.px = 17; },
   'meta.colour': (d) => { d.meta.colour = '#123456'; },
   'meta.warning': (d) => { d.meta.warning = '#FF0000'; },
   'card.face': (d) => { d.card.face = 'DejaVu Serif'; },

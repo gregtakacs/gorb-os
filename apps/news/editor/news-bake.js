@@ -509,6 +509,24 @@
     return { f: f, title: vals.ver === VALUES_VER2 ? String.fromCharCode.apply(null, v.subarray(579)) : null };
   }
 
+  /* ---- the list's room: layout.c lays each ladder's stories from LIST_TOP, each taking its
+   * headline's lines and a source line, and leaves off a story that would end below LIST_BOTTOM;
+   * tools/host_news_test.py holds a theme to showing all 3, 5 or 10 however long the headlines.
+   * Answers the ladders that would not, [{per, shown}] ---- */
+  function listFit(fc) {
+    var L = root.NewsLayout, out = [];
+    L.LADDER.forEach(function (ld) {
+      var hl = fc.f[ld.small ? 2 : 1].lh, ml = fc.f[3].lh, y = L.Y.LIST_TOP, shown = 0;
+      for (var k = 0; k < ld.per; k++) {
+        if (k) y += ld.small ? 0 : 4;
+        if (y + ld.lines * hl + ml > L.Y.LIST_BOTTOM && k) break;
+        y += ld.lines * hl + ml; shown++;
+      }
+      if (shown < ld.per) out.push({ per: ld.per, shown: shown });
+    });
+    return out;
+  }
+
   /* ---- the fonts, built ---- */
   async function fontsOf(d) {
     var fp = fontPlan(d), gl = [];
@@ -599,7 +617,8 @@
     var d = complete(design);
     if (d.plate.kind === 'picture' && !d.plate.picture) throw refusal('news.bake.need-picture');
     var GB = root.GorbBake, S = GB.stage3({ dither: true }), AUX = GB.classId('aux'), TEXT = GB.classId('text');
-    var b = await built(d);
+    var b = await built(d), tall = listFit(b.fc);
+    if (tall.length) throw refusal('news.bake.list-too-tall', tall[0]);
     S.row({ n: S.id(), 'class': GB.classId('plate'), slot: 0, x: 0, y: 0, w: G, h: G, order: 0, alpha: 255, n_frames: 1 },
       { w: G, h: G, rgba: b.plate }, false, true);
     b.fonts.forEach(function (f, i) {
@@ -642,7 +661,7 @@
     preset: preset, complete: complete, checkDesign: checkDesign, mastText: mastText,
     roles: roles, fontPlan: fontPlan, labelPlan: labelPlan, labelBoxes: labelBoxes, toneStr: toneStr,
     glyphs: glyphs, measure: measure, fontsOf: fontsOf, valuesOf: valuesOf, facesOf: facesOf, cellPlane: cellPlane,
-    built: built, psramOf: psramOf, samples: samples, orbWords: orbWords, screenOf: screenOf, render: render, bake: bake, serialOf: serialOf,
+    built: built, psramOf: psramOf, listFit: listFit, samples: samples, orbWords: orbWords, screenOf: screenOf, render: render, bake: bake, serialOf: serialOf,
     plateRGBA: plateRGBA, dotRGBA: dotRGBA, mastRule: mastRule, solid: solid, pilResize: pilResize,
     inflate: inflate, bytesOf: bytesOf, refusal: refusal, canvas: canvas, image: image, hex: hex, isHex: isHex,
   };

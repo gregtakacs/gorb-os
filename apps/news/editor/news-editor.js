@@ -100,6 +100,7 @@
     }
     if (step === 'footer') { out.push(C('news.foot.colour', 'footer.colour')); out.push(C('news.foot.warning', 'footer.warning')); }
     var bt = c.ui && c.ui.built && c.ui.built.key === keyOf(d) ? c.ui.built.b : null;
+    if (bt && (step === 'headlines' || step === 'sources')) B.listFit(bt.fc).forEach(function (t) { out.push(K.Nt('', NW('news.bake.list-too-tall', t))); });
     if (bt) {
       out.push(K.Rd(NL('news.read.memory'), NW('news.read.kb', { kb: Math.round(B.psramOf(bt) / 1024) })));
       out.push(K.Rd(NL('news.read.fonts'), NW('news.read.fonts-n', { n: bt.fonts.length })));

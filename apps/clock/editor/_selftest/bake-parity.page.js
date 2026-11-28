@@ -436,7 +436,7 @@
       for (let y = 0; y < g.h; y++) { let t = 0; for (let x = 213; x < 253; x++) t += g.alpha[y * g.w + x]; prof.push(Math.round(t / 40)); }
       glass = { w: g.w, h: g.h, inked, prof, bytes: b.spr[glassEl.frame0].size };
     }
-    return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
+    return { name: c.name, words: wsz, handOrder: (fc.handOrder || []).slice(), hands: (fc.hands || []).length, stats: cmp.stats, unposed: painted.unposed, artSize: b.artSize, lost: (fc.artLost || []).map((l) => l.id),
              probe, glass, rows: inkMargins(b), shadows: shadowRows(b), sheet: sheet(c.name, eng, painted.codes, cmp.diff, cmp.stats) };
   }
 

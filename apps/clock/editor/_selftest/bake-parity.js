@@ -20,7 +20,8 @@
 //      rendered moon holds the stage at that tile's phase, so both panels show one moon.
 //
 // Cases: `pictures`, a whole-dial picture and two picture hands (drawn here, so the suite needs
-// no artwork); `drawn`, the same dial with its drawn hands; `styled`, those hands in their own
+// no artwork); `drawn`, the same dial with its drawn hands; `day-turn` and `day-fan`, a day hand
+// turning a whole turn and sweeping a retrograde fan; `no-hands`, Orbit, which draws no hand; `styled`, those hands in their own
 // colours, outlined and hollow; `skeleton`, the shelf's own theme design; `styled-sub`, Skeleton
 // with its sub-dial hand coloured and outlined; and `lost-picture`, a design whose dial picture cannot decode, which must refuse in
 // words instead of baking the fallback. --design adds a design file of your own as a case
@@ -167,6 +168,17 @@ function makeCases(dir) {
     if (!(pic.design.wdArt === 'pd-dial' && handsOf(pic.design).filter((h) => h.art).length === 2)) throw new Error('the pictures case lost its pictures: ' + JSON.stringify(handsOf(pic.design)));
     put('pictures', Object.assign(pic, { art: true, assets: ASSETS }), { pictures: true, pace: capPic.pace });
     put('drawn', await docOf('sectional', null, 'Parity drawn', null, capDrawn), { pace: capDrawn.pace });
+    /* the day of the week (2026-11-28): a day hand on a small dial at 9, turning a whole turn (Sunday
+     * first, the clock's Monday-first week moved on six days by the baker) and as a retrograde fan
+     * (Monday first, as the clock reads it), painted on a Tuesday; and Orbit, whose movement draws
+     * no hand at all, so the hand check has nothing to hold and must say so rather than fail */
+    const dayHand = (motion) => (d) => {
+      d.comps.push({ id: 'dd', type: 'subdial', host: 'dial', angle: 270, dist: 106, size: 58, style: 'azure', open: 0 },
+        Object.assign({ id: 'hdd', type: 'hand', host: 'dd', shows: 'day', length: 49.29, width: 4.06, cap: 4.872, proportion: 'small', scale: { style: 'classic', gap: 8.71 } }, motion ? { motion } : {}));
+    };
+    put('day-turn', await docOf('sectional', dayHand(null), 'Parity day turn'));
+    put('day-fan', await docOf('sectional', dayHand({ path: 'retrograde', start: 240, span: 240, cadence: 'jump' }), 'Parity day fan'));
+    put('no-hands', await docOf('orbit', null, 'Parity no hands'), { noHands: true });
     // the dial's shadow colour: the same twin rows as drawn's, recoloured (owner, 2026-11-21)
     put('shadow-colour', await docOf('sectional', null, 'Parity shadow colour', { shColor: '#802040' }), { sameShadowsAs: 'drawn' });
     // drawn hands in their own colours and outlines (owner, 2026-11-21: Orb Studio's hands)
@@ -495,7 +507,11 @@ function compare(cases) {
       if (c && c.words) ok(s.words.panels.length > 0 && s.words.panels.every((n) => n === 0), s.name + ': its glyph labels ship no panel (an empty frame each)', 'panels ' + s.words.panels.join(', ') + ' B');
       ok(!s.lost.length, s.name + ': the editor drew every picture it names', s.lost.join(','));
       ok(st.offPct <= MAX_OFF_PCT && st.mean <= MAX_MEAN, s.name + ': the baked dial looks as the editor draws it', tag);
-      ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
+      /* a design whose movement draws no hand at all (Orbit: three rings read at an index) has no
+       * hand texels to hold; one that draws hands must show them, or a hand drawn nowhere passes */
+      if (c && c.noHands) ok(s.hands === 0, s.name + ': the editor draws no hand on it (the case the hand check must pass without hand texels)', s.hands + ' hands');
+      if (s.hands === 0) ok(st.handPx === 0, s.name + ': it draws no hands, and no texel is counted as one', tag);
+      else ok(st.handPx > 0 && st.handOffPct <= MAX_HAND_OFF_PCT, s.name + ': and so do its hands', tag);
       if (c && c.sameShadowsAs) {
         const o = shown.find((x) => x.name === c.sameShadowsAs);
         ok(!!o && s.shadows.length > 0 && JSON.stringify(s.shadows) === JSON.stringify(o.shadows), s.name + ': its shadow rows are ' + c.sameShadowsAs + '\u2019s, sizes and bytes, recoloured',

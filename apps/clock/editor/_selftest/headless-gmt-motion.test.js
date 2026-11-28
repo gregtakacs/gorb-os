@@ -4,7 +4,8 @@
 // stores it). For a GMT hand at +3 with each motion the editor offers on a whole turn, the editor
 // draws it at the zone, not at local time, and the pointer row the editor plans, baked through
 // bakeClock3's aux seam and posed as the clock poses it (apps/clock/main.c drive_t, row_pose for
-// the hour24 source), stands where the editor draws it.
+// the hour24 source), stands where the editor draws it. On an arc (a fan, a slider) the hand takes
+// no zone (owner, 2026-11-28), in the editor as on the orb, and its pane says so.
 'use strict';
 require('./headless-stub.js');
 const E = global.WatchEngine;
@@ -72,6 +73,47 @@ for (const [label, extra] of TURNS) {
   const orb = HOURS.map((d) => mod(plane + (orbTenths(e, d) - (P.row.freeze ? 0 : e.zero)) / 10));
   const off = HOURS.map((d, k) => near(ed[k], orb[k]) ? '' : d.getHours() + 'h editor ' + ed[k].toFixed(1) + ' orb ' + orb[k].toFixed(1)).filter(Boolean);
   ok(!off.length, label + ': and the baked row stands where the editor draws it, every hour', off.join('; ') || 'row ' + e.vmin + '..' + e.vmax + ' zero ' + e.zero + ' span ' + e.span);
+}
+
+// ---- arcs (owner, 2026-11-28): a GMT hand on a fan or a slider takes no zone. The editor draws it
+// as at offset 0, which is what the orb shows (an arc clamps, so no domain carries a zone across
+// midnight); the stored offset is kept, and the hand reads it again the moment it turns a whole
+// turn. Its pane offers no offset, and says why in words. ----
+const ARCS = [
+  ['a GMT fan at +3', { path: 'retrograde', start: 240, span: 240, cadence: 'jump' }],
+  ['a GMT slider at +3', { path: 'slide', angle: 0, travel: 160, cadence: 'sweep' }]
+];
+for (const [label, m] of ARCS) {
+  const P = plan({ offset: 3, motion: m }), L = plan({ offset: 0, motion: m });
+  if (!P.row || !P.hd || !L.hd) { ok(false, label + ': the editor plans it as a pointer row', JSON.stringify(P.row)); continue; }
+  P.hd.freeze = null; L.hd.freeze = null;
+  const pose = (hd, d) => { const a = deg(E.handAngle(hd, d)), xy = hd.slide ? hd.slide(d) : [0, 0]; return [mod(a), xy[0], xy[1]]; };
+  const same = HOURS.every((d) => { const p = pose(P.hd, d), q = pose(L.hd, d); return near(p[0], q[0]) && Math.abs(p[1] - q[1]) < 1e-6 && Math.abs(p[2] - q[2]) < 1e-6; });
+  ok(same, label + ': the editor draws it where it draws the same hand at offset 0', HOURS.map((d) => d.getHours() + 'h ' + pose(P.hd, d).map((v) => v.toFixed(1)).join(',') + ' vs ' + pose(L.hd, d).map((v) => v.toFixed(1)).join(',')).join('; '));
+  ok(P.stored.offset === 3, label + ': the stored offset is kept, not cleared', JSON.stringify(P.stored.offset));
+  const e = bake(P.row), e0 = bake(L.row);
+  ok(JSON.stringify([e.vmin, e.vmax, e.zero, e.span, e.dx, e.dy, e.end]) === JSON.stringify([e0.vmin, e0.vmax, e0.zero, e0.span, e0.dx, e0.dy, e0.end]),
+     label + ': and it bakes as the offset-0 hand does, the orb\u2019s local time', [e.vmin, e.vmax, e.zero, e.span, e.dx, e.dy].join(','));
+  // switching it back to a whole turn: the zone returns, in the drawing and in the bake
+  const R = plan({ offset: 3, motion: Object.assign({}, m, { path: 'rotate', start: undefined, span: undefined }) }), R0 = plan({ offset: 0, motion: Object.assign({}, m, { path: 'rotate', start: undefined, span: undefined }) });
+  R.hd.freeze = null; R0.hd.freeze = null;
+  ok(near(mod(deg(E.handAngle(R.hd, HOURS[2]))), mod(deg(E.handAngle(R0.hd, HOURS[2])) + 45)) && bake(R.row).vmin === 21,
+     label + ': turned a whole turn again, it reads its stored zone (+3 h, 45\u00b0) and bakes it (vmin 21)', mod(deg(E.handAngle(R.hd, HOURS[2]))).toFixed(1) + ' vs ' + mod(deg(E.handAngle(R0.hd, HOURS[2]))).toFixed(1));
+}
+{
+  const W = OrbStudio.words('clock');
+  const pane = (hand) => {
+    it.state.dial = 'g'; it.faces = {};
+    it.state.designs = { g: E.canonDesign(global.legacy3({ print: 'roman', centre: { hour: 1, minute: 1 }, comps: [Object.assign({ id: 'hg', type: 'hand', host: 'dial', shows: 'gmt', length: 120, width: 4, offset: 3 }, hand)] })) };
+    Object.assign(it.state, { sel: 'hg', selKind: 'hand', step: 'parts', tab: 'hands' });
+    return (it.renderVals().fields || []).find((f) => f.key === 'clock.zone-offset');
+  };
+  const turn = pane({}), fan = pane({ motion: { path: 'retrograde', start: 240, span: 240 } }), slider = pane({ motion: { path: 'slide', travel: 160 } });
+  ok(!!turn && turn.isRange && turn.value === 3, 'a GMT hand on a whole turn offers its zone offset as a slider, at its stored +3', turn && JSON.stringify({ isRange: turn.isRange, value: turn.value }));
+  const why = W('clock.zone-offset-needs-a-full-turn');
+  ok(!!fan && !fan.isRange && fan.isNote && fan.note === why, 'on a fan the zone offset is no slider: a note says why', fan && JSON.stringify({ isRange: fan.isRange, note: fan.note }));
+  ok(!!slider && !slider.isRange && slider.note === why, 'and on a slider', slider && slider.note);
+  ok(why === 'An hour offset needs a full turn: this hand sweeps an arc.' && !/\u2014/.test(why), 'the reason is in the words file, in words, with no em dash', why);
 }
 
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

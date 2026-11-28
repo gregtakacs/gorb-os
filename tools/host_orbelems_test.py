@@ -947,9 +947,12 @@ def pre_fix_proof(tmp):
     check(not miss, "pre-fix: the four themes the bench refused all fail the battery"
                     + (" (missing %s)" % ", ".join(miss) if miss else "")
                     + " (BF11 A11.1)")
-    check(refused == bench,
+    # a theme put on the shelf after the bench run (news-scope) has no bench tally: whether the
+    # pre-fix reader refused it says nothing about A11.1; the fixed reader's battery holds it
+    benched = [r for r in refused if r in BENCH_TALLY]
+    check(benched == bench,
           "pre-fix: exactly the bench's four fail and Skeleton, all frame-is-content, "
-          "binds — got %s" % refused)
+          "binds — got %s" % benched)
     print("  pre-fix fails %s — the bench's four, with its counts" % refused)
     try:
         os.remove(binp)

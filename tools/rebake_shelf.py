@@ -2,7 +2,7 @@
 """rebake_shelf.py — keep each app's shipped default theme baked by the app's own version.
 
 The hub ships one default theme per themeable app (tools/orb-manager/themes/): Skeleton for
-the clock, Scope for flights. Every bump of an app's version.txt re-bakes its default with
+the clock, Scope for flights and for news. Every bump of an app's version.txt re-bakes its default with
 that release's editor (owner, 2026-11-05), so the shelf never offers a theme "made with" an
 older editor than the app it themes. A stale shelf copy is how flights' Scope read "made with v1.2.4"
 beside flights v1.2.6 and offered an Update that changed nothing.
@@ -50,7 +50,11 @@ BAKE_TIMEOUT_S = 180
 CLOCK_STAGE_NAME, CLOCK_PROFILE_NAME = "rebake-shelf-clock", "rebake-shelf-profile"
 
 # app slug -> the shelf file of its default theme
-DEFAULTS = {"clock": "skeleton.orbtheme", "flights": "flights-scope.orbtheme"}
+DEFAULTS = {"clock": "skeleton.orbtheme", "flights": "flights-scope.orbtheme", "news": "news-scope.orbtheme"}
+# the apps whose bake needs no browser: news bakes with Pillow and node (apps/news/art/bake_theme.py,
+# no editor yet), in the gorb3 toolchain image (the canonical bake machine); the baker image has
+# neither, so `make rebake-shelf` leaves it out and `python3 tools/rebake_shelf.py news` bakes it
+NO_BROWSER = {"news"}
 
 
 def app_version(slug):
@@ -166,7 +170,25 @@ def _bake_flights(v, keep):
     return True
 
 
-BAKE = {"clock": bake_clock, "flights": bake_flights}
+def bake_news(v):
+    """Both news looks through apps/news/art/bake_theme.py, stamped with news' version.txt; Scope
+    is the shelf default (one default per app: vendored_apps.verify_themes), Paper stays the
+    bake's own, for a bench install, until the app has an editor to offer its looks from."""
+    with tempfile.TemporaryDirectory(prefix="rebake.") as keep:
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "apps", "news", "art", "bake_theme.py"),
+                            "--out", keep, "--version", v], capture_output=True, text=True)
+        got = os.path.join(keep, "news-scope.orbtheme")
+        if r.returncode or not os.path.exists(got):
+            print("  the bake failed:\n    " + (r.stdout + r.stderr).strip()[-1500:].replace("\n", "\n    "))
+            return False
+        if made_with(got) != v:
+            print("  the bake names news %s, not %s" % (made_with(got), v))
+            return False
+        shutil.copyfile(got, os.path.join(SHELF, DEFAULTS["news"]))
+    return True
+
+
+BAKE = {"clock": bake_clock, "flights": bake_flights, "news": bake_news}
 
 
 def label_battery():
@@ -236,10 +258,10 @@ def main():
     if unknown:
         sys.stderr.write("usage: rebake_shelf.py [--check | %s ...]\n" % " | ".join(DEFAULTS))
         return 2
-    if oc.find_chrome() is None:
+    todo = args or [s for s in DEFAULTS if stale(s)]
+    if any(s not in NO_BROWSER for s in todo) and oc.find_chrome() is None:
         sys.stderr.write(oc.missing() + ": the bakes run in a browser\n")
         return 1
-    todo = args or [s for s in DEFAULTS if stale(s)]
     if not todo:
         print("every shelf default is current")
         return 0

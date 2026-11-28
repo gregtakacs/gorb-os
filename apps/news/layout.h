@@ -51,6 +51,7 @@ extern const nl_ladder_t NL_LADDER[3];   /* 3, 5 and 10 on the glass */
 #define NL_FOOT_Y      410
 #define NL_CARD_TOP    64      /* the summary card's headline */
 #define NL_CARD_BOTTOM 396     /* the card's last line ends above this */
+#define NL_BODY_LINES  12      /* the card's summary at most: a theme's box holds 12 (bake_theme.py) */
 #define NL_TEXT_MAX    224
 #define NL_BODY_MAX    720
 

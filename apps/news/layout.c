@@ -154,13 +154,13 @@ void nl_card(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int64
     clear(s);
     if (sel < 0 || sel >= e->nstories) return;
     /* from the top; then centred in what is left, as long as nothing is lost by it */
-    const int end = card_at(s, fc, e, sel, now, NL_CARD_TOP, 16);
+    const int end = card_at(s, fc, e, sel, now, NL_CARD_TOP, NL_BODY_LINES);
     const int lines = s->b[NL_CBODY].lines, slack = NL_CARD_BOTTOM - end;
     const bool cut = ends_cut(s->body, e->pool[sel].sum);
     if (slack > 1) {
         const int e2 = card_at(s, fc, e, sel, now, NL_CARD_TOP + slack / 2, lines);
         if (e2 > NL_CARD_BOTTOM || ends_cut(s->body, e->pool[sel].sum) != cut)
-            card_at(s, fc, e, sel, now, NL_CARD_TOP, 16);
+            card_at(s, fc, e, sel, now, NL_CARD_TOP, NL_BODY_LINES);
     }
     char count[24];
     snprintf(count, sizeof count, W_COUNT, sel + 1, e->nstories);

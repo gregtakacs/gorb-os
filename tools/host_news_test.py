@@ -178,6 +178,12 @@ static int cat_of(const char *src, int topic_url_hint) { (void)topic_url_hint; f
 
 static void engine_tests(void)
 {
+    /* the catalogue: https, an origin and a path the SDK takes (orb_app_net.c: 72 and 480) */
+    for (int i = 0; i < ne_feed_count(); i++) {
+        const char *u = ne_feed_url(i), *p = strchr(u + 8, '/');
+        CHECK(!strncmp(u, "https://", 8) && p && p - u < 72 && strlen(p) < 480 && ne_source(i)[0], "catalogue %d: %s", i, u);
+        for (int k = 0; k < i; k++) CHECK(strcmp(u, ne_feed_url(k)), "catalogue %d repeats %s", i, u);
+    }
     /* picks: BBC (bit 0) and NPR (bit 2), Top stories (bit 0): two feeds */
     memset(&F, 0, sizeof F);
     ne_init(&E, &NET);
@@ -519,6 +525,7 @@ static void layout_tests(const nl_faces_t *fc)
             nl_card(&S, &FACES, &E, sel, 1795833600);
             check_screen(&S, "card");
             CHECK(!S.body[0] || S.b[NL_CBODY].y + S.b[NL_CBODY].lines * FACES.f[NL_F_BODY].lh <= NL_CARD_BOTTOM, "the card's body ends above its count");
+            CHECK(S.b[NL_CBODY].lines <= NL_BODY_LINES && S.b[NL_CHEAD].lines <= 4, "the card's blocks fit their theme boxes");
         }
     nl_message(&S, &FACES, W_WHY_OFFLINE, W_WHY_OFFLINE_2, NL_T_WARNING);
     check_screen(&S, "message");

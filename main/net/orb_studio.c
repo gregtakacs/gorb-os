@@ -1117,19 +1117,18 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
  * asked and before a byte is filed. */
 enum { ST_HDR_OK = 0, ST_HDR_UNREADABLE, ST_HDR_OTHER_APP, ST_HDR_NOT_NEWER };
 
-static int staged_caps(const char *slug, const char *have, char *ver, size_t vcap, char *out, size_t cap)
+static int staged_caps(orb_app_up_t *up, const char *slug, const char *have, char *ver, size_t vcap,
+                       char *out, size_t cap)
 {
     uint32_t hdr[ORBAPP_HDR_WORDS];
     orbapp_hdr_t hd;
     char why[96];
     out[0] = '\0';
     ver[0] = '\0';
-    orb_sd_lock();
-    FILE *f = fopen("/sd/apps/upload.part", "rb");        /* APPS_SCRATCH, orb_app_install.c */
-    const size_t got = f ? fread(hdr, 1, sizeof hdr, f) : 0;
-    if (f) fclose(f);
-    orb_sd_unlock();
-    if (got != sizeof hdr) return ST_HDR_UNREADABLE;
+    /* Through the door's own handle, synced: a second fopen of the open scratch read 0 B on
+     * FatFs (the size reaches the directory entry only at a sync), and every good file was
+     * refused "could not be read" (Bronze, v1.9.7, 2026-11-28). */
+    if (orb_app_upload_head(up, hdr, sizeof hdr) != ESP_OK) return ST_HDR_UNREADABLE;
     if (orbapp_parse_header(hdr, &hd, why, sizeof why) != NULL) return ST_HDR_UNREADABLE;
     if (!memchr(hd.slug, '\0', sizeof hd.slug) || strcmp(hd.slug, slug) != 0) return ST_HDR_OTHER_APP;
     if (!memchr(hd.version, '\0', sizeof hd.version)) return ST_HDR_UNREADABLE;
@@ -1176,7 +1175,7 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
              * K1-3's signature check and all. */
             const orb_app_t *have = orb_app_find_slug(a->slug);
             char hver[ORBAPP_VERSION_MAX], caps[128];
-            const int hc = staged_caps(a->slug, have ? have->version : NULL, hver, sizeof hver,
+            const int hc = staged_caps(d.aup, a->slug, have ? have->version : NULL, hver, sizeof hver,
                                        caps, sizeof caps);
             if (hc != ST_HDR_OK) {
                 dl_cancel(&d);                         /* the scratch goes, the card's app stays */
@@ -1304,6 +1303,135 @@ static void size_text(char *out, size_t cap, uint32_t bytes)
         snprintf(out, cap, "%lu KB", (unsigned long)((bytes + 1023u) / 1024u));
 }
 
+/* ---- the stager's flash steps, on the jobs worker's internal stack (the flash-hop block) ------
+ *
+ * This task's stack is PSRAM (task_up), and every main-flash operation IDF runs (esp_ota_begin's
+ * otadata mmap, esp_ota_write, the erase, esp_ota_end's verify, the signature gate's slot reads,
+ * esp_ota_set_boot_partition) freezes the cache and asserts that the caller's stack is internal:
+ * "assert failed: esp_cache_freeze_caches_disable_interrupts ... s_task_stack_is_sane_when_cache_
+ * frozen()" (Bronze, v1.9.7, 2026-11-28: the first Studio firmware update panicked in esp_ota_begin
+ * under fw_sink). Internal RAM is the board's cliff, so this task does not move there and no new
+ * stack is made: the stager's four calls run on orb_jobs' worker, the shell's one internal-stack
+ * worker (8192 B, the depth httpd's 8 KB stack already runs this ladder at for the LAN door). One
+ * job holds the worker for the whole fetch (hop_open .. hop_close) and serves each call
+ * synchronously, so fw_sink keeps its streaming shape: a chunk is written before the sink
+ * returns. */
+typedef enum { HOP_BEGIN = 0, HOP_FEED, HOP_FINISH, HOP_ABORT, HOP_CLOSE } hop_op_t;
+
+typedef struct {
+    hop_op_t          op;
+    orb_ota_stage_t **out;           /* HOP_BEGIN */
+    orb_ota_stage_t  *st;            /* the rest */
+    int               clen;
+    const char       *ver, *sha;
+    const void       *buf;           /* HOP_FEED */
+    size_t            n;
+    esp_err_t         rc;
+} hop_req_t;
+
+#define ST_HOP_WAIT_MS 30000         /* the worker taken by another job: how long a fetch waits */
+
+/* Made at hop_open and deleted at hop_close: the two semaphores cost internal heap only while a
+ * firmware fetch runs, never .bss (the board's internal RAM is its cliff). */
+static SemaphoreHandle_t s_hop_go, s_hop_done;
+static hop_req_t *volatile s_hop_req;
+static volatile bool s_hop_open;
+
+/* The job: serves the studio task's calls until HOP_CLOSE. Runs on the jobs worker. */
+static void hop_job(void *arg)
+{
+    (void)arg;
+    for (bool last = false; !last;) {
+        (void)xSemaphoreTake(s_hop_go, portMAX_DELAY);
+        hop_req_t *r = s_hop_req;
+        switch (r->op) {
+        case HOP_BEGIN:  r->rc = orb_ota_stage_begin(r->out, r->clen, ORB_OTA_SITE, r->ver, r->sha); break;
+        case HOP_FEED:   r->rc = orb_ota_stage_feed(r->st, r->buf, r->n); break;
+        case HOP_FINISH: r->rc = orb_ota_stage_finish(r->st); break;
+        case HOP_ABORT:  orb_ota_stage_abort(r->st); r->rc = ESP_OK; break;
+        default:         r->rc = ESP_OK; last = true; break;
+        }
+        (void)xSemaphoreGive(s_hop_done);
+    }
+}
+
+static void hop_free(void)
+{
+    if (s_hop_go) vSemaphoreDelete(s_hop_go);
+    if (s_hop_done) vSemaphoreDelete(s_hop_done);
+    s_hop_go = s_hop_done = NULL;
+}
+
+/* Take the worker for one fetch. False: no worker, or it stayed busy ST_HOP_WAIT_MS. */
+static bool hop_open(void)
+{
+    if (s_hop_open) return false;                    /* one fetch at a time */
+    s_hop_go = xSemaphoreCreateBinary();
+    s_hop_done = xSemaphoreCreateBinary();
+    if (!s_hop_go || !s_hop_done) { hop_free(); return false; }
+    const int64_t t0 = now_us();
+    for (;;) {
+        const esp_err_t e = orb_jobs_post(hop_job, NULL, 0);
+        if (e == ESP_OK) break;
+        /* INVALID_STATE with the worker idle is a worker that never started: no waiting for it */
+        if (e != ESP_ERR_INVALID_STATE || !orb_jobs_busy() ||
+            now_us() - t0 >= (int64_t)ST_HOP_WAIT_MS * 1000) {
+            ESP_LOGW(TAG, "firmware: the jobs worker is not free for the flash steps (%s)", esp_err_to_name(e));
+            hop_free();
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    s_hop_open = true;
+    return true;
+}
+
+/* One call on the worker, waited for: an erase or the signature gate takes as long as it takes,
+ * and the job always answers. ESP_ERR_INVALID_STATE without an open hop: nothing ran. */
+static esp_err_t hop_call(hop_req_t *r)
+{
+    if (!s_hop_open) return ESP_ERR_INVALID_STATE;
+    s_hop_req = r;
+    (void)xSemaphoreGive(s_hop_go);
+    (void)xSemaphoreTake(s_hop_done, portMAX_DELAY);
+    return r->rc;
+}
+
+static void hop_close(void)
+{
+    if (!s_hop_open) return;
+    hop_req_t r = { .op = HOP_CLOSE };
+    (void)hop_call(&r);                              /* the job has returned its last answer */
+    s_hop_open = false;
+    hop_free();
+}
+
+static esp_err_t stage_begin(orb_ota_stage_t **out, int clen, const char *ver, const char *sha)
+{
+    hop_req_t r = { .op = HOP_BEGIN, .out = out, .clen = clen, .ver = ver, .sha = sha };
+    *out = NULL;
+    return hop_call(&r);
+}
+
+static esp_err_t stage_feed(orb_ota_stage_t *st, const void *buf, size_t n)
+{
+    hop_req_t r = { .op = HOP_FEED, .st = st, .buf = buf, .n = n };
+    return hop_call(&r);
+}
+
+static esp_err_t stage_finish(orb_ota_stage_t *st)
+{
+    hop_req_t r = { .op = HOP_FINISH, .st = st };
+    return hop_call(&r);
+}
+
+static void stage_abort(orb_ota_stage_t *st)
+{
+    hop_req_t r = { .op = HOP_ABORT, .st = st };
+    (void)hop_call(&r);
+}
+/* ---- end of the flash-hop block ---- */
+
 /* fetch_firmware's sink: the site's bytes, pushed at the ladder. Only a 200's body reaches it
  * (a refusal's page is read and dropped, as dl_sink does), and orb_https's first call, (NULL,
  * Content-Length), is the length announcement, not a body byte: it is checked against the size
@@ -1332,7 +1460,7 @@ static bool fw_sink(const char *buf, size_t len, void *ctx)
     }
     if (f->declared_bad) return false;
     if (!session_on() || orb_ota_stage_answered(f->st)) { f->broke = true; return false; }
-    if (orb_ota_stage_feed(f->st, buf, len) != ESP_OK) { f->broke = true; return false; }
+    if (stage_feed(f->st, buf, len) != ESP_OK) { f->broke = true; return false; }   /* on the jobs worker */
     return true;
 }
 
@@ -1347,7 +1475,9 @@ static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, cons
     orb_ota_stage_t *st = NULL;
     const char *sentence = NULL;
     bool ok = false;
-    const esp_err_t be = orb_ota_stage_begin(&st, (int)size, ORB_OTA_SITE, ver, sha);
+    /* every stager call below runs on the jobs worker (the flash-hop block): flash, never here */
+    const bool hop = hop_open();
+    const esp_err_t be = hop ? stage_begin(&st, (int)size, ver, sha) : ESP_ERR_INVALID_STATE;
     if (be == ESP_OK) {
         char path[sizeof P_FIRMWARE + ORB_STUDIO_FW_MAX];
         snprintf(path, sizeof path, "%s%s", P_FIRMWARE, ver);
@@ -1363,18 +1493,19 @@ static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, cons
             sentence = orb_studio_core_word("orb.link.work-damaged");
         else if (f.broke)                             /* the session ended under the body */
             sentence = orb_studio_core_word("orb.link.work-broke-off");
-        else if (orb_ota_stage_finish(st) == ESP_OK)
+        else if (stage_finish(st) == ESP_OK)
             ok = true;
         else
             sentence = orb_ota_stage_why(st);
-        orb_ota_stage_abort(st);                      /* release the ladder either way */
+        stage_abort(st);                              /* release the ladder either way */
     } else if (st) {                                  /* refused, with the answer already known */
         sentence = orb_ota_stage_why(st);
-        orb_ota_stage_abort(st);
+        stage_abort(st);
     } else {
         sentence = be == ESP_ERR_NO_MEM ? orb_studio_core_word("orb.link.work-no-memory")
                                         : orb_studio_core_word("orb.link.work-ota-busy");
     }
+    hop_close();                                      /* the worker is the shell's again */
     orb_io_heavy_end();
     if (!ok && !sentence) sentence = orb_studio_core_word("orb.link.work-damaged");
     if (id) (void)work_report(id, ok, sentence, false);
@@ -1451,7 +1582,7 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
         return session_on();
     }
     char caps[128], hver[ORBAPP_VERSION_MAX];
-    const int hc = staged_caps(dv->slug, installed ? installed->version : NULL, hver, sizeof hver,
+    const int hc = staged_caps(d.aup, dv->slug, installed ? installed->version : NULL, hver, sizeof hver,
                                caps, sizeof caps);
     if (hc != ST_HDR_OK) {                             /* the file is not what was offered: no lie on the glass */
         dl_cancel(&d);

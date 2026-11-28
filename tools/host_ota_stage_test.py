@@ -435,6 +435,13 @@ uint8_t g_slot[SLOT_SIZE];
 static const esp_partition_t P0 = { 0x10, 0x10000, SLOT_SIZE, "ota_0" };
 static const esp_partition_t P1 = { 0x11, 0x30000, SLOT_SIZE, "ota_1" };
 int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
+/* IDF's stack check, stubbed: every main-flash operation freezes the cache and asserts the
+ * caller's stack is internal (esp_cache_utils.c s_task_stack_is_sane_when_cache_frozen). A
+ * harness thread that stands for a PSRAM-stack task sets g_psram_stack; each flash shim below
+ * counts the call it would have panicked on. Unset (this suite), nothing changes. */
+__thread int g_psram_stack;
+int g_frozen_on_psram;
+#define FLASH_OP() do { if (g_psram_stack) __atomic_fetch_add(&g_frozen_on_psram, 1, __ATOMIC_SEQ_CST); } while (0)
 orb_confirm_t g_knob = ORB_CONFIRM_YES;
 esp_app_desc_t g_desc = { "v1.0.0" };
 static size_t s_wr;
@@ -445,12 +452,14 @@ void *heap_caps_malloc(size_t n, uint32_t caps) { (void)caps; return malloc(n); 
 
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, size_t n)
 {
+    FLASH_OP();
     if (p != &P1 || off > SLOT_SIZE || n > SLOT_SIZE - off) return ESP_FAIL;
     memcpy(dst, g_slot + off, n);
     return ESP_OK;
 }
 esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n)
 {
+    FLASH_OP();
     if (p != &P1 || off > SLOT_SIZE || n > SLOT_SIZE - off) return ESP_FAIL;
     memset(g_slot + off, 0xFF, n);
     g_erases++;
@@ -460,6 +469,7 @@ const esp_partition_t *esp_ota_get_running_partition(void) { return &P0; }
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *s) { (void)s; return &P1; }
 esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *out)
 {
+    FLASH_OP();
     if (p != &P1 || size > SLOT_SIZE || g_open_handles) return ESP_FAIL;
     memset(g_slot, 0xFF, (size + 4095u) & ~4095u);
     s_wr = 0;
@@ -469,6 +479,7 @@ esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t 
 }
 esp_err_t esp_ota_write(esp_ota_handle_t h, const void *buf, size_t n)
 {
+    FLASH_OP();
     if (h != 7 || !g_open_handles || n > SLOT_SIZE - s_wr) return ESP_FAIL;
     memcpy(g_slot + s_wr, buf, n);
     s_wr += n;
@@ -476,6 +487,7 @@ esp_err_t esp_ota_write(esp_ota_handle_t h, const void *buf, size_t n)
 }
 esp_err_t esp_ota_end(esp_ota_handle_t h)
 {
+    FLASH_OP();
     if (h != 7 || !g_open_handles) return ESP_ERR_INVALID_ARG;
     g_open_handles--;
     return g_slot[0] == 0xE9 ? ESP_OK : ESP_ERR_OTA_VALIDATE_FAILED;
@@ -488,6 +500,7 @@ esp_err_t esp_ota_abort(esp_ota_handle_t h)
 }
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
 {
+    FLASH_OP();
     if (p != &P1) return ESP_FAIL;
     g_boot_set = 1;
     return ESP_OK;

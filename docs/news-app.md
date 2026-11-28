@@ -18,7 +18,7 @@ module run under node with a fake orb); the hardware bench is still to come (§1
 `apps/news` (slug `news`, title News, cap `net` only) is a shelf app beside the clock and
 flights. The owner picks publishers and topics from a built-in catalogue; the orb reads every
 matching feed in turn and shows the newest stories first: a headline, then
-`BBC, 12 min ago`. A press opens the story's summary; a press or a turn closes it. Zion's old
+`BBC, 12 min ago`. A press opens the story's summary; turning there moves to the next or previous story's summary, and a press returns to the list. Zion's old
 Orb (Ziplock78/orb-os, read for behaviour only, none of its code used) showed the same thing
 through his server; here the orb asks the publishers itself.
 
@@ -183,7 +183,7 @@ same blocks in the theme's fonts (§7).
   selection stays on the same story (by its title's hash). Idle 20 s: home, summary closed.
 - **The press** opens the summary card: the headline whole (up to four lines, accent), the
   publisher and age, a rule, the summary in as many 18 px lines as fit (12 at most), and `5 of 60` at the
-  foot. A press or any turn closes it, on the same story.
+  foot. A turn moves to the next or previous story's summary; a press returns to the list (owner 2026-11-28).
 - **The footer**: `Updated 14:05` (the orb's time format), or in the warning colour
   `14:05, 1 feed not read` when a feed is failing.
 - **States**: `Fetching the news...` before the first answer; `No feeds picked` and `No feed for

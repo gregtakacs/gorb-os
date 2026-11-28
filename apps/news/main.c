@@ -10,7 +10,7 @@
  * turning anticlockwise moves down the list to older stories, as in the orb's own menus (greg,
  * 2026-11-28); the ends stop, a fast spin stops on
  * home and 20 s without a turn returns there. A press opens the selected story's summary;
- * a press or a turn closes it again, on the same story. A hold leaves the app (the OS).
+ * turning there moves to the next or previous story's summary, and a press returns to the list. A hold leaves the app (the OS).
  *
  * Every story says whose it is and how old ("BBC, 12 min ago"). The words are words.h's.
  *
@@ -469,14 +469,13 @@ ORB_EXPORT("orb_input") void orb_input(int32_t delta, int32_t pressed)
     bool moved = false;
     if (pressed && s_ne.nstories) { s_card = !s_card; moved = true; }
     if (delta) {
-        if (s_card) { s_card = false; moved = true; }   /* a turn closes the story first */
-        else {
-            orb_dial_range(&s_dial, 0, s_ne.nstories > 0 ? s_ne.nstories - 1 : 0);
-            /* anticlockwise goes down the list, as the orb's menus do (owner 2026-11-28) */
-            moved |= orb_dial_turn(&s_dial, -delta, s_last_input_ms);
-            s_hash = s_ne.nstories ? NE_STORY(&s_ne, s_dial.pos)->hash : 0;
-            s_top = nl_top(s_dial.pos, s_top, s_ne.nstories, s_ladder);
-        }
+        /* anticlockwise goes down the list, as the orb's menus do; reading a story, a turn
+         * moves to the next or previous story and stays in the reading view, and only a
+         * press goes back to the list (owner 2026-11-28) */
+        orb_dial_range(&s_dial, 0, s_ne.nstories > 0 ? s_ne.nstories - 1 : 0);
+        moved |= orb_dial_turn(&s_dial, -delta, s_last_input_ms);
+        s_hash = s_ne.nstories ? NE_STORY(&s_ne, s_dial.pos)->hash : 0;
+        s_top = nl_top(s_dial.pos, s_top, s_ne.nstories, s_ladder);
     }
     if (!moved) return;
     s_dirty = true;

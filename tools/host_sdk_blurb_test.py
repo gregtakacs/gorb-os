@@ -184,7 +184,7 @@ def main():
     ck(why is not None and sdk.ICON_MEMBER in why, "an editor shipping the icon member is refused (%r)" % why)
 
     # ---- the shelf's source-built apps each carry one, and it passes the rule ----
-    for slug in ("clock", "flights"):
+    for slug in ("clock", "flights", "news"):
         m = json.load(open(os.path.join(ROOT, "apps", slug, "app.json")))
         ck(isinstance(m.get("blurb"), str) and sdk.blurb_problem(m["blurb"]) is None, "%s's app.json carries a valid blurb" % slug)
 

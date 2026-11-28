@@ -92,27 +92,39 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const byKey = (it, k) => rows(it).find((f) => f.key === k);
   const it = mount('sectional');
   it._glassStock = STOCK;
-  let f = byKey(it, 'clock.glass-overlay');
-  ok(!!f && f.isSelect && f.pics && f.opts.map((o) => o.v).join() === 'none,stock:glare' && f.value === 'none',
-    'Look: the Glass overlay row, a tile each: None and the stock overlays, None chosen', f && f.opts.map((o) => o.v + ':' + o.label).join(' | '));
-  ok(f && f.opts.find((o) => o.v === 'stock:glare').label === 'Orb Studio glare' && typeof f.opts.find((o) => o.v === 'stock:glare').draw === 'function', 'a stock tile is named in words and draws its own picture');
-  const fi = byKey(it, 'clock.your-own-overlay');
-  ok(!!fi && fi.isFile && typeof fi.lib === 'function' && /image\/png/.test(fi.accept) && /svg/.test(fi.accept), 'Look: Your own picture, the same row as every picture (a file, and Your library… where the host offers it)');
+  // v1.9.8 (owner 2026-11-28): one Glass picker, the crystal and the photo in one grid of tiles
+  const gp = (x) => x.renderVals().glassPick;
+  const tiles = (x, g) => gp(x)[g].opts;
+  const photoOn = (x) => (tiles(x, 'photo').find((o) => o.on) || {}).key;
+  const crystalOn = (x) => tiles(x, 'crystal').filter((o) => o.on).map((o) => o.key).join();
+  ok(!!gp(it) && gp(it).label === W('layer.glass') && gp(it).crystal.label === 'Crystal' && gp(it).photo.label === W('clock.glass-overlay-head'),
+    'the Glass pane has one picker: Crystal, then In the glass', gp(it) && JSON.stringify([gp(it).label, gp(it).crystal.label, gp(it).photo.label]));
+  ok(tiles(it, 'crystal').map((o) => o.key).join() === Object.keys(E.GLASS_STYLES).map((k) => 'c:' + k).join() && crystalOn(it) === 'c:' + (it.state.glassStyle || 'domed'),
+    'a crystal tile each, the design’s crystal marked', tiles(it, 'crystal').map((o) => o.key + (o.on ? '*' : '')).join());
+  ok(tiles(it, 'photo').map((o) => o.key).join() === 'p:none,p:stock:glare,p:own' && photoOn(it) === 'p:none',
+    'the photo tiles: No photo, the stock, Your own picture last; No photo marked', tiles(it, 'photo').map((o) => o.key + ':' + o.label).join(' | '));
+  ok(tiles(it, 'photo')[1].label === 'Orb Studio glare' && tiles(it, 'photo').every((o) => typeof o.ref === 'function'), 'a stock tile is named in words, and every tile draws the real result');
+  const ownT = tiles(it, 'photo')[2];
+  ok(ownT.own && !ownT.has && typeof ownT.onFile === 'function' && typeof ownT.lib === 'function' && /image\/png/.test(ownT.accept) && /svg/.test(ownT.accept) && ownT.label === W('clock.your-own-overlay'),
+    'Your own picture: a file (where the host takes one) and Your library (where it offers it)', JSON.stringify(ownT.accept));
+  ok(!byKey(it, 'clock.glass-overlay') && !byKey(it, 'clock.your-own-overlay'), 'the two old rows are gone: the picker is the choice');
   ok(!byKey(it, 'clock.overlay-strength') && !byKey(it, 'clock.on-the-orb'), 'with no overlay and no lines there are no numbers to set and nothing to cost');
   const g = OrbStudio.depthGroups(it.renderVals().fields, it.renderVals().depth);
-  ok(g.look.some((r) => r.key === 'clock.glass-overlay') && g.look.some((r) => r.key === 'clock.your-own-overlay') && g.look.some((r) => r.key === 'clock.screen-lines'),
-    'the overlay’s choice, your own picture and the screen lines show first (Look)', g.look.filter((r) => r.isRow).map((r) => r.key).join());
+  ok(g.look.some((r) => r.key === 'clock.screen-lines'), 'the screen lines show first (Look)', g.look.filter((r) => r.isRow).map((r) => r.key).join());
+  // the crystal: a pick writes glassStyle and nothing of the photo
+  Object.assign(it.state, { glassStyle: 'domed' });
+  tiles(it, 'crystal').find((o) => o.key === 'c:flat').pick();
+  ok(it.state.glassStyle === 'flat' && crystalOn(it) === 'c:flat' && !('glare' in it.design()), 'picking a crystal sets it, marks it, and lays no photo');
   // a stock pick: the bytes through assetFromUrl, the stock's own defaults, placed at the centre
   E.assetFromUrl = ((orig) => (pk) => { it._picked = pk; return Promise.resolve({ id: 'glass-glare-' + SHA.slice(0, 8), el: {}, name: pk.name }); })(E.assetFromUrl);
   it.upd((d) => { d.glare = { art: 'x', mode: 'asis', opacity: 0.2, rotate: 40, x: 9 }; });
-  f = byKey(it, 'clock.glass-overlay');
-  f.on({ target: { value: 'stock:glare' } });
+  tiles(it, 'photo').find((o) => o.key === 'p:stock:glare').pick();
   await wait(5);
   const gl = it.design().glare;
   ok(it._picked && it._picked.sha256 === SHA && it._picked.url === PX && gl.art === 'glass-glare-' + SHA.slice(0, 8) && gl.mode === 'light' && gl.opacity === 0.74 && gl.scale === 1.14 && !('rotate' in gl) && !('x' in gl),
     'picking a stock overlay lays its own picture at its own defaults, the old placement gone', JSON.stringify(gl));
-  f = byKey(it, 'clock.glass-overlay');
-  ok(f.value === 'stock:glare', 'and its tile is the one chosen');
+  ok(photoOn(it) === 'p:stock:glare' && it.state.glassStyle === 'flat' && crystalOn(it) === 'c:flat',
+    'and its tile is the one chosen, the crystal kept under it and still marked', JSON.stringify([photoOn(it), crystalOn(it)]));
   const fine = ['clock.overlay-blend', 'clock.overlay-strength', 'clock.overlay-size', 'clock.overlay-rotate', 'clock.overlay-across', 'clock.overlay-up'];
   ok(fine.every((k) => byKey(it, k)), 'an overlay brings its numbers: laid as, strength, size, rotate, move across, move up', fine.filter((k) => !byKey(it, k)).join());
   const g2 = OrbStudio.depthGroups(it.renderVals().fields, it.renderVals().depth);
@@ -140,9 +152,39 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   it.pickGlassOwn('mine-1234abcd');
   const own = it.design().glare;
   ok(own.art === 'mine-1234abcd' && own.mode === 'light' && own.opacity === 0.74 && !('scale' in own), 'your own picture starts at the full glass, Light only, 0.74', JSON.stringify(own));
-  ok(byKey(it, 'clock.glass-overlay').value === 'own' && byKey(it, 'clock.glass-overlay').opts.some((o) => o.v === 'own'), 'and stands as its own tile beside the stock, chosen');
-  byKey(it, 'clock.glass-overlay').on({ target: { value: 'none' } });
+  ok(photoOn(it) === 'p:own' && tiles(it, 'photo')[tiles(it, 'photo').length - 1].has === true, 'and its tile, last, is drawn and chosen');
+  tiles(it, 'photo').find((o) => o.key === 'p:none').pick();
   ok(!('glare' in it.design()) && 'crt' in it.design(), 'None takes the overlay away and leaves the lines');
+
+  // v1.9.8 (owner 2026-11-28): the stock names are the site's, letter for letter. The site files a
+  // stock picture under assetName (orb-os-net src/lib/asset-library.ts): every run of anything
+  // outside [A-Za-z0-9 ._'()-] becomes a space, so "Cracked glass, top" was "Cracked glass top"
+  // there. Each name the editor gives a stock photo must come through that rule unchanged.
+  {
+    const siteName = (raw) => raw.normalize('NFC').replace(/[^A-Za-z0-9 ._'()-]+/g, ' ').replace(/ {2,}/g, ' ').replace(/^[ .]+|[ .]+$/g, '').slice(0, 60).replace(/^[ .]+|[ .]+$/g, '');
+    const names = ['glare', 'cracked-1', 'cracked-2'].map((id, i) => it.glassStockName(id, i));
+    ok(names.every((n) => siteName(n) === n), 'every stock photo’s name is one the site keeps as it is', names.map((n) => n + ' -> ' + siteName(n)).join(' | '));
+    ok(names[2] === 'Cracked glass (top)', 'the top crack is Cracked glass (top) on both', names[2]);
+  }
+  // the tiles draw the real result: a crystal tile with the design's photo laid in it, a photo tile
+  // under the design's crystal (the engine's glassLayer is asked for the tile's own crystal)
+  {
+    const T = mount('sectional', { glassStyle: 'box' });
+    T._glassStock = [Object.assign({}, STOCK[0], { el: { width: 8, height: 8 } })];
+    const asked = [], laid = [];
+    const gL = E.glassLayer; E.glassLayer = (o) => { asked.push(o.glassStyle); return gL(o); };
+    T.layGlassPhoto = (x, ph) => laid.push(ph.opacity);
+    T.face = () => ({ outer: document.createElement('canvas') }); T.gt = [{}]; T.base = {};
+    const cmp = E.compose; E.compose = () => {};
+    const el = () => { const c = document.createElement('canvas'); c.width = c.height = 96; return c; };
+    T.gpEls = { 'c:flat': el(), 'p:stock:glare': el(), 'p:none': el() };
+    T.drawGlassPick('p:stock:glare'); T.drawGlassPick('p:none');
+    ok(asked.join() === 'box,box' && laid.join() === '0.74', 'a photo tile sits under the design’s crystal, at its own strength; No photo lays nothing', JSON.stringify([asked, laid]));
+    asked.length = 0; laid.length = 0;
+    T.drawGlassPick('c:flat');
+    ok(asked.join() === 'flat' && laid.length === 0, 'a crystal tile is that crystal (the design wears no photo)', JSON.stringify([asked, laid]));
+    E.compose = cmp; E.glassLayer = gL;
+  }
 
   // ---- 4. the stock loader ------------------------------------------------------------------
   const bytes = { 'glass/glare.png': Buffer.from('PNG-glare'), 'glass/cracked-1.png': Buffer.from('PNG-crack'), 'glass/odd.png': Buffer.from('odd') };
@@ -188,7 +230,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   window.OrbTheme = Object.assign({}, prevT || {}, { hostInfo: () => ({ kind: 'hub', library: false }) });
   const L2 = mount('sectional'); L2._gsAsked = false; L2.loadGlassStock();
   for (let i = 0; i < 50 && !L2._glassStock; i++) await wait(10);
-  ok(Array.isArray(L2._glassStock) && !L2._glassStock.length && byKey(L2, 'clock.glass-overlay').opts.map((o) => o.v).join() === 'none' && !!byKey(L2, 'clock.your-own-overlay'),
+  ok(Array.isArray(L2._glassStock) && !L2._glassStock.length && L2.renderVals().glassPick.photo.opts.map((o) => o.key).join() === 'p:none,p:own',
     'offline: no stock is offered, and None and your own picture still are');
   window.OrbTheme = prevT;
 

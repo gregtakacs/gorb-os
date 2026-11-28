@@ -53,6 +53,8 @@
   };
   var hostFiles = function () { return hostFlag('files', true); };
   var hostLibrary = function () { return hostFlag('library', false); };
+  // v1.9.8: an app's own picker (the clock's Glass picker) asks the same two flags a file row does
+  S.hostFiles = hostFiles; S.hostLibrary = hostLibrary;
 
   /* the words (ui@1/words.js, loaded first): a field's label may be a label object, and the
    * engine's own name rides beside a plain one as a grey tag */

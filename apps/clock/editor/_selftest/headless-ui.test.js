@@ -394,8 +394,9 @@ setTimeout(async () => {
     ok(INNER.every((k) => writes.light.includes(k)) && !writes.light.some((k) => OUTER.includes(k)), 'E5: Light keeps the inner glow and the camera, and no outer-shine control', writes.light.join());
     ok(!writes.case.length && !writes.glass.length, 'E5: Case and Glass write no light', writes.case.join() + ' | ' + writes.glass.join());
     const one = (k, p) => PANES.filter((q) => keysOf[q].includes(k)).join() === p;
-    ok(one('clock.metal', 'case') && one('clock.screen-lines', 'glass') && one('clock.glass-overlay', 'glass') && one('clock.your-own-overlay', 'glass'),
-      'E5: the case metal is on Case alone, the screen lines and the glass overlay (v1.9.5) on Glass alone', PANES.map((p) => p + ':' + keysOf[p].join('/')).join(' | '));
+    // v1.9.8: the glass overlay's choice is the Glass picker now (glassPick), not a row
+    ok(one('clock.metal', 'case') && one('clock.screen-lines', 'glass') && !PANES.some((p) => keysOf[p].includes('clock.glass-overlay') || keysOf[p].includes('clock.your-own-overlay')),
+      'E5: the case metal is on Case alone, the screen lines on Glass alone, and no pane has the old overlay rows', PANES.map((p) => p + ':' + keysOf[p].join('/')).join(' | '));
     ok(!PANES.some((p) => keysOf[p].includes('clock.glass-surfaces')), 'E5: the old hint row pointing between the surfaces is gone');
   }
   // D43 P5d.3 made the presets' date, day and month windows wheels; a window is still a part

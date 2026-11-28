@@ -299,6 +299,47 @@ require('../clock-host.js');
   }
 
   ctl.stopTimer && ctl.stopTimer();
+  // ---- v1.9.8 (owner 2026-11-28): the frame inspector closes ----------------------------------
+  // The strip under the stage (the bank, Frame 02 / 8, the seam check) had no way out once shown.
+  // Now: an x with an accessible name, Escape while focus is in it, and the toggle that opened it
+  // closing it again; closing puts the stage back to normal playback.
+  {
+    const flat2 = (n, out) => { out = out || []; if (Array.isArray(n)) n.forEach((k) => flat2(k, out)); else if (n && typeof n === 'object') { out.push(n); flat2(n.kids, out); } return out; };
+    const strip = () => { const el = app.panes.overlay(c); return el.type(el.props); };
+    const tool = () => { const el = app.panes.tool(c); return flat2(el.type(el.props)); };
+    const wait = () => new Promise((r) => setTimeout(r, 0));
+    ctl.setState({ diag: false, playing: true, slow: false }); await wait();
+    ok(strip() === null, 'frame inspector: shut, nothing is drawn under the stage');
+    const tog = () => tool().filter((n) => n.type === 'button' && (n.kids || []).join('') === '\u2317')[0];
+    ok(!!tog() && tog().props['aria-pressed'] === 'false', 'frame inspector: the toggle says it is off', tog() && tog().props['aria-pressed']);
+    tog().props.onClick(); await wait();
+    let S2 = strip();
+    ok(!!S2 && S2.props.role === 'region', 'frame inspector: the toggle opens the strip, a named region', S2 && S2.props.role);
+    ok(tog().props['aria-pressed'] === 'true', 'frame inspector: and the toggle says it is on');
+    const x = flat2(S2).filter((n) => n.type === 'button' && n.props && n.props['aria-label'] === 'Close the frame inspector')[0];
+    ok(!!x && (x.kids || []).join('') === '\u00d7', 'frame inspector: an x with the accessible name Close the frame inspector', x && JSON.stringify(x.props));
+    // stepping a frame pauses the stage; the x closes and plays again
+    const step = flat2(S2).filter((n) => n.type === 'button' && (n.kids || []).join('') === '\u2192')[0];
+    step.props.onClick(); await wait();
+    ok(ctl.state.playing === false, 'frame inspector: stepping a frame pauses the stage');
+    ctl.setState({ slow: true }); await wait();
+    x.props.onClick(); await wait();
+    ok(strip() === null && ctl.state.diag === false, 'frame inspector: the x closes it');
+    ok(ctl.state.playing === true && ctl.state.slow === false, 'frame inspector: closing plays the stage again at its own pace', JSON.stringify([ctl.state.playing, ctl.state.slow]));
+    // Escape while focus is in it
+    tog().props.onClick(); await wait();
+    S2 = strip(); let stopped = false;
+    S2.props.onKeyDown({ key: 'Tab', stopPropagation() {} }); await wait();
+    ok(!!strip(), 'frame inspector: another key leaves it open');
+    S2.props.onKeyDown({ key: 'Escape', stopPropagation() { stopped = true; } }); await wait();
+    ok(strip() === null && stopped, 'frame inspector: Escape closes it, and goes no further');
+    // the toggle closes it too, back to playback
+    tog().props.onClick(); await wait();
+    flat2(strip()).filter((n) => n.type === 'button' && (n.kids || []).join('') === '\u2190')[0].props.onClick(); await wait();
+    tog().props.onClick(); await wait();
+    ok(strip() === null && ctl.state.playing === true, 'frame inspector: the toggle that opened it closes it, playing again');
+  }
+
   console.log((fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'RESULT: PASS — ' + checked + ' checks'));
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw ' + (e && e.stack || e)); process.exit(1); });

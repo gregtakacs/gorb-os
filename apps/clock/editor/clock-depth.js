@@ -20,7 +20,7 @@
   "case": { "look": ["clock.metal"] },
   "outer": { "look": ["clock.strength", "clock.temperature", "clock.from"],
              "fine": ["clock.hue", "clock.colour-tint"] },
-  "glass": { "look": ["clock.glass-overlay", "clock.your-own-overlay", "clock.screen-lines", "clock.on-the-orb"],
+  "glass": { "look": ["clock.screen-lines", "clock.on-the-orb"],
              "fine": ["clock.overlay-blend", "clock.overlay-strength", "clock.overlay-size", "clock.overlay-rotate", "clock.overlay-across", "clock.overlay-up",
                       "clock.line-strength", "clock.line-spacing", "clock.line-weight"] },
   "sound": { "look": ["clock.voice", "clock.pattern", "clock.chime-hour"],

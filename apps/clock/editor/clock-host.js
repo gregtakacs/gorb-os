@@ -45,6 +45,20 @@
     '.wc-cards{display:grid;grid-template-columns:1fr;gap:6px}.wc-card{text-align:left;white-space:normal;padding:8px 10px;border-radius:var(--r)}',
     '.wc-card b{display:block;font-weight:600}.wc-card span{display:block;color:inherit;opacity:.75;font-size:11px;margin-top:2px}',
     '.wc-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}',
+    // v1.9.8: the Glass picker: crystal and photo tiles in one grid, each choice ringed and ticked
+    '.wc-gp-cap{font-size:11px;color:var(--mut);margin:8px 0 4px;text-transform:uppercase;letter-spacing:.04em}',
+    '.wc-gp-row{display:grid;grid-template-columns:repeat(auto-fill,minmax(68px,1fr));gap:6px}',
+    '.wc-gp-tile{position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 4px 6px;background:var(--raise);border:1px solid var(--line-2);border-radius:10px;color:var(--fg);cursor:pointer;min-width:0}',
+    '.wc-gp-tile canvas{display:block;width:100%;max-width:96px;height:auto;aspect-ratio:1;border-radius:50%}',
+    '.wc-gp-tile.on{border-color:var(--prim);box-shadow:0 0 0 2px var(--prim) inset}',
+    '.wc-gp-tile:focus-visible{outline:2px solid var(--prim);outline-offset:2px}',
+    '.wc-gp-check{position:absolute;top:4px;right:4px;width:18px;height:18px;border-radius:50%;background:var(--prim);color:var(--prim-fg);font-size:12px;line-height:18px;text-align:center}',
+    '.wc-gp-name{font-size:11px;line-height:1.2;text-align:center;overflow-wrap:anywhere}',
+    '.wc-gp-plus{display:flex;align-items:center;justify-content:center;width:100%;max-width:96px;aspect-ratio:1;border-radius:50%;border:1px dashed var(--line-2);font-size:26px;color:var(--mut)}',
+    '.wc-gp-own{font-size:11px;margin-top:4px}',
+    // v1.9.8: the frame inspector's close, top right of the strip
+    '.wc-diag{padding-right:32px}',
+    '.wc-diag-x{position:absolute;top:2px;right:2px;width:24px;height:24px;padding:0;line-height:22px;font-size:16px}',
     // E4: a tile's name wraps under its picture rather than running into the next tile
     '.wc-tile{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:var(--r);border:1px solid;cursor:pointer;font-size:11px;line-height:1.25;min-width:0;text-align:center;white-space:normal;overflow-wrap:break-word}',
     '.wc-grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}',
@@ -319,7 +333,10 @@
   function Overlay(c) {
     var Rv = useCtl(c);
     if (!Rv.diagOpen) return null;
-    return h('div', { className: 'st-diag' },
+    // v1.9.8: the strip closes by its x, by Escape while focus is in it, or by the toggle (⌗)
+    return h('div', { className: 'st-diag wc-diag', role: 'region', 'aria-label': CW('clock.diagnostics'),
+        onKeyDown: function (e) { if (e && e.key === 'Escape' && Rv.closeDiag) { if (e.stopPropagation) e.stopPropagation(); Rv.closeDiag(); } } },
+      h('button', { type: 'button', className: 'ui-ghost wc-diag-x', onClick: Rv.closeDiag, 'aria-label': Rv.closeDiagLabel, title: Rv.closeDiagLabel }, '\u00d7'),
       h('div', { className: 'ui-mono ui-mut' }, Rv.metaLabel),
       h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' } },
         h('span', { className: 'ui-mono', style: { minWidth: '110px' } }, Rv.frameLabel),
@@ -337,13 +354,61 @@
       T.render ? h('span', { className: 'ui-mut st-lab' }, CW('clock.render')) : null, seg(T.render),
       T.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: T.wipe.value, onChange: T.wipe.on, title: CW('clock.where-the-split-sits'), style: { width: '120px' } }) : null,
       h('button', { className: cx('ui-ghost', g.cls), onClick: Rv.pickGuide, title: CW('clock.label-the-alignment-guide-auto-shows', { label: g.label || CW('clock.guide') }) }, '⌖'),
-      h('button', { className: cx('ui-ghost', Rv.diagCls), onClick: Rv.toggleDiag, title: CW('clock.diagnostics-frame-stepping-the-seam') }, '⌗'));
+      h('button', { className: cx('ui-ghost', Rv.diagCls), onClick: Rv.toggleDiag, 'aria-pressed': Rv.diagOpen ? 'true' : 'false',
+        'aria-label': Rv.diagLabel, title: CW('clock.diagnostics-frame-stepping-the-seam') }, '⌗'));
   }
   function tiles(opts, sz) {
     return h('div', { className: 'wc-tiles' }, list(opts).map(function (t, i) {
       return h('div', { key: i, className: 'wc-tile', onClick: t.pick, title: t.label || t.name || undefined, style: { borderColor: t.bd, background: t.bg, color: t.fg } },
         h('canvas', { ref: t.ref, width: sz, height: sz, style: { display: 'block', width: '100%', height: 'auto', borderRadius: '50%' } }), t.label || t.name || '');
     }));
+  }
+  /* v1.9.8 (owner 2026-11-28): one Glass picker. Two radio groups in one grid: the crystal, then
+   * what lies in the glass (No photo, the stock, Your own picture last), every tile the real
+   * result, the crystal and the photo each marked (a ring and a check). Arrow keys move the choice
+   * inside a group; Your own picture is chosen with Enter, Space or a click, which opens this
+   * computer's file chooser or Your library, as the host offers. */
+  function GlassPick(p) {
+    var gp = p.gp || {}, libS = R.useState(false), fileRef = R.useRef ? R.useRef(null) : { current: null };
+    var files = S && S.hostFiles ? S.hostFiles() : true, lib = S && S.hostLibrary ? S.hostLibrary() : false;
+    var ownOf = function (o) {
+      if (files && fileRef.current && typeof fileRef.current.click === 'function') fileRef.current.click();
+      else if (lib) libS[1](true);
+    };
+    var choose = function (o) { if (o.own) ownOf(o); else if (o.pick) o.pick(); };
+    var group = function (g, gi) {
+      var opts = list(g && g.opts), cur = 0;
+      opts.forEach(function (o, i) { if (o.on) cur = i; });
+      var keys = function (e) {
+        var k = e && e.key, step = k === 'ArrowRight' || k === 'ArrowDown' ? 1 : k === 'ArrowLeft' || k === 'ArrowUp' ? -1 : 0;
+        var go = k === 'Home' ? 0 : k === 'End' ? opts.length - 1 : step ? (cur + step + opts.length) % opts.length : -1;
+        if (go < 0 || !opts.length) return;
+        if (e.preventDefault) e.preventDefault();
+        var t = opts[go], btn = e.currentTarget && e.currentTarget.querySelectorAll ? e.currentTarget.querySelectorAll('[role="radio"]')[go] : null;
+        if (btn && btn.focus) btn.focus();
+        if (!t.own && t.pick) t.pick();          // a crystal or a photo follows the focus; your own waits for a press
+      };
+      return h(R.Fragment, { key: 'g' + gi },
+        h('div', { className: 'wc-gp-cap', id: 'wc-gp-' + gi }, g.label),
+        h('div', { className: 'wc-gp-row', role: 'radiogroup', 'aria-labelledby': 'wc-gp-' + gi, onKeyDown: keys },
+          opts.map(function (o, i) {
+            return h('button', { key: o.key, type: 'button', role: 'radio', 'aria-checked': o.on ? 'true' : 'false', tabIndex: i === cur ? 0 : -1,
+                className: cx('wc-gp-tile', o.on && 'on', o.own && !o.has && 'add'), title: o.own ? (o.name ? o.label + ': ' + o.name : o.tip || o.label) : o.label,
+                onClick: function () { choose(o); } },
+              o.own && !o.has ? h('span', { className: 'wc-gp-plus', 'aria-hidden': 'true' }, '+')
+                : h('canvas', { ref: o.ref, width: 96, height: 96, 'aria-hidden': 'true' }),
+              o.on ? h('span', { className: 'wc-gp-check', 'aria-hidden': 'true' }, '\u2713') : null,
+              h('span', { className: 'wc-gp-name' }, o.label));
+          })));
+    };
+    var ownT = list(gp.photo && gp.photo.opts).filter(function (o) { return o.own; })[0];
+    return h('div', { className: 'wc-gp', role: 'group', 'aria-label': gp.label },
+      h('div', { className: 'wc-sec first' }, gp.label),
+      group(gp.crystal, 0), group(gp.photo, 1),
+      ownT && ownT.name ? h('div', { className: 'wc-gp-own ui-mut' }, ownT.name) : null,
+      ownT && files ? h('input', { ref: fileRef, type: 'file', accept: ownT.accept, onChange: ownT.onFile, hidden: true, tabIndex: -1, 'aria-hidden': 'true' }) : null,
+      ownT && lib && libS[0] ? h(S.LibraryPicker, { open: true, kind: ownT.kind, accept: ownT.accept,
+        onPick: function (pk) { libS[1](false); ownT.lib(pk); }, onClose: function () { libS[1](false); } }) : null);
   }
   function Right(c) {
     // the host's palette (Your colours), read by the class's colour rows (its fieldKit)
@@ -365,7 +430,7 @@
         })) : null,
         // E5: Case and Glass are panes of their own, each with its own tiles
         Rv.isCase ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('clock.case')), tiles(Rv.caseOpts, 112)) : null,
-        Rv.isGlass ? h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('layer.glass')), tiles(Rv.glassOpts, 112)) : null,
+        Rv.isGlass ? (Rv.glassPick ? h(GlassPick, { gp: Rv.glassPick }) : h(R.Fragment, null, h('div', { className: 'wc-sec first' }, CW('layer.glass')), tiles(Rv.glassOpts, 112))) : null,
         h(S.Fields, F)),
       Rv.hasDel ? h('div', { className: 'wc-ifoot' }, h('button', { className: 'ui-danger', onClick: Rv.delSel }, CW('clock.remove-dellabel', { dellabel: Rv.delLabel }))) : null);
   }

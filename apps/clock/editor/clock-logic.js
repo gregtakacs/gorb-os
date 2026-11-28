@@ -72,7 +72,7 @@ class Component extends DCLogic {
     ['movement', '1', CW('layer.movement'), CW('clock.static-plate-inner-light')],
   ];
   base = null; gt = []; faces = {}; budgetStats = null; _artKey = null; _ftier = 15; _ftierKey = null; _ftierOcc = null; _rpDiag = null; _occCover = -1; _bk = null; _bp = 0; _Lk = null; _L = null; _mbc = null; _occ = null; _occKey = null; _bi = null; _biKey = null; _hbFps = 0; _rmTimer = 0; _rmAt = 0; _shLast = 0; _opLast = 0; _liveKey = null; _livePending = null; _liveTimer = 0; _liveBusy = false; _plan4 = null;
-  dialEls = {}; styleEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; glassTileEls = {}; artEls = {}; cbs = {};
+  dialEls = {}; styleEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; glassTileEls = {}; gpEls = {}; artEls = {}; cbs = {};
   mainRef = React.createRef();
   paneRef = React.createRef();
   cfg() {
@@ -1080,30 +1080,97 @@ class Component extends DCLogic {
     }
     x.globalAlpha = opacity == null ? 0.74 : opacity; x.drawImage(t, 0, 0); x.restore();
   }
-  /* The Glass pane's rows below the host's glass tiles: the overlay (its choice, your own picture,
-   * then its numbers in Fine-tune), the CRT lines, and what both cost on the orb. */
+  /* ---- v1.9.8 (owner 2026-11-28): one Glass picker ----
+   * The Glass pane had two pickers: the crystal (Domed, Flat sapphire, Box acrylic, No glass) and a
+   * Glass overlay row whose tiles showed the plain clock, so they read as a second, unrelated choice.
+   * Now one picker: the crystal tiles, then the photo tiles (None, the stock, Your own picture last),
+   * each tile the real result at 10:09:36 -- a crystal tile with the photo the design wears laid in
+   * it, a photo tile under the crystal the design has -- so picking a photo keeps the crystal. The
+   * crystal and the photo are each marked. The design's fields are unchanged (glassStyle and
+   * schema 5's glare): a pick writes exactly what the two old rows wrote. */
+  // what a photo tile lays in the glass: the design's own numbers for the photo it wears, a
+  // stock photo's defaults otherwise; null for None or a photo whose picture is not here
+  glassPhotoOf(key) {
+    const E = window.WatchEngine, D = this.design() || {}, gl = D.glare && D.glare.art ? D.glare : null;
+    const wearing = !gl ? 'none' : (this.glassStockOf(gl.art) || {}).key || 'own';
+    if (key === 'none') return null;
+    if (gl && key === wearing) {
+      const a = E.assetGet(gl.art);
+      return a && a.el ? { el: a.el, mode: gl.mode, opacity: gl.opacity == null ? 0.5 : +gl.opacity, scale: gl.scale == null ? 1 : +gl.scale, rotate: +gl.rotate || 0, x: +gl.x || 0, y: +gl.y || 0 } : null;
+    }
+    const st = (this._glassStock || []).find((x) => x.key === key);
+    return st && st.el ? { el: st.el, mode: st.mode || (this.artOpaque(st.el) ? 'light' : 'asis'), opacity: st.opacity, scale: st.scale, rotate: 0, x: 0, y: 0 } : null;
+  }
+  // a photo laid as the engine lays design.glare (glareLayer): the cover box at its scale, turned and
+  // moved, Light only or as it is, at its strength, inside the round glass
+  layGlassPhoto(x, ph) {
+    const S = 466, C = 233, el = ph.el, w = el.naturalWidth || el.width || 1, h = el.naturalHeight || el.height || 1;
+    const cov = S * Math.max(0.1, Math.min(2.5, ph.scale || 1)), k = Math.max(cov / w, cov / h), dw = w * k, dh = h * k;
+    const t = document.createElement('canvas'); t.width = t.height = S;
+    const tx = t.getContext('2d');
+    tx.translate(C + (ph.x || 0), C + (ph.y || 0)); tx.rotate(((ph.rotate || 0) * Math.PI) / 180); tx.drawImage(el, -dw / 2, -dh / 2, dw, dh); tx.setTransform(1, 0, 0, 1, 0, 0);
+    if (ph.mode !== 'asis') {
+      try {
+        const id = tx.getImageData(0, 0, S, S), d = id.data;
+        for (let i = 0; i < d.length; i += 4) { const m = Math.max(d[i], d[i + 1], d[i + 2]); if (!m) { d[i + 3] = 0; continue; } const q = 255 / m; d[i] = Math.min(255, Math.round(d[i] * q)); d[i + 1] = Math.min(255, Math.round(d[i + 1] * q)); d[i + 2] = Math.min(255, Math.round(d[i + 2] * q)); d[i + 3] = Math.round((d[i + 3] * m) / 255); }
+        tx.putImageData(id, 0, 0);
+      } catch (e) { /* the photo as it is */ }
+    }
+    x.save(); x.beginPath(); x.arc(C, C, 221, 0, Math.PI * 2); x.clip();
+    x.globalAlpha = ph.opacity == null ? 0.74 : ph.opacity; x.drawImage(t, 0, 0); x.restore();
+  }
+  // one tile: 'c:<crystal>' wears the design's photo, 'p:<photo>' sits under the design's crystal
+  drawGlassPick(key) {
+    const el = this.gpEls[key], fc = this.face(); if (!el || !fc || !this.gt || !this.gt[0]) return;
+    const E = window.WatchEngine, s = this.state, D = this.design() || {}, gl = D.glare && D.glare.art ? D.glare : null;
+    const crystal = key.startsWith('c:') ? key.slice(2) : s.glassStyle || 'domed';
+    const photo = key.startsWith('p:') ? key.slice(2) : !gl ? 'none' : (this.glassStockOf(gl.art) || {}).key || 'own';
+    const sc = this.scr(), x = sc.getContext('2d'), d = new Date(); d.setHours(10, 9, 36, 0);
+    E.compose(x, this.base, this.gt[0], fc, d, { glass: 1, outer: 1 });
+    x.drawImage(E.glassLayer({ ...this.opts(), glassStyle: crystal }), 0, 0);
+    const ph = this.glassPhotoOf(photo);
+    if (ph) this.layGlassPhoto(x, ph);
+    x.drawImage(fc.outer, 0, 0);
+    const out = el.getContext('2d'); out.clearRect(0, 0, el.width, el.height);
+    out.save(); out.beginPath(); out.arc(el.width / 2, el.height / 2, el.width / 2, 0, Math.PI * 2); out.clip();
+    out.drawImage(sc, 0, 0, 466, 466, 0, 0, el.width, el.height); out.restore();
+    this.primeStage();   // glassLayer set the engine's lights for that crystal
+  }
+  // every tile again, one per tick, when the watch, the crystal, the photo or the stock moved
+  glassPickThumbs() {
+    const tok = (this._gpTok = (this._gpTok || 0) + 1), keys = Object.keys(this.gpEls).filter((k) => this.gpEls[k]);
+    const run = (i) => { if (i >= keys.length || tok !== this._gpTok) return; setTimeout(() => { if (tok !== this._gpTok) return; this.drawGlassPick(keys[i]); run(i + 1); }, 20); };
+    run(0);
+  }
+  // the picker's two groups, as the host draws them
+  glassPickVals(optName) {
+    const E = window.WatchEngine, s = this.state, D = this.design() || {}, gl = D.glare && D.glare.art ? D.glare : null;
+    this.loadGlassStock();
+    const stock = this._glassStock || [], cur = gl ? this.glassStockOf(gl.art) : null, own = gl && !cur ? E.assetGet(gl.art) : null;
+    const wearing = !gl ? 'none' : cur ? cur.key : 'own';
+    const tile = (key, label, on, pick, extra) => Object.assign({ key, label, on, pick, ref: this.cb('gpEls', key, (k) => this.drawGlassPick(k)) }, extra || {});
+    const crystal = Object.entries(E.GLASS_STYLES).map(([id, label]) => tile('c:' + id, optName(E.GLASS_STYLES, id, label), id === (s.glassStyle || 'domed'), () => this.setState({ glassStyle: id })));
+    const photo = [tile('p:none', CW('clock.no-photo'), wearing === 'none', () => this.setGlare(null))]
+      .concat(stock.map((st) => tile('p:' + st.key, st.name, wearing === st.key, () => this.pickGlassStock(st))));
+    // Your own picture, last: a file (where the host takes one) or Your library (where it offers it);
+    // while the design wears one it is drawn and marked, and choosing again replaces it
+    photo.push(tile('p:own', CW('clock.your-own-overlay'), wearing === 'own', null, {
+      own: true, has: wearing === 'own', tip: CW.hint('clock.your-own-overlay'),
+      name: wearing === 'own' ? (E.assetReady(gl.art) ? (own && own.name) || CW('clock.your-picture') : CW('clock.missing-pick-it-again')) : '',
+      accept: 'image/png,image/svg+xml', kind: 'picture',
+      onFile: (e) => { const file = e && e.target && e.target.files && e.target.files[0]; if (e && e.target) e.target.value = ''; if (file) this.pickArt(file, CW('clock.the-glass-overlay'), (id) => this.pickGlassOwn(id)); },
+      lib: (pk) => this.pickLibraryArt(pk, CW('clock.the-glass-overlay'), (id) => this.pickGlassOwn(id)) }));
+    return { label: CW('layer.glass'), crystal: { label: CW('clock.glass-crystal'), opts: crystal }, photo: { label: CW('clock.glass-overlay-head'), opts: photo } };
+  }
+  /* The Glass pane's rows below the picker: the photo's numbers (Fine-tune), the CRT lines, and
+   * what both cost on the orb. */
   glassFields(K) {
-    const { H, Rg, Sl, Ch, Nt, Fi, mk, Rd } = K, E = window.WatchEngine, s = this.state, G = window.GorbBake;
+    const { H, Rg, Ch, Nt, mk, Rd } = K, E = window.WatchEngine, s = this.state, G = window.GorbBake;
     this.loadGlassStock();
     const D3 = this.design() || {}, crt = D3.crt || null, gl = D3.glare && D3.glare.art ? D3.glare : null;
     const putC = (p) => this.upd((d) => { d.crt = p === null ? undefined : Object.assign({ strength: 0.35, spacing: 3, weight: 1 }, d.crt || {}, p); });
-    const stock = this._glassStock || [], cur = gl ? this.glassStockOf(gl.art) : null, own = gl && !cur ? E.assetGet(gl.art) : null;
-    const out = [H(CW.label('clock.glass-overlay-head'), 'case-glare')];
-    // the choice: None, every stock overlay, and (when the design wears one) your own picture
-    // each tile drawn once when it mounts (a ref kept per tile, as the case tiles are), so a slider's
-    // every move does not redraw the dial under three tiles; your picture's tile is keyed by its look
-    const tile = (k, el, mode, op) => this.cb('glassTileEls', k, () => this.drawGlassTile(this.glassTileEls[k], el, mode, op));
-    const opts = [{ v: 'none', label: CW('clock.none') }].concat(stock.map((st) => ({ v: st.key, label: st.name, draw: tile(st.key, st.el, st.mode || 'light', st.opacity) })));
-    if (gl && !cur) opts.push({ v: 'own', label: CW('clock.your-picture'), draw: tile('own:' + gl.art + ':' + gl.mode + ':' + gl.opacity, own && own.el, gl.mode, gl.opacity == null ? 0.5 : +gl.opacity) });
-    out.push(Sl(CW.label('clock.glass-overlay'), !gl ? 'none' : cur ? cur.key : 'own', opts, (v) => {
-      if (v === 'none') { this.setGlare(null); return; }
-      if (v === 'own') return;
-      const st = stock.find((x) => x.key === v);
-      if (st) this.pickGlassStock(st);
-    }));
-    out.push(Fi(CW.label('clock.your-own-overlay'), (e) => { const file = e.target.files && e.target.files[0]; if (!file) return; this.pickArt(file, CW('clock.the-glass-overlay'), (id) => this.pickGlassOwn(id)); },
-      gl ? (E.assetReady(gl.art) ? (cur ? cur.name : (own && own.name) || CW('clock.your-picture')) : CW('clock.missing-pick-it-again')) : '', 'image/png,image/svg+xml',
-      (pk) => this.pickLibraryArt(pk, CW('clock.the-glass-overlay'), (id) => this.pickGlassOwn(id))));
+    // v1.9.8: the choice is the picker's (glassPickVals); the photo's numbers head under its name
+    const out = gl ? [H(CW.label('clock.glass-overlay-head'), 'case-glare')] : [];
     if (gl) {
       const op = gl.opacity == null ? 0.5 : +gl.opacity, sc = gl.scale == null ? 1 : +gl.scale;
       const modes = [{ v: 'light', label: CW('clock.light-only') }, { v: 'asis', label: CW('clock.as-it-is') }].concat(gl.mode === 'luma' ? [{ v: 'luma', label: CW('clock.white-light') }] : []);
@@ -1657,6 +1724,9 @@ class Component extends DCLogic {
     if (fk !== this._fk) { this._fk = fk; this.drawLayers(); this.drawHandOpts(); this.drawArtThumbs(); }
     const ck = JSON.stringify([this.opts(), this.state.dial, !!this.gt[0]]);
     if (ck !== this._ck && this.gt[0] && !this.drag) { this._ck = ck; this.caseThumbs(); }
+    // v1.9.8: the Glass picker's tiles follow the watch, the crystal, the photo and the stock
+    const gk = this.state.tab === 'glass' ? JSON.stringify([this.opts(), this.design(), this.state.glassStockN || 0, !!this.gt[0], this._fk]) : '';
+    if (gk && gk !== this._gk && this.gt[0] && !this.drag) { this._gk = gk; this.glassPickThumbs(); }
     const tk = JSON.stringify([this.opts(), this.state.designs, !!this.gt[0]]);
     if (tk !== this._tk && this.gt[0] && !this.drag) { this._tk = tk; this.dialThumbs(); }
     if (this._tab !== this.state.tab + '|' + this.state.sel) { this._tab = this.state.tab + '|' + this.state.sel; this.drawHandOpts(); this.drawArtThumbs(); }
@@ -4713,7 +4783,10 @@ class Component extends DCLogic {
       isStart: step === 'start',
       hasTabReset: step === 'start' ? false : v.hasTabReset,   // P1-7: the inspector's Reset is one part's, and the start step selects nothing
       isComps: step === 'parts' && (v.isComps || (v.isHands && !(s.selKind === 'hand' && s.sel != null))), isHands: v.isHands && step === 'parts' && s.selKind === 'hand' && s.sel != null,
-      diagOpen: !!s.diag, diagLabel: (s.diag ? CW('clock.hide-diagnostics') : CW('clock.diagnostics')), toggleDiag: () => this.setState((x) => ({ diag: !x.diag })), diagCls: s.diag ? 'on' : '',
+      diagOpen: !!s.diag, diagLabel: (s.diag ? CW('clock.hide-diagnostics') : CW('clock.diagnostics')), toggleDiag: () => this.setState((x) => (x.diag ? { diag: false, playing: true, slow: false } : { diag: true })), diagCls: s.diag ? 'on' : '',
+      // v1.9.8 (owner 2026-11-28): the frame inspector closes (its x, Escape, or the toggle that
+      // opened it), and closing puts the stage back to normal playback: stepping paused it
+      closeDiag: () => this.setState({ diag: false, playing: true, slow: false }), closeDiagLabel: CW('clock.close-the-frame-inspector'),
       // D43 §4.2: the studio's chrome
       playIcon: s.playing ? '\u275a\u275a' : '\u25b6',
       // N2: Add a part opens and closes the catalogue under it, in the left pane; the selection
@@ -5859,6 +5932,7 @@ class Component extends DCLogic {
       }),
       caseOpts: ready ? Object.entries(E.CASE_STYLES).map(([id, label]) => ({ ...on(id === s.caseStyle), label: optName(E.CASE_STYLES, id, label), ref: this.cb('caseEls', id, (i) => this.drawCaseThumb('case', i)), pick: () => this.setState({ caseStyle: id }) })) : [],
       glassOpts: ready ? Object.entries(E.GLASS_STYLES).map(([id, label]) => ({ ...on(id === s.glassStyle), label: optName(E.GLASS_STYLES, id, label), ref: this.cb('glassEls', id, (i) => this.drawCaseThumb('glass', i)), pick: () => this.setState({ glassStyle: id }) })) : [],
+      glassPick: ready && s.tab === 'glass' ? this.glassPickVals(optName) : null,
       ...this.stackVals(),
       layers: this.LAYERS.map(([id, n, name, note]) => ({
         ref: this.cb('layerEls', id, (i) => this.drawLayer(i)), num: n, name, note,

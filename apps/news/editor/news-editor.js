@@ -176,10 +176,12 @@
     if (!b) return;
     if (!(c.ui && c.ui.built && c.ui.built.key === k) && c.setUi) c.setUi(function (u) { return Object.assign({}, u, { built: { key: k, b: b } }); });
     var vk = k + '|' + JSON.stringify(c.view || {}) + '|' + JSON.stringify(c.hidden || {}), m = c.memo;
-    if (m.newsKey !== vk || !m.newsImg) {
+    // drawn again for a new view or a new build (while a build is pending the last one stands, so
+    // the key alone would keep the old picture once the new build lands)
+    if (m.newsKey !== vk || m.newsB !== b || !m.newsImg) {
       var px = frame(b, c.view, c.hidden), im = x.createImageData(G, G);
       im.data.set(px);
-      m.newsImg = im; m.newsKey = vk;
+      m.newsImg = im; m.newsKey = vk; m.newsB = b;
     }
     x.putImageData(m.newsImg, 0, 0);
   }
@@ -214,6 +216,8 @@
       fineTip: NW('news.depth.fine-tip'), wmTip: NW('news.depth.wm-tip') },
     picture: picture,
     steps: STEPS.map(function (s) { return [s[0], NW(s[1])]; }),
+    // the steps are a Go to menu and the parts list reaches every one (the clock's and flights' choice)
+    nav: 'list',
     parts: [
       { id: 'plate', label: NW('news.step.plate'), icon: '◎', note: function (d) { return NW('news.part.' + (d.plate && d.plate.kind || 'gradient')); } },
       { id: 'masthead', label: NW('news.step.masthead'), icon: 'N', note: function (d) { return d.masthead ? d.masthead.text : ''; } },

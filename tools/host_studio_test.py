@@ -183,6 +183,11 @@ int main(void)
             const int v = orb_studio_core_judge(&sm, ok, st, ra, rnd, &w);
             printf("JUDGE %d %u %d %d %d\n", v, w, sm.state, sm.why, sm.fails); }
         else if (op == 'R') { unsigned ra; sscanf(a, "%u %u", &ra, &rnd); printf("RETRY %u\n", orb_studio_core_retry_ms(ra, rnd)); }
+        else if (op == 'y') {                 /* y <transport ok> <status> <retry-after> <tries done> <rnd>: a busy download's wait */
+            int ok_, st_, tr_; unsigned ra;
+            sscanf(a, "%d %d %u %d %u", &ok_, &st_, &ra, &tr_, &rnd);
+            printf("BUSY %u\n", orb_studio_core_dl_busy_ms(ok_ != 0, st_, ra, tr_, rnd));
+        }
         else if (op == 'K') { char id[200]; if (unhexb(a, id, sizeof id) < 0) { puts("BAD"); continue; }
             printf("BROKE %d\n", orb_studio_core_fetch_broke(&sm, id)); }
         else if (op == 'k') { char id[200]; if (unhexb(a, id, sizeof id) < 0) { puts("BAD"); continue; }
@@ -852,6 +857,18 @@ def core_checks(exe):
             vals = [retry(ra, rnd) for rnd in (0, 1, 1000, 2000, 2001, 4000, 123456789, 4294967295)]
             ck("F3 Retry-After %d waits %d..%d ms" % (ra, lo, hi), all(lo <= v <= hi for v in vals))
             ck("F3 Retry-After %d's jitter reaches both ends" % ra, min(vals) == lo and max(vals) == hi)
+        # v1.9.10 (bench v1.9.9 B2): a busy download's bounded wait
+        def busy(ok, st, ra, tries, rnd=0):
+            return int(c.op("y %d %d %d %d %d" % (ok, st, ra, tries, rnd)).split()[1])
+        ck("B2-2 a 429 download waits its Retry-After", busy(1, 429, 5, 1) == 5000 and busy(1, 503, 5, 2) == 5000)
+        ck("B2-2 no Retry-After waits the default", busy(1, 429, 0, 1) == 15000)
+        ck("B2-2 one wait is capped at 60 s, jitter included",
+           busy(1, 429, 600, 1) == 60000 and all(busy(1, 503, 59, 1, r) <= 60000 for r in (0, 2000, 4294967295))
+           and busy(1, 503, 50, 1, 2000) == 60000)
+        ck("B2-2 %d tries in all: the wait after the %dth is none" % (4, 4),
+           busy(1, 429, 5, 3) == 5000 and busy(1, 429, 5, 4) == 0 and busy(1, 429, 5, 9) == 0 and busy(1, 429, 5, 0) == 0)
+        ck("B2-2 only 429 and 503 are a busy site; a refusal or a lost line is not",
+           all(busy(ok, st, 5, 1) == 0 for ok, st in ((1, 200), (1, 403), (1, 404), (1, 500), (0, 429), (0, 0))))
         c.op("I"); c.op("S 0 0")
         r = c.op("J 1 429 5 0")
         ck("F3 429 waits Retry-After and counts no failure", r == "JUDGE 1 5000 1 0 0")

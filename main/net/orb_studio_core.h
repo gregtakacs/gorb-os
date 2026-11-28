@@ -519,6 +519,18 @@ int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd);
 /** The prompt's body (§9.5), ASCII, at most cap - 1: "weather v1.9.1, pomodoro v1.9.2.
  *  firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now". */
 void orb_studio_core_prompt(const orb_studio_updates_t *u, char *out, size_t cap);
+#define ORB_STUDIO_PROMPT_MAX 160       /* the prompt's body: the confirm card's ORB_CONFIRM_BODY_MAX */
+/* v1.9.10: the steps one "yes" to the prompt runs, the firmware counted as the last one (the
+ * pill reads "update 1/3", "update 2/3", "firmware 3/3"). */
+int  orb_studio_core_steps(int n_apps, bool fw_now);
+/* v1.9.10 (bench v1.9.9 B2): a download (firmware or app) the site answered 429 or 503 is a busy
+ * site, not a refusal. The wait before try tries_done + 1, in ms: the Retry-After (a default when
+ * it named none) capped at ORB_STUDIO_DL_BUSY_CAP_S, + 0..20 % jitter within that cap. 0 = no
+ * further try: not a busy answer, or ORB_STUDIO_DL_BUSY_TRIES tries already made. */
+#define ORB_STUDIO_DL_BUSY_TRIES 4      /* tries in all, the first one included */
+#define ORB_STUDIO_DL_BUSY_CAP_S 60u    /* the longest one wait                  */
+uint32_t orb_studio_core_dl_busy_ms(bool transport_ok, int status, uint32_t retry_after_s,
+                                    int tries_done, uint32_t rnd);
 
 /* ---- OM F3 (§4): the glass's fetch-and-confirm words ------------------------------------------ */
 

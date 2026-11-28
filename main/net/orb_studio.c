@@ -111,6 +111,8 @@ static bool               s_checkin_on = true;
 static uint8_t            s_resets;        /* boots since the last check-in, this one included */
 static int64_t            s_checkin_at;    /* the next check-in, uptime us; 0 = none planned */
 static volatile int       s_step_x, s_step_n;
+static volatile bool      s_step_fw;       /* v1.9.10: the step on the pill is the firmware's */
+static int                s_step_more;     /* v1.9.10: steps after the apps' (a firmware: 1) */
 static bool               s_bad_logged;    /* a malformed answer is logged once a session */
 /* B8, B11, B12: the radio task's further turns (its internal stack writes the flash) */
 static volatile bool      s_pend_seed;     /* write s_seed_mark */
@@ -703,7 +705,7 @@ static void take_move(bool has, const char *to)
 
 /* ---- a download into the card (§9.4 step 3) ------------------------------------------------- */
 
-enum { DL_OK = 0, DL_DAMAGED, DL_BROKE, DL_GONE, DL_CARD, DL_END };
+enum { DL_OK = 0, DL_DAMAGED, DL_BROKE, DL_GONE, DL_CARD, DL_END, DL_BUSY };
 
 typedef struct {
     orb_https_t     *h;
@@ -778,12 +780,15 @@ static void dl_cancel(dl_ctx_t *d)
  * then gives back the bulk lane and the copy arc with dl_release); anything else: the scratch is
  * gone, nothing was filed, and the lane and the arc are already given back. Each try holds the
  * lane (one body on the card at a time, the LAN doors' rule) and the arc only for its own
- * transfer: a Retry-After wait never freezes the dial or shuts the LAN doors. */
+ * transfer: a Retry-After wait never freezes the dial or shuts the LAN doors. DL_BUSY (v1.9.10,
+ * bench v1.9.9 B2): the site answered 429 or 503 on every one of ORB_STUDIO_DL_BUSY_TRIES tries,
+ * its Retry-After (at most ORB_STUDIO_DL_BUSY_CAP_S) waited between them; a busy site, not a
+ * refusal, so the caller asks again later rather than report a failure. */
 static int download(const char *path, uint32_t size, const char *sha_hex, bool theme, dl_ctx_t *d,
                     const char **why)
 {
     *why = NULL;
-    for (;;) {
+    for (int tries = 1;; tries++) {
         memset(d, 0, sizeof *d);
         d->h = s_cli;
         d->theme = theme;
@@ -806,6 +811,15 @@ static int download(const char *path, uint32_t size, const char *sha_hex, bool t
         uint8_t digest[32];
         mbedtls_sha256_finish(&s_sha, digest);
         mbedtls_sha256_free(&s_sha);
+        if (c.ok && (c.status == 429 || c.status == 503)) {   /* a busy site: bounded, then later */
+            dl_cancel(d);                              /* nothing of a refusal stays on the card */
+            const uint32_t busy = orb_studio_core_dl_busy_ms(c.ok, c.status, c.ra, tries, esp_random());
+            if (!busy) { *why = orb_studio_core_word("orb.link.work-site-busy"); return DL_BUSY; }
+            ESP_LOGI(TAG, "%s: the site is busy (%d); trying again in %u ms", path, c.status, (unsigned)busy);
+            if (nap(busy)) continue;
+            *why = orb_studio_core_word("orb.link.work-site-busy");
+            return DL_BUSY;                            /* the session ended in the wait: still no refusal */
+        }
         uint32_t wait = 0;
         lock();
         const int v = orb_studio_core_judge(&s_sm, c.ok, c.status, c.ra, esp_random(), &wait);
@@ -1048,7 +1062,7 @@ static bool take_delivery(const orb_studio_delivery_t *dv)
             unlock();
             return true;
         }
-        if (got == DL_CARD) {
+        if (got == DL_CARD || got == DL_BUSY) {
             ESP_LOGI(TAG, "delivery %s: %s; at the next poll", dv->id, why);
             return true;
         }
@@ -1145,9 +1159,12 @@ static const char *staged_word(int hc)
                                 : "orb.link.add-app-nothing");
 }
 
+/* The pill's counter: x of the whole answer's steps, the firmware that follows the apps counted
+ * (v1.9.10, bench v1.9.9 B2: "1/2, 2/2" for two apps and a firmware). The site's step report
+ * keeps its own n, the apps alone. */
 static void set_step(int x, int n)
 {
-    s_step_n = n;
+    s_step_n = n ? n + s_step_more : 0;
     s_step_x = x;
 }
 
@@ -1217,7 +1234,9 @@ static bool update_app(const orb_studio_app_upd_t *a, int x, int n)
     return ok;
 }
 
-static void run_update(void)
+/* The apps of a yes. True when a code app was copied with its restart held back: the restart
+ * is owed, and the caller makes it once, after the firmware step (restart_owed). */
+static bool run_update(void)
 {
     const int n = s_upd.n;
     uint64_t need = 0;
@@ -1239,14 +1258,25 @@ static void run_update(void)
     lock();
     orb_studio_sm_resume(&s_sm, now_us());
     unlock();
-    /* A code app that was copied with the restart held back loads at the next boot: one restart
-     * for the whole run, and the session goes on after it (owed through RTC memory). */
     const char *owed[1];
-    if (orb_app_install_owed(owed, 1) > 0) {
-        orb_studio_owe_session();
-        ESP_LOGI(TAG, "the updated apps load after a restart; the session goes on after it");
-        (void)orb_jobs_reboot_soon("site app update");
+    return orb_app_install_owed(owed, 1) > 0;
+}
+
+/* v1.9.10 (bench v1.9.9 B2): ONE restart for a whole answer. A code app copied with its restart
+ * held back loads at the next boot, and the session goes on after it (owed through RTC memory);
+ * but that restart is made only here, after the firmware step finished: armed before it, its
+ * 750 ms cut a 2.9 MB staging short. A firmware that staged has armed its own restart already
+ * (F5), and that boot loads the apps too; otherwise the apps' restart is armed now. */
+static void restart_owed(bool apps_owed, bool fw_staged)
+{
+    if (!apps_owed) return;
+    orb_studio_owe_session();
+    if (fw_staged) {
+        ESP_LOGI(TAG, "the updated apps load with the new firmware's restart; the session goes on after it");
+        return;
     }
+    ESP_LOGI(TAG, "the updated apps load after a restart; the session goes on after it");
+    (void)orb_jobs_reboot_soon("site app update");
 }
 
 /* ---- OM F3: app and firmware work items, confirmed on the glass (§4, F-D1, F-D2) ----------- */
@@ -1464,49 +1494,75 @@ static bool fw_sink(const char *buf, size_t len, void *ctx)
     return true;
 }
 
+/* fetch_firmware's three ends. FW_BUSY (v1.9.10, bench v1.9.9 B2): the site answered 429 or 503
+ * on every try (ORB_STUDIO_DL_BUSY_TRIES, its Retry-After waited between them, at most
+ * ORB_STUDIO_DL_BUSY_CAP_S each) or the session ended during a wait: not a refusal, nothing
+ * reported as final, the offer stands for the next session. */
+enum { FW_FAILED = 0, FW_STAGED = 1, FW_BUSY = 2 };
+
 /* The fetch of one firmware the glass already said yes to: the stager under the SITE policy
  * (its slot, its erasure, its signature gate, the offered size and hash enforced), io_heavy so
  * the card forgives the writer, and the restart asked ONLY after a finish that landed (F5).
  * `id` reports the result under the work key; NULL is the session's own offer, whose result
- * the site reads from the next check-in's firmware string. */
-static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, const char *id)
+ * the site reads from the next check-in's firmware string. A busy site (429/503) is tried again
+ * after its Retry-After; each try is a whole stager run (hop_open .. hop_close), so a wait never
+ * holds the jobs worker, and a busy answer feeds no byte, so nothing is erased before one lands. */
+static int fetch_firmware(const char *ver, uint32_t size, const char *sha, const char *id)
 {
     orb_io_heavy_begin();
-    orb_ota_stage_t *st = NULL;
     const char *sentence = NULL;
-    bool ok = false;
-    /* every stager call below runs on the jobs worker (the flash-hop block): flash, never here */
-    const bool hop = hop_open();
-    const esp_err_t be = hop ? stage_begin(&st, (int)size, ver, sha) : ESP_ERR_INVALID_STATE;
-    if (be == ESP_OK) {
-        char path[sizeof P_FIRMWARE + ORB_STUDIO_FW_MAX];
-        snprintf(path, sizeof path, "%s%s", P_FIRMWARE, ver);
-        fw_fetch_t f = { .st = st, .size = size };
-        const call_t c = call(s_cli, ORB_HTTPS_GET, path, NULL, 0, fw_sink, &f);
-        if (orb_ota_stage_answered(st))
-            sentence = orb_ota_stage_why(st);         /* the ladder refused while the body ran */
-        else if (c.status == 404)
-            sentence = orb_studio_core_word("orb.link.work-gone");
-        else if (c.status != 200)
-            sentence = orb_studio_core_word("orb.link.work-site-refused");
-        else if (f.declared_bad)                      /* not the size offered: not one byte fed */
-            sentence = orb_studio_core_word("orb.link.work-damaged");
-        else if (f.broke)                             /* the session ended under the body */
-            sentence = orb_studio_core_word("orb.link.work-broke-off");
-        else if (stage_finish(st) == ESP_OK)
-            ok = true;
-        else
+    bool ok = false, busy = false;
+    for (int tries = 1;; tries++) {
+        orb_ota_stage_t *st = NULL;
+        call_t c = { 0 };
+        sentence = NULL;
+        busy = false;
+        /* every stager call below runs on the jobs worker (the flash-hop block): flash, never here */
+        const bool hop = hop_open();
+        const esp_err_t be = hop ? stage_begin(&st, (int)size, ver, sha) : ESP_ERR_INVALID_STATE;
+        if (be == ESP_OK) {
+            char path[sizeof P_FIRMWARE + ORB_STUDIO_FW_MAX];
+            snprintf(path, sizeof path, "%s%s", P_FIRMWARE, ver);
+            fw_fetch_t f = { .st = st, .size = size };
+            c = call(s_cli, ORB_HTTPS_GET, path, NULL, 0, fw_sink, &f);
+            if (orb_ota_stage_answered(st))
+                sentence = orb_ota_stage_why(st);     /* the ladder refused while the body ran */
+            else if (c.status == 404)
+                sentence = orb_studio_core_word("orb.link.work-gone");
+            else if (c.ok && (c.status == 429 || c.status == 503))
+                busy = true;                          /* not a 200: fw_sink fed the ladder nothing */
+            else if (c.status != 200)
+                sentence = orb_studio_core_word("orb.link.work-site-refused");
+            else if (f.declared_bad)                  /* not the size offered: not one byte fed */
+                sentence = orb_studio_core_word("orb.link.work-damaged");
+            else if (f.broke)                         /* the session ended under the body */
+                sentence = orb_studio_core_word("orb.link.work-broke-off");
+            else if (stage_finish(st) == ESP_OK)
+                ok = true;
+            else
+                sentence = orb_ota_stage_why(st);
+            stage_abort(st);                          /* release the ladder either way */
+        } else if (st) {                              /* refused, with the answer already known */
             sentence = orb_ota_stage_why(st);
-        stage_abort(st);                              /* release the ladder either way */
-    } else if (st) {                                  /* refused, with the answer already known */
-        sentence = orb_ota_stage_why(st);
-        stage_abort(st);
-    } else {
-        sentence = be == ESP_ERR_NO_MEM ? orb_studio_core_word("orb.link.work-no-memory")
-                                        : orb_studio_core_word("orb.link.work-ota-busy");
+            stage_abort(st);
+        } else {
+            sentence = be == ESP_ERR_NO_MEM ? orb_studio_core_word("orb.link.work-no-memory")
+                                            : orb_studio_core_word("orb.link.work-ota-busy");
+        }
+        hop_close();                                  /* the worker is the shell's again */
+        if (!busy) break;
+        const uint32_t wait = orb_studio_core_dl_busy_ms(c.ok, c.status, c.ra, tries, esp_random());
+        if (!wait) break;                             /* the tries are spent: still busy */
+        ESP_LOGI(TAG, "firmware %s: the site is busy (%d); trying again in %u ms", ver, c.status,
+                 (unsigned)wait);
+        if (!nap(wait)) break;                        /* the session ended while it waited */
     }
-    hop_close();                                      /* the worker is the shell's again */
     orb_io_heavy_end();
+    if (busy) {
+        ESP_LOGW(TAG, "firmware %s: %s; offered again at the next session", ver,
+                 orb_studio_core_word("orb.link.work-site-busy"));
+        return FW_BUSY;                               /* nothing final reported (the caller's) */
+    }
     if (!ok && !sentence) sentence = orb_studio_core_word("orb.link.work-damaged");
     if (id) (void)work_report(id, ok, sentence, false);
     else if (!ok) ESP_LOGW(TAG, "the offered firmware did not land: %s", sentence);
@@ -1514,12 +1570,12 @@ static bool fetch_firmware(const char *ver, uint32_t size, const char *sha, cons
         ESP_LOGI(TAG, "firmware %s staged from the site; the orb restarts into it", ver);
         (void)orb_jobs_reboot_soon("site firmware update");   /* F5: only ever after a good finish */
     }
-    return ok;
+    return ok ? FW_STAGED : FW_FAILED;
 }
 
 /* One firmware item, and the session's own fetchable offer through the same door: F-D2 first
  * (not a byte before the order says strictly newer), then the glass, then the fetch. */
-static bool run_fw_work(const orb_studio_delivery_t *dv)
+static bool run_fw_work(const orb_studio_delivery_t *dv, bool *staged)
 {
     if (work_asked(dv->id)) return true;
     if (orb_version_order(esp_app_get_description()->version, dv->version) != ORB_VER_NEWER) {
@@ -1533,14 +1589,17 @@ static bool run_fw_work(const orb_studio_delivery_t *dv)
     const char *wft = orb_studio_core_word("orb.link.firmware-title");
     const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_YES) {
-        (void)fetch_firmware(dv->version, dv->size, dv->sha256, dv->id);
+        const int got = fetch_firmware(dv->version, dv->size, dv->sha256, dv->id);
+        if (got == FW_STAGED && staged) *staged = true;
+        if (got == FW_BUSY) work_not_answered(dv);    /* a busy site is no answer: asked again */
         return session_on();
     }
-    if (a == ORB_CONFIRM_NO) {
+    if (a == ORB_CONFIRM_NO) {                        /* the knob itself, turned: the one decline */
         (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-now"), true);
         return session_on();
     }
-    work_not_answered(dv);
+    if (a == ORB_CONFIRM_BAD) ESP_LOGE(TAG, "work %s: the glass refused the question's words", dv->id);
+    work_not_answered(dv);                            /* timeout, busy glass, a refused ask */
     return session_on();
 }
 
@@ -1577,6 +1636,10 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
         ESP_LOGI(TAG, "work %s: %s; at the next poll", dv->id, why);
         return true;
     }
+    if (got == DL_BUSY) {                              /* a busy site is no answer: asked again */
+        work_not_answered(dv);
+        return session_on();
+    }
     if (got != DL_OK) {
         (void)work_report(dv->id, false, why ? why : orb_studio_core_word("orb.link.work-damaged"), false);
         return session_on();
@@ -1599,7 +1662,8 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
         (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-now"), true);
         return session_on();
     }
-    if (a != ORB_CONFIRM_YES) {                        /* timeout or busy glass (F-D1, F7) */
+    if (a != ORB_CONFIRM_YES) {                        /* timeout, busy glass, refused words (F-D1, F7) */
+        if (a == ORB_CONFIRM_BAD) ESP_LOGE(TAG, "work %s: the glass refused the question's words", dv->id);
         dl_cancel(&d);
         work_not_answered(dv);
         return session_on();
@@ -1626,31 +1690,41 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
 }
 
 /* The session's own fetchable firmware offer, asked by prompt(): the same door, and its
- * result rides the next check-in's firmware string (a session offer carries no work id). */
-static void offer_firmware(void)
+ * result rides the next check-in's firmware string (a session offer carries no work id). x of
+ * n is its place on the pill, the last step of the yes. FW_STAGED, FW_FAILED or FW_BUSY. */
+static int offer_firmware(int x, int n)
 {
     if (orb_version_order(esp_app_get_description()->version, s_upd.fw_version) != ORB_VER_NEWER) {
         ESP_LOGI(TAG, "the offered firmware %s is not newer than this one; not fetched", s_upd.fw_version);
-        return;
+        return FW_FAILED;
     }
     lock();
     orb_studio_sm_pause(&s_sm, now_us());              /* the idle timer does not run meanwhile */
     unlock();
-    (void)fetch_firmware(s_upd.fw_version, s_upd.fw_size, s_upd.fw_sha256, NULL);
+    s_step_fw = true;
+    s_step_more = 0;
+    set_step(x, n);
+    const int got = fetch_firmware(s_upd.fw_version, s_upd.fw_size, s_upd.fw_sha256, NULL);
+    set_step(0, 0);
+    s_step_fw = false;
     lock();
     orb_studio_sm_resume(&s_sm, now_us());
     unlock();
+    return got;
 }
 
 /* A work answer's app and firmware items, each once: apps in the answer's order, firmware
- * last (one restart takes it). Themes went through take_delivery already, wordlessly. */
+ * last. Themes went through take_delivery already, wordlessly. One restart for the whole
+ * answer (restart_owed), made after the firmware pass, also when the session ended under a
+ * question: the apps already copied still load. */
 static void run_work_items(void)
 {
     lock();
     orb_studio_sm_pause(&s_sm, now_us());
     unlock();
-    for (int pass = 0; pass < 2; pass++)
-        for (int i = 0; i < s_work.n; i++) {
+    bool on = true, staged = false;
+    for (int pass = 0; pass < 2 && on; pass++)
+        for (int i = 0; i < s_work.n && on; i++) {
             const orb_studio_delivery_t *dv = &s_work.d[i];
             if (!dv->takeable) continue;
             const bool want = pass == 0 ? dv->k == ORB_STUDIO_K_APP : dv->k == ORB_STUDIO_K_FIRMWARE;
@@ -1659,21 +1733,16 @@ static void run_work_items(void)
             s_recv_n = s_work.n;
             s_recv_pct = -1;
             s_recv_on = true;
-            const bool on = pass == 0 ? run_app_work(dv) : run_fw_work(dv);
+            on = pass == 0 ? run_app_work(dv) : run_fw_work(dv, &staged);
             s_recv_on = false;                         /* worn or not: the pill is STUDIO again */
-            if (!on) return;                           /* the session ended under the question */
         }
-    lock();
-    orb_studio_sm_resume(&s_sm, now_us());
-    unlock();
-    /* A code app that was copied with the restart held back: one restart for the whole
-     * answer, the session going on after it (run_update's owed rule, shared). */
-    const char *owed[1];
-    if (orb_app_install_owed(owed, 1) > 0) {
-        orb_studio_owe_session();
-        ESP_LOGI(TAG, "the site's apps load after a restart; the session goes on after it");
-        (void)orb_jobs_reboot_soon("site app update");
+    if (on) {
+        lock();
+        orb_studio_sm_resume(&s_sm, now_us());
+        unlock();
     }
+    const char *owed[1];
+    restart_owed(orb_app_install_owed(owed, 1) > 0, staged);
 }
 
 static void prompt(void)
@@ -1682,22 +1751,31 @@ static void prompt(void)
     orb_studio_core_prompt(&s_upd, body, sizeof body);
     const bool fw_now = s_upd.fw && !s_upd.fw_cable;   /* OM F3: a firmware the orb can fetch */
     if (!s_upd.n && !fw_now) return;                   /* a cable firmware alone: the row says it */
-    const orb_confirm_t a = orb_confirm_ask(s_upd.n ? "UPDATES"
-                                                    : orb_studio_core_word("orb.link.firmware-title"),
+    const orb_confirm_t a = orb_confirm_ask(orb_studio_core_word(s_upd.n ? "orb.link.updates-title"
+                                                                         : "orb.link.firmware-title"),
                                             body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_YES) {
-        ESP_LOGI(TAG, "update now: %d app%s%s", s_upd.n, s_upd.n == 1 ? "" : "s",
-                 fw_now ? (s_upd.n ? " and firmware" : " firmware") : "");
-        if (s_upd.n) run_update();
-        if (fw_now) offer_firmware();
+        /* One press for the whole answer: the apps, then the firmware, then one restart. */
+        const int steps = orb_studio_core_steps(s_upd.n, fw_now);
+        ESP_LOGI(TAG, "update now: %d app%s%s (%d step%s, one restart)", s_upd.n, s_upd.n == 1 ? "" : "s",
+                 fw_now ? (s_upd.n ? " and firmware" : " firmware") : "", steps, steps == 1 ? "" : "s");
+        s_step_more = fw_now ? 1 : 0;
+        const bool owed = s_upd.n ? run_update() : false;
+        s_step_more = 0;
+        const int fw = fw_now ? offer_firmware(steps, steps) : FW_FAILED;
+        restart_owed(owed, fw == FW_STAGED);
     } else if (a == ORB_CONFIRM_NO) {
-        /* Not now: the site leaves these versions out until a newer one exists or ask. */
+        /* Not now, said by the knob itself (a turn or a hold on the card): the site leaves these
+         * versions out until a newer one exists or ask. Nothing else is a decline. */
         const orb_studio_report_t r = { .has_declined = true,
                                         .declined_fw = s_upd.fw ? s_upd.fw_version : NULL,
                                         .declined_apps = s_upd.a, .n_declined = s_upd.n };
         ESP_LOGI(TAG, "not now");
         (void)report(&r);
     } else {
+        /* A timeout, another card on the glass, or (v1.9.9 bench B2) words the card refused: no
+         * hand said no, so nothing is declined and the next session asks again. */
+        if (a == ORB_CONFIRM_BAD) ESP_LOGE(TAG, "the update prompt's words were refused by the glass");
         ESP_LOGI(TAG, "the update prompt was not answered; asked again at the next session");
     }
 }
@@ -1971,6 +2049,15 @@ static void stop_for(int why)
     unlock();
 }
 
+/* What the session's firmware offer is, said truly (v1.9.9 bench B2 logged "it needs the cable"
+ * for an offer the orb then fetched over Wi-Fi). */
+static void say_fw_offer(void)
+{
+    if (!s_upd.fw) return;
+    if (s_upd.fw_cable) ESP_LOGI(TAG, "firmware %s is out; it needs the cable (/setup)", s_upd.fw_version);
+    else ESP_LOGI(TAG, "firmware %s is out; this orb can fetch it over Wi-Fi", s_upd.fw_version);
+}
+
 static void session_open(void)
 {
     s_bad_logged = false;
@@ -2025,8 +2112,7 @@ static void session_open(void)
     take_move(s_upd.has_move, s_upd.move);             /* SM: the session answer may order it */
     if (s_upd.seed.on) (void)run_seed(&s_upd.seed);
     if (!session_on()) return;
-    if (s_upd.fw)
-        ESP_LOGI(TAG, "firmware %s is out; it needs the cable (/setup)", s_upd.fw_version);
+    say_fw_offer();
     prompt();
     report_owed();                                   /* §5(a): the owed report rides the open, once its own work is done */
 }
@@ -2627,6 +2713,8 @@ bool orb_studio_step(int *x, int *n)
     return nn > 0 && xx > 0;
 }
 
+bool orb_studio_step_fw(void) { return s_step_fw && s_step_n > 0; }
+
 void orb_studio_describe(char *out, unsigned outsz)
 {
     if (!out || !outsz) return;
@@ -2740,6 +2828,7 @@ bool orb_studio_on(void) { return false; }
 bool orb_studio_linked(void) { return false; }
 int  orb_studio_left_s(void) { return 0; }
 bool orb_studio_step(int *x, int *n) { if (x) *x = 0; if (n) *n = 0; return false; }
+bool orb_studio_step_fw(void) { return false; }
 bool orb_studio_receiving(char *out, unsigned outsz) { (void)out; (void)outsz; return false; }
 void orb_studio_describe(char *out, unsigned outsz) { if (out && outsz) snprintf(out, outsz, "no networking in this build"); }
 void orb_studio_trouble(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }

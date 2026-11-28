@@ -45,7 +45,7 @@ RAN = [0]                                 # checks run, for the summary line
 QUIET = False                             # a mutant's sanitizer report is its death, not news
 THEME_MAX = 0x00800000 + 0x20000          # ORB_THEME_UPLOAD_MAX (orb_theme.h), pinned below
 APP_MAX = 3000000
-OM_WORDS_N = 23                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
+OM_WORDS_N = 31                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
 
 HARNESS = r"""
 #include <stdio.h>
@@ -790,16 +790,34 @@ def core_checks(exe):
                            "apps": [APPU, dict(APPU, id="r2", slug="pomodoro", version="v1.9.2")]}}
         t = c.op("N 161 " + hx(json.dumps(two)))[5:]
         p, n = t.split("|", 1)
-        ck("prompt: names each app, the firmware's cable line and the knob", p ==
-           "weather v1.9.1, pomodoro v1.9.2. firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now")
+        ck("prompt: one question naming each app, then the firmware's cable line", p ==
+           "Update 2 apps (weather v1.9.1, pomodoro v1.9.2)? The orb may restart once. Firmware v1.9.1 needs the cable (/setup).")
         ck("prompt: fits the confirm card (160 printable ASCII)", len(p) <= 160 and all(32 <= ord(ch) < 127 for ch in p))
         ck("notice: the first app and how many more", n == "weather v1.9.1 available (+1 more)")
         t = c.op("N 161 " + hx(json.dumps({"updates": {"apps": many}})))[5:]
         p, n = t.split("|", 1)
-        ck("prompt: sixteen apps still fit, cut with an ellipsis", len(p) <= 160 and "..." in p and p.endswith("turn: not now"))
+        ck("prompt: sixteen apps still fit, cut with an ellipsis", len(p) <= 160 and "..." in p
+           and p.startswith("Update 16 apps (") and p.endswith("...)? The orb may restart once."))
+        # v1.9.10 (bench v1.9.9 B2): one press for apps and a fetchable firmware, said as one
+        # question that names the restart; and a firmware alone asks with its own words
+        fwx = {"cable": False, "size": 2887680, "sha256": SHA}
+        both = {"updates": {"firmware": dict(fwx, version="v1.9.10"),
+                            "apps": [APPU, dict(APPU, id="r2", slug="news", version="v1.9.9")]}}
+        p = c.op("N 161 " + hx(json.dumps(both)))[5:].split("|", 1)[0]
+        ck("B2 prompt: apps and a fetchable firmware are one question, one restart", p ==
+           "Update 2 apps (weather v1.9.1, news v1.9.9) and firmware v1.9.10? The orb restarts once.")
+        p = c.op("N 161 " + hx(json.dumps({"updates": {"firmware": dict(fwx, version="v1.9.10"), "apps": [APPU]}})))[5:].split("|", 1)[0]
+        ck("B2 prompt: one app and the firmware", p == "Update weather v1.9.1 and firmware v1.9.10? The orb restarts once.")
+        p = c.op("N 161 " + hx(json.dumps({"updates": {"firmware": dict(fwx, version="v1.9.10")}})))[5:].split("|", 1)[0]
+        ck("B2 prompt: a fetchable firmware alone", p == "Update the firmware to v1.9.10? The orb restarts once.")
+        fat = {"updates": {"firmware": dict(fwx, version="v99.99.99-rc.1234567890abcdefgh"), "apps": many}}
+        p = c.op("N 161 " + hx(json.dumps(fat)))[5:].split("|", 1)[0]
+        ck("B2 prompt: sixteen apps and a long firmware stamp still fit the card whole",
+           len(p) <= 160 and p.endswith("and firmware v99.99.99-rc.1234567890abcdefgh? The orb restarts once.")
+           and all(32 <= ord(ch) < 127 for ch in p))
         t = c.op("N 161 " + hx(json.dumps({"updates": {"firmware": {"version": "v1.9.1"}}})))[5:]
         p, n = t.split("|", 1)
-        ck("prompt: a firmware alone asks nothing; the notice says the cable", "push" not in p and n == "firmware v1.9.1: use the cable (/setup)")
+        ck("prompt: a firmware alone asks nothing; the notice says the cable", "Update" not in p and n == "firmware v1.9.1: use the cable (/setup)")
         ck("notice: nothing new is no notice", c.op("N 161 " + hx("{}")) == "TEXT |")
 
         # ---- F2: a download --------------------------------------------------------------------------
@@ -2019,6 +2037,26 @@ def lint_checks(files):
                                      l.strip().startswith("return DL_BROKE") for l in bad_returns) and
        "if (v != ORB_STUDIO_V_ANSWER) dl_cancel(d);" in dlb and
        re.search(r"dl_cancel\(d\);\s*\*why = \"the download was damaged\";\s*return DL_BROKE;", dlb) is not None)
+    ck("B2-2 an app or theme download the site answers 429/503 waits its bounded Retry-After and"
+       " ends busy (asked again later), never refused, before the call is judged",
+       re.search(r"if \(c\.ok && \(c\.status == 429 \|\| c\.status == 503\)\) \{[\s\S]*?dl_cancel\(d\);[\s\S]*?"
+                 r"orb_studio_core_dl_busy_ms\(c\.ok, c\.status, c\.ra, tries, esp_random\(\)\);[\s\S]*?"
+                 r"return DL_BUSY;[\s\S]*?if \(nap\(busy\)\) continue;", dlb) is not None
+       and dlb.find("orb_studio_core_dl_busy_ms") < dlb.find("orb_studio_core_judge"))
+    _raw = read("main", "net", "orb_studio.c")
+    _so = fn_body(_raw, "static void session_open(void)")
+    _sf = fn_body(_raw, "static void say_fw_offer(void)")
+    ck("B2-3 the session's firmware line tells the truth: 'needs the cable' only for a cable offer",
+       "needs the cable" not in _so and "say_fw_offer();" in _so
+       and re.search(r'if \(s_upd\.fw_cable\) ESP_LOGI\(TAG, "firmware %s is out; it needs the cable \(/setup\)"', _sf) is not None
+       and re.search(r'else ESP_LOGI\(TAG, "firmware %s is out; this orb can fetch it over Wi-Fi"', _sf) is not None)
+    ck("B2-3 only the knob's NO declines: prompt and the firmware item log a refused ask and treat it as unanswered",
+       "if (a == ORB_CONFIRM_BAD) ESP_LOGE(" in fn_body(_raw, "static void prompt(void)")
+       and "if (a == ORB_CONFIRM_BAD) ESP_LOGE(" in fn_body(_raw, "static bool run_fw_work(")
+       and "if (a == ORB_CONFIRM_BAD) ESP_LOGE(" in fn_body(_raw, "static bool run_app_work("))
+    ck("B2-2 a busy app download is no answer: the work item is asked again, a theme at the next poll",
+       re.search(r"if \(got == DL_BUSY\) \{[^}]*work_not_answered\(dv\);", _raw) is not None
+       and "if (got == DL_CARD || got == DL_BUSY) {" in _raw)
     ck("F2 the verdict is the core's, over the running hash",
        re.search(r"\*why = orb_studio_dl_verdict\(&d->dl, digest, sha_hex\);\s*if \(\*why\) \{ dl_cancel\(d\); return DL_DAMAGED; \}\s*return DL_OK;", dlb) is not None
        and "mbedtls_sha256_update(&s_sha" in sink)
@@ -2062,7 +2100,7 @@ def lint_checks(files):
     ck("F4 the row says not linked to the host", 'snprintf(out, outsz, "not linked to %s", s_unlinked);' in glue)
 
     # F7: the update run stops at its first failure, installs through the installer.
-    ru = fn_body(glue, "static void run_update(void)")
+    ru = fn_body(glue, "static bool run_update(void)")
     ck("F7 the run stops at its first failed step", "if (!update_app(&s_upd.a[i], i + 1, n)) break;" in ru)
     ck("F7 the session goes on after the run (the idle timer resumes, nothing stops it)",
        "orb_studio_sm_resume(&s_sm, now_us());" in ru and "stop_for(" not in ru)
@@ -2083,13 +2121,13 @@ def lint_checks(files):
     ck("F7 the carousel holds still during the run", ua.count("input_router_page_activity(NULL, false);") >= 2)
     pr = fn_body(glue, "static void prompt(void)")
     ck("prompt: the knob's card asks; Not now reports declined; a timeout asks again later",
-       re.search(r"orb_confirm_ask\(s_upd\.n \? \"UPDATES\"\s*:\s*orb_studio_core_word\(\"orb\.link\.firmware-title\"\),", pr) is not None and
+       re.search(r"orb_confirm_ask\(orb_studio_core_word\(s_upd\.n \? \"orb\.link\.updates-title\"\s*:\s*\"orb\.link\.firmware-title\"\),", pr) is not None and
        re.search(r"else if \(a == ORB_CONFIRM_NO\) \{[\s\S]*?\.has_declined = true", pr) is not None and
-       re.search(r"if \(a == ORB_CONFIRM_YES\) \{[^}]*run_update\(\);", pr) is not None)
+       re.search(r"if \(a == ORB_CONFIRM_YES\) \{[^}]*run_update\(\)", pr) is not None)
 
     # The PSRAM stack never writes flash: NVS only from the menu, init and the radio task.
     for f in ("static void checkin(void)", "static void session_open(void)", "static void session_poll(void)",
-              "static bool take_delivery(const orb_studio_delivery_t *dv)", "static void run_update(void)",
+              "static bool take_delivery(const orb_studio_delivery_t *dv)", "static bool run_update(void)",
               "static bool update_app(const orb_studio_app_upd_t *a, int x, int n)", "static void studio_task(void *arg)",
               "static int report(const orb_studio_report_t *r)"):
         ck("flash: %s touches no NVS" % f.split("(")[0].split()[-1], "nvs_" not in fn_body(glue, f) and fn_body(glue, f) != "")
@@ -2323,7 +2361,7 @@ def lint_checks(files):
        "if (s_checkin_on && s_cupd.work" in ci
        and ci.index("if (s_checkin_on && s_cupd.work") < ci.index("orb_studio_start(false)"))
     ck("F3 a fetchable firmware offer alone still prompts on the glass",
-       "s_upd.fw_cable" in pr and "!s_upd.n && !fw_now" in pr and "offer_firmware()" in pr)
+       "s_upd.fw_cable" in pr and "!s_upd.n && !fw_now" in pr and "offer_firmware(steps, steps)" in pr)
     ck("F3 the glass's and the work reports' words are one table in the core, %d entries" % OM_WORDS_N,
        len(re.findall(r'\{ "orb\.link\.[a-z0-9-]+",\s+"', core)) == OM_WORDS_N
        and "const char *orb_studio_core_word(const char *key)" in core)
@@ -2770,12 +2808,36 @@ static int g_status = 200;
 static long g_announce = -1;          /* Content-Length the server says; -1: none */
 static const unsigned char *g_body; static size_t g_body_n;
 static size_t g_sunk;                 /* body bytes the sink took */
+/* v1.9.10: a scripted run of statuses, one per call (the last repeats), and its Retry-After;
+ * and the ordered events the flow checks read (every harness appends, only the flow prints). */
+static int g_seq[8], g_seq_n, g_calls; static uint32_t g_ra;
+static char g_ev[4096];
+static void ev(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#include <stdarg.h>
+static void ev(const char *fmt, ...)
+{
+    const size_t n = strlen(g_ev);
+    if (n + 2 >= sizeof g_ev) return;
+    if (n) strcat(g_ev, "|");
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(g_ev + strlen(g_ev), sizeof g_ev - strlen(g_ev), fmt, ap);
+    va_end(ap);
+}
+static void (*g_on_get)(const char *path);
+static void seq_parse(const char *t)
+{
+    g_seq_n = 0;
+    for (char *e; *t && g_seq_n < 8; t = *e ? e + 1 : e) { g_seq[g_seq_n++] = (int)strtol(t, &e, 10); if (e == t) break; }
+}
 int orb_https_status(const orb_https_t *h) { (void)h; return g_status; }
 static call_t call(orb_https_t *h, orb_https_method_t m, const char *path, const char *body, int blen,
                    orb_https_sink_fn sink, void *ctx)
 {
     (void)h; (void)m; (void)path; (void)body; (void)blen;
-    call_t c = { .ok = true, .status = g_status };
+    if (g_seq_n) g_status = g_seq[g_calls < g_seq_n ? g_calls : g_seq_n - 1];
+    g_calls++;
+    if (g_on_get) g_on_get(path);
+    call_t c = { .ok = true, .status = g_status, .ra = g_ra };
     g_sunk = 0;
     if (g_announce > 0 && !sink(NULL, (size_t)g_announce, ctx)) return c;   /* orb_https.c: then no body */
     for (size_t off = 0; off < g_body_n; ) {
@@ -2793,7 +2855,10 @@ static bool session_on(void) { return g_session; }
 static void orb_io_heavy_begin(void) {}
 static void orb_io_heavy_end(void) {}
 static int g_reboots;
-static esp_err_t orb_jobs_reboot_soon(const char *why) { (void)why; g_reboots++; return ESP_OK; }
+static esp_err_t orb_jobs_reboot_soon(const char *why) { ev("reboot(%s)", why); g_reboots++; return ESP_OK; }
+static int g_naps; static uint64_t g_nap_ms;
+static bool nap(uint32_t ms) { g_naps++; g_nap_ms += ms; ev("nap(%u)", (unsigned)ms); return g_session; }
+static uint32_t esp_random(void) { return 0; }
 #define P_APP      "/api/orb/v1/app/"
 #define P_FIRMWARE "/api/orb/v1/firmware/"
 #define ST_CARD_SPARE   (64u * 1024u)
@@ -2802,7 +2867,8 @@ static esp_err_t orb_jobs_reboot_soon(const char *why) { (void)why; g_reboots++;
 static int g_rep_n; static bool g_rep_ok; static char g_rep_why[256];
 static bool work_report(const char *id, bool ok, const char *sentence, bool declined)
 {
-    (void)id; (void)declined;
+    (void)id;
+    ev("workrep(%s,%s)", ok ? "ok" : "fail", declined ? "declined" : "-");
     g_rep_n++; g_rep_ok = ok;
     snprintf(g_rep_why, sizeof g_rep_why, "%s", ok ? "-" : (sentence ? sentence : "(null)"));
     return true;
@@ -2811,6 +2877,7 @@ static void set_step(int x, int n) { (void)x; (void)n; }
 static void holds_of(orb_studio_holds_t *h, bool t) { (void)t; memset(h, 0, sizeof *h); h->n_themes = -1; }
 static int report(const orb_studio_report_t *r)
 {
+    if (r->has_declined) ev("declined");
     if (r->app_slug) {
         g_rep_n++; g_rep_ok = r->app_ok;
         snprintf(g_rep_why, sizeof g_rep_why, "%s", r->app_ok ? "-" : (r->app_sentence ? r->app_sentence : "(null)"));
@@ -2827,7 +2894,7 @@ static size_t orb_app_count(void) { return 1; }
 static uint32_t free_kb(void) { return 1u << 20; }
 static bool work_asked(const char *id) { (void)id; return false; }
 static void input_router_page_activity(void *a, bool b) { (void)a; (void)b; }
-enum { DL_OK = 0, DL_DAMAGED, DL_BROKE, DL_GONE, DL_CARD, DL_END };
+enum { DL_OK = 0, DL_DAMAGED, DL_BROKE, DL_GONE, DL_CARD, DL_END, DL_BUSY };
 typedef struct { int open; } orb_app_up_t;
 typedef struct { orb_app_up_t *aup; } dl_ctx_t;
 static orb_app_up_t g_up;
@@ -2844,6 +2911,7 @@ static int download(const char *path, uint32_t size, const char *sha, bool theme
     fclose(in); fclose(out);
     g_up.open = 1; d->aup = &g_up;
     g_downloads++;
+    if (g_on_get) g_on_get(path);
     return DL_OK;
 }
 static void dl_release(void) {}
@@ -2883,6 +2951,7 @@ static esp_err_t orb_app_install_post(const char *slug, bool a, void *b, int c)
     (void)a; (void)b; (void)c;
     snprintf(g_inst_stem, sizeof g_inst_stem, "%s", slug);
     g_installs++;
+    ev("install(%s)", slug);
     return ESP_OK;
 }
 static void job_wait(void) {}
@@ -2893,15 +2962,21 @@ static const char *orb_app_install_try_why(void) { return ""; }
 /* ---- the glass ---- */
 #define ORB_CONFIRM_WAIT_MS 60000
 #define ORB_CONFIRM_BODY_MAX 160
-typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY } orb_confirm_t;
+typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY, ORB_CONFIRM_BAD } orb_confirm_t;
 static char g_glass[256]; static int g_glass_n;
+static orb_confirm_t g_answer = ORB_CONFIRM_YES;   /* what the knob says (flow lines script it) */
+/* The real card's refusal of words it cannot show (orb_confirm_core_ask's ascii_ok): a title
+ * over 15 or a body over 160 never reaches the knob, and the glue answers what orb_confirm.c
+ * answers a malformed ask (MALFORMED_ANSWER, read out of that file by the build). */
 static orb_confirm_t orb_confirm_ask_glue(const char *t, const char *b, uint32_t w)
 {
-    (void)t; (void)w; g_glass_n++;
+    (void)w; g_glass_n++;
     snprintf(g_glass, sizeof g_glass, "%s", b);
-    return ORB_CONFIRM_YES;
+    if (!t || !*t || strlen(t) > 15 || !b || !*b || strlen(b) > 160) { ev("ask-refused(%s)", t ? t : "-"); return MALFORMED_ANSWER; }
+    ev("ask(%s)", t);
+    return g_answer;
 }
-static void work_not_answered(const orb_studio_delivery_t *dv) { (void)dv; }
+static void work_not_answered(const orb_studio_delivery_t *dv) { (void)dv; ev("unanswered"); }
 #define orb_confirm_ask orb_confirm_ask_glue
 #define fopen(p, m) shim_fopen(p, m)
 /* ---- the lifted glue follows ---- */
@@ -2917,6 +2992,8 @@ static void reset(void)
     g_rep_n = 0; g_rep_ok = false; g_rep_why[0] = 0; g_reboots = 0; g_boot_set = 0;
     g_downloads = g_cancels = g_filed = g_installs = 0; g_glass[0] = 0; g_glass_n = 0; g_inst_stem[0] = 0;
     g_frozen_on_psram = 0; g_jobs = 0; g_jobs_posted = 0; g_heads = 0; g_sunk = 0;
+    g_seq_n = 0; g_calls = 0; g_ra = 0; g_ev[0] = 0; g_naps = 0; g_nap_ms = 0; g_answer = ORB_CONFIRM_YES;
+    g_status = 200; g_session = true;
 }
 int main(void)
 {
@@ -2932,18 +3009,20 @@ int main(void)
         reset();
         if (sscanf(line, "%7s", kind) != 1) continue;
         if (!strcmp(kind, "fw")) {
-            /* fw <status> <announce|-1> <image> <offered size> <ver> <sha> [jobs state] */
-            char path[512], ver[40], sha[80]; int st; long ann; unsigned long size; int jobs = 0;
-            if (sscanf(line, "fw %d %ld %511s %lu %39s %79s %d", &st, &ann, path, &size, ver, sha, &jobs) < 6) { printf("BADLINE\n"); continue; }
+            /* fw <status[,status...]> <announce|-1> <image> <offered size> <ver> <sha> [jobs state] [retry-after s] */
+            char path[512], ver[40], sha[80], sts[64]; int st; long ann; unsigned long size; int jobs = 0; unsigned ra = 0;
+            if (sscanf(line, "fw %63s %ld %511s %lu %39s %79s %d %u", sts, &ann, path, &size, ver, sha, &jobs, &ra) < 6) { printf("BADLINE\n"); continue; }
+            seq_parse(sts); st = g_seq[0]; g_ra = ra;
             FILE *f = fopen(path, "rb");
             g_body_n = f ? fread(img, 1, sizeof img, f) : 0;
             if (f) fclose(f);
             g_body = img; g_status = st; g_announce = ann;
             g_jobs = jobs;
-            const bool ok = fetch_firmware(ver, (uint32_t)size, sha, "w1");
+            const int ok = (int)fetch_firmware(ver, (uint32_t)size, sha, "w1");
             g_jobs = 0;
-            printf("FW\t%d\t%d\t%d\t%s\t%d\t%d\t%zu\t%d\t%02x\t%d\t%d\n", ok, g_rep_n, g_rep_ok, g_rep_why, g_reboots, g_boot_set,
-                   g_sunk, (int)orb_ota_stage_busy(), g_slot[0], g_frozen_on_psram, (int)orb_jobs_busy() + g_sems);
+            printf("FW\t%d\t%d\t%d\t%s\t%d\t%d\t%zu\t%d\t%02x\t%d\t%d\t%d\t%llu\t%d\n", ok, g_rep_n, g_rep_ok, g_rep_why, g_reboots, g_boot_set,
+                   g_sunk, (int)orb_ota_stage_busy(), g_slot[0], g_frozen_on_psram, (int)orb_jobs_busy() + g_sems,
+                   g_naps, (unsigned long long)g_nap_ms, g_calls);
         } else {
             /* app <work|update> <container> <item slug> <item version> <installed version|-> */
             char mode[8], path[512], slug[40], ver[40], have[40];
@@ -2993,8 +3072,9 @@ def _lift_fn(src, sig):
     return src[i:k] + "\n"
 
 
-def glue_lift(glue):
-    """The verbatim pieces, in file order; None (with the missing name) if any moved."""
+def glue_lift(glue, extra=()):
+    """The verbatim pieces, in file order; None (with the missing name) if any moved. extra:
+    more lifted texts (the flow's functions) placed among them by file order."""
     parts = []
     m = re.search(r"typedef struct \{\s*orb_ota_stage_t \*st;[\s\S]*?\} fw_fetch_t;\n", glue)
     e = re.search(r"enum \{ ST_HDR_OK = 0[^}]*\};\n", glue)
@@ -3015,27 +3095,272 @@ def glue_lift(glue):
     h = re.search(r"/\* ---- the stager's flash steps[\s\S]*?/\* ---- end of the flash-hop block ---- \*/\n", glue)
     if h:
         parts.append(h.group(0))
+    fe = re.search(r"enum \{ FW_FAILED = 0[^}]*\};\n", glue)      # v1.9.10: fetch_firmware's three ends
+    if fe:
+        parts.append(fe.group(0))
     parts.append(m.group(0))
-    for sig in ("static bool fw_sink(", "static bool fetch_firmware(", "static bool update_app(",
+    for sig in ("static bool fw_sink(", "static int fetch_firmware(", "static bool update_app(",
                 "static bool run_app_work("):
-        t = _lift_fn(glue, sig)
+        # v1.9.10 made fetch_firmware three-ended (int); a v1.9.9 tree (bool) still lifts and
+        # fails on behaviour
+        t = _lift_fn(glue, sig) or (_lift_fn(glue, "static bool fetch_firmware(") if "fetch_firmware" in sig else "")
         if not t:
             return None, sig
         parts.append(t)
+    parts += list(extra)
     parts.sort(key=glue.find)      # file order: a use above its definition fails here as in IDF
     return "\n".join(parts), None
+
+
+# ---- v1.9.10 (bench v1.9.9 B2): the whole answer's flow --------------------------------------
+# prompt(), run_update(), offer_firmware(), run_work_items() and run_fw_work() lifted verbatim
+# over the same glue (the real update_app, run_app_work, fetch_firmware and stager), so the
+# ORDER is observed: one restart for a whole yes, armed only after the firmware step ended; a
+# busy site retried; only the knob's own NO is a decline; the pill's counter counts the firmware.
+FLOW_PRE = r"""
+#include "esp_app_desc.h"
+/* ---- the flow's own state: the file's statics the lifted functions name ---- */
+static orb_studio_updates_t s_upd;
+static orb_studio_work_t s_work;
+static orb_studio_sm_t s_sm;
+static void lock(void) {}
+static void unlock(void) {}
+static volatile int s_step_x, s_step_n;
+static volatile bool s_step_fw;
+static int s_step_more;
+static volatile bool s_recv_on; static volatile int s_recv_x, s_recv_n, s_recv_pct;
+static bool g_code_app;                       /* the installed app is a code app: its restart is held back */
+static int orb_app_install_owed(const char **out, int max) { (void)max; if (g_code_app && g_installs) { out[0] = "clock"; return 1; } return 0; }
+static void orb_studio_owe_session(void) { ev("owe"); }
+static void flow_on_get(const char *path)
+{
+    const bool fw = strstr(path, "/firmware/") != NULL;
+    ev("%s[%d/%d%s]", fw ? "get-fw" : "get-app", s_step_x, s_step_n, s_step_fw ? " fw" : "");
+}
+/* ---- the lifted flow follows ---- */
+"""
+
+FLOW_POST = r"""
+#undef fopen
+extern int g_boot_set;
+extern uint8_t g_slot[];
+static orb_confirm_t answer_of(const char *a)
+{
+    return !strcmp(a, "no") ? ORB_CONFIRM_NO : !strcmp(a, "timeout") ? ORB_CONFIRM_TIMEOUT
+         : !strcmp(a, "busy") ? ORB_CONFIRM_BUSY : ORB_CONFIRM_YES;
+}
+int main(void)
+{
+    char line[1024];
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    snprintf(g_scratch, sizeof g_scratch, "%s/upload.part", getenv("GLUE_DIR"));
+    snprintf(g_empty, sizeof g_empty, "%s/empty.part", getenv("GLUE_DIR"));
+    fclose(fopen(g_empty, "wb"));
+    g_psram_stack = 1;
+    g_on_get = flow_on_get;
+    static unsigned char img[1 << 17];
+    while (fgets(line, sizeof line, stdin)) {
+        /* <prompt|work> <answer> <apps> <fw none|cable|fetch> <fw statuses> <ra> <code app 0|1>
+         *   <container> <image> <size> <sha> */
+        char kind[8], ans[16], fwk[8], sts[64], box[512], ip[512], sha[80];
+        int napps, code; unsigned ra; unsigned long size;
+        if (sscanf(line, "%7s %15s %d %7s %63s %u %d %511s %511s %lu %79s", kind, ans, &napps, fwk, sts, &ra,
+                   &code, box, ip, &size, sha) != 11) { printf("BADLINE\n"); continue; }
+        memset(g_slot, 0xA5, 4096);
+        g_rep_n = 0; g_reboots = 0; g_boot_set = 0; g_downloads = g_cancels = g_filed = g_installs = 0;
+        g_glass[0] = 0; g_glass_n = 0; g_inst_stem[0] = 0; g_jobs = 0; g_sunk = 0; g_calls = 0; g_ev[0] = 0;
+        g_naps = 0; g_nap_ms = 0; g_session = true;
+        seq_parse(sts); g_ra = ra; g_answer = answer_of(ans); g_code_app = code;
+        snprintf(g_src, sizeof g_src, "%s", box);
+        g_have = true; snprintf(g_inst.slug, sizeof g_inst.slug, "clock"); snprintf(g_inst.version, sizeof g_inst.version, "v1.5.0");
+        FILE *f = fopen(ip, "rb");
+        g_body_n = f ? fread(img, 1, sizeof img, f) : 0;
+        if (f) fclose(f);
+        g_body = img; g_announce = (long)size;
+        orb_studio_sm_init(&s_sm);
+        if (!strcmp(kind, "prompt")) {
+            memset(&s_upd, 0, sizeof s_upd);
+            s_upd.n = napps;
+            for (int i = 0; i < napps; i++) {
+                snprintf(s_upd.a[i].id, sizeof s_upd.a[i].id, "u%d", i + 1);
+                snprintf(s_upd.a[i].slug, sizeof s_upd.a[i].slug, "clock");
+                snprintf(s_upd.a[i].version, sizeof s_upd.a[i].version, "v2.0.0");
+                s_upd.a[i].size = 1000;
+            }
+            if (strcmp(fwk, "none")) {
+                s_upd.fw = true; s_upd.fw_cable = !strcmp(fwk, "cable");
+                snprintf(s_upd.fw_version, sizeof s_upd.fw_version, "v1.1.0");
+                s_upd.fw_size = (uint32_t)size;
+                snprintf(s_upd.fw_sha256, sizeof s_upd.fw_sha256, "%s", sha);
+            }
+            prompt();
+        } else {
+            memset(&s_work, 0, sizeof s_work);
+            for (int i = 0; i < napps; i++) {
+                orb_studio_delivery_t *dv = &s_work.d[s_work.n++];
+                snprintf(dv->id, sizeof dv->id, "wa%d", i + 1);
+                dv->k = ORB_STUDIO_K_APP; dv->takeable = true;
+                snprintf(dv->slug, sizeof dv->slug, "clock");
+                snprintf(dv->version, sizeof dv->version, "v2.0.0");
+                snprintf(dv->release, sizeof dv->release, "rel%d", i + 1);
+                dv->size = 1000;
+            }
+            if (strcmp(fwk, "none")) {
+                orb_studio_delivery_t *dv = &s_work.d[s_work.n++];
+                snprintf(dv->id, sizeof dv->id, "wf");
+                dv->k = ORB_STUDIO_K_FIRMWARE; dv->takeable = true;
+                snprintf(dv->version, sizeof dv->version, "v1.1.0");
+                dv->size = (uint32_t)size;
+                snprintf(dv->sha256, sizeof dv->sha256, "%s", sha);
+            }
+            run_work_items();
+        }
+        printf("FLOW\t%s\t%d\t%d\n", g_ev, g_boot_set, g_reboots);
+    }
+    return 0;
+}
+"""
+
+FLOW_FNS = ("static void set_step(", "static void size_text(", "static bool run_update(", "static void run_update(",
+            "static void restart_owed(", "static bool run_fw_work(", "static int offer_firmware(",
+            "static void offer_firmware(", "static void run_work_items(", "static void prompt(")
+
+
+def flow_lift(glue):
+    """The flow's functions, verbatim; None (with the name) when one the flow needs is gone."""
+    got = {}
+    for sig in FLOW_FNS:
+        t = _lift_fn(glue, sig)
+        if t:
+            got[sig] = t
+    for need in ("static void set_step(", "static void prompt(", "static void run_work_items(",
+                 "static bool run_fw_work("):
+        if need not in got:
+            return None, need
+    return got, None
+
+
+def flow_checks(files):
+    fails = []
+
+    def ck(name, ok):
+        RAN[0] += 1
+        if not ok:
+            fails.append(name)
+
+    built, err = glue_build(files["main/net/orb_studio.c"], flow=True)
+    if not built:
+        ck("v1.9.10 flow: " + err, False)
+        return fails
+    d = built[1]
+    img = ots.make_image("v1.1.0", 20001, seed=7)
+    ip = os.path.join(d, "fw-flow.bin")
+    with open(ip, "wb") as f:
+        f.write(img)
+    sha = hashlib.sha256(img).hexdigest()
+    n = len(img)
+    os.makedirs(os.path.join(d, "flow-box"), exist_ok=True)
+    box = os.path.join(d, "flow-box", "clock.orbapp")
+    orbapp.write_container(box, "clock", "Clock", version="v2.0.0")
+
+    def line(kind, ans, apps, fw, sts="200", ra=0, code=1):
+        return "%s %s %d %s %s %d %d %s %s %d %s" % (kind, ans, apps, fw, sts, ra, code, box, ip, n, sha)
+
+    def first(evs, pref):
+        for i, e in enumerate(evs):
+            if e.startswith(pref):
+                return i
+        return -1
+
+    cases = [
+        # 1: the restart race (log: "rebooting in 750 ms: site app update" before "ota: staging")
+        ("B2-1 yes to 2 apps and a firmware: no restart is armed before the firmware step ends; the firmware's one restart loads the apps",
+         line("prompt", "yes", 2, "fetch"),
+         lambda ev, boot, rb: first(ev, "get-fw") > first(ev, "install(") >= 0
+         and all(not e.startswith("reboot") for e in ev[:first(ev, "get-fw")])
+         and [e for e in ev if e.startswith("reboot")] == ["reboot(site firmware update)"] and boot == 1
+         and "owe" in ev),
+        ("B2-1 the firmware fails: the apps' owed restart comes after it, once",
+         line("prompt", "yes", 2, "fetch", sts="500"),
+         lambda ev, boot, rb: first(ev, "get-fw") >= 0 and boot == 0
+         and [e for e in ev if e.startswith("reboot")] == ["reboot(site app update)"]
+         and first(ev, "reboot") > first(ev, "get-fw")),
+        ("B2-1 the work path: apps, then the firmware, then one restart (the firmware's)",
+         line("work", "yes", 1, "fetch"),
+         lambda ev, boot, rb: first(ev, "get-fw") > first(ev, "install(") >= 0
+         and [e for e in ev if e.startswith("reboot")] == ["reboot(site firmware update)"] and boot == 1),
+        ("B2-1 the work path, firmware refused: the owed app restart after it, once",
+         line("work", "yes", 1, "fetch", sts="500"),
+         lambda ev, boot, rb: [e for e in ev if e.startswith("reboot")] == ["reboot(site app update)"]
+         and first(ev, "reboot") > first(ev, "get-fw") >= 0),
+        ("B2-1 apps alone with no held-back restart: no restart at all",
+         line("prompt", "yes", 1, "none", code=0),
+         lambda ev, boot, rb: rb == 0 and "owe" not in ev),
+        # 2: a busy site
+        ("B2-2 the firmware download answered 429 then 200: waited, fetched, staged",
+         line("prompt", "yes", 0, "fetch", sts="429,200", ra=5),
+         lambda ev, boot, rb: boot == 1 and ev.count("nap(5000)") == 1
+         and [e for e in ev if e.startswith("get-fw")].__len__() == 2),
+        ("B2-2 a site busy (503) on every try: tried a bounded number of times, never reported refused, no restart",
+         line("work", "yes", 0, "fetch", sts="503", ra=600),
+         lambda ev, boot, rb: boot == 0 and rb == 0 and not any(e.startswith("workrep") for e in ev)
+         and "unanswered" in ev and 2 <= len([e for e in ev if e.startswith("get-fw")]) <= 4
+         and all(e == "nap(60000)" for e in ev if e.startswith("nap("))),
+        # 3: only the knob's own NO is a decline
+        ("B2-3 a firmware alone is asked with words the card can show",
+         line("prompt", "timeout", 0, "fetch"),
+         lambda ev, boot, rb: any(e.startswith("ask(") for e in ev) and not any(e.startswith("ask-refused") for e in ev)
+         and "declined" not in ev),
+        ("B2-3 a firmware work item is asked with words the card can show; unanswered, it is no decline",
+         line("work", "timeout", 0, "fetch"),
+         lambda ev, boot, rb: any(e.startswith("ask(") for e in ev) and "unanswered" in ev
+         and not any(e.startswith("workrep") for e in ev)),
+        ("B2-3 the knob's own turn is the decline",
+         line("prompt", "no", 0, "fetch"),
+         lambda ev, boot, rb: "declined" in ev and rb == 0),
+        ("B2-3 another card on the glass is no decline",
+         line("prompt", "busy", 1, "fetch"),
+         lambda ev, boot, rb: "declined" not in ev and rb == 0),
+        # 4: the pill counts the firmware
+        ("B2-4 one press runs it all, and the pill counts 1/3, 2/3, firmware 3/3",
+         line("prompt", "yes", 2, "fetch"),
+         lambda ev, boot, rb: len([e for e in ev if e.startswith("ask")]) == 1
+         and [e for e in ev if e.startswith("get-")] == ["get-app[1/3]", "get-app[2/3]", "get-fw[3/3 fw]"]),
+    ]
+    rows, r = glue_run(built, [c for _, c, _ in cases])
+    for (name, _, pred), row in zip(cases, rows):
+        ok = bool(row) and row[0] == "FLOW" and len(row) == 4
+        if ok:
+            evs = row[1].split("|")
+            ok = pred(evs, int(row[2]), int(row[3]))
+        ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
+    if r.returncode:
+        ck("the flow harness exits clean (rc %d): %s" % (r.returncode, r.stderr[-400:]), False)
+    return fails
 
 
 _GLUE_CACHE = {}
 
 
-def glue_build(glue):
-    """Build the lifted glue + the real stager + the real core and reader; cached on the text."""
-    lifted, missing = glue_lift(glue)
+def glue_build(glue, flow=False):
+    """Build the lifted glue + the real stager + the real core and reader; cached on the text.
+    flow: the v1.9.10 flow harness instead (prompt and the work items over the same glue)."""
+    pre, post, extra = GLUE_PRE, GLUE_POST, ()
+    if flow:
+        got, missing = flow_lift(glue)
+        if got is None:
+            return None, "the flow lift lost %s" % missing
+        extra = tuple(got.values())
+        pre = GLUE_PRE.replace("static void set_step(int x, int n) { (void)x; (void)n; }\n", "") + FLOW_PRE
+        post = FLOW_POST
+    lifted, missing = glue_lift(glue, extra)
     if lifted is None:
         return None, "the lift lost %s" % missing
-    if lifted in _GLUE_CACHE:
-        return _GLUE_CACHE[lifted], None
+    conf = open(os.path.join(ROOT, "main", "app", "orb_confirm.c")).read()
+    malformed = "ORB_CONFIRM_BAD" if "return ORB_CONFIRM_BAD;" in conf else "ORB_CONFIRM_NO"
+    key = (flow, malformed, lifted)
+    if key in _GLUE_CACHE:
+        return _GLUE_CACHE[key], None
     d = tempfile.mkdtemp(prefix="studio-glue-")
     atexit.register(shutil.rmtree, d, True)
     for rel, txt in ots.STAGE_SHIMS.items():
@@ -3049,12 +3374,13 @@ def glue_build(glue):
            "  for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u))); }\n"
            "  return ~crc; }\n")
     srcs = {"esp_rom_crc.h": crc, "orb_ota_stage.c": open(os.path.join(NET, "orb_ota_stage.c")).read(),
-            "platform.c": ots.STAGE_PLATFORM_C, "glue.c": GLUE_PRE + lifted + GLUE_POST}
+            "platform.c": ots.STAGE_PLATFORM_C, "glue.c": pre + lifted + post}
     for rel, txt in srcs.items():
         with open(os.path.join(d, rel), "w") as f:
             f.write(txt)
     exe = os.path.join(d, "glue")
     cmd = ["gcc", "-std=gnu11", "-O1", "-g", "-pthread", "-Wall", "-Wextra", "-Wno-unused-function",
+           "-Wno-unused-variable", "-DMALFORMED_ANSWER=" + malformed,
            "-Wno-unterminated-string-initialization", "-fsanitize=undefined", "-fno-sanitize-recover=all",
            "-include", os.path.join(d, "stage_prelude.h"),
            "-I", d, "-I", NET, "-I", os.path.join(ROOT, "main"), "-I", os.path.join(ROOT, "main", "app"),
@@ -3068,7 +3394,7 @@ def glue_build(glue):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         return None, "the lifted glue does not build:\n" + r.stderr[-2500:]
-    _GLUE_CACHE[lifted] = (exe, d)
+    _GLUE_CACHE[key] = (exe, d)
     return (exe, d), None
 
 
@@ -3136,10 +3462,28 @@ def glue_checks(files):
         ("hop: after a refused worker the next fetch still stages (nothing was left held)",
          "fw 200 %d %s %d v1.1.0 %s" % (n, ip, n, sha),
          lambda r: r[1] == "1" and r[6] == "1"),
+        # v1.9.10 (bench v1.9.9 B2): "GET /api/orb/v1/firmware/v1.9.10: 429" was reported as
+        # "the site refused the download". A busy site is waited for (its Retry-After, capped),
+        # then asked again; nothing is erased or fed before a 200's first byte.
+        ("B2-2 a 429 with Retry-After 5, then a 200: one 5 s wait, then staged and reported ok",
+         "fw 429,200 %d %s %d v1.1.0 %s 0 5" % (n, ip, n, sha),
+         lambda r: r[1] == "1" and r[2] == "1" and r[3] == "1" and r[6] == "1" and r[12] == "1"
+         and r[13] == "5000" and r[14] == "2"),
+        ("B2-2 a 503 then a 200, no Retry-After: the default wait, then staged",
+         "fw 503,200 %d %s %d v1.1.0 %s" % (n, ip, n, sha),
+         lambda r: r[1] == "1" and r[6] == "1" and r[12] == "1" and r[14] == "2"),
+        ("B2-2 busy on every try: %d tries, each wait capped at %d s, no report, no restart, no byte"
+         % (4, 60),
+         "fw 429 %d %s %d v1.1.0 %s 0 600" % (n, ip, n, sha),
+         lambda r: r[1] == "2" and r[2] == "0" and r[5] == "0" and r[6] == "0" and r[8] == "0"
+         and r[9] == "a5" and r[12] == "3" and r[13] == "180000" and r[14] == "4"),
+        ("B2-2 a real refusal (403) is still final at once, without a wait",
+         "fw 403 %d %s %d v1.1.0 %s 0 5" % (n, ip, n, sha),
+         lambda r: r[1] == "0" and r[4] == "the site refused the download" and r[12] == "0" and r[14] == "1"),
     ]
     rows, r = glue_run(built, [c for _, c, _ in fw])
     for (name, _, pred), row in zip(fw, rows):
-        ok = (bool(row) and row[0] == "FW" and len(row) == 12 and pred(row) and row[8] == "0"
+        ok = (bool(row) and row[0] == "FW" and len(row) == 15 and pred(row) and row[8] == "0"
               and row[10] == "0" and row[11] == "0")
         ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
 
@@ -3426,7 +3770,7 @@ def a5_checks(exe, files):
 
 def run_suite(exe, files):
     return (core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
-            + glue_checks(files) + a5_checks(exe, files))
+            + glue_checks(files) + flow_checks(files) + a5_checks(exe, files))
 
 
 def main():

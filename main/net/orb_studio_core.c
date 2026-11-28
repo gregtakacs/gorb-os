@@ -1777,9 +1777,8 @@ static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.add-app-nothing",  "The site's app file could not be read. Nothing was changed." },
     { "orb.link.update-app-title", "Update app?" },
     { "orb.link.update-app",       "A site wants to update APPNAME to VERSION. Caps: {caps}. Confirm on the orb." },
-    { "orb.link.firmware-title",   "Update firmware?" },
+    { "orb.link.firmware-title",   "New firmware?" },
     { "orb.link.firmware",         "Firmware VERSION is offered ({size}). Confirm on the orb." },
-    { "orb.link.firmware-prompt",  "A site offers firmware VERSION. Confirm on the orb." },
     { "orb.link.work-not-newer",   "That is not newer than the firmware already here." },
     { "orb.link.work-not-now",     "The update was not confirmed. Nothing was changed." },
     { "orb.link.work-no-slot",     "The orb has no free app slot. Nothing was changed." },
@@ -1795,6 +1794,16 @@ static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.work-not-app",      "not a valid app file" },
     { "orb.link.work-refused",      "the orb refused" },
     { "orb.link.work-other-app",    "That file is another app, not this one. Nothing was changed." },
+    /* v1.9.10 (bench v1.9.9 B2): the session's one update question, its counter and the busy site */
+    { "orb.link.updates-title",     "UPDATES" },
+    { "orb.link.updates-apps-fw",   "Update APPS and firmware VERSION? The orb restarts once." },
+    { "orb.link.updates-apps",      "Update APPS? The orb may restart once." },
+    { "orb.link.updates-fw",        "Update the firmware to VERSION? The orb restarts once." },
+    { "orb.link.updates-fw-cable",  "Firmware VERSION needs the cable (/setup)." },
+    { "orb.link.updates-count",     "COUNT apps" },
+    { "orb.link.pill-step",         "update {x}/{n}" },
+    { "orb.link.pill-fw-step",      "firmware {x}/{n}" },
+    { "orb.link.work-site-busy",    "the site was busy; the orb asks again later" },
 };
 
 const char *orb_studio_core_word(const char *key)
@@ -1848,31 +1857,59 @@ void orb_studio_core_prompt(const orb_studio_updates_t *u, char *out, size_t cap
     if (!out || !cap) return;
     out[0] = 0;
     if (!u) return;
+    /* v1.9.10 (bench v1.9.9 B2): one question that says what one press does, every step of it
+     * named, and how often the orb restarts. The knob's own line under the card says press and
+     * turn, so the body carries no second set of knob words. */
+    const bool fw_now = u->fw && !u->fw_cable;
+    char apps[ORB_STUDIO_PROMPT_MAX + 1] = "";
+    if (u->n > 1) {
+        char count[12];
+        snprintf(count, sizeof count, "%d", u->n);
+        word_fill(apps, sizeof apps, orb_studio_core_word("orb.link.updates-count"),
+                  "COUNT", count, NULL, NULL, NULL, NULL);
+        cat(apps, sizeof apps, " (");
+    }
+    /* the list is cut with an ellipsis so the whole question still fits the card */
+    const size_t room = cap > 100 ? cap - 100 : 0;
     for (int i = 0; i < u->n; i++) {
         char item[ORB_STUDIO_SLUG_MAX + ORB_STUDIO_VER_MAX + 8];
         const char *v = u->a[i].version;
         snprintf(item, sizeof item, "%s%s %s%s", i ? ", " : "", u->a[i].slug, *v == 'v' ? "" : "v", v);
-        if (strlen(out) + strlen(item) + 48 >= cap) {     /* room for the tail below */
-            cat(out, cap, i ? ", ..." : "...");
+        if (strlen(apps) + strlen(item) + 6 >= room) {
+            cat(apps, sizeof apps, i ? ", ..." : "...");
             break;
         }
-        cat(out, cap, item);
+        cat(apps, sizeof apps, item);
     }
-    if (u->n) cat(out, cap, ". ");
-    if (u->fw) {
+    if (u->n > 1) cat(apps, sizeof apps, ")");
+    const char *key = u->n && fw_now ? "orb.link.updates-apps-fw"
+                    : u->n           ? "orb.link.updates-apps"
+                    : fw_now         ? "orb.link.updates-fw" : NULL;
+    if (key)
+        word_fill(out, cap, orb_studio_core_word(key), "APPS", apps,
+                  "VERSION", u->fw_version, NULL, NULL);
+    if (u->fw && u->fw_cable) {
         char fw[ORB_STUDIO_FW_MAX + 48];
-        if (u->fw_cable)
-            snprintf(fw, sizeof fw, "firmware %s needs the cable (/setup). ", u->fw_version);
-        else {
-            /* OM F3: a fetchable offer — the word asks on its own; the yes belongs to the orb. */
-            char one[ORB_STUDIO_FW_MAX + 45];      /* fits fw exactly, dot and NUL included */
-            word_fill(one, sizeof one, orb_studio_core_word("orb.link.firmware-prompt"),
-                      "VERSION", u->fw_version, NULL, NULL, NULL, NULL);
-            snprintf(fw, sizeof fw, "%s. ", one);
-        }
-        if (strlen(out) + strlen(fw) + 32 < cap) cat(out, cap, fw);
+        word_fill(fw, sizeof fw, orb_studio_core_word("orb.link.updates-fw-cable"),
+                  "VERSION", u->fw_version, NULL, NULL, NULL, NULL);
+        if (out[0] && strlen(out) + 1 + strlen(fw) < cap) cat(out, cap, " ");
+        if (strlen(out) + strlen(fw) < cap) cat(out, cap, fw);
     }
-    if (u->n) cat(out, cap, "push: update now  turn: not now");
+}
+
+int orb_studio_core_steps(int n_apps, bool fw_now) { return (n_apps > 0 ? n_apps : 0) + (fw_now ? 1 : 0); }
+
+uint32_t orb_studio_core_dl_busy_ms(bool transport_ok, int status, uint32_t retry_after_s,
+                                    int tries_done, uint32_t rnd)
+{
+    if (!transport_ok || (status != 429 && status != 503)) return 0;   /* not a busy site */
+    if (tries_done < 1 || tries_done >= ORB_STUDIO_DL_BUSY_TRIES) return 0;   /* tries spent */
+    uint32_t s = retry_after_s ? retry_after_s : ORB_STUDIO_RA_DEFAULT_S;
+    if (s > ORB_STUDIO_DL_BUSY_CAP_S) s = ORB_STUDIO_DL_BUSY_CAP_S;
+    const uint32_t base = s * 1000u;
+    uint32_t ms = base + (uint32_t)((uint64_t)base * (rnd % 2001u) / 10000u);   /* + 0..20 % */
+    if (ms > ORB_STUDIO_DL_BUSY_CAP_S * 1000u) ms = ORB_STUDIO_DL_BUSY_CAP_S * 1000u;
+    return ms;
 }
 
 void orb_studio_core_notice(const orb_studio_updates_t *u, char *out, size_t cap)

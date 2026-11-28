@@ -51,6 +51,8 @@ bool orb_studio_linked(void);
 int  orb_studio_left_s(void);
 /** An update's step on the glass: x of n, false when none runs. */
 bool orb_studio_step(int *x, int *n);
+/** v1.9.10: true while the step on the glass is the firmware's (the pill says "firmware x/n"). */
+bool orb_studio_step_fw(void);
 /** BF7 (docs/specs/bf-v191-bench-fixes-firmware.md §7.2): while a delivery downloads, the
  *  pill's words ("receiving", "receiving 43%", "receiving 1/3 43%") into out; false when none
  *  does. Any task. */

@@ -309,7 +309,15 @@ static void badge_tick(lv_timer_t *t)
     if (s_note) note_tick();
     char want[sizeof s_shown] = "";
     int x = 0, n = 0;
-    if (orb_studio_step(&x, &n)) snprintf(want, sizeof want, "update %d/%d", x, n);
+    if (orb_studio_step(&x, &n)) {
+        /* v1.9.10: the count is the whole yes, the firmware its last step ("firmware 3/3") */
+        char xs[8], ns[8];
+        snprintf(xs, sizeof xs, "%d", x);
+        snprintf(ns, sizeof ns, "%d", n);
+        orb_studio_core_word_fill(want, sizeof want, orb_studio_step_fw() ? "orb.link.pill-fw-step"
+                                                                          : "orb.link.pill-step",
+                                  "{x}", xs, "{n}", ns, NULL, NULL);
+    }
     else if (orb_studio_receiving(want, sizeof want)) { /* BF7: "receiving 43%" */ }
     else if (orb_studio_on()) snprintf(want, sizeof want, "STUDIO");
     if (!strcmp(want, s_shown)) return;

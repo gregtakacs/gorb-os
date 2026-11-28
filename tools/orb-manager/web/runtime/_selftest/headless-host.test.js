@@ -1302,7 +1302,8 @@ const last = () => draws[draws.length - 1];
     W0.unmount(); assigned.length = 0;
 
     // a hostile address from the host is no address: the arrow never navigates there
-    for (const bad of ['//evil.com', 'javascript:alert(1)', 'https://evil.com/x?y', '/me/designs']) {
+    // v1.9.7: a plain query is a shape now (the site's /?mine=1&app=clock); these are still none
+    for (const bad of ['//evil.com', 'javascript:alert(1)', 'https://evil.com/x?y=1#z', 'https://evil.com/x?y=%2F%2Fa', 'https://evil.com/x?', '/me/designs']) {
       global.GorbHost = { kind: 'web', send: true, back: bad, from: 'design' };
       location.search = '?preset=sea&step=colour';
       const WB = mount(HOST.Editor, { app });
@@ -1311,6 +1312,17 @@ const last = () => draws[draws.length - 1];
       WB.unmount();
     }
     ok(!assigned.length, 'K1: a back of no shape is never followed', assigned.join());
+    // …and a plain query is followed exactly (v1.9.7)
+    {
+      global.GorbHost = { kind: 'web', send: true, back: site + '/?mine=1&app=tint', from: 'design' };
+      location.search = '?preset=sea&step=colour';
+      const WQ = mount(HOST.Editor, { app });
+      await WQ.settle(20);
+      await press(WQ, '←');
+      WQ.unmount();
+      ok(assigned.join() === site + '/?mine=1&app=tint', 'K1 (v1.9.7): a back with a plain query is followed as given', assigned.join());
+      assigned.length = 0;
+    }
 
     // framed (a hub, or a site page framing it one day): the message, as before, and no navigation
     global.GorbHost = { kind: 'web', send: true, back: site + '/me', from: 'me' };

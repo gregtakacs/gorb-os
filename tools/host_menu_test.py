@@ -632,6 +632,9 @@ static bool orb_studio_start(bool ask)
     return true;
 }
 static void orb_studio_stop(void) { g_st_on = false; g_st_stops++; }
+static int  g_st_step_x, g_st_step_n;
+static bool orb_studio_step(int *x, int *n) { *x = g_st_step_x; *n = g_st_step_n; return g_st_step_n > 0 && g_st_step_x > 0; }
+static int  orb_studio_left_s(void) { return g_st_on ? 14 * 60 + 32 : 0; }
 static void orb_studio_describe(char *out, unsigned outsz)
 {
     snprintf(out, outsz, "%s", !g_st_linked ? "not linked: set up at /setup" : g_st_on ? "on - 15:00 left" : "off - press to start");
@@ -1472,8 +1475,13 @@ int main(void)
     ck("the page names itself", !strcmp(title_studio(), "STUDIO MODE") &&
        !strcmp(page_hint(), "push: designs from the site reach this orb"));
     menu_view_apply_input(0, true);
-    ck("a press turns Studio Mode on, not asking", g_st_on && !g_st_ask && g_st_starts == 1 &&
-       !strcmp(rowline(0), "on - 15:00 left"));
+    ck("a press turns Studio Mode on, not asking", g_st_on && !g_st_ask && g_st_starts == 1);
+    /* v1.9.10 (bench v1.9.9 B2: no obvious way out): an open window's row says its press leaves */
+    ck("v1.9.10: with the window open the row says how to leave, the time left in it",
+       !strcmp(rowline(0), "leave Studio Mode (14:32 left)"));
+    g_st_step_x = 2; g_st_step_n = 3;
+    ck("v1.9.10: while an update runs the row says its step instead", !strcmp(rowline(0), "on - 15:00 left"));
+    g_st_step_x = g_st_step_n = 0;
     menu_view_apply_input(0, true);
     ck("a second press turns it off", !g_st_on && g_st_stops == 1 && !strcmp(rowline(0), "off - press to start"));
     s_cur = 1; menu_view_apply_input(0, true);
@@ -1594,10 +1602,15 @@ int main(void)
     ck("and the same press leaves the menu the way the exit row leaves it",
        !s_armed && g_menu_exits == 1);
     s_pg = &s_pages[PG_TOP]; s_armed = true; s_cur = 8;   /* re-entered, window still open */
+    /* v1.9.10 (bench v1.9.9 B2: "no way out of Studio Mode short of a restart"): the open
+     * window's row is the way out, one press, and no second session ever starts from it. */
+    ck("v1.9.10: with the window open the major row reads 'Leave Studio Mode'",
+       !strcmp(rowline(8), "Leave Studio Mode"));
     menu_view_apply_input(0, true);
-    ck("a second press with the window open starts no second session (O3's one-session rule),"
-       " so it raises no second pill", g_st_on && g_st_starts == 1 && g_st_stops == 0 &&
-       g_menu_exits == 2);
+    ck("v1.9.10: one press on it closes the window (the pill goes with it) and starts no second"
+       " session", !g_st_on && g_st_starts == 1 && g_st_stops == 1 && g_menu_exits == 2);
+    s_pg = &s_pages[PG_TOP]; s_armed = true; s_cur = 8;
+    ck("v1.9.10: closed, the row is the studio's door again", !strcmp(rowline(8), "Studio Mode"));
     g_st_on = false; g_st_linked = true; g_menu_exits = 0;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
 
@@ -4270,17 +4283,20 @@ def main():
     check("the major row carries no page target and its own press, so both states fit one row",
           re.search(r"\{\s*ORB_MENU_W_LINK_ACCOUNT, MENU_GO_NONE, act_link_major \},",
                     menu_src) is not None)
-    check("the major row's press opens the studio's door and leaves the menu the exit row's way",
+    check("the major row's press opens the studio's door (or, open, leaves it) and leaves the menu the exit row's way",
           re.search(r"static void act_link_major\(void\)\n\{[\s\S]*?"
                     r"if \(!orb_studio_linked\(\)\) \{ go_to\(PG_LINK, 0\); return; \}[\s\S]*?"
-                    r"orb_studio_start\(true\);[\s\S]*?input_router_menu_exit\(\);[\s\S]*?\}",
+                    r"if \(orb_studio_on\(\)\) orb_studio_stop\(\);\s*else \(void\)orb_studio_start\(true\);"
+                    r"[\s\S]*?input_router_menu_exit\(\);[\s\S]*?\}",
                     menu_src) is not None)
     # BF37's words and icon slots: the two labels the row wears are the words file's, byte for
     # byte (the same drift rule step 5 built for orb.link.studio-on-15), and the icon slot
     # macros name the committed cards, which is all the plumbing may say before the art round.
     _wtxt = json.loads(open(P("main", "net", "words.en.json")).read())
     for _m, _k in (("ORB_MENU_W_LINK_ACCOUNT", "orb.link.row-account"),
-                   ("ORB_MENU_W_STUDIO_MODE", "orb.link.row-studio")):
+                   ("ORB_MENU_W_STUDIO_MODE", "orb.link.row-studio"),
+                   ("ORB_MENU_W_STUDIO_LEAVE", "orb.link.row-studio-leave"),
+                   ("ORB_MENU_W_STUDIO_LEAVE_ROW", "orb.link.studio-leave-row")):
         _mir = re.search(r'#define %s\s+"((?:[^"\\]|\\.)*)"' % _m, menu_src)
         ck_ = _mir and _mir.group(1) == _wtxt.get(_k, {}).get("text")
         check("words: %s mirrors %s byte for byte" % (_m, _k), bool(ck_),

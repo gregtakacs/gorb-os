@@ -661,6 +661,11 @@ static void shape_check(int rows)
  * tools/host_menu_test.py pins the two to the same bytes. */
 #define ORB_MENU_W_LINK_ACCOUNT "Link to account"
 #define ORB_MENU_W_STUDIO_MODE  "Studio Mode"
+/* v1.9.10 (bench v1.9.9 B2: "no way out of Studio Mode short of a restart"): while the window is
+ * open the same row is the way out, and so is the STUDIO MODE page's first row. Mirrors of
+ * orb.link.row-studio-leave and orb.link.studio-leave-row; {left} is the idle timer, m:ss. */
+#define ORB_MENU_W_STUDIO_LEAVE     "Leave Studio Mode"
+#define ORB_MENU_W_STUDIO_LEAVE_ROW "leave Studio Mode ({left} left)"
 
 /* BF37's icon slots (ruling 6, amended 2026-11-25: the cards are drawn and committed; the
  * plumbing names their ids and the label path picks them up when it grows an icon column,
@@ -784,8 +789,9 @@ static void label_top(int row, char *out, size_t outsz, bool *sel_hi)
          * the studio road and the link is what makes that road exist. The words mirror
          * orb.link.row-account / orb.link.row-studio in the words file; the icon slots this row
          * would paint into, if the list path grew one, are named above the table. */
-        snprintf(out, outsz, "%s", orb_studio_linked() ? ORB_MENU_W_STUDIO_MODE
-                                                       : ORB_MENU_W_LINK_ACCOUNT);
+        snprintf(out, outsz, "%s", !orb_studio_linked() ? ORB_MENU_W_LINK_ACCOUNT
+                                   : orb_studio_on()    ? ORB_MENU_W_STUDIO_LEAVE
+                                                        : ORB_MENU_W_STUDIO_MODE);
     else
         snprintf(out, outsz, "%s", r->label);
 }
@@ -1044,6 +1050,17 @@ static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
     if (sel_hi) *sel_hi = false;
     if (row == 0) {
         if (sel_hi) *sel_hi = orb_studio_on();
+        int x = 0, n = 0;
+        if (orb_studio_on() && !orb_studio_step(&x, &n)) {
+            /* v1.9.10: an open window says what this row's press does - it leaves */
+            char left[16];
+            const unsigned s = (unsigned)orb_studio_left_s() % 6000u;   /* the window is 15 min */
+            snprintf(left, sizeof left, "%u:%02u", s / 60u, s % 60u);
+            const char *w = ORB_MENU_W_STUDIO_LEAVE_ROW, *m = strstr(w, "{left}");
+            if (m) snprintf(out, outsz, "%.*s%s%s", (int)(m - w), w, left, m + 6);
+            else snprintf(out, outsz, "%s", w);
+            return;
+        }
         orb_studio_describe(out, (unsigned)outsz);
         return;
     }
@@ -1153,7 +1170,11 @@ static void leave_link(void) { orb_claim_link_leave(); }
 static void act_link_major(void)
 {
     if (!orb_studio_linked()) { go_to(PG_LINK, 0); return; }
-    (void)orb_studio_start(true);
+    /* v1.9.10 (bench v1.9.9 B2): with the window open the row reads "Leave Studio Mode" and one
+     * press closes it (the pill goes down with it); the menu reopens on this row, so from the
+     * dial the way out is hold, then press. */
+    if (orb_studio_on()) orb_studio_stop();
+    else (void)orb_studio_start(true);
     input_router_menu_exit();
 }
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------

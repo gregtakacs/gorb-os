@@ -625,6 +625,20 @@
       },
       // "Open them as a new design" (P1-8c): the copy's name, as the top bar's name field takes it
       rename: function (n) { setD(function (o) { return Object.assign({}, o, { name: n }); }); },
+      // v1.9.7: a save under a name chosen in a sheet (a clash's free name, a copy's): the design on
+      // screen takes it as the name field would, and the entry is built again once the app holds it,
+      // so the file says the name it is saved under. Null when the app never takes it.
+      renameTo: async function (n) {
+        setD(function (o) { return Object.assign({}, o, { name: n }); });
+        for (var i = 0; i < 50; i++) {
+          await new Promise(function (r) { setTimeout(r, 20); });
+          var dd = stateRef.current.d;
+          if (!dd || dd.name !== n) continue;
+          var doc = await ses.doc(true), held = A.fromDoc ? A.fromDoc(doc) : doc && doc.design;
+          if (held && held.name === n) return { name: n, doc: doc, thumb: await thumbOf(dd) };
+        }
+        return null;
+      },
       // a failed bake throws its own reason, so Rebake all names it rather than a stale status line
       bake: async function () { var r = await bakeNow(); if (!r) throw new Error(bakeWhy || W('host.the-bake-did-not-finish')); return r.bytes; },
     };
@@ -912,7 +926,9 @@
       var nm = stateRef.current.d.name;
       sender.send(nm, async function () {
         // the library keeps it first: a send the orb refuses still leaves the design on the hub
-        await ses.saveDraft({ name: nm, doc: await ses.doc(true), thumb: await thumbOf(stateRef.current.d) }, true);
+        var kept = await ses.saveDraft({ name: nm, doc: await ses.doc(true), thumb: await thumbOf(stateRef.current.d) }, true);
+        // v1.9.7: a name another design holds stops the send before anything is baked or kept
+        if (!kept && ses.saveRefused === 'name-held') return;
         var r = await bakeNow(); if (!r || sender.cancelled()) return;
         await sender.post(r.bytes, { name: nm, stem: await stemOf(nm), summary: W('host.bytes-kb', { bytes: Math.round(r.bytes.length / 1024) }) });
         ses.libraryRefresh();
@@ -948,12 +964,16 @@
     }
     // with no orb to send to, the main act is the plain download (greg, 2026-11-26): no send dialog
     var mainAct = sendWay === 'panel' ? function () { if (sp) setSp(null); else openSendPanel(); } : sendWay === 'download' ? exportTheme : send;
-    async function saveLib() { await ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); }
+    async function saveLib() { var dd = stateRef.current.d; await ses.saveDraft({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }); }
+    // v1.9.7: Save as a copy, beside Save: a second design under a name the sheet asks for
+    async function saveCopy() { var dd = stateRef.current.d; await ses.saveCopy({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }); }
+    // the library name the design is saved under (its versions are that entry's), else the field's
+    var savedNm = function () { return (ses.savedName && ses.savedName()) || stateRef.current.d.name; };
     // Y1b: the Versions panel's three acts that need the editor: an explicit save kept as a named
     // version, a version opened as one undo step, and a version opened then sent
     var saveVersion = async function (label) { var dd = stateRef.current.d; return ses.saveVersion({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }, label); };
-    var openVersion = function (v) { return ses.openVersion(stateRef.current.d.name, v); };
-    var sendVersion = async function (v) { if (await ses.openVersion(stateRef.current.d.name, v)) send(); };
+    var openVersion = function (v) { return ses.openVersion(savedNm(), v); };
+    var sendVersion = async function (v) { if (await ses.openVersion(savedNm(), v)) send(); };
     // import: into the library first, then open; a name already there asks before it is replaced.
     // Importing switches documents, so the design being left goes to the journal first (§3.3).
     function importFile(fl) {
@@ -1038,6 +1058,7 @@
         ],
         badge: S.badgeProps(verdict, vw0.note),
         save: { on: saveLib, note: W('host.keep-name-in-the-library', { name: d.name }), tip: W('host.keep-this-design-in-the-hub-library') },
+        copy: { on: saveCopy, note: W('host.save-as-copy-note'), tip: W('host.save-as-copy-tip') },
         send: { on: mainAct, note: W('host.save-name-bake-it-and-store-it-on', { name: d.name }), tip: W('host.save-it-to-the-hub-library-bake-it') },
         downloads: [
           { label: W('host.export-orbtheme'), note: W('host.bake-it-and-save-the-file-where-you'), on: exportTheme, title: W('host.the-same-orbtheme-send-to-orb-bakes') },
@@ -1213,6 +1234,13 @@
     var what = (A.play && A.play.what) || W('host.the-preview');
     var cursor = P && P.cursor ? P.cursor(pc()) : undefined;
 
+    // v1.9.7: the top bar's word on unsaved work is a Save while there is work to save (a step kept,
+    // a rename, or a host that keeps none); a failing journal's own retry keeps its press
+    var savedBtn = function (js) {
+      var J = ses.journal ? ses.journal() : null;
+      if (!js || js.on || !J || J.dead || !(J.nostore || J.steps.length)) return js;
+      return Object.assign({}, js, { on: saveLib, tip: js.tip ? js.tip + '. ' + W('host.save-now-tip') : W('host.save-now-tip') });
+    };
     return h(S.Frame, null,
       h(S.TopBar, {
         // §ED1: the arrow goes where the owner came in from and says so. A token this kit has
@@ -1237,7 +1265,7 @@
         redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
         extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on },
           { label: W('host.your-colours-button'), title: W('host.your-colours-tip'), on: function () { setPalSheet(true); } }] : [],
-        saved: chosen && ses.journalStatus ? ses.journalStatus() : null,
+        saved: chosen && ses.journalStatus ? savedBtn(ses.journalStatus()) : null,
         // the readout's panel opens Render too, for every app (N1: it was the list apps' alone)
         fit: chosen ? (step !== 'render' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null,
         primary: !chosen ? null : sendWay === 'panel' ? { label: W('host.send'), title: W('host.send-panel-tip'), on: mainAct, popup: true, open: !!sp }
@@ -1271,7 +1299,7 @@
           render: A.layers ? T.RENDERS.map(function (r) { return { label: r[1], tip: r[2], cls: r[0] === rend ? 'on' : '', pick: function () { setRend(r[0]); } }; }) : null,
           wipe: A.layers && rend === 'compare' ? { value: wipe, on: function (e) { setWipe(+e.target.value); } } : null,
         }, PN.tool ? PN.tool(paneCtx()) : null),
-        chosen && step !== 'start' ? h(Versions, { ses: ses, name: d.name, rev: ses.versionsRev + ':' + vtick, ask: setAsk, changed: redraw,
+        chosen && step !== 'start' ? h(Versions, { ses: ses, name: (ses.savedName && ses.savedName()) || d.name, rev: ses.versionsRev + ':' + vtick, ask: setAsk, changed: redraw,
           saveVersion: saveVersion, openVersion: openVersion, sendVersion: sendVersion }) : null),
       h(S.Pane, { side: 'right' }, right),
       h(S.OpeningModal, { line: ses.opening }),

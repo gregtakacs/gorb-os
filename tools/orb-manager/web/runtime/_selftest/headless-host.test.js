@@ -48,7 +48,7 @@ const ctxCalls = [];
 const fakeCtx = () => new Proxy({}, { get: (o, k) => k in o ? o[k] : k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(466 * 466 * 4) }) : (...a) => { ctxCalls.push(k); }, set: (o, k, v) => { o[k] = v; return true; } });
 const fakeCanvas = () => ({ width: 466, height: 466, getContext: fakeCtx, getBoundingClientRect: () => ({ left: 0, top: 0, width: 233, height: 233 }), toDataURL: () => 'data:image/jpeg;base64,AA' });
 // a body element: enough of one for the journal's own question sheet (session.js's domOffer)
-const elOf = (tag) => ({ tagName: String(tag).toUpperCase(), className: '', textContent: '', attrs: {}, kids: [], parentNode: null,
+const elOf = (tag) => ({ tagName: String(tag).toUpperCase(), className: '', textContent: '', attrs: {}, kids: [], parentNode: null, style: {}, focus() {}, select() {},
   setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { c.parentNode = this; this.kids.push(c); return c; },
   removeChild(c) { this.kids = this.kids.filter((x) => x !== c); c.parentNode = null; return c; },
   addEventListener() {}, removeEventListener() {} });
@@ -835,7 +835,8 @@ const last = () => draws[draws.length - 1];
     await H.settle(20);
     await press(H, '❚❚');
     const big = by(H.tree, 'button', 'st-big').map((b) => text(by(b, 'b')[0]));
-    ok(big.join(' / ') === 'Save to library / Send to orb / Export .orbtheme', 'Render: save, send, export (Check the bake is gone)', big.join(' / '));
+    // v1.9.7 (on purpose): Save as a copy stands beside Save to library
+    ok(big.join(' / ') === 'Save to library / Save as a copy / Send to orb / Export .orbtheme', 'Render: save, save as a copy, send, export (Check the bake is gone)', big.join(' / '));
     const sizeLine = () => text(by(H.tree, 'div', 'hs-size')[0]);
     // the fit is a button now (its click shows the readings): found by its class, whatever the tag
     const fitText = () => text(all(H.tree, (x) => String(x.props.className || '').split(' ').includes('st-fit'))[0]);
@@ -843,7 +844,7 @@ const last = () => draws[draws.length - 1];
     await wait(350); await H.settle(10);
     ok(bakes === 1 && /^Size4 KB of the 8,320 KB an orb takes \(0%\) · baked in /.test(sizeLine()), 'after it, the size against what an orb takes', sizeLine());
     ok(/· 4 KB$/.test(fitText()), 'and in the top bar, in the same KB', fitText());
-    const e = by(H.tree, 'button', 'st-big')[2];          // Export: the kept bake, no second one
+    const e = by(H.tree, 'button', 'st-big')[3];          // Export: the kept bake, no second one
     window.showSaveFilePicker = async () => { const x = new Error('closed'); x.name = 'AbortError'; throw x; };
     e.props.onClick(); await wait(30); H.render(); await H.settle(10);
     ok(bakes === 1, 'Export sends the kept bake: nothing changed, nothing baked again', bakes);
@@ -963,10 +964,10 @@ const last = () => draws[draws.length - 1];
     const Hb = mount(HOST.Editor, { app: bapp });
     await Hb.settle(20);
     window.showSaveFilePicker = async () => { const x = new Error('closed'); x.name = 'AbortError'; throw x; };
-    by(Hb.tree, 'button', 'st-big')[2].props.onClick(); await wait(250); Hb.render(); await Hb.settle(10);
+    by(Hb.tree, 'button', 'st-big')[3].props.onClick(); await wait(250); Hb.render(); await Hb.settle(10);
     ok(/Not baked: the Tint bake did not answer in 0 s/.test(toast(Hb)), 'a bake that never answers fails in words at the cap', toast(Hb));
     mode = 'ok';
-    by(Hb.tree, 'button', 'st-big')[2].props.onClick(); await wait(150); Hb.render(); await Hb.settle(10);
+    by(Hb.tree, 'button', 'st-big')[3].props.onClick(); await wait(150); Hb.render(); await Hb.settle(10);
     ok(saidSeen === 'Waiting for the test', 'the app\u2019s wait is said on the status line while it bakes', saidSeen);
     ok(/Not exported|Exported/.test(toast(Hb)), 'and the next bake runs: the stuck one no longer holds the queue', toast(Hb));
     HOST.BAKE_CAP_MS = cap0; Hb.unmount(); location.search = '';
@@ -988,7 +989,7 @@ const last = () => draws[draws.length - 1];
     await press(Hn, 'Continue with Sea');
     app.__bakeWhy = bakeWhy; bakeWhy = 'no hand at all';
     await press(Hn, 'Render');
-    by(Hn.tree, 'button', 'st-big')[2].props.onClick(); await wait(40); Hn.render(); await Hn.settle(5);
+    by(Hn.tree, 'button', 'st-big')[3].props.onClick(); await wait(40); Hn.render(); await Hn.settle(5);
     ok(/^Not baked: no hand at all/.test(toast(Hn)), 'a refusal is said', toast(Hn));
     await wait(150); Hn.render(); await Hn.settle(5);
     ok(/^Not baked/.test(toast(Hn)), 'and stays: an error does not fade', toast(Hn));
@@ -1493,6 +1494,47 @@ const last = () => draws[draws.length - 1];
       delete global.GorbHost; global.fetch = realFetch; location.search = was.search; location.pathname = was.path;
       fh.drafts.get('tint').delete('Brass');
     }
+  }
+
+  // ---- v1.9.7 (owner 2026-11-27): Save as a copy, beside Save. The sheet asks for the copy's name
+  // (pre-filled "<name> copy"), the design on screen takes it so the file says it, the original stays;
+  // and the top bar's word on unsaved work saves when pressed
+  {
+    if (!fh.drafts.has('tint')) fh.drafts.set('tint', new Map());
+    const brass = { format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v0.9.0', design: tint('Bronze', 'gold'), saved: { name: 'Bronze', at: ++fh.at } };
+    fh.drafts.get('tint').set('Bronze', brass);
+    const was = JSON.stringify(brass);
+    await fh.fetch('/api/library/journal/clear?app=tint&name=Bronze');
+    await fh.fetch('/api/library/journal/clear?app=tint&name=Bronze%20copy');
+    boxes.forEach((b) => { b.parentNode = null; }); boxes.length = 0;   // a question an earlier block left standing
+    location.search = '?entry=Bronze&step=render';
+    const H = mount(HOST.Editor, { app });
+    await H.settle(30); await wait(200); await H.settle(30);
+    ok(!modal(), 'nothing is asked on the open', said());
+    const big = by(H.tree, 'button', 'st-big').filter((b) => text(by(b, 'b')[0]) === 'Save as a copy')[0];
+    ok(big && /a second design/.test(text(big)), 'Render offers Save as a copy beside Save to library', big && text(big));
+    big.props.onClick(); await wait(60); H.render(); await H.settle();
+    const field = modal() && walk(modal(), (n) => n.tagName === 'INPUT')[0];
+    ok(field && field.value === 'Bronze copy' && /Save as a copy/.test(said()) && /“Bronze” stays as it is/.test(said()), 'the sheet asks for the copy’s name, pre-filled “Bronze copy”', said() + ' [' + (field && field.value) + ']');
+    await answer(H, 'Save the copy');
+    await wait(400); H.render(); await H.settle(20);
+    const copy = fh.drafts.get('tint').get('Bronze copy');
+    ok(copy && copy.design.name === 'Bronze copy' && copy.design.color === 'gold', 'the copy is saved under its name, and its file says that name', JSON.stringify(copy && copy.design));
+    ok(JSON.stringify(fh.drafts.get('tint').get('Bronze')) === was, 'the design it came from is untouched');
+    ok(by(by(H.tree, 'header')[0], 'input')[0].props.value === 'Bronze copy', 'and the page is on the copy now, under its name', by(by(H.tree, 'header')[0], 'input')[0].props.value);
+    // an edit kept by the journal: the top bar's word is a Save
+    const inp = by(by(H.tree, 'header')[0], 'input')[0];
+    inp.props.onChange({ target: { value: 'Bronze copy' } }); H.render(); await H.settle();
+    app.pointer.at = null;
+    const cv = by(H.tree, 'canvas').filter((c) => c.props.width === 466)[0];
+    if (cv) { cv.props.onPointerDown({ clientX: 100, clientY: 50, pointerId: 1, currentTarget: { setPointerCapture() {} } }); H.render(); await H.settle(); cv.props.onPointerMove({ clientX: 10, clientY: 10 }); H.render(); await H.settle(); cv.props.onPointerUp({}); H.render(); await H.settle(); }
+    await wait(2800); H.render(); await H.settle();
+    const sv = by(H.tree, 'button', 'st-saved')[0];
+    ok(sv && typeof sv.props.onClick === 'function' && /Save now/.test(sv.props.title), 'with unsaved work kept, the top bar’s word saves when pressed', sv && sv.props.title);
+    if (sv && sv.props.onClick) { sv.props.onClick(); await wait(400); H.render(); await H.settle(20); }
+    ok(fh.drafts.get('tint').get('Bronze copy').design.size === 9 && text(by(H.tree, 'button', 'st-saved')[0] || {}) === 'Saved', 'and pressing it saved the design: the top bar is back on Saved', text(by(H.tree, 'button', 'st-saved')[0] || {}));
+    H.unmount(); location.search = '';
+    fh.drafts.get('tint').delete('Bronze'); fh.drafts.get('tint').delete('Bronze copy');
   }
 
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

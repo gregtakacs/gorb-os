@@ -8,7 +8,7 @@
  * The budget is the firmware's: an entry call traps once it has run past BUDGET_US, checked in
  * m3_Yield as main/app/orb_app_wasm.c checks it, and the runner reports each entry's worst call.
  *
- *   runner <news.wasm> <feeds.tsv> [<theme-rows.tsv> <theme-values.bin>]
+ *   runner <news.wasm> <feeds.tsv> [<theme-rows.tsv> <theme-values.bin> [<values layout>]]
  *
  * feeds.tsv: url \t status \t err \t body-file \t etag   (one line per feed the fake serves)
  * Output: "LOG <line>", "CALL <entry> <calls> <worst us>", "TRAP <entry> <us>", "REQ <url>". */
@@ -58,7 +58,7 @@ typedef struct { int tag, shape, x, y, w, h, px, py; } row_t;
 static row_t R[64];
 static int nR;
 static uint8_t V[4096];
-static uint32_t nV;
+static uint32_t nV, vVer = 1;   /* the values' layout version, 1 unless the runner is told */
 static char g_text[64][800];
 static int g_tone[64];
 
@@ -168,7 +168,7 @@ m3ApiRawFunction(f_stage_values)
     m3ApiGetArgMem(uint32_t *, ver);
     if (!g_themed) m3ApiReturn(0);
     memcpy(buf, V, nV < cap ? nV : cap);
-    *ver = 1;
+    *ver = vVer;
     m3ApiReturn(nV);
 }
 m3ApiRawFunction(f_stage_text)
@@ -333,6 +333,7 @@ int main(int argc, char **argv)
         if (fp) fclose(fp);
         fp = fopen(argv[4], "rb");
         if (fp) { nV = (uint32_t)fread(V, 1, sizeof V, fp); fclose(fp); }
+        if (argc >= 6) vVer = (uint32_t)atoi(argv[5]);
     }
     fp = fopen(argv[1], "rb");
     if (!fp) return 2;

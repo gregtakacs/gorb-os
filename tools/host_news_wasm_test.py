@@ -149,12 +149,12 @@ def module(tmp):
     return p
 
 
-def theme_files(tmp):
+def theme_files(tmp, path=SHELF_THEME, tag="shelf"):
     import orbbundle as ob
     import theme_schema as ts
-    _h, secs = ob.read_bundle(SHELF_THEME)
+    _h, secs = ob.read_bundle(path)
     els, spr, art = secs[0]["blob"]["elements"], secs[0]["blob"]["sprites"], secs[0]["art"]
-    rows, vals = [], None
+    rows, vals, ver = [], None, 1
     for e in els:
         c = int(e["class"])
         if c == ts.CLASS_AUX:
@@ -162,10 +162,28 @@ def theme_files(tmp):
         if c == 11:
             sp = spr[int(e["frame0"])]
             vals = bytes(art[sp["off"]:sp["off"] + sp["size"]])
-    rp, vp = os.path.join(tmp, "rows.txt"), os.path.join(tmp, "values.bin")
+            ver = int(e["src"])
+    rp, vp = os.path.join(tmp, tag + "-rows.txt"), os.path.join(tmp, tag + "-values.bin")
     open(rp, "w").write("\n".join(rows) + "\n")
     open(vp, "wb").write(vals)
-    return rp, vp
+    return rp, vp, str(ver)
+
+
+def editor_theme(tmp):
+    """A theme the news editor bakes that the shelf's does not exercise: the masthead's own word
+    (values layout 2) and the summary in a face of its own (labels 31..34 carry it). Baked by the
+    editor's own news-bake.js under node; None where there is no node."""
+    node = shutil.which("node")
+    if not node:
+        return None
+    out = os.path.join(tmp, "editor-own.orbtheme")
+    r = subprocess.run([node, os.path.join(ROOT, "apps", "news", "editor", "_selftest", "bake_variant.js"), out,
+                        '{"masthead": {"text": "The Daily Orb"}, "card": {"face": "DejaVu Serif"}}'],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode or not os.path.exists(out):
+        print("FAIL the editor's variant did not bake: " + (r.stdout + r.stderr)[-800:])
+        return False
+    return out
 
 
 def check_links():
@@ -180,7 +198,7 @@ def check_links():
     return bad
 
 
-def run(exe, wasm, feeds, theme, what):
+def run(exe, wasm, feeds, theme, what, themed=False):
     args = [exe, wasm, feeds] + (list(theme) if theme else [])
     r = subprocess.run(args, capture_output=True, text=True, timeout=1800)
     out = r.stdout
@@ -207,6 +225,9 @@ def run(exe, wasm, feeds, theme, what):
         fails += 1
     if not any("too big to read" in ln for ln in logs):
         print("FAIL %s: the feed past 256 KB was not reported too big" % what)
+        fails += 1
+    if themed and not any("the theme's labels" in ln for ln in logs):
+        print("FAIL %s: the app did not bind the theme: %s" % (what, [ln for ln in logs if "theme" in ln][:3]))
         fails += 1
     if not worst.get("orb_service") or worst["orb_service"][0] < 1000:
         print("FAIL %s: the scenario did not run (%r)" % (what, worst))
@@ -237,7 +258,14 @@ def main():
             for url, k in SERVE.items():
                 f.write("%s\t200\t0\t%s\t%s\n" % (url, paths[k], '"n1"' if "nasa" in url else "-"))
         fails += run(exe, wasm, feeds, None, "own face")
-        fails += run(exe, wasm, feeds, theme_files(tmp), "Scope theme")
+        fails += run(exe, wasm, feeds, theme_files(tmp), "Scope theme", themed=True)
+        own = editor_theme(tmp)
+        if own is False:
+            fails += 1
+        elif own:
+            fails += run(exe, wasm, feeds, theme_files(tmp, own, "own"), "an editor theme (its own masthead, the summary's own labels)", themed=True)
+        else:
+            print("skip an editor theme: no node here to bake one")
     print("host_news_wasm_test: %s" % ("FAILED" if fails else "all passed"))
     return 1 if fails else 0
 

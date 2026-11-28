@@ -184,6 +184,10 @@
    * order the orb can show on an arc (owner, 2026-11-28); a whole turn the baker turns by six
    * days of its domain instead. */
   const dayArc = (m) => !!m && (m.path === 'retrograde' || m.path === 'slide' || m.path === 'slide-x' || m.path === 'slide-y');
+  /* A GMT hand's zone: its stored offset on a whole turn, none on an arc (owner, 2026-11-28). An arc
+   * clamps rather than wraps, so the orb cannot carry a zone across midnight on one; the stored
+   * value is kept, and returns the moment the hand turns a whole turn again. */
+  const gmtZone = (hc) => (dayArc(hc && hc.motion) ? 0 : Math.round(+(hc && hc.offset) || 0));
   const motionOn = (m) => !!m && ((m.path && m.path !== 'rotate') || (m.cadence && m.cadence !== 'inherit'));
   function driveUnits(kind, m, t) {
     const h = t.getHours() % 12, mi = t.getMinutes(), s = t.getSeconds(), fr = t.getMilliseconds() / 1000;
@@ -4601,7 +4605,7 @@
     const vmax = dom[1], raw = hd.rawTurn || hd.turn, explicit = m.cadence && m.cadence !== 'inherit';
     // a GMT hand's zone offset is the hand's own (hc.offset, canonDesign keeps it there); the drive
     // twin reads it as m.off, so an own cadence keeps the zone rather than falling back to local time
-    const mz = hd.kind === 'gmt' ? Object.assign({}, m, { off: Math.round(+hc.offset || 0) }) : m;
+    const mz = hd.kind === 'gmt' ? Object.assign({}, m, { off: gmtZone(hc) }) : m;
     const units = explicit ? (t) => driveUnits(hd.kind, mz, t)
       : hd.kind === 'second' ? (t) => secT(t) * 60 : (t) => raw(t) * vmax;
     hd.motion = Object.assign({ path: 'rotate', cadence: 'inherit' }, m);
@@ -4784,7 +4788,7 @@
     const secT = tickTurn(tick === 'sweep' || !tick ? 0 : +tick);
     const all = {};
     const pickS = (hc, df) => (hc.style && hc.style !== 'auto' ? hc.style : df || defStyle), pickF = (hc) => (hc.finish && hc.finish !== 'auto' ? hc.finish : defFin), pickL = (hc) => (hc.lume && hc.lume !== 'auto' ? hc.lume : design.handLume), pickFlat = (hc) => (hc.shade && hc.shade !== 'auto' ? hc.shade : design.handShade || '3d') === 'flat';
-    const baseTurn = (k, hc) => (k === 'second' ? secT : k === 'gmt' ? gmtTurn(hc.offset) : TURN[k]);
+    const baseTurn = (k, hc) => (k === 'second' ? secT : k === 'gmt' ? gmtTurn(gmtZone(hc)) : TURN[k]);
     const subOf = {}; lay.subs.forEach((s) => { subOf[s.id] = s; });
     // Uploaded art replaces the drawn hand wholesale. It still answers { c, px, py },
     // so drawHands, the shadow silhouette and the manifest record need no branch --
@@ -6452,5 +6456,5 @@
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     ownFontAdd, ownFontRestore, ownFontsReady, ownFontsOf, ownFontDump, ownFontGet, ownFontClear, isOwnFont, fontSniff, fontNameClean, OWN_FONT_MAX_BYTES, OWN_FONTS_MAX,
     assetFromFile, assetFromUrl, assetGet, assetReady, assetKnown, assetFits, assetBytes, assetDump, assetRestore, assetDrop, assetClear,
-    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
+    drawAsset, artInDial, finishOver, finishTex, keyMask, KEY_TOL_DEF, seeThrough, adjOf, adjPicture, gradWash, artSnap, SEE_TOL_DEF, SEE_EDGE_DEF, FINISH_BLENDS, handSpriteAsset, artBox, caseOpenR, faceScale, dynScale, artClipR, PANEL_R, CASE_OPEN_MIN, CASE_OPEN_MAX, handHit, handAngle, handXY, handZeroDeg, gmtZone, onArc: dayArc, MOTION_PATHS, CADENCES, DRIVE_DOM, motionOn, driveUnits, motionPose, slideGeom, easeOf, inkCentroidOf, sha256Of, assetBytesOf: bytesOf, ASSETS, INVISIBLE_ALPHA, MAX_ASSET_BYTES, ASSET_TOTAL_BYTES };
 })();

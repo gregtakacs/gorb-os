@@ -3189,7 +3189,8 @@ class Component extends DCLogic {
     const F = [];
     F.push(this.nameField(hc, r.defaultName, Tx));
     F.push(H(CW.label('clock.reading')), Sl(CW.label('clock.shows'), selOf(r.showsOpts), opts(r.showsOpts), ev(r.onShows)));
-    if (r.isGmt) F.push(Rg(CW.label('clock.zone-offset'), r.offset, -12, 14, 1, (v) => r.onOffset({ target: { value: v } }), r.offsetText));
+    if (r.isGmt) F.push(r.offsetArc ? Nt(CW.label('clock.zone-offset'), CW('clock.zone-offset-needs-a-full-turn'))
+      : Rg(CW.label('clock.zone-offset'), r.offset, -12, 14, 1, (v) => r.onOffset({ target: { value: v } }), r.offsetText));
     if (r.showsNote) F.push(Nt('', r.showsNote));
     F.push(H(CW.label('clock.placement')), Sl(CW.label('clock.aligned-to'), selOf(r.hostOpts, 'dial'), opts(r.hostOpts), ev(r.onHost)),
       Nt('', CW('clock.the-centre-this-hand-stands-about')),
@@ -3513,8 +3514,8 @@ class Component extends DCLogic {
        * its plane (a still one's is: it is lifted at hour 0 of its own zone). A whole turn wraps
        * t = (h - vmin) / 24, so the domain moved back by the offset, vmin = -offset mod 24, reads
        * (h + offset) / 24 round the turn on every orb. An arc clamps, so no domain carries a zone
-       * across midnight; it reads local time (owner's ruling pending, 2026-11-28). */
-      const zone = Math.round(+c.offset || 0);
+       * across midnight; an arc takes no zone, in the editor too (gmtZone; owner, 2026-11-28). */
+      const zone = WatchEngine.gmtZone(c);
       if (dc && c.shows === 'gmt' && zone && Math.abs(r.span) === 3600) { r.vmin = ((-zone % 24) + 24) % 24; r.vmax = r.vmin + 24; }
       if (!dc && (c.shows === 'date' || c.shows === 'day')) { r.cadence = 3; r.cad_arg = 0; }   // a month hand sweeps: the dial's month fraction is the preview's day-by-day creep
       rows.push(r);
@@ -5877,7 +5878,7 @@ class Component extends DCLogic {
           canFit: !!hostFace && (hostFace.form === 'slider' || !!+hostFace.rot),
           fitLabel: (hostFace ? (hostFace.form === 'slider' ? CW('clock.fit-to-its-track') : CW('clock.fit-to-its-zero')) : ''),
           onFit: () => { if (hostFace) this.setHand(id, E.faceFit(hc, hostFace)); },
-          isGmt: k === 'gmt', offset: off, offsetText: (off === 0 ? CW('clock.local') : (off > 0 ? CW('clock.off-h', { off: off }) : CW('clock.off-h-2', { off: off }))),
+          isGmt: k === 'gmt', offsetArc: k === 'gmt' && WatchEngine.onArc(hc.motion), offset: off, offsetText: (off === 0 ? CW('clock.local') : (off > 0 ? CW('clock.off-h', { off: off }) : CW('clock.off-h-2', { off: off }))),
           // the hand's own direction (else the dial's) and zero, and a calibration about its own arbour
           ...(() => {
             const path = (hc.motion && hc.motion.path) || 'rotate', dialDir = D.dir === 'ccw' ? 'ccw' : 'cw';

@@ -211,6 +211,12 @@ def check(files):
             with open(tb, "wb") as f:
                 f.write(own.stdout)
             r = checker_run(tool, "--stamp-check", "--bundle", tb, "--ref", tag, cwd=ROOT)
+            if tag in KNOWN_BAD_TAGS:
+                # Known bad (KNOWN_BAD_TAGS says why): it must still FAIL the stamp gate, so this
+                # list can never hide a tag that is fine or a new bad one.
+                need(r.returncode != 0,
+                     "the known-bad %s tag still fails the stamp gate (else drop it from KNOWN_BAD_TAGS)" % tag)
+                continue
             need(r.returncode == 0, "the released %s tag passes the stamp gate its own bundle carries" % tag)
 
     # 6 docs and laptop gates
@@ -228,6 +234,15 @@ def check(files):
 # The first release tag the stamp gate is held to over the real history (owner, 2026-11-24): the
 # releases before it carried two stamps, made before spec 21's one-build rule existed.
 JUDGED_FROM = (1, 9, 1)
+# Release tags that shipped a bundle the stamp gate refuses, each with its reason. A tag here must
+# keep failing the gate (the loop asserts it), so the list only ever names a known, explained fault.
+KNOWN_BAD_TAGS = {
+    # The v1.9.9 build reused a stale IDF build folder from an aborted first build, so Orb
+    # Manager's built-in bundle is stamped v1.9.9+58a728e, a commit before the Studio-update
+    # fixes. The release's own firmware zip was built clean (v1.9.9+885994a). Superseded by
+    # v1.9.11; the release script builds the bundle from an empty build folder since.
+    "v1.9.9": "built-in bundle packed from a stale incremental build (stamp 58a728e)",
+}
 
 
 def judged(tag):

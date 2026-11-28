@@ -119,7 +119,7 @@ void nl_list(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int t
     clear(s);
     if (ladder < 0 || ladder > 2) ladder = 0;
     const nl_ladder_t *L = &NL_LADDER[ladder];
-    put(s, fc, NL_TITLE, NL_TITLE_Y, NL_F_TITLE, NL_T_ACCENT, 1, W_TITLE);
+    put(s, fc, NL_TITLE, NL_TITLE_Y, NL_F_TITLE, NL_T_ACCENT, 1, fc->title ? fc->title : W_TITLE);
     /* laid from the top, then again centred in the room left, unless the lines the middle
      * gives back would carry it past the footer */
     for (int k = 0; k < L->per && k < NL_SHOWN_MAX && top + k < e->nstories; k++)
@@ -174,7 +174,7 @@ void nl_card(nl_screen_t *s, const nl_faces_t *fc, const ne_t *e, int sel, int64
 void nl_message(nl_screen_t *s, const nl_faces_t *fc, const char *l1, const char *l2, int tone2)
 {
     clear(s);
-    put(s, fc, NL_TITLE, NL_TITLE_Y, NL_F_TITLE, NL_T_ACCENT, 1, W_TITLE);
+    put(s, fc, NL_TITLE, NL_TITLE_Y, NL_F_TITLE, NL_T_ACCENT, 1, fc->title ? fc->title : W_TITLE);
     const int y = 196;
     const int got = put(s, fc, NL_MSG1, y, NL_F_HEAD, NL_T_NORMAL, 2, l1);
     put(s, fc, NL_MSG2, y + got * fc->f[NL_F_HEAD].lh + 8, NL_F_META, tone2, 3, l2);

@@ -15,7 +15,7 @@
  * Every story says whose it is and how old ("BBC, 12 min ago"). The words are words.h's.
  *
  * Two faces draw the same screen (layout.c): the app's own, on a canvas in the system faces,
- * when no theme is bound; and a theme's (art/bake_theme.py: Scope, Paper), whose labels draw
+ * when no theme is bound; and a theme's (the editor's: Scope, Paper and the owner's own), whose labels draw
  * each block in the theme's fonts, fitted with the widths the theme's values carry.
  */
 #include "orb.h"
@@ -58,19 +58,31 @@ static orb_dial_t  s_dial = { .lo = 0, .hi = 0, .idle_ms = ORB_DIAL_IDLE_MS };
 static uint32_t    s_logged_requests;
 
 /* A theme (orb_stage.h): its labels by layout block, the dot, the card's rule and the masthead's,
- * and its fonts' widths (the values, layout 1). */
+ * the card summary's own labels when its face is not the headlines', and its fonts' widths (the
+ * values: layout 1, or layout 2 with the masthead's own word after them). */
 #define MARK_SLOT  28
 #define RULE_SLOT  29
 #define MAST_SLOT  30
-#define VALUES_VER 1
+#define CARRY0     31          /* 31..34: the summary's own labels (the editor bakes them when the */
+#define CARRY_N    4           /* summary's face is not the headlines'), else the headlines carry it */
+#define ROWS_N     (CARRY0 + CARRY_N)
+#define VALUES_VER  1
+#define VALUES_VER2 2
 typedef struct {
     uint8_t pad, n;
     struct { uint8_t lh; uint8_t adv[95]; } f[NL_F_N];
 } news_values_t;
+typedef struct {
+    news_values_t v;
+    uint8_t len;               /* layout 2: the masthead's word, len bytes of printable ASCII */
+    char    text[NL_MAST_MAX];
+} news_values2_t;
 static orb_stage_info_t s_stage;
-static news_values_t    V;
-static bool    s_themed, s_reread;
-static int32_t s_lab[NL_N], s_lab_top[NL_N], s_lab_h[NL_N];
+static news_values2_t   V2;
+#define V (V2.v)
+static char    s_mast[NL_MAST_MAX + 1];
+static bool    s_themed, s_reread, s_carried;
+static int32_t s_lab[ROWS_N], s_lab_top[ROWS_N], s_lab_h[ROWS_N];
 static int32_t s_extra[3], s_extra_cx[3], s_extra_cy[3];   /* the dot, the card's rule, the masthead's */
 
 static int64_t up_ms(void) { return orb_uptime_us() / 1000; }
@@ -286,12 +298,12 @@ static void draw_canvas(void)
  * theme is bound, so the rows orb_init saw may not be the ones on the glass (flights' rule). */
 static void theme_rows(void)
 {
-    for (int i = 0; i < NL_N; i++) s_lab[i] = -1;
+    for (int i = 0; i < ROWS_N; i++) s_lab[i] = -1;
     for (int k = 0; k < 3; k++) s_extra[k] = -1;
     for (int32_t i = 0; i < CLK_ROW_MAX; i++) {
         clk_row_t r;
         if (orb_stage_row(i, &r) != ORB_OK) continue;
-        if (r.shape == CLK_SHAPE_TEXT && r.tag < NL_N) {
+        if (r.shape == CLK_SHAPE_TEXT && (r.tag < NL_N || (r.tag >= CARRY0 && r.tag < ROWS_N))) {
             s_lab[r.tag] = i;
             s_lab_top[r.tag] = r.spr.centery - r.spr.pivoty;
             s_lab_h[r.tag] = r.spr.h;
@@ -301,6 +313,8 @@ static void theme_rows(void)
             s_extra_cy[r.tag - MARK_SLOT] = r.spr.centery;
         }
     }
+    s_carried = true;
+    for (int k = 0; k < CARRY_N; k++) s_carried = s_carried && s_lab[CARRY0 + k] >= 0;
 }
 
 /* The theme's fonts' widths, as the app fits its words to them. False when the theme carries
@@ -308,12 +322,23 @@ static void theme_rows(void)
 static bool theme_values(void)
 {
     uint32_t ver = 0;
-    const uint32_t n = orb_stage_values(&V, sizeof V, &ver);
-    if (n != sizeof V || ver != VALUES_VER || V.n != NL_F_N) {
+    memset(&V2, 0, sizeof V2);
+    const uint32_t n = orb_stage_values(&V2, sizeof V2, &ver);
+    bool ok = V.n == NL_F_N && ((ver == VALUES_VER && n == sizeof V) ||
+                                (ver == VALUES_VER2 && V2.len >= 1 && V2.len <= NL_MAST_MAX && n == sizeof V + 1u + V2.len));
+    for (uint32_t i = 0; ok && ver == VALUES_VER2 && i < V2.len; i++)
+        ok = V2.text[i] >= 0x20 && V2.text[i] <= 0x7E;   /* the theme's fonts draw ASCII alone */
+    if (!ok) {
         orb_logf("news: the theme's values are layout %u, %u B: not this app's", (unsigned)ver, (unsigned)n);
         return false;
     }
     for (int k = 0; k < NL_F_N; k++) s_faces.f[k] = (nt_face_t){ V.f[k].adv, V.f[k].lh };
+    s_faces.title = NULL;
+    if (ver == VALUES_VER2) {
+        memcpy(s_mast, V2.text, V2.len);
+        s_mast[V2.len] = 0;
+        s_faces.title = s_mast;
+    }
     return true;
 }
 
@@ -325,6 +350,7 @@ static void system_faces(void)
     s_faces.f[NL_F_META] = (nt_face_t){ NF_ADV_14, NF_LH_14 };
     s_faces.f[NL_F_BODY] = (nt_face_t){ NF_ADV_18, NF_LH_18 };
     s_faces.f[NL_F_FOOT] = (nt_face_t){ NF_ADV_14, NF_LH_14 };
+    s_faces.title = NULL;
 }
 
 static bool theme_whole(void)
@@ -357,9 +383,11 @@ static int mark_x(const nt_face_t **fo)
 /* A label holds at most LABEL_TEXT_MAX bytes (main/stage/orb_stage.c: 192 with its NUL; the
  * rest is cut), so a card's summary (up to 12 lines, ~550 bytes) rides several: its own label,
  * then the headline labels, which the card does not use, each taking as many whole lines as its
- * box and that limit allow, posed to where those lines stand. */
+ * box and that limit allow, posed to where those lines stand. A theme whose summary has a face
+ * of its own carries four labels of that face for it (CARRY0..), and those carry it instead. */
 #define LABEL_TEXT_MAX 191
 static const int8_t CARRIERS[] = { NL_CBODY, NL_HEAD0, NL_HEAD0 + 1, NL_HEAD0 + 2, NL_HEAD0 + 3, NL_HEAD0 + 4 };
+static const int8_t CARRIERS_OWN[] = { NL_CBODY, CARRY0, CARRY0 + 1, CARRY0 + 2, CARRY0 + 3 };
 
 static void stage_body(void)
 {
@@ -367,8 +395,10 @@ static void stage_body(void)
     const int lh = s_faces.f[NL_F_BODY].lh;
     const char *p = s_scr.body;
     int line = 0;
-    for (size_t c = 0; c < sizeof CARRIERS; c++) {
-        const int row = CARRIERS[c];
+    const int8_t *carry = s_carried ? CARRIERS_OWN : CARRIERS;
+    const size_t ncarry = s_carried ? sizeof CARRIERS_OWN : sizeof CARRIERS;
+    for (size_t c = 0; c < ncarry; c++) {
+        const int row = carry[c];
         const int room = lh > 0 ? (s_lab_h[row] - 2 * V.pad) / lh : 0;
         char chunk[LABEL_TEXT_MAX + 1];
         size_t n = 0;
@@ -384,7 +414,7 @@ static void stage_body(void)
             p = nl ? nl + 1 : p + len;
         }
         chunk[n] = 0;
-        if (!took) { if (row == NL_CBODY || !s_scr.b[row].lines) orb_stage_pose(s_lab[row], ORB_STAGE_HIDDEN, 0, 0); continue; }
+        if (!took) { if (row == NL_CBODY || row >= CARRY0 || !s_scr.b[row].lines) orb_stage_pose(s_lab[row], ORB_STAGE_HIDDEN, 0, 0); continue; }
         orb_stage_text(s_lab[row], chunk, ORB_TONE_NORMAL);
         orb_stage_pose(s_lab[row], 0, 0, b->y + line * lh - V.pad - s_lab_top[row]);
         line += took;

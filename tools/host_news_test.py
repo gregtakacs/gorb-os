@@ -557,17 +557,22 @@ static int measure_file(const char *path)
     return 0;
 }
 
-/* layout mode: every screen, in a theme's faces (its values, layout 1) */
+/* layout mode: every screen, in a theme's faces (its values, layout 1, or layout 2 with the
+ * masthead's own word after them) */
 static int layout_values(const char *path)
 {
-    static uint8_t v[600];
+    static uint8_t v[700];
+    static char mast[NL_MAST_MAX + 1];
     FILE *f = fopen(path, "rb");
     if (!f) return 2;
     const size_t n = fread(v, 1, sizeof v, f);
     fclose(f);
-    if (n != 2 + 6 * 96 || v[1] != NL_F_N) { printf("FAIL values of %zu B, %d faces\n", n, v[1]); return 1; }
-    nl_faces_t fc;
+    const size_t v1 = 2 + 6 * 96;
+    const bool two = n > v1 && v[v1] >= 1 && v[v1] <= NL_MAST_MAX && n == v1 + 1 + v[v1];
+    if ((n != v1 && !two) || v[1] != NL_F_N) { printf("FAIL values of %zu B, %d faces\n", n, v[1]); return 1; }
+    nl_faces_t fc = { .title = NULL };
     for (int k = 0; k < NL_F_N; k++) fc.f[k] = (nt_face_t){ v + 2 + 96 * k + 1, v[2 + 96 * k] };
+    if (two) { memcpy(mast, v + v1 + 1, v[v1]); mast[v[v1]] = 0; fc.title = mast; }
     layout_tests(&fc);
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
@@ -579,7 +584,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "measure")) return measure_file(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "layout")) return layout_values(argv[2]);
     word_tests();
-    nl_faces_t sys_faces;
+    nl_faces_t sys_faces = { .title = NULL };
     sys_faces.f[NL_F_TITLE] = F28; sys_faces.f[NL_F_HEAD] = F18; sys_faces.f[NL_F_HEAD_S] = F14;
     sys_faces.f[NL_F_META] = F14; sys_faces.f[NL_F_BODY] = F18; sys_faces.f[NL_F_FOOT] = F14;
     layout_tests(&sys_faces);
@@ -703,35 +708,58 @@ def hostile_files(tmp):
 
 
 SHELF_THEME = os.path.join(ROOT, "tools", "orb-manager", "themes", "news-scope.orbtheme")
-BAKE_PY = os.path.join(APP, "art", "bake_theme.py")
-# apps/news/art/bake_theme.py: the font each of layout.h's six faces is, by font slot
-LAYOUT_FONT_SLOTS = (6, 0, 2, 4, 0, 4)
+# layout.h's six faces (TITLE, HEAD, HEAD_S, META, BODY, FOOT), as a theme's labels name their
+# fonts: (the label slot, the tone whose font it is: 0 normal, 1 accent, 2 warning, 3 quiet)
+FACE_LABELS = ((20, 0), (0, 0), (0, 2), (10, 0), (24, 0), (21, 0))
+CARRY0, CARRY_N, MAST_MAX = 31, 4, 24
+
+
+def theme_fonts(els, ts):
+    """The font slot each of layout.h's faces is in a theme, read off its labels, and why not."""
+    labs = {int(e["slot"]): int(e["str"]) for e in els if int(e["class"]) == ts.CLASS_AUX and int(e["kind"]) == 2}
+    out = []
+    for slot, tone in FACE_LABELS:
+        if slot not in labs:
+            return None, "no label %d" % slot
+        out.append((labs[slot] >> (4 * tone)) & 15)
+    carry = [labs.get(CARRY0 + k) for k in range(CARRY_N)]
+    if any(c is not None for c in carry):
+        if any(c is None for c in carry):
+            return None, "some of the summary's own labels %d..%d, not all" % (CARRY0, CARRY0 + CARRY_N - 1)
+        if any(c & 15 != out[4] for c in carry):
+            return None, "a summary label not in the summary's font"
+    return out, None
 
 
 def check_theme(exe, tmp, path):
     """A news theme (the shelf's Scope, and any look baked into apps/news/build/themes): its values
-    are layout 1, 578 B, and each face's widths are exactly what the OS measures of the font
-    (main/stage/orb_label.c, compiled into the driver); every screen fits the glass in its faces."""
+    are layout 1, 578 B (or layout 2, the masthead's own word after them), and each face's widths
+    are exactly what the OS measures of the font its labels name (main/stage/orb_label.c, compiled
+    into the driver); every screen fits the glass in its faces."""
     sys.path.insert(0, HERE)
     import orbbundle as ob
     import theme_schema as ts
-    bake = open(BAKE_PY).read()
-    if ("LAYOUT_FACES = (F_TITLE, F_HEAD, F_SMALL, F_QUIET, F_HEAD, F_QUIET)" not in bake or
-            "F_HEAD, F_HEAD_A, F_SMALL, F_SMALL_A, F_QUIET, F_WARN, F_TITLE = range(7)" not in bake):
-        print("FAIL bake_theme.py's faces moved: update LAYOUT_FONT_SLOTS")
-        return 1
     _h, secs = ob.read_bundle(path)
     sec = secs[0]
     els, spr, art = sec["blob"]["elements"], sec["blob"]["sprites"], sec["art"]
     vals = [e for e in els if int(e["class"]) == 11]
-    if len(vals) != 1 or int(vals[0]["src"]) != 1:
-        print("FAIL %s: no values of layout 1" % os.path.basename(path))
+    if len(vals) != 1 or int(vals[0]["src"]) not in (1, 2):
+        print("FAIL %s: no values of layout 1 or 2" % os.path.basename(path))
         return 1
     sp = spr[int(vals[0]["frame0"])]
     v = bytes(art[sp["off"]:sp["off"] + sp["size"]])
+    if int(vals[0]["src"]) == 2:
+        n = v[578] if len(v) > 578 else 0
+        if not (1 <= n <= MAST_MAX and len(v) == 579 + n and all(0x20 <= c <= 0x7E for c in v[579:])):
+            print("FAIL %s: layout 2's masthead is not 1..%d bytes of printable ASCII" % (os.path.basename(path), MAST_MAX))
+            return 1
+    slots, why = theme_fonts(els, ts)
+    if why:
+        print("FAIL %s: %s" % (os.path.basename(path), why))
+        return 1
     fonts = {int(e["slot"]): e for e in els if int(e["class"]) == ts.CLASS_TEXT}
     rec = b""
-    for slot in LAYOUT_FONT_SLOTS:
+    for slot in slots:
         e = fonts[slot]
         g0 = spr[int(e["frame0"])]
         w, h, n = int(e["w"]), int(e["h"]), int(e["n_frames"])
@@ -742,7 +770,7 @@ def check_theme(exe, tmp, path):
     r = subprocess.run([exe, "measure", mf], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
     bad = 0
     lines = r.stdout.split("\n")
-    for k, slot in enumerate(LAYOUT_FONT_SLOTS):
+    for k, slot in enumerate(slots):
         got = [int(x) for x in lines[k].split()]
         want = [v[2 + 96 * k]] + list(v[2 + 96 * k + 1:2 + 96 * (k + 1)])
         if got != want:

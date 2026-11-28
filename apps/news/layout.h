@@ -68,7 +68,10 @@ typedef struct {
     int16_t    mark_y;         /* the selected story's first line, -1 none */
 } nl_screen_t;
 
-typedef struct { nt_face_t f[NL_F_N]; } nl_faces_t;
+/* The faces, and the masthead's word: a theme may name its own (values layout 2), else NULL and
+ * the app's W_TITLE stands. */
+#define NL_MAST_MAX 24         /* the masthead's own word, bytes of printable ASCII */
+typedef struct { nt_face_t f[NL_F_N]; const char *title; } nl_faces_t;
 
 /* The list: `sel` is the selected story, `top` the first story on the glass (main.c keeps it
  * so the selection is always shown), `ladder` 0..2. `foot` is the footer's words, already

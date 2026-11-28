@@ -171,7 +171,7 @@ const click = (tab, text) => evalIn(tab.sid, '(function(){var t=' + JSON.stringi
   + "if(!b)b=[].slice.call(document.querySelectorAll('body *')).filter(function(x){return x.offsetParent&&(x.innerText||'').trim()===t&&![].some.call(x.children,function(c){return (c.innerText||'').trim()===t;});})[0];"
   + 'if(!b)return false;b.scrollIntoView&&b.scrollIntoView({block:"center"});b.click();return true;})()');
 // the stage's glass: how many distinct colours its middle row holds (a flat glass holds one)
-const stageColours = (tab) => evalIn(tab.sid, "(function(){var c=[].slice.call(document.querySelectorAll('canvas')).filter(function(x){return x.width===466;})[0];"
+const stageColours = (tab) => evalIn(tab.sid, "(function(){var c=[].slice.call(document.querySelectorAll('canvas')).filter(function(x){return x.width===466&&x.offsetParent;})[0];"
   + "if(!c)return -1;var d=c.getContext('2d').getImageData(0,0,466,466).data,s={};for(var y=40;y<430;y+=6)for(var x=60;x<406;x+=3){var i=(y*466+x)*4;s[d[i]+','+d[i+1]+','+d[i+2]]=1;}return Object.keys(s).length;})()");
 const fieldLabels = (tab) => evalIn(tab.sid, "[].slice.call(document.querySelectorAll('.st-row > label')).map(function(l){return (l.innerText||'').trim();}).filter(Boolean)");
 // a select whose row is labelled `label`: its value set as a person would, through React's own setter
@@ -181,6 +181,16 @@ const choose = (tab, label, value) => evalIn(tab.sid, '(function(){var L=' + JSO
   + "var set=Object.getOwnPropertyDescriptor(s.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set;set.call(s,V);"
   + "s.dispatchEvent(new Event(s.tagName==='SELECT'?'change':'input',{bubbles:true}));return 'ok';})()");
 const errs = (tab) => evalIn(tab.sid, 'window.__ERRS');
+// the glass's colour low in its middle (the plate under no words): Scope's near-black, Paper's cream
+const plateAt = (tab) => evalIn(tab.sid, "(function(){var c=[].slice.call(document.querySelectorAll('canvas')).filter(function(x){return x.width===466&&x.offsetParent;})[0];"
+  + "if(!c)return -1;var d=c.getContext('2d').getImageData(233,450,1,1).data;return d[0]+d[1]+d[2];})()");
+// a template from the start sheet; a second tab finds the first one's unsaved design and asks
+async function pick(tab, name) {
+  if (!(await click(tab, name))) return false;
+  await sleep(900);
+  if (await evalIn(tab.sid, "/Replace it/.test(document.body.innerText)")) await click(tab, 'Replace it');
+  return true;
+}
 
 (async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
@@ -192,8 +202,9 @@ const errs = (tab) => evalIn(tab.sid, 'window.__ERRS');
     await waitFor('the start sheet', 30000, () => evalIn(tab.sid, "document.body&&/Scope/.test(document.body.innerText)&&/Paper/.test(document.body.innerText)"));
     await sleep(1500);
     ok(true, 'the start sheet offers Scope and Paper: ' + await shot(tab, '01-start'));
-    ok(await click(tab, 'Scope'), 'Scope opens from the start sheet');
+    ok(await pick(tab, 'Scope'), 'Scope opens from the start sheet');
     await waitFor('the stage', 30000, async () => (await stageColours(tab)) > 8);
+    ok((await plateAt(tab)) < 60, 'Scope’s glass is near-black (' + await plateAt(tab) + ')');
     ok(true, 'Scope paints the glass (' + await stageColours(tab) + ' colours on its middle rows): ' + await shot(tab, '02-scope-list'));
     const steps = [['Background', 'news.plate'], ['Masthead', 'news.mast'], ['Headlines', 'news.head'], ['Source lines', 'news.meta'], ['Summary card', 'news.card'], ['Footer', 'news.foot']];
     for (let i = 0; i < steps.length; i++) {
@@ -250,8 +261,9 @@ const errs = (tab) => evalIn(tab.sid, 'window.__ERRS');
     const tp = await openTab(base);
     await waitFor('the start sheet', 30000, () => evalIn(tp.sid, "document.body&&/Paper/.test(document.body.innerText)"));
     await sleep(1200);
-    ok(await click(tp, 'Paper'), 'Paper opens from the start sheet');
-    await waitFor('Paper’s stage', 30000, async () => (await stageColours(tp)) > 8);
+    ok(await pick(tp, 'Paper'), 'Paper opens from the start sheet');
+    await waitFor('Paper’s stage', 30000, async () => (await plateAt(tp)) > 600);
+    ok(true, 'Paper’s glass is cream (' + await plateAt(tp) + ')');
     ok(true, 'Paper paints the glass: ' + await shot(tp, '13-paper-list'));
     await click(tp, 'Card'); await sleep(900);
     ok(true, 'Paper’s card: ' + await shot(tp, '14-paper-card'));
@@ -262,7 +274,7 @@ const errs = (tab) => evalIn(tab.sid, 'window.__ERRS');
     await waitFor('the start sheet on the phone', 30000, () => evalIn(ph.sid, "document.body&&/Scope/.test(document.body.innerText)"));
     await sleep(1200);
     ok(true, 'the start sheet at 390 px: ' + await shot(ph, '15-phone-start'));
-    await click(ph, 'Scope');
+    await pick(ph, 'Scope');
     await waitFor('the phone’s stage', 30000, async () => (await stageColours(ph)) > 8);
     const wide = await evalIn(ph.sid, 'document.documentElement.scrollWidth');
     ok(wide <= 392, 'at 390 px the page does not scroll sideways (' + wide + ' px wide)');

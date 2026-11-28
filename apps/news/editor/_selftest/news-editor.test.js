@@ -26,6 +26,7 @@ require(path.join(ED, 'news-depth.js'));
 require(path.join(ED, 'news-art.js'));
 require(path.join(ED, 'news-layout.js'));
 require(path.join(ED, 'news-bake.js'));
+require(path.join(ED, 'news-editor.js'));
 window.GorbBake = require(path.join(RT, 'baker@1', 'orbtheme-baker.js'));
 const B = window.NewsBake, L = window.NewsLayout, GB = window.GorbBake;
 const HAND = JSON.parse(fs.readFileSync(path.join(HERE, 'hand-baked.json'), 'utf8'));
@@ -223,6 +224,29 @@ function words() {
   console.log('ok   words: the orb’s ' + Object.keys(orb).length + ' words as words.h has them, ' + named + ' keys named by the code, no em dash, ' + S.length + ' stories');
 }
 
+// the depth table names only fields the steps draw: every key of a step's look and fine is a
+// field's key in some state of that step (a picture background, one colour, rings off, a summary
+// in a face of its own), and every field the steps draw has a words key
+async function depth() {
+  const E = window.NewsEditor, T = window.OrbData['depth:news'];
+  const K = new Proxy({}, { get: (_, kind) => (label) => ({ kind, key: label && typeof label === 'object' ? label.key : '' }) });
+  const states = [B.preset('scope'), B.preset('paper'), Object.assign(B.preset('scope'), { plate: Object.assign(B.preset('scope').plate, { kind: 'flat' }) }),
+    Object.assign(B.preset('scope'), { plate: Object.assign(B.preset('scope').plate, { kind: 'picture' }) }), Object.assign(B.preset('scope'), { card: Object.assign(B.preset('scope').card, { face: 'DejaVu Serif' }) })];
+  const seen = {};
+  for (const d of states) {
+    const b = await B.built(B.complete(d)), ui = { built: { key: E.keyOf(d), b } };
+    for (const [step] of E.STEPS) {
+      const rows = E.fields(step, { d, K, upd() {}, set() {}, base: d, say() {}, getIn: (o, p) => p.split('.').reduce((x, k) => x == null ? x : x[k], o), ui });
+      ok(rows.length >= 2, step + ' draws ' + rows.length + ' fields');
+      rows.forEach((r) => { if (r.kind !== 'Nt' && r.kind !== 'H') { ok(!!r.key, step + ': a ' + r.kind + ' with no words key'); (seen[step] = seen[step] || {})[r.key] = 1; } });
+    }
+  }
+  let n = 0;
+  for (const [step, g] of Object.entries(T)) for (const k of (g.look || []).concat(g.fine || [])) { n++; ok(seen[step] && seen[step][k], 'the depth table names ' + k + ' on ' + step + ', which no field of it carries'); }
+  ok(Object.keys(T).sort().join() === E.STEPS.map((x) => x[0]).sort().join(), 'the depth table\u2019s panes are the steps');
+  console.log('ok   depth: ' + n + ' keys, each a field its step draws, over ' + states.length + ' designs');
+}
+
 async function layout() {
   // the system faces' line heights are faces.h's; the port must lay the same screen layout.c lays:
   // spot checks host_news_test.py holds the C to (no line off the glass, the list above the footer)
@@ -255,6 +279,7 @@ async function layout() {
     await controls();
     await hostile();
     words();
+    await depth();
     await layout();
   } catch (e) {
     fails++;

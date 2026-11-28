@@ -63,6 +63,7 @@
       }
       out.push(onOff('news.plate.rings', 'plate.rings'));
       if (P.rings) out.push(C('news.plate.ring', 'plate.ring'));
+      readings(out, c);
       return out;
     }
     var part = PART_OF[step], pre = PREFIX[step];
@@ -101,11 +102,15 @@
     if (step === 'footer') { out.push(C('news.foot.colour', 'footer.colour')); out.push(C('news.foot.warning', 'footer.warning')); }
     var bt = c.ui && c.ui.built && c.ui.built.key === keyOf(d) ? c.ui.built.b : null;
     if (bt && (step === 'headlines' || step === 'sources')) B.listFit(bt.fc).forEach(function (t) { out.push(K.Nt('', NW('news.bake.list-too-tall', t))); });
-    if (bt) {
-      out.push(K.Rd(NL('news.read.memory'), NW('news.read.kb', { kb: Math.round(B.psramOf(bt) / 1024) })));
-      out.push(K.Rd(NL('news.read.fonts'), NW('news.read.fonts-n', { n: bt.fonts.length })));
-    }
+    readings(out, c);
     return out;
+  }
+  // what the theme costs the orb while the app shows, once the design is built
+  function readings(out, c) {
+    var bt = c.ui && c.ui.built && c.ui.built.key === keyOf(c.d) ? c.ui.built.b : null;
+    if (!bt) return;
+    out.push(c.K.Rd(NL('news.read.memory'), NW('news.read.kb', { kb: Math.round(B.psramOf(bt) / 1024) })));
+    out.push(c.K.Rd(NL('news.read.fonts'), NW('news.read.fonts-n', { n: bt.fonts.length })));
   }
   // the masthead as the orb will show it, when it does not fit its box; else ''
   function mastCut(c) {

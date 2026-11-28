@@ -217,6 +217,8 @@
       sharedName: null,            // the shared name a design was opened under, while it stands
     };
     var lib = [];
+    // the library name the design on screen is saved under on a hub (a site's is api.opened's)
+    var ownName = null;
     var say = function (s) { host.say(s); };
     var keys = function () { return host.keys(); };
     var burstMs = function () { return host.burstMs ? host.burstMs() : 600; };
@@ -410,8 +412,10 @@
     // slot; without it the design opened keeps no journal until its opener anchors one
     api.restart = function (o) {
       api.snap = null; api.undoStack = []; api.redoStack = [];
-      if (o && typeof o.from === 'string') jBegin({ from: /^(blank|template:[A-Za-z0-9_.-]{1,64})$/.test(o.from) ? o.from : 'blank' });
-      else jDrop();
+      // v1.9.7: a fresh design is nobody's yet. The design it replaced kept its id here, so under a
+      // site a Start over's first save went to that design (now a rename of it, renaming renames)
+      if (o && typeof o.from === 'string') { api.opened = null; ownName = null; jBegin({ from: /^(blank|template:[A-Za-z0-9_.-]{1,64})$/.test(o.from) ? o.from : 'blank' }); }
+      else { ownName = null; jDrop(); }
     };
     // a replayed step's document is opened through the app's own apply (P1-8c), a snapshot restored
     var restore = function (snap, text) {
@@ -456,18 +460,26 @@
       var fresh = [];
       if (flags.assets) { body = JSON.parse(JSON.stringify(body)); fresh = await refify(body); }
       var u = OrbTheme.hostUrl('/design/save') + app() + '&name=' + encodeURIComponent(name);
-      if (flags.designIds) u += asNew || !api.opened || !api.opened.id ? '&saveAs=1' : '&id=' + encodeURIComponent(api.opened.id);
+      var saveAs = asNew || (flags.designIds && (!api.opened || !api.opened.id));
+      // v1.9.7 (owner 2026-11-27, renaming renames): under a site, a save of the design this page
+      // holds under another name says rename=1, and the site renames THAT design (its id, its
+      // versions); a site that predates it reads no rename and answers as it always has
+      if (flags.designIds) u += saveAs ? '&saveAs=1' : '&id=' + encodeURIComponent(api.opened.id) + (name !== api.opened.name ? '&rename=1' : '');
       // P1-8a: a save over the entry this design continues names its stamp, so a save made
       // elsewhere since is refused rather than overwritten; a save of the unsaved new design
-      // ends the unsaved slot's journal in the same request
-      var keeps = jn && !jn.dead && jallowed && jstore === 'yes', saveAs = asNew || (flags.designIds && (!api.opened || !api.opened.id));
-      if (keeps && jn.name === name && jn.rev && !saveAs) u += '&rev=' + jn.rev;
+      // ends the unsaved slot's journal in the same request. The entry a site's save writes is the
+      // one opened, under whatever name it is saved now; the hub's is the one of that name.
+      var keeps = jn && !jn.dead && jallowed && jstore === 'yes';
+      var over = flags.designIds && !saveAs ? api.opened.name : name;
+      if (keeps && jn.name === over && jn.rev && !saveAs) u += '&rev=' + jn.rev;
       if (keeps && !jn.name) u += '&unsaved=1';
       // Y1b: "Save this version" is this save, kept as a named, pinned version as well
       if (ver) u += '&version=named&label=' + encodeURIComponent(ver.label || '');
       var data = await hubJson(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      // the site answers a renamed Save as a Save As: from now on this is that design
+      // the design the site wrote (the one opened, renamed or not; a new one for a copy): from now
+      // on this is that design, under the name it was saved by
       if (flags.designIds && data && typeof data.design === 'string' && data.design) api.opened = { id: data.design, name: name };
+      ownName = name;
       for (var i = 0; i < fresh.length; i++) known.set(fresh[i][0], fresh[i][1]);
       return data;
     };
@@ -557,6 +569,52 @@
       if (api.checkName(cand)) cand = nameUnique(NAME_FALLBACK);
       return cand;
     };
+    /* v1.9.7 (owner 2026-11-27): a name already used asks, never suffixes silently. The design on
+     * screen may keep its own name in any case (a site renames it; on a hub it is the entry it
+     * was opened from); any other entry of the library under that name, ignoring case, is another
+     * design, and saving under it asks "You already have a design called …. Save as …?" with the
+     * nearest free name in the field. */
+    var foldName = function (n) { return String(n == null ? '' : n).toLowerCase(); };
+    api.savedName = function () {
+      if (OrbTheme.hostInfo().designIds) return api.opened && api.opened.id ? api.opened.name : null;
+      return ownName;
+    };
+    // all: the design on screen counts too (a copy of it is another design)
+    api.nameHeld = function (nm, all) {
+      var web = OrbTheme.hostInfo().designIds, oid = api.opened && api.opened.id, own = api.savedName();
+      return lib.filter(function (e) {
+        if (foldName(e.name) !== foldName(nm)) return false;
+        if (all) return true;
+        return web ? !(oid && e.design === oid) : !(own && e.name === own);
+      })[0] || null;
+    };
+    // the prompt's own check: the basic-character rule, and a name another design holds
+    var freeNameWhy = function (v, all) {
+      var held = api.nameHeld(v, all);
+      if (held) return W('session.you-already-have-name', { name: held.name });
+      var why = api.checkName(v);
+      // the fold refusal is for another entry's spelling; on a site the design's own is no clash
+      return why && !(!all && why !== NAME_CHARS && api.savedName() && foldName(v) === foldName(api.savedName()) && OrbTheme.hostInfo().designIds) ? why : null;
+    };
+    // the entry under another name: the host renames the design on screen and builds it again, so
+    // the file carries the name it is saved under; a host with no such seam renames the entry only
+    var withName = async function (entry, to) {
+      if (typeof host.renameTo === 'function') {
+        var e = await host.renameTo(to);
+        if (e && typeof e === 'object' && e.doc) return Object.assign({}, e, { name: to });
+      }
+      return Object.assign({}, entry, { name: to });
+    };
+    // the clash question, answered: the name chosen (its own design's entry, built again), or null
+    var askClash = async function (entry, held, suggest, all) {
+      var check = function (v) { return freeNameWhy(v, all); };
+      var sug = suggest && !check(suggest) ? suggest : api.renameSuggest(entry.name);
+      var to = await api.renamePrompt({ title: W('session.clash-title'), bodyOf: function (v) { return W('session.clash-body', { name: held, suggest: v || sug }); },
+        accept: W('session.clash-save'), label: W('session.new-design-name'), suggest: sug, check: check });
+      if (to == null) return null;
+      to = String(to).trim();
+      return to ? await withName(entry, to) : null;
+    };
     // one prompt at a time: a second Save while one stands waits on the first, not a second sheet
     var renameOpen = null;
     api.renamePrompt = function (o) {
@@ -581,9 +639,10 @@
           if (ev.key === 'Escape') { ev.preventDefault(); done(null); }
           else if (ev.key === 'Enter') { ev.preventDefault(); accept(); }
         };
+        var check = typeof o.check === 'function' ? o.check : api.checkName;
         var accept = function () {
           var v = inp.value.trim();
-          var why = api.checkName(v);
+          var why = check(v);
           if (why) { note.textContent = why; note.style.color = 'var(--danger)'; btn.disabled = true; return; }
           done(v);
         };
@@ -591,17 +650,18 @@
         box.className = 'st-modal st-rename';
         box.setAttribute('role', 'dialog');
         box.setAttribute('aria-modal', 'true');
-        box.setAttribute('aria-label', W('session.rename-to-save'));
+        box.setAttribute('aria-label', o.title || W('session.rename-to-save'));
         var card = d.createElement('div');
         var title = d.createElement('div');
         title.className = 'st-mtitle';
-        title.textContent = W('session.rename-to-save');
+        title.textContent = o.title || W('session.rename-to-save');
         var body = d.createElement('div');
         body.className = 'st-mbody';
-        body.textContent = W('session.from-is-already-in-the-library-so-it', { from: o.from, namechars: NAME_CHARS });
+        var bodyOf = typeof o.bodyOf === 'function' ? o.bodyOf : function () { return o.body || W('session.from-is-already-in-the-library-so-it', { from: o.from, namechars: NAME_CHARS }); };
+        body.textContent = bodyOf(o.suggest);
         var inp = d.createElement('input');
         inp.type = 'text';
-        inp.setAttribute('aria-label', W('session.new-design-name'));
+        inp.setAttribute('aria-label', o.label || W('session.new-design-name'));
         // no stylesheet rule is borrowed from the studio here: the sheet is the session's own,
         // so it carries its own frame, in the studio's colours (the .st-num tokens, bigger)
         inp.style.cssText = 'width:100%;box-sizing:border-box;margin-top:12px;padding:7px 9px;font:13px var(--mono);' +
@@ -616,9 +676,14 @@
         cancel.onclick = function () { done(null); };
         var btn = d.createElement('button');
         btn.className = 'ui-primary';
-        btn.textContent = W('session.rename-and-save');
+        btn.textContent = o.accept || W('session.rename-and-save');
         btn.onclick = accept;
-        var sync = function () { btn.disabled = !!api.checkName(inp.value.trim()); note.textContent = ''; note.style.color = ''; };
+        var sync = function () {
+          var v = inp.value.trim(), why = check(v);
+          btn.disabled = !!why; body.textContent = bodyOf(v);
+          // a name another design holds is said as it is typed, not only on the accept
+          note.textContent = why && api.nameHeld(v) ? why : ''; note.style.color = note.textContent ? 'var(--danger)' : '';
+        };
         inp.oninput = sync;
         foot.appendChild(cancel); foot.appendChild(btn);
         card.appendChild(title); card.appendChild(body); card.appendChild(inp); card.appendChild(note); card.appendChild(foot);
@@ -636,7 +701,9 @@
     // quiet (Send to orb's first step): no line unless it fails, so the send's own lines stand
     // asNew: always a new design, whatever this session was opened from (Save As, and a renamed
     // Save under a host that saves by id — the site makes the new design and answers its id)
-    var saveEntry = async function (entry, quiet, asNew, ver) {
+    // asked: the clash question was answered already for this save (never asked twice for one press)
+    var saveEntry = async function (entry, quiet, asNew, ver, asked) {
+      api.saveRefused = '';
       if (!api.hubOrb()) { if (!quiet) say(W('session.not-saved-offhub', { offhub: offHub })); return false; }
       var bad = api.checkName(entry.name);
       if (bad === NAME_CHARS && api.libraryEntry(entry.name) && !quiet) {
@@ -647,15 +714,38 @@
         if (to == null) { say(W('session.rename-cancelled-nothing-saved')); return false; }
         to = String(to).trim();
         if (!to || to === entry.name) { if (!quiet) say(W('session.not-saved-bad', { bad: bad })); return false; }
-        if (!await saveEntry(Object.assign({}, entry, { name: to }), false, true)) return false;
+        if (!await saveEntry(await withName(entry, to), false, true, null, true)) return false;
         var held = api.libraryEntry(to);
         say(held && held.state === 'changed' ? W('session.renamed-and-saved-as-unsent-changes', { to: to }) : W('session.renamed-and-saved-as-a-draft', { to: to }));
         return true;
       }
+      // v1.9.7: a name another of the owner's designs holds asks first, and nothing is written
+      // until it is answered. A send's quiet first step does not stop behind a sheet: it says so.
+      // On a hub a save files by name, and a design that names no entry of its own (a fresh one, a
+      // card's theme) saved under an entry's name is that entry's next draft, as it always was: only a
+      // rename of the entry on screen, or a copy, asks there.
+      var askable = asNew || OrbTheme.hostInfo().designIds || (api.savedName() && api.savedName() !== entry.name);
+      var other = asked || !askable ? null : api.nameHeld(entry.name, !!asNew);
+      if (other) {
+        // the send stops on it (api.saveRefused): a keep by this name would fold into that design
+        if (quiet) { api.saveRefused = 'name-held'; say(W('session.not-saved-name-held', { name: other.name })); return false; }
+        var chosen = await askClash(entry, other.name, null, !!asNew);
+        if (!chosen) { say(W('session.not-saved-name-kept', { name: entry.name })); return false; }
+        return saveEntry(chosen, quiet, asNew, ver, true);
+      }
+      // a site renames its own design in any case; the fold refusal there is for another's spelling
+      if (bad && OrbTheme.hostInfo().designIds && !asNew && api.savedName() && foldName(entry.name) === foldName(api.savedName()) && bad !== NAME_CHARS) bad = null;
       if (bad) { if (!quiet) say(W('session.not-saved-bad', { bad: bad })); return false; }
-      var saved, wasSlot = !!jn && !jn.dead && !jn.name;
+      var saved, wasSlot = !!jn && !jn.dead && !jn.name, before = api.savedName();
       try { saved = await saveDraft(entry.name, entry.doc, extrasOf(entry), asNew, ver); }
       catch (e) {
+        // the site's answer to a name it holds for another design (one this page's list did not
+        // know yet): the same question, with the free name the site suggests, asked once
+        if (e && e.status === 409 && e.refusal && typeof e.refusal.suggest === 'string' && !quiet && !asked) {
+          var pick = await askClash(entry, typeof e.refusal.taken === 'string' ? e.refusal.taken : entry.name, e.refusal.suggest, !!asNew);
+          if (!pick) { say(W('session.not-saved-name-kept', { name: entry.name })); return false; }
+          return saveEntry(pick, quiet, asNew, ver, true);
+        }
         if (ver) { say(W('session.version-not-kept-why', { why: err(e) })); return false; }
         if (e && e.status === 409 && e.refusal && Object.prototype.hasOwnProperty.call(e.refusal, 'at')) {
           say(W('session.not-saved-name-was-saved-elsewhere', { name: entry.name }));
@@ -684,6 +774,8 @@
       }
       var e = api.libraryEntry(entry.name);
       var line = e && e.state === 'changed' ? W('session.saved-as-unsent-changes', { name: entry.name }) : W('session.saved-as-a-draft', { name: entry.name });
+      // a rename said as one: the site's is the same design; the hub files by name, so its old entry stays
+      if (before && before !== entry.name && !asNew) line = OrbTheme.hostInfo().designIds ? W('session.renamed-and-saved', { from: before, to: entry.name }) : W('session.saved-name-old-stays', { name: entry.name, from: before });
       say(vs && versionsFull(vs) ? W('session.line-every-version-is-pinned', { line: line }) : line);
       return true;
     };
@@ -747,6 +839,28 @@
     api.bakeOwed = function () { return Object.keys(bakeOwed); };
     api.saveDraft = function (entry, quiet) { return saveEntry(entry, quiet, false); };
     api.saveAs = function (entry, quiet) { return saveEntry(entry, quiet, true); };
+    /* v1.9.7 (owner 2026-11-27): Save as a copy, its own act. A second design under a name asked
+     * for (pre-filled "<name> copy", or the nearest free name), saved as a new design whatever this
+     * page opened; the design it came from keeps what it had. Its journal is written first and let
+     * go, so the copy's renaming is no step of the original's; from the save on, the page holds the
+     * copy. A copy that does not save leaves the page on an unsaved new design. */
+    api.saveCopy = async function (entry) {
+      if (!api.hubOrb()) { say(W('session.not-saved-offhub', { offhub: offHub })); return false; }
+      var check = function (v) { return freeNameWhy(v, true); };
+      var base = nameCut(W('session.copy-name', { name: entry.name }));
+      var sug = check(base) ? api.renameSuggest(base) : base;
+      var to = await api.renamePrompt({ title: W('session.copy-title'), bodyOf: function () { return W('session.copy-body', { name: entry.name }); },
+        accept: W('session.copy-save'), label: W('session.copy-label'), suggest: sug, check: check });
+      if (to == null) { say(W('session.copy-cancelled')); return false; }
+      to = String(to).trim();
+      if (!to) { say(W('session.copy-cancelled')); return false; }
+      if (jn && !jn.dead) { try { await api.journalKeep(); } catch (e) { /* the original's steps stay where they were kept */ } jDrop(); }
+      var from = entry.name, copy = await withName(entry, to);
+      var ok = await saveEntry(copy, false, true, null, true);
+      if (ok) say(W('session.copied', { from: from, name: to }));
+      else { api.opened = null; ownName = null; if (jallowed) jBegin({ from: 'blank' }); }
+      return ok;
+    };
 
     /* ---- named versions (clock-yes-items-design §2, Y1b): an entry keeps at most ten versions in
      * all, pinned ones included, on the hub (versions.go). An explicit save or a send keeps an
@@ -847,6 +961,7 @@
       var why = api.apply(o, W('session.the-library'));
       if (why) { say(W('session.could-not-open-nm-why', { nm: nm, why: why })); return false; }
       api.restart();
+      ownName = nm;
       if (OrbTheme.hostInfo().designIds) {
         var ent = api.libraryEntry(nm);
         api.opened = ent && ent.design ? { id: ent.design, name: nm } : null;
@@ -1200,6 +1315,12 @@
       if (!jallowed) { host.set({}); return null; }
       jn = jNew(o);
       if (!jn.name && jslot && !o.jrev) jn.jrev = jslot.jrev;   // its first write replaces the slot (asked first)
+      // v1.9.7: a journal begun over a design already on screen (an open's, anchored once the
+      // store has answered) takes that design as its base now. The base used to wait for the
+      // next track with no snapshot, which an open's own render had already spent while the
+      // store's answer was on its way, so the first edit after an open (a rename, most often)
+      // became the base and was never a step: the top bar stayed on Saved (owner 2026-11-27).
+      if (api.snap && !api.undoStack.length) { var J0 = jn; J0.baseT = setTimeout(function () { jTakeBase(J0); }, 0); }
       host.set({});
       return jn;
     };
@@ -1564,6 +1685,9 @@
       var why = jOpenDoc(docs[docs.length - 1], host.schema(), api.version());
       if (why) { say(JW.couldNotRestore(why)); return false; }
       api.restart();
+      // the entry the steps continue, or (as a new design) nobody's yet
+      ownName = o.fresh ? null : (o.name || null);
+      if (o.fresh) api.opened = null;
       var J = jBegin(o);
       if (!J) return true;
       var hashes = [];
@@ -1902,6 +2026,7 @@
       var r;
       jImported = null;
       try { r = await importFile(file, o || {}); } finally { opening(null); }
+      if (r && jImported) ownName = jImported;
       // the journal of the entry the import filed: its anchor is what the library now serves
       if (r && jImported && jallowed) {
         var nm = jImported, g = jstore === 'yes' ? await jget(nm, true) : null, an = g && g.ok && g.data && g.data.anchor;

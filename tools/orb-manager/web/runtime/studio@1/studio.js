@@ -717,7 +717,8 @@
 
   /* blocks: [{title, body, tip, over}] first, each a titled box (the live size, the frame rate)
    * · badge: the OrbTheme.fit verdict {text, note, tip, color, border, background} · send: {note,
-   * tip, on} under a hub · save: {note, tip, on} under a hub, the one place a design is saved
+   * tip, on} under a hub · save: {note, tip, on} under a hub, the one place a design is saved · copy: {note,
+   * tip, on} Save as a copy beside it (v1.9.7)
    * to the library · downloads: [{label, note, title, on}] · note: a warning line */
   S.RenderPanel = function (p) {
     var b = p.badge || null;
@@ -727,6 +728,8 @@
       }),
       b ? h('div', { className: 'st-badge', title: b.tip || '', style: { borderColor: b.border, background: b.background } }, h('b', { style: { color: b.color } }, b.text), h('span', null, b.note)) : null,
       p.save ? h('button', { className: 'st-big', onClick: p.save.on, title: p.save.tip || '' }, h('b', null, W('studio.save-to-library')), h('span', null, p.save.note)) : null,
+      // v1.9.7: Save as a copy, its own act beside Save (a second design under a name it asks for)
+      p.copy ? h('button', { className: 'st-big', onClick: p.copy.on, title: p.copy.tip || '' }, h('b', null, W('host.save-as-copy')), h('span', null, p.copy.note)) : null,
       p.send ? h('button', { className: 'st-big ui-primary', onClick: p.send.on, title: p.send.tip || '' }, h('b', null, (sendOff() ? W('studio.download-orbtheme') : W('studio.send-to-orb'))), h('span', null, p.send.note)) : null,
       list(p.downloads).map(function (d, i) { return h('button', { key: i, className: 'st-big', onClick: d.on, title: d.title || '' }, h('b', null, d.label), h('span', null, d.note)); }),
       p.note ? h('div', { className: 'st-hint ui-mono st-warn' }, p.note) : null);

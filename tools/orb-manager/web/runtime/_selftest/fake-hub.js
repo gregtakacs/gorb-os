@@ -9,6 +9,7 @@
 //   hub.drafts  // Map app -> Map name -> the saved document
 //   hub.themes  // Map app -> Map name -> {design, stale, bytes}: the shelf
 //   hub.journals // Map app -> Map slot ('' for the unsaved design) -> {jrev, body, art: Map sha256 -> base64}
+//   hub.ids      // Map app -> Map name -> the site's design id, for an entry a save by id (or a test) named
 //
 // The autosave journal (clock-bench-phase1-design §3.6, P1-8a) keeps journal.go's rules: the
 // put's body is the journal, one writer by jrev (409 {jrev}), an entry's anchor must be its
@@ -42,6 +43,8 @@ const crypto = require('crypto');
 module.exports = function fakeHub(opts) {
   opts = opts || {};
   const drafts = new Map(), themes = new Map(), journals = new Map(), calls = [], assets = new Map(), versions = new Map(), held = new Map();
+  // the site's design ids (orb-os-net W4b step 3), for an entry a save by id made: app -> name -> id
+  const ids = new Map();
   const res = (status, body) => ({ ok: status < 300, status, json: async () => JSON.parse(JSON.stringify(body)), arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer });
   const env = (data) => res(200, { ok: true, data });
   const no = (error) => res(400, { ok: false, error });
@@ -127,7 +130,7 @@ module.exports = function fakeHub(opts) {
     return { name, design, bytes: u.length };
   };
   const hub = {
-    drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, held, site: !!opts.site,
+    drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, held, ids, site: !!opts.site,
     journalStore: opts.journal !== false,   // false: a host with no journal routes (the site before its half)
     source: opts.source || { source: 'library', relation: 'same' },
     refuse: null,                       // a sentence: every save and keep answers with it
@@ -138,6 +141,7 @@ module.exports = function fakeHub(opts) {
         const d = of(drafts, app).get(name), t = of(themes, app).get(name);
         return {
           name, state: d && t ? 'changed' : t ? 'theme' : 'draft', at: Math.max(d ? d.saved.at : 0, t ? t.at || 0 : 0),
+          design: of(ids, app).get(name),
           draft: d ? { name, at: d.saved.at, appVersion: d.appVersion, extra: d.saved.extra } : undefined,
           journal: (() => { const j = of(journals, app).get(name); return j && j.body && Array.isArray(j.body.steps) ? { steps: j.body.steps.length, at: j.body.at, jrev: j.jrev, anchor: j.body.anchor } : undefined; })(),
           theme: t ? { at: t.at || 0, stem: name.toLowerCase(), made_with: t.design ? t.design.appVersion : '', can_reopen: !!t.design, stale: t.stale || '', bytes: t.bytes || 0 } : undefined,
@@ -165,6 +169,29 @@ module.exports = function fakeHub(opts) {
           let d; try { d = JSON.parse(o.body); } catch (e) { return no('that is not a design document'); }
           if (!d || d.format !== 'wc-design') return no('that is not a design document');
           if (d.app && d.app !== app) return no('that design is the ' + d.app + ' app’s, not ' + app + '’s');
+          // the site's save by design id (orb-os-net v1.9.7, as library.ts keeps it): saveAs=1 is a
+          // new design and never overwrites (409 with the nearest free name); id= beside rename=1 under
+          // another name renames that design (its draft, theme, versions and journal move with it),
+          // the new name free among the others; id= beside a changed name without it is a Save As
+          const byId = u.searchParams.has('id') || u.searchParams.get('saveAs') === '1';
+          if (byId) {
+            const im = of(ids, app), fold = (n) => String(n).toLowerCase();
+            const openedName = u.searchParams.has('id') ? [...im.entries()].filter((x) => x[1] === u.searchParams.get('id')).map((x) => x[0])[0] : undefined;
+            if (u.searchParams.has('id') && openedName === undefined && u.searchParams.get('saveAs') !== '1') return refuse(404, 'no such design');
+            const renaming = openedName !== undefined && openedName !== name && u.searchParams.get('rename') === '1' && u.searchParams.get('saveAs') !== '1';
+            const asNew = u.searchParams.get('saveAs') === '1' || (openedName !== name && !renaming);
+            const holder = [...new Set([...ds.keys(), ...ts.keys()])].filter((n) => fold(n) === fold(name) && (asNew || n !== openedName))[0];
+            if (holder !== undefined) {
+              let k = 2, sug = name; const all = new Set([...ds.keys(), ...ts.keys()].map(fold));
+              while (all.has(fold(sug))) sug = name + ' ' + k++;
+              return refuse(409, 'you already have a design named “' + holder + '”', { taken: holder, suggest: sug });
+            }
+            if (renaming) {
+              for (const m of [ds, ts, of(versions, app), of(journals, app)]) if (m.has(openedName)) { m.set(name, m.get(openedName)); m.delete(openedName); }
+              im.set(name, im.get(openedName)); im.delete(openedName);
+            }
+            if (asNew) im.set(name, crypto.createHash('sha256').update(app + '/' + name + '/' + (++hub.at)).digest('base64').replace(/[^A-Za-z0-9]/g, 'x').slice(0, 22));
+          }
           const rv = u.searchParams.get('rev');
           if (rv !== null && (ds.has(name) || ts.has(name)) && +rv !== revOf(app, name)) return refuse(409, '“' + name + '” was saved elsewhere since this design was opened', { at: revOf(app, name), code: 'saved-elsewhere' });
           const named = !hub.site && u.searchParams.get('version') === 'named';
@@ -175,8 +202,7 @@ module.exports = function fakeHub(opts) {
           end(app, name);
           if (u.searchParams.get('unsaved') === '1') end(app, '');
           // the site answers a save by design id with the id it wrote (orb-os-net W4b step 3)
-          const did = hub.site && (u.searchParams.has('id') || u.searchParams.get('saveAs') === '1')
-            ? crypto.createHash('sha256').update(app + '/' + name).digest('base64').replace(/[^A-Za-z0-9]/g, 'x').slice(0, 22) : null;
+          const did = byId ? of(ids, app).get(name) : null;
           return env(Object.assign({ name, rev: d.saved.at, docHash: sha(servedOf(app, name)) }, did ? { design: did } : {}));
         }
         case '/api/library/entries':

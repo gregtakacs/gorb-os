@@ -60,7 +60,10 @@ The `pixels` digest is the one the importer already compares: decode, drop every
 4. **Then delete the `stock_asset` rows of kind glass, and their stored bytes.** Do this only when
    the batch reports no design still naming one of the three sha-256s, by `art` id, `orb-asset:`
    ref or library pin. Until then keep the rows read-only, so an unconverted design still opens.
-5. **Stop serving `/runtime/stock@1/`.** The schema-6 clock's editor.json no longer lists it.
+5. **Serve `/runtime/stock@1/glass.json` empty.** The schema-6 clock's editor.json no longer lists
+   stock@1, but a clock editor of v1.9.5 to v1.9.8 still asks for it. Orb Manager keeps the id
+   with an empty list (`{"format": 1, "glass": []}`), so those editors open and offer no stock
+   photo. The site should do the same rather than 404 it.
 
 ## Tests the site should hold
 

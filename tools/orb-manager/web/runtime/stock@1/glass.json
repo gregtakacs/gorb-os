@@ -1,0 +1,5 @@
+{
+ "format": 1,
+ "note": "Empty since clock design schema 6: the stock glass photos became looks drawn in code (watch-engine.js GLASS_GEN). Kept, empty, so a clock editor of v1.9.5 to v1.9.8 installed beside this hub still finds the runtime it asks for and simply offers no stock photo.",
+ "glass": []
+}

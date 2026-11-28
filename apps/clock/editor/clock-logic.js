@@ -2812,7 +2812,13 @@ class Component extends DCLogic {
   sweepBeat3(pol) {
     if (this.cfg().tick !== 'sweep' || (pol && pol.carriage)) return 0;
     const b = this.budget();
-    return b.plan && b.plan.fps ? WatchEngine.gearTempo(b.plan.fps) : 0;
+    /* A gearless dial's priced plan rides the budget as b.quote, not b.plan (b.plan would move
+     * b.fps to a gear tempo it has none of), but it is the same estimate4 price of the shipped
+     * bytes and the rate the Timing row and "Fits" quote. Reading b.plan alone shipped the
+     * crossed-plate model's floor instead: Speedster read "Fits · 15 fps" and baked a 4 fps
+     * sweep (Bronze, 2026-11-28: gearless dials at 250 ms frames). */
+    const q = b.plan || b.quote;
+    return q && q.fps ? WatchEngine.gearTempo(q.fps) : 0;
   }
   /* An error thrown anywhere inside the bake must surface on the status line.
    * The hub window has no console, and before this a throw past t3bake's own
@@ -3914,7 +3920,7 @@ class Component extends DCLogic {
     } else if (_mo && _mo !== 'sweep')
       opts.scalars = Object.assign(opts.scalars || {}, { second_sweep: 0, tick_rate: Math.max(1, Math.min(255, +_mo | 0)) });
     else if (pol.carrier === 'still' && !pol.carriage)
-      opts.scalars = Object.assign(opts.scalars || {}, { second_sweep: 1, tick_rate: Math.max(1, Math.min(255, this.devFps() | 0)) });
+      opts.scalars = Object.assign(opts.scalars || {}, { second_sweep: 1, tick_rate: Math.max(1, Math.min(255, (this.sweepBeat3(pol) || this.devFps()) | 0)) });
     else if (this.sweepBeat3(pol))
       opts.scalars = Object.assign(opts.scalars || {}, { second_sweep: 1, tick_rate: Math.round(this.sweepBeat3(pol)) });
     const cpol = pol.carriage;
@@ -4024,8 +4030,11 @@ class Component extends DCLogic {
            * learned also re-bakes when the beat it shipped is not the plan's */
           const beat4 = opts.scalars && opts.scalars.second_sweep ? opts.scalars.tick_rate : 0;
           const wantBeat = pk && this.sweepBeat3(pol) ? pk.fps : 0;
-          if (want4 && (want4 !== fps || (wantBeat && Math.round(wantBeat) !== beat4)) && !retimed) {
-            this.setState({ status: CW('clock.re-timing-the-gears-to-gears-fps-for', { gears: pk.gears, fps: pk.fps, plankey: G.planKey4(pk) }) });
+          /* a gearless dial (want4 0) re-bakes too when its beat is not the plan's: its first
+           * bake has no plan yet and ships the crossed-plate model's beat (Speedster: 4) */
+          if (((want4 && want4 !== fps) || (wantBeat && Math.round(wantBeat) !== beat4)) && !retimed) {
+            this.setState({ status: want4 ? CW('clock.re-timing-the-gears-to-gears-fps-for', { gears: pk.gears, fps: pk.fps, plankey: G.planKey4(pk) })
+              : CW('clock.re-timing-the-hands-to-fps', { fps: pk.fps, plankey: G.planKey4(pk) }) });
             for (const t0 = Date.now(); Date.now() - t0 < 1500 && this.settled3();) await new Promise((rs) => setTimeout(rs, 100));
             for (const t0 = Date.now(); !this.settled3() && Date.now() - t0 < this.REBAKE_SETTLE_MS;) await new Promise((rs) => setTimeout(rs, 250));
             // the press's own ask, not the baker's options: a re-timed Send still sends, a quiet

@@ -977,6 +977,7 @@
   "clock.the-pattern-needs-map-the-bake": { "text": "The pattern needs {map} — the bake refuses a pattern with a stroke missing." },
   "clock.the-words-id-run-off-the-glass-their": { "text": "the words “{id}” run off the glass: their widest line needs {w} px from x {x}" },
   "clock.re-timing-the-gears-to-gears-fps-for": { "text": "Re-timing the gears to {gears} fps for the {fps} fps hands ({plankey})…" },
+  "clock.re-timing-the-hands-to-fps": { "text": "Re-timing the hands to {fps} fps ({plankey})…" },
   "clock.the-wheel-id-is-seated-under-the": { "text": "the wheel “{id}” is seated under the face “{face}” this dial does not show" },
   "clock.nothing-yet-no-dial-no-parts-no-case": { "text": "Nothing yet: no dial, no parts, no case, no glass, no light. Choose the movement, then add the dial and what it shows" },
   "clock.name-replace-value-s-valuex-kb-in": { "text": "{name} → {replace} ({value} s, {valuex} KB in the theme)" },

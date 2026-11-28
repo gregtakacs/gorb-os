@@ -81,5 +81,23 @@ iT.setCfg('tick', '1');
 const t1 = iT._devPace({ fps: 12, measured: true, car: false });
 ok(t1.need === 1 && t1.pace >= t1.need, 'one tick a second needs one repaint, which every dial holds', JSON.stringify([t1.need, t1.pace]));
 
+// ---- the beat a sweep ships is the plan's, gears or none (Bronze, 2026-11-28) -----------------
+// A gearless dial's priced plan rides the budget as b.quote. sweepBeat3 read b.plan alone, so the
+// bake fell to devFps(), min(b.fps, model), and b.fps is the bank-row ladder's tier, which floors at
+// 4 for a dial whose rolling drums count as rows: Speedster read "Fits · 15 fps" (the quote) and
+// shipped its seconds row with cad_arg 4, which the orb honours as a fluid cap of 4 (orb_sched.c).
+const iQ = mount('speedster');
+eq(iQ.cfg().tick, 'sweep', 'speedster sweeps');
+const stubB = (b) => { iQ.budget = () => b; };
+stubB({ fps: 4, dev: { model: 15, pace: 15, planned: true }, quote: { fps: 15, gears: 0 } });
+eq(iQ.devFps(), 4, 'the trap: devFps reads the row ladder’s floor beside a 15 fps quote');
+eq(iQ.sweepBeat3(null), 15, 'a gearless dial ships the beat its quote prices, not the row ladder’s floor');
+stubB({ fps: 8, dev: { model: 4, pace: 15, planned: true }, plan: { fps: 15, gears: 7.5 } });
+eq(iQ.sweepBeat3(null), 15, 'a geared dial still ships its plan’s hand grid');
+stubB({ fps: 15, dev: { model: 4, pace: 4 } });
+eq(iQ.sweepBeat3(null), 0, 'an unpriced dial names no beat (the bake falls back, and re-times once priced)');
+stubB({ fps: 15, dev: { model: 4, pace: 15, planned: true }, quote: { fps: 15, gears: 0 } });
+eq(iQ.sweepBeat3({ carriage: {} }), 0, 'a carriage keeps its own beat');
+
 console.log('\n' + (fails ? fails + ' FAILED' : 'all green (' + checked + ' checks)'));
 process.exit(fails ? 1 : 0);

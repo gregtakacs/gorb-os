@@ -54,6 +54,8 @@ TOOLS = ("vendored_apps.py", "vendor_app.py", "make_factory_apps.py", "check_app
          "orbapp.py", "rebake_shelf.py", "orbbundle.py", "orbtheme.py", "theme_schema.py",
          "latin_marks.py", "orbchrome.py", "check_closed_paths.py") + (("orbsign.py",) if HAS_SIGN else ())
 SLUG = "vendor_standin"
+COMMIT = "1234567" + "89abcdef" * 4 + "0"     # a stand-in orb-apps commit: 40 hex, names nothing
+SOURCE = "gregtakacs/orb-apps %s-v1.0.0 (1234567)" % SLUG   # source_of() of the stand-in's v1.0.0 row
 SHELF = os.path.join("tools", "orb-manager", "apps")
 MANIFEST = os.path.join(SHELF, "vendored.json")
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
@@ -64,6 +66,11 @@ sys.path.insert(0, HERE)
 import orbapp                       # noqa: E402  (the writer, for the hand-made bad regions)
 import orbbundle                    # noqa: E402  (the theme writer, for the stand-in themes)
 import rebake_shelf                 # noqa: E402  (DEFAULTS: the source apps' defaults, read live)
+import vendored_apps                # noqa: E402  (the default theme licence a new theme row gets)
+
+
+def va_theme_licence():
+    return vendored_apps.THEME_LICENCE_DEFAULT
 THEMES = os.path.join("tools", "orb-manager", "themes")
 TMANIFEST = os.path.join(THEMES, "vendored.json")
 TFILE = "standin-scope.orbtheme"
@@ -142,7 +149,7 @@ def make_root(in_tree=()):
     shutil.copytree(os.path.join(ROOT, "tests", "fixtures", "keys", "trusted"), os.path.join(d, "keys"))
     os.makedirs(os.path.join(d, SHELF))
     with open(os.path.join(d, MANIFEST), "w") as f:
-        f.write('{"format": 1, "apps": []}\n')
+        f.write('{"format": 2, "apps": []}\n')
     for s in in_tree:
         os.makedirs(os.path.join(d, "apps", s))
         with open(os.path.join(d, "apps", s, "app.json"), "w") as f:
@@ -151,7 +158,9 @@ def make_root(in_tree=()):
 
 
 def vendor(d, *args):
-    return run([sys.executable, "tools/vendor_app.py"] + list(args) + ["--source", "test fixture build"], d)
+    if args and args[0] == "--theme":        # a theme alone: the app row's commit is already pinned
+        return run([sys.executable, "tools/vendor_app.py"] + list(args), d)
+    return run([sys.executable, "tools/vendor_app.py"] + list(args) + ["--commit", COMMIT], d)
 
 
 def check(d):
@@ -166,7 +175,7 @@ def rows(d):
 
 def set_rows(d, rs):
     with open(os.path.join(d, MANIFEST), "w") as f:
-        json.dump({"format": 1, "apps": rs}, f)
+        json.dump({"format": 2, "apps": rs}, f)
 
 
 def shelf_file(d):
@@ -283,11 +292,12 @@ def cases(s):
 
     # 1. the helper vendors the stand-in, and the check holds it
     d = make_root()
-    s.passes("vendor_app.py vendors an unsigned page app", vendor(d, a_path), "vendored %s v1.0.0 (added)" % SLUG)
+    s.passes("vendor_app.py pins an unsigned page app", vendor(d, a_path), "pinned %s v1.0.0 (added)" % SLUG)
     r = rows(d)
-    s.ok("one row, read from the container", len(r) == 1 and r[0] == {
+    s.ok("one format 2 row, read from the container", len(r) == 1 and r[0] == {
         "slug": SLUG, "version": "v1.0.0", "sha256": hashlib.sha256(a_blob).hexdigest(),
-        "source": "test fixture build", "licence": "proprietary, free to use with gorb-os",
+        "release": SLUG + "-v1.0.0", "commit": COMMIT, "mirror": SLUG + "-v1.0.0.orbapp",
+        "notices": None, "editor_modules": [], "licence": "proprietary, free to use with gorb-os",
         "os_min": "v1.9.0"}, json.dumps(r))
     s.ok("the bytes are copied in unchanged, under the slug", open(shelf_file(d), "rb").read() == a_blob)
     s.passes("make_factory_apps.py --check holds the vendored row", check(d), "vendored 1: %s v1.0.0" % SLUG)
@@ -305,18 +315,18 @@ def cases(s):
     vendor(d, a_path)
     with open(shelf_file(d), "wb") as f:
         f.write(b_blob)
-    s.refused("sha mismatch", check(d), "the bytes moved — re-vendor it")
+    s.refused("sha mismatch", check(d), "the bytes moved — fetch it again by its pin (make embeds)")
 
     # 3. stamp mismatch: the row's version is not the header's, the sha still matches
     d = make_root()
     vendor(d, a_path)
     r = rows(d)
-    r[0]["version"] = "v1.0.1"
+    r[0].update(version="v1.0.1", release=SLUG + "-v1.0.1", mirror=SLUG + "-v1.0.1.orbapp")
     set_rows(d, r)
     s.refused("stamp mismatch", check(d), "is stamped v1.0.0+")
 
     # 4. os_min mismatch
-    r[0]["version"], r[0]["os_min"] = "v1.0.0", None
+    r[0].update(version="v1.0.0", release=SLUG + "-v1.0.0", mirror=SLUG + "-v1.0.0.orbapp", os_min=None)
     set_rows(d, r)
     s.refused("os_min mismatch", check(d), "region says os_min v1.9.0 and vendored.json says None")
 
@@ -366,11 +376,11 @@ def cases(s):
     vendor(d, c_path)
     s.passes("a raised row passes", run([sys.executable, "tools/check_app_versions.py"], d))
     r = rows(d)
-    r[0]["version"] = "v0.9.9"
+    r[0].update(version="v0.9.9", release=SLUG + "-v0.9.9", mirror=SLUG + "-v0.9.9.orbapp")
     set_rows(d, r)
     s.refused("a lowered row is refused", run([sys.executable, "tools/check_app_versions.py"], d),
               "its version is v0.9.9, the same as or lower than v1.0.0")
-    set_rows(d, [{"slug": SLUG, "version": "v1", "sha256": "0" * 64, "source": "x", "licence": "x", "os_min": None}])
+    set_rows(d, [dict(rows(d)[0], version="v1")])
     s.refused("ruling 39 refuses a malformed manifest", run([sys.executable, "tools/check_app_versions.py"], d),
               "version 'v1' is not vX.Y.Z")
 
@@ -445,13 +455,25 @@ def cases(s):
             ("a duplicate slug", [base, base], "the slug is listed twice"),
             ("a bad version", [dict(base, version="1.0.0")], "is not vX.Y.Z"),
             ("a bad sha", [dict(base, sha256="ABC")], "64 lower-case hex"),
-            ("an empty source", [dict(base, source=" ")], "source is empty"),
+            ("an empty licence", [dict(base, licence=" ")], "licence is empty"),
+            ("a release that is not <slug>-<version>", [dict(base, release=SLUG + "-v9.9.9")], "the orb-apps tag of"),
+            ("a short commit", [dict(base, commit="1234567")], "full 40-hex orb-apps commit"),
+            ("a mirror name of another release", [dict(base, mirror=SLUG + "-v9.9.9.orbapp")], "the vendored-shelf asset of"),
+            ("notices that are not an object", [dict(base, notices="x")], "notices is neither null nor exactly"),
+            ("notices under another name", [dict(base, notices={"mirror": "x.txt", "sha256": "0" * 64})],
+             "notices mirror 'x.txt' is not"),
+            ("notices with a bad sha", [dict(base, notices={"mirror": SLUG + "-v1.0.0-NOTICES.txt", "sha256": "x"})],
+             "notices sha256 is not"),
+            ("editor_modules that are not names", [dict(base, editor_modules=["../x.js"])], "editor_modules is not a list"),
+            ("editor_modules out of order", [dict(base, editor_modules=["b.js", "a.js"])], "must be sorted"),
+            ("editor_modules the container does not carry", [dict(base, editor_modules=["ghost.js"])],
+             "editor region carries modules none and vendored.json says ['ghost.js']"),
             ("a bad os_min", [dict(base, os_min="1.9")], "neither null nor a release")):
         set_rows(d, bad)
         s.refused("a malformed manifest: " + what, check(d), needle)
     with open(os.path.join(d, MANIFEST), "w") as f:
-        f.write('{"format": 2, "apps": []}')
-    s.refused("a manifest of another format", check(d), "this tree reads format 1")
+        f.write('{"format": 1, "apps": []}')
+    s.refused("a manifest of format 1 (the committed-file era) in the working tree", check(d), "this tree reads format 2")
 
     # 12. the licence: NOTICE names the manifest, README and CONTRIBUTING name NOTICE, and the
     #     notice a hub package carries (packaging/dist.sh) lists each row with its licence
@@ -469,9 +491,10 @@ def cases(s):
     vendor(d, a_path, "--licence", "proprietary, free to use with gorb-os")
     s.passes("a vendored row's notice names it, its source and its licence",
              run([sys.executable, "tools/vendored_apps.py", "--notice"], d),
-             "  %s v1.0.0 — test fixture build; licence: proprietary, free to use with gorb-os\n" % SLUG)
+             "  %s v1.0.0 — %s; licence: proprietary, free to use with gorb-os\n" % (SLUG, SOURCE))
 
     theme_cases(s, a_path, c_path)
+    fetch_cases(s, a_path, b_blob, c_path)
     guard_cases(s, a_path)
 
 
@@ -497,7 +520,7 @@ def theme_root(in_tree=()):
     d = make_root(in_tree)
     os.makedirs(os.path.join(d, THEMES))
     with open(os.path.join(d, TMANIFEST), "w") as f:
-        f.write('{"format": 1, "themes": []}\n')
+        f.write('{"format": 2, "themes": []}\n')
     for slug, f in rebake_shelf.DEFAULTS.items():
         shutil.copyfile(os.path.join(ROOT, THEMES, f), os.path.join(d, THEMES, f))
         os.makedirs(os.path.join(d, "apps", slug), exist_ok=True)
@@ -516,7 +539,7 @@ def trows(d):
 
 def set_trows(d, rs):
     with open(os.path.join(d, TMANIFEST), "w") as f:
-        json.dump({"format": 1, "themes": rs}, f)
+        json.dump({"format": 2, "themes": rs}, f)
 
 
 def theme_file(d, name=TFILE):
@@ -531,28 +554,36 @@ def theme_cases(s, a_path, c_path):
 
     # 13. the helper vendors an app and its default in one run, and --check holds both
     d = theme_root()
-    s.passes("vendor_app.py --theme vendors the app and its default", vendor(d, a_path, "--theme", t_path),
-             "vendored theme %s for %s v1.0.0 (added)" % (TFILE, SLUG))
-    s.ok("one theme row, read from the design", trows(d) == [{
+    s.passes("vendor_app.py --theme pins the app and its default", vendor(d, a_path, "--theme", t_path),
+             "pinned theme %s for %s v1.0.0 (added)" % (TFILE, SLUG))
+    s.ok("one format 2 theme row, read from the design, its source the app pin's", trows(d) == [{
         "file": TFILE, "app": SLUG, "app_version": "v1.0.0", "sha256": hashlib.sha256(t_blob).hexdigest(),
-        "source": "test fixture build", "licence": "proprietary, free to use with gorb-os"}], json.dumps(trows(d)))
+        "release": SLUG + "-v1.0.0", "mirror": SLUG + "-v1.0.0-scope.orbtheme", "source": SOURCE,
+        "licence": va_theme_licence()}], json.dumps(trows(d)))
     s.ok("the theme is copied in unchanged, under its own name", open(theme_file(d), "rb").read() == t_blob)
     s.passes("rebake_shelf.py --check holds the source defaults and the vendored one", rebake_check(d),
              "; vendored 1: %s v1.0.0" % TFILE)
     s.passes("make_factory_apps.py --check still holds the app", check(d), "vendored 1: %s v1.0.0" % SLUG)
-    s.passes("re-vendoring the same theme rewrites the row only",
-             vendor(d, "--theme", t_path, "--licence", "another licence"), "(row updated (same bytes))")
-    s.ok("the theme's licence came from --licence", trows(d)[0]["licence"] == "another licence")
+    set_trows(d, [dict(trows(d)[0], source="hand-written provenance")])
+    s.passes("re-pinning the same theme rewrites the row only", vendor(d, "--theme", t_path), "(row updated (same bytes))")
+    s.ok("and keeps the row's own provenance while the bytes are the same",
+         trows(d)[0]["source"] == "hand-written provenance")
     rc, out = run([sys.executable, "tools/rebake_shelf.py", SLUG], d)
     s.ok("rebake_shelf.py <a vendored app> sends you to orb-apps (exit 2)",
          rc == 2 and "%s's default is vendored: re-bake it in gregtakacs/orb-apps" % SLUG in out, out)
 
     # 14. made with another editor: the app moves on and its default does not
-    s.refused("an app re-vendored past its default leaves the shelf failing", vendor(d, c_path),
+    s.refused("an app pinned past its default, with no theme, is refused by the helper", vendor(d, c_path),
+              "pins %s at %s v1.0.0, and this pins %s v1.0.1 with no theme" % (TFILE, SLUG, SLUG))
+    s.ok("and writes nothing", rows(d)[0]["version"] == "v1.0.0" and trows(d)[0]["app_version"] == "v1.0.0")
+    d2 = theme_root()                    # the same drift made by hand: the app moved, its default did not
+    vendor(d2, c_path)
+    shutil.copyfile(theme_file(d), theme_file(d2))
+    set_trows(d2, trows(d))
+    s.refused("rebake_shelf.py --check refuses a default made with another editor", rebake_check(d2),
               "was made with another editor: %s v1.0.0, and the shelf's %s is v1.0.1" % (SLUG, SLUG))
-    s.refused("and rebake_shelf.py --check refuses it", rebake_check(d), "was made with another editor")
-    s.passes("the default re-baked with that release, vendored alone, mends it", vendor(d, "--theme", n_path),
-             "vendored theme %s for %s v1.0.1 (replaced %s (v1.0.0))" % (TFILE, SLUG, TFILE))
+    s.passes("the app and its default re-baked with that release, pinned together", vendor(d, c_path, "--theme", n_path),
+             "pinned theme %s for %s v1.0.1 (replaced %s (v1.0.0))" % (TFILE, SLUG, TFILE))
     s.passes("and --check holds it", rebake_check(d), "vendored 1: %s v1.0.1" % TFILE)
     s.refused("the helper refuses a default made with an older editor", vendor(d, "--theme", t_path),
               "was made with another editor")
@@ -571,13 +602,16 @@ def theme_cases(s, a_path, c_path):
     d = vendored_root()
     with open(theme_file(d), "wb") as f:
         f.write(o_blob)
-    s.refused("theme sha mismatch", rebake_check(d), "the bytes moved — re-vendor it with tools/vendor_app.py --theme")
+    s.refused("theme sha mismatch", rebake_check(d), "the bytes moved — fetch it again by its pin (make embeds)")
 
     def hand_row(d, blob, **kw):
         with open(theme_file(d, kw.pop("file", TFILE)), "wb") as f:
             f.write(blob)
         r = dict(trows(d)[0], sha256=hashlib.sha256(blob).hexdigest())
         r.update(kw)
+        # the pin follows the row's app and version (format 2)
+        r["release"] = "%s-%s" % (r["app"], r["app_version"])
+        r["mirror"] = "%s-%s-scope.orbtheme" % (r["app"], r["app_version"])
         set_trows(d, [r])
 
     d = vendored_root()
@@ -662,20 +696,157 @@ def theme_cases(s, a_path, c_path):
             ("a bad app slug", [dict(base, app="Bad Slug")], "app 'Bad Slug'"),
             ("a bad app_version", [dict(base, app_version="1.0.0")], "is not vX.Y.Z"),
             ("a bad sha", [dict(base, sha256="ABC")], "64 lower-case hex"),
-            ("an empty licence", [dict(base, licence="")], "licence is empty")):
+            ("an empty licence", [dict(base, licence="")], "licence is empty"),
+            ("a release of another version", [dict(base, release=SLUG + "-v9.9.9")], "the orb-apps tag its design"),
+            ("a mirror name of another release", [dict(base, mirror="x-scope.orbtheme")], "the vendored-shelf asset of")):
         set_trows(d, bad)
         s.refused("a malformed theme manifest: " + what, rebake_check(d), needle)
     with open(os.path.join(d, TMANIFEST), "w") as f:
-        f.write('{"format": 2, "themes": []}')
-    s.refused("a theme manifest of another format", rebake_check(d), "this tree reads format 1")
+        f.write('{"format": 1, "themes": []}')
+    s.refused("a theme manifest of format 1 in the working tree", rebake_check(d), "this tree reads format 2")
 
     # 19. the notice names each vendored theme with its licence
     d = vendored_root()
     shutil.copyfile(os.path.join(ROOT, "NOTICE"), os.path.join(d, "NOTICE"))
     s.passes("the notice names a vendored theme, its app's release, its source and its licence",
              run([sys.executable, "tools/vendored_apps.py", "--notice"], d),
-             "default themes embedded in this build:\n  %s (%s v1.0.0) — test fixture build; licence: "
-             "proprietary, free to use with gorb-os\n" % (TFILE, SLUG))
+             "default themes embedded in this build:\n  %s (%s v1.0.0) — %s; licence: %s\n"
+             % (TFILE, SLUG, SOURCE, va_theme_licence()))
+
+
+# ---- pins and the mirror (release-flow-design §3.2, §14) ------------------------------------
+
+def mirror_dir(name, files):
+    """A local mirror: {asset name: bytes} in a fresh directory (the bootstrap and test form of
+    ORB_VENDOR_MIRROR)."""
+    m = os.path.join(D, "mirror-" + name)
+    os.makedirs(m)
+    for n, data in files.items():
+        with open(os.path.join(m, n), "wb") as f:
+            f.write(data)
+    return m
+
+
+def fetch_cases(s, a_path, b_blob, c_path):
+    a_blob = open(a_path, "rb").read()
+    c_blob = open(c_path, "rb").read()
+    t_path, t_blob = theme("fetch-a")
+    n_path, n_blob = theme("fetch-c", version="v1.0.1")
+    notices = b"stand-in notices: no third-party code\n"
+    app1, thm1, not1 = SLUG + "-v1.0.0.orbapp", SLUG + "-v1.0.0-scope.orbtheme", SLUG + "-v1.0.0-NOTICES.txt"
+    app2, thm2 = SLUG + "-v1.0.1.orbapp", SLUG + "-v1.0.1-scope.orbtheme"
+    good = mirror_dir("good", {app1: a_blob, thm1: t_blob, not1: notices, app2: c_blob, thm2: n_blob})
+
+    def fetch(d, *args, env=None):
+        r = subprocess.run([sys.executable, "tools/vendor_app.py"] + list(args), cwd=d,
+                           env=dict(GIT_ENV, **(env or {})), capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+    # 24. --fetch pins a release from the mirror: app, theme and notices, rows written, no tracked file
+    d = theme_root()
+    git_root(d)
+    put(d, ".gitignore", "__pycache__/\n/tools/orb-manager/apps/*.orbapp\n/tools/orb-manager/themes/*.orbtheme\n")
+    commit(d, "base")
+    s.refused("--fetch with no commit and no row to keep one from", fetch(d, "--fetch", SLUG + "-v1.0.0", "--mirror", good),
+              "say which orb-apps commit %s-v1.0.0 names (--commit SHA" % SLUG)
+    s.passes("--fetch pins the release", fetch(d, "--fetch", SLUG + "-v1.0.0", "--commit", COMMIT, "--mirror", good),
+             "pinned %s v1.0.0 (added): %s-v1.0.0 at %s" % (SLUG, SLUG, COMMIT[:12]))
+    r = rows(d)[0]
+    s.ok("the row pins the mirror names, the commit and the notices",
+         r["release"] == SLUG + "-v1.0.0" and r["mirror"] == app1 and r["commit"] == COMMIT and
+         r["notices"] == {"mirror": not1, "sha256": hashlib.sha256(notices).hexdigest()}, json.dumps(r))
+    s.ok("the theme row came with it", trows(d) and trows(d)[0]["mirror"] == thm1 and trows(d)[0]["source"] == SOURCE,
+         json.dumps(trows(d)))
+    st = run(["git", "status", "--porcelain"], d, check=True)[1].split("\n")
+    s.ok("no file but the two manifests changed in tracked paths",
+         sorted(x[3:] for x in st if x) == sorted([MANIFEST.replace(os.sep, "/"), TMANIFEST.replace(os.sep, "/")]),
+         repr(st))
+    s.passes("and the shelf checks hold the fetched files", check(d), "vendored 1: %s v1.0.0" % SLUG)
+    s.passes("a re-fetch of the pinned release keeps its commit", fetch(d, "--fetch", SLUG + "-v1.0.0", "--mirror", good),
+             "row updated (same bytes)")
+    s.passes("ORB_VENDOR_MIRROR is the mirror when --mirror is not given",
+             fetch(d, "--fetch", SLUG + "-v1.0.0", env={"ORB_VENDOR_MIRROR": good}), "row updated (same bytes)")
+    s.refused("a tag that is not <slug>-vX.Y.Z", fetch(d, "--fetch", "radar-1.9.6", "--mirror", good),
+              "is not an orb-apps release tag")
+    s.refused("a release the mirror lacks", fetch(d, "--fetch", SLUG + "-v2.0.0", "--commit", COMMIT, "--mirror", good),
+              "vendored-shelf lacks %s-v2.0.0.orbapp" % SLUG)
+    s.refused("a mirror that is neither https nor a directory", fetch(d, "--fetch", SLUG + "-v1.0.0", "--mirror", "http://x"),
+              "neither an https base URL nor a local directory")
+    s.passes("--fetch of a raised release replaces both rows",
+             fetch(d, "--fetch", SLUG + "-v1.0.1", "--commit", COMMIT, "--mirror", good), "replaced v1.0.0")
+    s.ok("the theme moved with it", trows(d)[0]["app_version"] == "v1.0.1")
+    nonot = mirror_dir("nonotices", {app2: c_blob, thm2: n_blob})
+    s.passes("a mirror without the release's notices pins notices null, said out loud",
+             fetch(d, "--fetch", SLUG + "-v1.0.1", "--mirror", nonot), "so the row pins no notices")
+    s.ok("notices is null", rows(d)[0]["notices"] is None)
+    notheme = mirror_dir("notheme", {app2: c_blob})
+    d2 = theme_root()
+    s.passes("pin v1.0.0 with its theme", fetch(d2, "--fetch", SLUG + "-v1.0.0", "--commit", COMMIT, "--mirror", good))
+    s.refused("a raised release whose theme the mirror lacks leaves the old default pinned: refused",
+              fetch(d2, "--fetch", SLUG + "-v1.0.1", "--commit", COMMIT, "--mirror", notheme),
+              "a vendored default is pinned with its app")
+    s.ok("and writes nothing", rows(d2)[0]["version"] == "v1.0.0")
+
+    # 25. --fetch-pinned: every row by its pin, sha256 held, nothing written on any refusal
+    out = os.path.join(D, "dest-good")
+    s.passes("--fetch-pinned fetches every pin", fetch(d2, "--fetch-pinned", "--mirror", good, "--dest-root", out),
+             "every pin fetched and held to its sha256")
+    s.ok("into --dest-root, under the embed names",
+         open(os.path.join(out, SHELF, SLUG + ".orbapp"), "rb").read() == a_blob and
+         open(os.path.join(out, THEMES, trows(d2)[0]["file"]), "rb").read() == t_blob)
+    swapped = mirror_dir("swapped", {app1: b_blob, thm1: t_blob, not1: notices})
+    out = os.path.join(D, "dest-swapped")
+    rc_out = fetch(d2, "--fetch-pinned", "--mirror", swapped, "--dest-root", out)
+    s.refused("a download whose sha256 is not the pin's", rc_out,
+              "%s: sha256 %s is not the pin's %s" % (app1, hashlib.sha256(b_blob).hexdigest(), hashlib.sha256(a_blob).hexdigest()))
+    s.ok("and nothing is written, not even the rows that held", not os.path.exists(out))
+    gone = mirror_dir("gone", {app1: a_blob, not1: notices})
+    s.refused("a pinned name the mirror lacks", fetch(d2, "--fetch-pinned", "--mirror", gone), "vendored-shelf lacks %s" % thm1)
+    badnot = mirror_dir("badnotices", {app1: a_blob, thm1: t_blob, not1: b"changed\n"})
+    s.refused("notices whose sha256 is not the pin's", fetch(d2, "--fetch-pinned", "--mirror", badnot),
+              "%s: sha256 %s is not the pin's" % (not1, hashlib.sha256(b"changed\n").hexdigest()))
+    r = rows(d2)
+    set_rows(d2, [dict(r[0], sha256=hashlib.sha256(c_blob).hexdigest())])
+    other = mirror_dir("header", {app1: c_blob, thm1: t_blob, not1: notices})
+    s.refused("a fetched file whose header disagrees with its pin", fetch(d2, "--fetch-pinned", "--mirror", other),
+              "is stamped v1.0.1+")
+    set_rows(d2, r)
+    signed = os.path.join(D, "fetch-signed.orbapp")
+    if HAS_SIGN:
+        run([sys.executable, os.path.join(HERE, "orbsign.py"), "sign-app", "--key",
+             os.path.join(ROOT, "tests", "fixtures", "keys", "private", "TEST-ONLY-app-a.pem"), a_path, signed], ROOT, check=True)
+        sblob = open(signed, "rb").read()
+        set_rows(d2, [dict(r[0], sha256=hashlib.sha256(sblob).hexdigest())])
+        s.refused("a signed file on the mirror, pinned by its own hash, is still refused",
+                  fetch(d2, "--fetch-pinned", "--mirror", mirror_dir("signed", {app1: sblob, thm1: t_blob, not1: notices})),
+                  "ends in a signature trailer")
+        set_rows(d2, r)
+    s.refused("--commit is not a --fetch-pinned flag", fetch(d2, "--fetch-pinned", "--commit", COMMIT), "goes with --fetch")
+    s.refused("--dest-root goes with --fetch-pinned only", fetch(d2, "--fetch", SLUG + "-v1.0.0", "--dest-root", out),
+              "--dest-root goes with --fetch-pinned")
+
+    # 26. --check-pins: the pins alone, and against a vendored-shelf asset listing
+    def pins(d, *args):
+        return run([sys.executable, "tools/vendored_apps.py", "--check-pins"] + list(args), d)
+    s.passes("--check-pins holds sound pins", pins(d2), "pins: 1 app, 1 theme, format 2")
+    listing = os.path.join(D, "assets-all.json")
+    with open(listing, "w") as f:
+        json.dump({"assets": [{"name": n} for n in (app1, thm1, not1, "unrelated.txt")]}, f)
+    s.passes("--assets: every mirror name is listed", pins(d2, "--assets", listing), "every mirror name is on vendored-shelf")
+    with open(listing, "w") as f:
+        json.dump({"assets": [{"name": app1}, {"name": not1}]}, f)
+    s.refused("--assets: a theme name the prerelease lacks", pins(d2, "--assets", listing),
+              "vendored-shelf lacks %s (themes/vendored.json %s)" % (thm1, trows(d2)[0]["file"]))
+    with open(listing, "w") as f:
+        f.write('{"assets": "nope"}')
+    s.refused("--assets that is not a gh listing", pins(d2, "--assets", listing), "is not a `gh release view --json assets` dump")
+    set_trows(d2, [dict(trows(d2)[0], app_version="v1.0.1", release=SLUG + "-v1.0.1", mirror=thm2)])
+    s.refused("--check-pins: a theme pinned at another version than its app", pins(d2), "pin the two together")
+    with open(os.path.join(d2, MANIFEST), "w") as f:
+        f.write('{"format": 1, "apps": []}')
+    s.refused("--check-pins: format 1 in the working tree", pins(d2), "this tree reads format 2")
+    rc, _ = run([sys.executable, "tools/vendored_apps.py", "--assets", listing], d2)
+    s.ok("--assets without --check-pins is a usage error (exit 2)", rc == 2)
 
 
 # ---- the closed-path guard (apps-split-design §4.4) ------------------------------------------
@@ -723,6 +894,10 @@ def guard_cases(s, a_path):
     put(d, "apps/other/editor/editor.json", json.dumps({"editor": 1, "module": ["other.js", "standin-bake.js"]}))
     s.refused("an editor.json naming a vendored editor's module", guard(d),
               "apps/other/editor/editor.json: it names standin-bake.js, a module of the vendored %s" % SLUG)
+    os.remove(shelf_file(d))
+    put(d, "apps/other/editor/editor.json", json.dumps({"editor": 1, "module": ["standin-bake.js"]}))
+    s.refused("the row's editor_modules name the module with no container in the tree (format 2)", guard(d),
+              "apps/other/editor/editor.json: it names standin-bake.js, a module of the vendored %s" % SLUG)
     shutil.rmtree(os.path.join(d, "apps", "other"))
     put(d, "tools/closed_paths.txt", "# moved\ntools/host_standin_test.py\n")
     put(d, "tools/host_standin_test.py", "print('the closed suite')\n")
@@ -730,6 +905,21 @@ def guard_cases(s, a_path):
               "tools/host_standin_test.py: it is listed in tools/closed_paths.txt")
     os.remove(os.path.join(d, "tools", "host_standin_test.py"))
     s.passes("and a clean tree again", guard(d), "1 listed path")
+
+    # 20b. an older commit's format 1 manifest has no editor_modules: the container it still carried says
+    d = make_root()
+    git_root(d)
+    vendor(d, ed)
+    with open(shelf_file(d), "rb") as f:
+        ed_blob = f.read()
+    put(d, MANIFEST.replace(os.sep, "/"), json.dumps({"format": 1, "apps": [
+        {"slug": SLUG, "version": "v1.0.0", "sha256": hashlib.sha256(ed_blob).hexdigest(),
+         "source": "test fixture build", "licence": "x", "os_min": "v1.9.0"}]}))
+    commit(d, "the committed-file era: format 1 and the container", "old")
+    put(d, "apps/other/editor/editor.json", json.dumps({"editor": 1, "module": ["standin-bake.js"]}))
+    commit(d, "a copy of the closed editor's module list")
+    s.refused("history mode falls back to the committed container for a format 1 row", guard(d, "--range", "old..HEAD"),
+              "apps/other/editor/editor.json: it names standin-bake.js, a module of the vendored %s" % SLUG)
 
     # 21. history: every commit's tree, not only the tip
     d = make_root()
@@ -844,8 +1034,12 @@ MUTANTS = [
     ("vendored_apps.py", "region stamp", 'if stamp.get("slug") != slug or stamp.get("version") != base:', "if False:"),
     ("vendored_apps.py", "no stamp", "if stamp is None:\n        raise", "if False:\n        raise"),
     ("vendored_apps.py", "duplicate slug", 'if r["slug"] in seen:', "if False:"),
-    ("vendored_apps.py", "row keys", "if set(r) != set(KEYS):", "if False:"),
-    ("vendored_apps.py", "manifest format", 'if doc["format"] != FORMAT:', "if False:"),
+    ("vendored_apps.py", "row keys", "if set(r) != set(keys):\n            raise VendorError(\"%s carries %s; a row is exactly %s\" % (at, ", "if False:\n            raise VendorError(\"%s carries %s; a row is exactly %s\" % (at, "),
+    ("vendored_apps.py", "manifest format", 'if doc["format"] not in formats:', "if False:"),
+    ("vendored_apps.py", "format 2 release", 'if r["release"] != release_of(r["slug"], r["version"]):', "if False:"),
+    ("vendored_apps.py", "format 2 commit", 'if not isinstance(r["commit"], str) or not COMMIT_RE.match(r["commit"]):', "if False:"),
+    ("vendored_apps.py", "format 2 mirror", 'if r["mirror"] != mirror_app(r["slug"], r["version"]):', "if False:"),
+    ("vendored_apps.py", "row modules held to the region", 'if "editor_modules" in row and editor_modules(data) != row["editor_modules"]:', "if False:"),
     ("vendored_apps.py", "read_container", "h, _st, _g, _a = orbapp.read_container(path)",
      'h = dict(h, editor=data[h["editor_off"]:h["editor_off"] + h["editor_size"]])'),
     ("vendor_app.py", "collision in the helper", 'if slug in va.tree_slugs(root):', "if False:"),
@@ -863,7 +1057,8 @@ MUTANTS = [
     # the closed-path guard (apps-split-design §4.4)
     ("check_closed_paths.py", "guard: apps/<vendored slug>/",
      'if len(top) >= 3 and top[0] == "apps" and top[1] in self.slugs:', "if False:"),
-    ("check_closed_paths.py", "guard: listed paths", "if path in self.paths:", "if False:"),
+    ("check_closed_paths.py", "guard: listed paths",
+     'if path in self.paths or any(path.startswith(p + "/") for p in self.paths):', "if False:"),
     ("check_closed_paths.py", "guard: app.json slug", 'if base == "app.json" and doc.get("slug") in self.slugs:', "if False:"),
     ("check_closed_paths.py", "guard: editor.json modules",
      "if isinstance(mod, str) and posixpath.basename(mod) in self.modules:", "if False:"),
@@ -890,7 +1085,8 @@ MUTANTS = [
     ("vendored_apps.py", "theme row without file", 'if not os.path.exists(path):\n            errs.append("themes/',
      'if False:\n            errs.append("themes/'),
     ("vendored_apps.py", "orphan theme", "if f not in named and f not in source_defaults.values():", "if False:"),
-    ("vendored_apps.py", "theme row keys", "if set(r) != set(THEME_KEYS):", "if False:"),
+    ("vendored_apps.py", "theme row keys", "if set(r) != set(keys):\n            raise VendorError(\"%s carries %s; a row is exactly %s\"\n", "if False:\n            raise VendorError(\"%s carries %s; a row is exactly %s\"\n"),
+    ("vendored_apps.py", "theme format 2 release", 'if r["release"] != release_of(r["app"], r["app_version"]):', "if False:"),
     ("vendored_apps.py", "theme file name", 'if not isinstance(r["file"], str) or not THEME_FILE_RE.match(r["file"]):',
      "if False:"),
     ("vendored_apps.py", "theme file twice", 'if r["file"] in files:', "if False:"),
@@ -898,7 +1094,7 @@ MUTANTS = [
     ("vendored_apps.py", "theme app slug", 'orbapp.check_slug(r["app"])', "pass"),
     ("vendored_apps.py", "theme app_version", 'if not isinstance(r["app_version"], str) or not VERSION_RE.match(r["app_version"]):',
      "if False:"),
-    ("vendored_apps.py", "theme manifest format", 'if tdoc["format"] != FORMAT:', "if False:"),
+    ("vendored_apps.py", "theme manifest format", 'if tdoc["format"] not in formats:', "if False:"),
     ("vendored_apps.py", "notice lists themes", "    for r in ts:\n", "    for r in []:\n"),
     ("rebake_shelf.py", "--check runs the theme verdict", "vbad = va.verify_themes(ROOT, DEFAULTS)", "vbad = []"),
     ("rebake_shelf.py", "a vendored app is not re-baked here", "if a in vendored and a not in DEFAULTS:", "if False:"),
@@ -907,6 +1103,21 @@ MUTANTS = [
     ("vendor_app.py", "--theme file name", "if not va.THEME_FILE_RE.match(fname):", "if False:"),
     ("vendor_app.py", "--theme two defaults", 'if any(p[0]["app"] == row["app"]', 'if False and any(p[0]["app"] == row["app"]'),
     ("vendor_app.py", "the helper judges the themes", " + va.verify_themes(root, source_defaults())", ""),
+    # pins and the mirror (release-flow-design §3.2, §14)
+    ("vendor_app.py", "--fetch-pinned holds the sha256", "        if got != want:\n", "        if False:\n"),
+    ("vendor_app.py", "--fetch-pinned runs the row checks", "            va.check_row(r, data, r[\"mirror\"])\n",
+     "            pass\n"),
+    ("vendor_app.py", "--fetch-pinned writes nothing on a refusal", "    if errs:\n        raise va.VendorError(\"\\n\".join(errs))\n",
+     "    if False:\n        pass\n"),
+    ("vendor_app.py", "an app pinned without its default", 'if kept is not None and kept["app_version"] != app[0]["version"] and \\',
+     'if False and \\'),
+    ("vendor_app.py", "--fetch needs a commit", '        if old is None or old["release"] != tag:\n', "        if False:\n"),
+    ("vendored_apps.py", "--check-pins lists the mirror names", "            if name not in assets:\n", "            if False:\n"),
+    ("vendored_apps.py", "--check-pins theme and app together", '        elif a["version"] != t["app_version"]:\n', "        elif False:\n"),
+    ("check_closed_paths.py", "guard: the row's editor_modules",
+     '            if isinstance(r.get("editor_modules"), list):\n', "            if False:\n"),
+    ("check_closed_paths.py", "guard: the container fallback for a format 1 row",
+     "            if mods is None:\n", "            if False:\n"),
 ]
 
 

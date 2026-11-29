@@ -108,7 +108,7 @@ def shelf_apps(root, tag):
     raw = git_show(root, tag, vendored_apps.MANIFEST_GIT)
     if raw is not None:
         try:
-            rows = vendored_apps.parse_manifest(raw.decode("utf-8", "replace"))
+            rows = vendored_apps.parse_manifest(raw.decode("utf-8", "replace"), formats=vendored_apps.READ_FORMATS)
         except vendored_apps.VendorError as e:
             # the tag's own manifest is broken: every row is unknown, so the release fails
             rows = [{"slug": "vendored.json", "version": "absent", "error": str(e)}]

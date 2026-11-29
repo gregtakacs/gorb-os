@@ -12,7 +12,10 @@ and a later one that deletes it still publish it. This guard refuses, in a tree:
     (a closed app that left the shelf: apps/<slug>/ stays closed without a vendored.json row);
   * any app.json, anywhere, whose "slug" is a vendored slug (a copy under another name);
   * any editor.json, anywhere, whose "module" list names a module file a vendored container's
-    editor region carries (read out of the committed containers).
+    editor region carries: the row's `editor_modules` (vendored.json format 2, which
+    tools/vendor_app.py holds to the container's real region on every fetch), or, for a row of an
+    older commit that has no such field, the module names read out of the container that commit
+    still carried (the shelf files were committed until the release flow, release-flow-design §4).
 
     python3 tools/check_closed_paths.py                    # the working tree: tracked files and
                                                           # untracked ones git would add
@@ -32,13 +35,11 @@ push and pull request, and tools/git-hooks/pre-push (`make hooks`) runs it befor
 Exit 0 clean, 1 refused, 2 bad arguments or no git.
 """
 import argparse
-import io
 import json
 import os
 import posixpath
 import subprocess
 import sys
-import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, os.pardir))
@@ -74,31 +75,25 @@ def parse_list(text):
     return out
 
 
-def slugs_of(manifest_text, where):
-    """The vendored slugs a manifest names; a manifest that does not parse is a refusal of its
-    own (the guard cannot say what is closed without it)."""
+def rows_of(manifest_text, where):
+    """The rows a manifest names, format 1 (an older commit's) or 2; a manifest that does not
+    parse is a refusal of its own (the guard cannot say what is closed without it)."""
     if manifest_text is None:
-        return set()
+        return []
     try:
-        return {r["slug"] for r in va.parse_manifest(manifest_text, where)}
+        return va.parse_manifest(manifest_text, where, formats=va.READ_FORMATS)
     except va.VendorError as e:
         raise GitError(str(e))
 
 
+def slugs_of(manifest_text, where):
+    """The vendored slugs a manifest names."""
+    return {r["slug"] for r in rows_of(manifest_text, where)}
+
+
 def editor_modules(data):
-    """The module files a container's editor region carries (its .js members that are neither
-    the SDK's stamp nor a page file); an unreadable container carries none here (make_factory_
-    apps.py --check refuses it on its own)."""
-    try:
-        h = va.orbapp.parse_header(data)
-        if not h.get("editor_size"):
-            return set()
-        region = data[h["editor_off"]:h["editor_off"] + h["editor_size"]]
-        names = zipfile.ZipFile(io.BytesIO(region)).namelist()
-    except (ValueError, KeyError, zipfile.BadZipFile):
-        return set()
-    return {posixpath.basename(n) for n in names
-            if n.endswith(".js") and n != "orb-app.js" and not n.startswith("page/")}
+    """The module files a container's editor region carries, as a set (va.editor_modules)."""
+    return set(va.editor_modules(data))
 
 
 class Closed:
@@ -106,20 +101,29 @@ class Closed:
 
     def __init__(self):
         self.slugs, self.paths, self.modules = set(), set(), {}
+        self.row_modules = {}           # slug -> module names, from rows that carry the field
 
     def add_tree(self, read):
         """`read(rel)` answers a file's bytes in one tree, or None."""
         m = read(MANIFEST_GIT)
-        new = slugs_of(None if m is None else m.decode("utf-8", "replace"), MANIFEST_GIT)
+        rows = rows_of(None if m is None else m.decode("utf-8", "replace"), MANIFEST_GIT)
+        new = {r["slug"] for r in rows}
         self.slugs |= new
+        for r in rows:
+            if isinstance(r.get("editor_modules"), list):
+                self.row_modules.setdefault(r["slug"], set()).update(r["editor_modules"])
         lst = read(LIST_GIT)
         self.paths |= parse_list(None if lst is None else lst.decode("utf-8", "replace"))
         return new
 
     def add_modules(self, read):
+        """Each closed slug's editor modules: every row's `editor_modules` seen, and for a slug
+        no row lists them for, the container `read` still finds (a commit before format 2)."""
         for s in sorted(self.slugs):
-            data = read("%s/%s.orbapp" % (SHELF_GIT, s))
-            for mod in editor_modules(data or b""):
+            mods = self.row_modules.get(s)
+            if mods is None:
+                mods = editor_modules(read("%s/%s.orbapp" % (SHELF_GIT, s)) or b"")
+            for mod in sorted(mods):
                 self.modules.setdefault(mod, s)
 
     def why(self, path, content):

@@ -99,7 +99,7 @@ def vendored_version(text, slug):
     if text is None:
         return None
     try:
-        rows = vendored_apps.parse_manifest(text)
+        rows = vendored_apps.parse_manifest(text, formats=vendored_apps.READ_FORMATS)
     except vendored_apps.VendorError:
         return None
     return next((r["version"] for r in rows if r["slug"] == slug), None)

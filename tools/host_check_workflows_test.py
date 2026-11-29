@@ -224,8 +224,8 @@ def case_signing_steps(s):
 
 def case_everywhere(s):
     refused(s, "an expression inside run: is refused",
-            [("vendor.yml", 'echo "orb-apps release $TAG"', 'echo "orb-apps release ${{ inputs.tag }}"')],
-            "vendor.yml: job input: step 1 (The input is an orb-apps release tag): a ${{ }} expression inside run:")
+            [("vendor.yml", 'echo "orb-apps releases: ${list[*]}"', 'echo "orb-apps releases: ${{ inputs.tags }}"')],
+            "vendor.yml: job input: step 1 (The input is one to eight orb-apps release tags, one per app): a ${{ }} expression inside run:")
     refused(s, "pull_request_target is refused",
             [("ci.yml", "on:\n  pull_request:\n", "on:\n  pull_request_target:\n")],
             "ci.yml: triggers on pull_request_target")

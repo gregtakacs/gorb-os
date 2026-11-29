@@ -2048,7 +2048,7 @@ def lint_checks(files):
     ck("menu: the studio task logs one 'studio mode: off (<why>)' for every end it sees, menu included",
        stk.count('ESP_LOGI(TAG, "studio mode: off (%d)", why);') == 1 and          # never two lines for one end
        re.search(r"const int why = s_sm\.why;", stk) is not None and               # the reason, same %d format as the time-out
-       re.search(r"if \(session_on\(\)\) \{\s*open = true;\s*session_step\(\);\s*if \(session_on\(\)\) continue;\s*\}"
+       re.search(r"if \(session_on\(\)\) \{\s*open = true;\s*(?:/\*.*?\*/\s*)?(?:orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*(?:/\*.*?\*/\s*)?)?session_step\(\);\s*if \(session_on\(\)\) continue;\s*(?:/\*.*?\*/\s*)?\}"
                   r"\s*if \(open\) \{\s*open = false;\s*session_close\(\);[\s\S]*?"
                   r"ESP_LOGI\(TAG, \"studio mode: off \(%d\)\", why\);", stk) is not None)
     ck("menu: the off line is not gated on session_step (a menu end never ran a step that closed it)",

@@ -329,7 +329,8 @@ def lints(files):
     ck("room: a re-open needs the session's internal room, else a skip and 20 s",
        "bump(&s_st.skips);" in fn_body(glue, "static bool ensure_conn(void)") and "WK_MIN_LARGEST   1536" in files["main/net/orb_reach.c"])
     ck("studio: the session holds the channel before its first step and lets it go when it ends",
-       re.search(r"if \(session_on\(\)\) \{\s*orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*session_step\(\);\s*if \(!session_on\(\)\) \{\s*session_close\(\);\s*orb_reach_release\(ORB_REACH_BY_STUDIO\);", st_task))
+       re.search(r"if \(session_on\(\)\) \{\s*open = true;\s*(?:/\*.*?\*/\s*)?orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*(?:/\*.*?\*/\s*)?session_step\(\);"
+                 r"[\s\S]*?if \(open\) \{\s*open = false;\s*session_close\(\);\s*orb_reach_release\(ORB_REACH_BY_STUDIO\);", st_task, re.S))
     ck("studio: a session stopped from the menu lets the channel go once the task sees it off",
        re.search(r"\n        session_close\(\);\s*(?:/\*.*?\*/\s*)?orb_reach_release\(ORB_REACH_BY_STUDIO\);\s*if \(s_checkin_at", st_task, re.S))
     ck("studio: the check-in and the seed order hold it too",

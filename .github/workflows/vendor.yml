@@ -107,15 +107,17 @@ jobs:
           ls -l "$dl"
       # vendor-pipeline §7: a vendored version is always on the site first. The orb-apps
       # release carries the site's answer as orbsdk.py publish printed it; anything but taken
-      # (live), queued for review (pending) or already there (a duplicate) refuses the mirror.
+      # (live), queued for review (pending) or already there (a duplicate, which names no version)
+      # refuses the mirror; an answer for another version does too.
       - name: The site took this version first
         run: |
           set -eu
           slug=${TAG%-v*}
+          ver=${TAG#"$slug"-}
           site="$RUNNER_TEMP/release/$slug-site.txt"
           [ -f "$site" ] || { echo "::error::orb-apps release $TAG carries no $slug-site.txt: publish it to the site before vendoring"; exit 1; }
           cat "$site"
-          grep -Eq "^publish: $slug( [^ ]+)? -> (live|pending|already published)\$" "$site" \
+          grep -Eq "^publish: $slug( ${ver//./\\.})? -> (live|pending|already published)\$" "$site" \
             || { echo "::error::$slug-site.txt does not say the site took $TAG (live, pending review or already published)"; exit 1; }
       # The files under their mirror names, in a directory that stands in for the mirror, then
       # the same tool a contributor runs against the public one: every vendored check (unsigned,
@@ -173,6 +175,7 @@ jobs:
               --notes "Byte mirror of the closed shelf apps' unsigned builds (docs/specs/release-flow-design.md §3.4). Not a release: the pins in tools/orb-manager/apps/vendored.json hold each file's sha256." \
               || { echo "::error::could not create the vendored-shelf prerelease (the owner creates it once: RELEASING.md)"; exit 1; }
           fi
+      # Every name is judged before any is attached, so a refusal leaves the mirror as it was.
       - name: Attach, never replace
         run: |
           set -eu
@@ -180,15 +183,15 @@ jobs:
           ver=${TAG#"$slug"-}
           gh release view vendored-shelf -R "$REPO" --json assets \
             -q '.assets[] | "\(.name) \(.digest // "")"' > have.txt
+          todo=()
           for name in "$slug-$ver.orbapp" "$slug-$ver-scope.orbtheme" "$slug-$ver-NOTICES.txt"; do
             [ -f "mirror/$name" ] || { echo "::error::the fetch job handed on no $name"; exit 1; }
             want=$(sha256sum "mirror/$name" | cut -d' ' -f1)
-            have=$(awk -v n="$name" '$1 == n { print $2 }' have.txt)
             if [ -z "$(awk -v n="$name" '$1 == n' have.txt)" ]; then
-              gh release upload vendored-shelf -R "$REPO" "mirror/$name"
-              echo "attached $name ($want)"
+              todo+=("mirror/$name")
               continue
             fi
+            have=$(awk -v n="$name" '$1 == n { print $2 }' have.txt)
             if [ -z "$have" ]; then   # an asset GitHub computed no digest for: read its bytes
               rm -rf got && mkdir got
               gh release download vendored-shelf -R "$REPO" --pattern "$name" --dir got
@@ -200,6 +203,10 @@ jobs:
               echo "::error::vendored-shelf already carries $name with other bytes ($have, not sha256:$want): a mirrored file is never replaced; release the change as a new version"
               exit 1
             fi
+          done
+          for f in ${todo[@]+"${todo[@]}"}; do
+            gh release upload vendored-shelf -R "$REPO" "$f"
+            echo "attached ${f#mirror/} ($(sha256sum "$f" | cut -d' ' -f1))"
           done
       - name: The pin row
         run: |

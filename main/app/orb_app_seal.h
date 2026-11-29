@@ -41,7 +41,13 @@ typedef struct {
     uint8_t  key_id[32];
     uint8_t  code_sha256[32];    /* the container's code region as installed, zeros if none */
     uint32_t hdr_crc;            /* copy of the slot header's word, binding the two */
+    uint32_t flags;              /* M1f: ORB_SEAL_PAID packs as OSEAL2; 0 packs as OSEAL1 */
 } orb_seal_t;
+
+/* M1f (docs/specs/m1f-licence-design.md §2.4): "OSEAL2\0\0" is the same layout with the
+ * padding word at offset 84 holding the flags; only ORB_SEAL_PAID exists, and only on a
+ * SIGNED seal of role 2 (app). A firmware from before M1f reads OSEAL2 as damaged. */
+#define ORB_SEAL_PAID 1u
 
 void orb_seal_pack(const orb_seal_t *s, uint8_t out[ORB_SEAL_BYTES],
                    uint32_t (*crc32)(uint32_t, const uint8_t *, size_t));

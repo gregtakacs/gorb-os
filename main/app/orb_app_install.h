@@ -112,6 +112,13 @@ typedef struct {
  * then clears the slot's fault record (orb_svc_clear_faults). PURE. */
 bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h);
 
+/* M1f: the first n bytes of a card app file as the scan reads them, decrypted when the
+ * file is a paid app's encrypted copy (*plain_size then its plaintext length, else 0).
+ * The caller holds the card lock (the walk's callback). -1 with *why (the orb.lic.card-*
+ * words) for an encrypted file this orb cannot read. */
+int orb_app_card_head(int fd, const char *stem, void *hdr, size_t n, uint32_t *plain_size,
+                      const char **why);
+
 /* Install /sd/apps/<stem>.orbapp. Worker task only. On success the app is
  * resident: slot header live, caps/settings in the registry. On failure the slot
  * is headerless (reads absent) and `why` carries the row's sentence. */

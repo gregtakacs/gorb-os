@@ -19,6 +19,7 @@
 #include "lvgl.h"
 #include "orb_gfx.h"
 #include "orb_studio.h"
+#include "orb_licence.h"   /* M1f: a paid app held for its licence says so */
 #include "orb_app.h"
 #include "orb_studio_core.h"   /* BF8: an app's title is cleaned like any untrusted name */
 #include "orb_claim_words.h"
@@ -218,7 +219,10 @@ void orb_link_badge_held(void)
                                    sizeof title) == 0)
         snprintf(title, sizeof title, "This app");
     char text[ORB_LINK_NOTE_MAX + 96];   /* the sentence fits 160; the slack quiets -Wformat-truncation */
-    if (n > 1) snprintf(text, sizeof text, ORB_APP_W_HELD_MORE, title, n - 1, title);
+    const char *lw = first->held_lic ? orb_lic_rule_word((orb_lic_rule_t)first->held_lic, ORB_LIC_FORM_GLASS)
+                                     : NULL;
+    if (lw) snprintf(text, sizeof text, "%s %s", title, lw);   /* M1f: held for its licence, not its signature */
+    else if (n > 1) snprintf(text, sizeof text, ORB_APP_W_HELD_MORE, title, n - 1, title);
     else snprintf(text, sizeof text, ORB_APP_W_HELD, title, title);
     ESP_LOGW(TAG, "held: %s (%d held)", first->slug, n);
     orb_link_badge_note(text, 10000);

@@ -16,6 +16,7 @@
  * host_sd_test.py lifts theme_state().
  */
 #include "orb_app_scan.h"
+#include "orb_app_install.h"   /* M1f: orb_app_card_head */
 
 #include <string.h>
 #include <unistd.h>
@@ -140,15 +141,18 @@ static bool scan_entry(void *arg, const orb_file_rec_t *rec, int fd)
      * fd the walk hands over is one the volume may have been using, and this
      * never assumes where its offset sits (orb_theme.c:771's rule). */
     uint32_t hdr[ORBAPP_HDR_WORDS];
-    size_t got = 0;
-    while (got < sizeof hdr) {
-        const ssize_t g = pread(fd, (uint8_t *)hdr + got, sizeof hdr - got,
-                                (off_t)got);
-        if (g <= 0) break;
-        got += (size_t)g;
+    /* M1f: a paid app's file is encrypted to this orb; the installer's reader decrypts
+     * its first chunk, and the row is judged on the plaintext's header and length. */
+    uint32_t plain = 0;
+    const char *ew = NULL;
+    const int g = orb_app_card_head(fd, rec->name, hdr, sizeof hdr, &plain, &ew);
+    orb_file_rec_t r2 = *rec;
+    if (plain) r2.size = plain;
+    row_decide(&r2, hdr, g < 0 ? 0 : (size_t)g, &c->out[c->n]);
+    if (g < 0) {
+        c->out[c->n].err = ESP_ERR_INVALID_ARG;
+        strlcpy(c->out[c->n].why, ew ? ew : "", sizeof c->out[c->n].why);
     }
-
-    row_decide(rec, hdr, got, &c->out[c->n]);
     /* Kept either way — the shown-with-reason rule. A card with four refused
      * files must say so with four rows, not with an empty page that reads as
      * an empty card. */

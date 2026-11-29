@@ -23,6 +23,7 @@ idf_component_register(
         # K1-3: the slot seal — pack/parse and the boot's load rule, pure C so
         # tools/host_app_seal_test.py compiles this exact file on the host.
         "app/orb_app_seal.c"
+        "app/orb_app_licence.c"
         "app/orb_app_manifest.c"
         "app/orb_app_scan.c"
         # P7.2: the wasm3 behaviour module. Own TU because it is the only file in the

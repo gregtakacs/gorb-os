@@ -202,6 +202,7 @@ bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h)
 #include <stdlib.h>          /* calloc/free for the upload state */
 #include <unistd.h>
 #include <sys/stat.h>        /* K1-3: fstat — the card file's full length for the checker */
+#include <dirent.h>          /* M1f: the boot's card sweep */
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -221,6 +222,11 @@ bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h)
 #include "orb_confirm.h"        /* K1-3: the knob's ask on a LAN downgrade */
 #include "mbedtls/sha256.h"     /* K1-3: the code region's hash, stored in the seal */
 #include "app/orb_svc.h"        /* orb_svc_note_refused: a held row says why */
+#include "orb_cardenc.h"        /* M1f: a paid app's card file, encrypted to this orb */
+#include "orb_licence.h"        /* M1f: the licence rules and their words */
+#include "app/orb_app_licence.h" /* M1f: the licence store */
+#include "esp_mac.h"            /* M1f: the base MAC the card key derives from */
+#include "esp_random.h"         /* M1f: a fresh salt and nonce per encrypted file */
 #if __has_include("esp_attr.h")
 #include "esp_attr.h"
 #endif
@@ -229,6 +235,9 @@ bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h)
 #endif
 
 static const char *TAG = "appinstall";
+
+/* The app upload's scratch name (orb_app_upload_begin's, below), here for the boot sweep too. */
+#define APPS_SCRATCH "upload.part"
 
 /* What the last install attempt was on and what it failed with — the two
  * accessors the /apps refresh reads so the page shows the same words the dial
@@ -340,10 +349,86 @@ typedef struct {
     const uint8_t   *mem;       /* memory path: the container's byte 0; NULL for the card */
     size_t           mem_len;   /* valid bytes at mem */
     bool             locked;    /* memory sources never own the card lock */
+    bool             enc;       /* M1f: the card file is encrypted; reads go through s_enc */
 } appsrc_t;
+
+/* ---- M1f: a paid app's card file, encrypted to this orb (m1f-licence-design.md §3) ------
+ *
+ * One encrypted file is open at a time, and only under the card lock (the walk, the
+ * install, the editor doors), so the state is one static in PSRAM, not an allocation: the
+ * walk's callback contract forbids allocating. The ladder above never knows: src_read and
+ * src_len answer the PLAINTEXT, so the header ladder, K1's check, the payload CRCs, the
+ * copy and the seal hash run over exactly the bytes they run over for a free file. */
+EXT_RAM_BSS_ATTR static orb_enc_t s_enc;
+EXT_RAM_BSS_ATTR static uint8_t   s_enc_ct[ORB_ENC_CHUNK + ORB_ENC_TAG];
+EXT_RAM_BSS_ATTR static uint8_t   s_enc_pt[ORB_ENC_CHUNK];
+static orb_enc_reader_t           s_enc_rd;
+static uint8_t                    s_korb[32];
+static bool                       s_korb_ok;
+
+static const uint8_t *card_key(void)
+{
+    if (!s_korb_ok) {
+        uint8_t mac[6];
+        if (esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK) return NULL;
+        orb_enc_orb_key(mac, s_korb);
+        s_korb_ok = true;
+    }
+    return s_korb;
+}
+
+static int enc_fd_read(void *ctx, uint64_t off, void *dst, size_t n)
+{
+    const appsrc_t *s = (const appsrc_t *)ctx;
+    size_t done = 0;
+    while (done < n) {
+        const ssize_t got = pread(s->fd, (uint8_t *)dst + done, n - done, (off_t)(off + done));
+        if (got <= 0) return -1;
+        done += (size_t)got;
+    }
+    return 0;
+}
+
+/* Look at a card fd: an encrypted file attaches the decrypting reader (NULL), a plain one
+ * leaves the source as it was (NULL), and an encrypted file this orb cannot read says
+ * which words (another orb's, or damaged). The card lock is held by the caller. */
+static const char *src_card_attach(appsrc_t *s, const char *stem)
+{
+    uint8_t hdr[ORB_ENC_HDR];
+    s->enc = false;
+    if (s->fd < 0) return NULL;
+    const ssize_t got = pread(s->fd, hdr, sizeof hdr, 0);
+    if (got < 8 || !orb_enc_is_sealed(hdr)) return NULL;        /* a plain container */
+    struct stat st;
+    const uint8_t *k = card_key();
+    if (got != (ssize_t)sizeof hdr || fstat(s->fd, &st) != 0 || st.st_size < 0 || !k)
+        return orb_lic_word("orb.lic.card-damaged");
+    orb_enc_close(&s_enc);
+    const orb_enc_result_t r = orb_enc_open(&s_enc, k, stem, hdr, (uint64_t)st.st_size, ORB_APP_UPLOAD_MAX);
+    if (r != ORB_ENC_OK) {
+        orb_enc_close(&s_enc);
+        return orb_lic_word(r == ORB_ENC_OTHER_ORB ? "orb.lic.card-other-orb" : "orb.lic.card-damaged");
+    }
+    orb_enc_reader_init(&s_enc_rd, &s_enc, enc_fd_read, s, s_enc_ct, s_enc_pt);
+    s->enc = true;
+    return NULL;
+}
+
+static void src_card_detach(appsrc_t *s)
+{
+    if (s->enc) orb_enc_close(&s_enc);
+    s->enc = false;
+}
+
 
 static ssize_t src_read(const appsrc_t *s, size_t pos, uint8_t *dst, size_t n)
 {
+    if (s->enc) {
+        if (pos >= s_enc.plain_len) return 0;
+        if (n > s_enc.plain_len - pos) n = s_enc.plain_len - pos;
+        s_enc_rd.ctx = (void *)s;                  /* F13: a resumed source reopened its fd */
+        return orb_enc_pread(&s_enc_rd, pos, dst, n) == ORB_ENC_OK ? (ssize_t)n : -1;
+    }
     if (s->fd >= 0) {
         size_t p = pos;
         return rd_at(s->fd, &p, dst, n);
@@ -360,12 +445,28 @@ static ssize_t src_read(const appsrc_t *s, size_t pos, uint8_t *dst, size_t n)
  * against this before it reads. */
 static size_t src_len(const appsrc_t *s)
 {
+    if (s->enc) return s_enc.plain_len;
     if (s->fd >= 0) {
         struct stat st;
         if (fstat(s->fd, &st) != 0 || st.st_size < 0) return 0;
         return (size_t)st.st_size;
     }
     return s->mem_len;
+}
+
+int orb_app_card_head(int fd, const char *stem, void *hdr, size_t n, uint32_t *plain_size,
+                      const char **why)
+{
+    appsrc_t s = { .fd = fd, .locked = false };   /* the walk owns the lock */
+    *plain_size = 0;
+    *why = NULL;
+    const char *ew = src_card_attach(&s, stem);
+    if (ew) { *why = ew; return -1; }
+    if (s.enc) *plain_size = s_enc.plain_len;
+    const ssize_t got = src_read(&s, 0, (uint8_t *)hdr, n);
+    src_card_detach(&s);
+    if (got < 0) { *why = orb_lic_word("orb.lic.card-damaged"); return -1; }
+    return (int)got;
 }
 
 /* The checker's reader over either source: its contract is 0 for a full read,
@@ -535,9 +636,11 @@ static bool resolve_entry(void *arg, const orb_file_rec_t *rec, int fd)
     resolve_t *r = arg;
     if (strcmp(rec->name, r->want) != 0) return false;   /* keep looking */
     r->found = true;
-    const appsrc_t s = { .fd = fd, .locked = false };    /* the walk owns the lock */
+    appsrc_t s = { .fd = fd, .locked = false };          /* the walk owns the lock */
     orbapp_hdr_t h;
-    const char *bad = read_and_check_header(&s, &h, r->want, NULL);
+    const char *bad = src_card_attach(&s, r->want);      /* M1f: an encrypted file reads through */
+    if (!bad) bad = read_and_check_header(&s, &h, r->want, NULL);
+    src_card_detach(&s);
     r->verified = (bad == NULL);
     return false;   /* one match is enough; stop the walk */
 }
@@ -581,8 +684,10 @@ static int open_verified_stem(const orbapp_hdr_t **h_out, orbapp_hdr_t *h_storag
         *why = errno == ENOENT ? "no such app on the card" : "cannot open the app file";
         return -1;
     }
-    const appsrc_t hsrc = { .fd = fd, .locked = true };   /* the fd carries the lock */
-    const char *bad = read_and_check_header(&hsrc, h_storage, stem, raw_out);
+    appsrc_t hsrc = { .fd = fd, .locked = true };         /* the fd carries the lock */
+    const char *bad = src_card_attach(&hsrc, stem);       /* M1f: an encrypted file reads through */
+    if (!bad) bad = read_and_check_header(&hsrc, h_storage, stem, raw_out);
+    src_card_detach(&hsrc);
     if (bad) { close(fd); orb_sd_unlock(); ans_refuse("bad_file", 422); *why = bad; return -1; }
     *h_out = h_storage;
     return fd;
@@ -631,6 +736,7 @@ static esp_err_t src_digest(const appsrc_t *s, size_t len, uint8_t out[32])
  * then the lock. */
 static void card_park(appsrc_t *s)
 {
+    src_card_detach(s);          /* M1f: card_resume attaches the reopened file again */
     close(s->fd);
     s->fd = -1;
     orb_sd_unlock();
@@ -647,6 +753,8 @@ static const char *card_resume(appsrc_t *s, const char *stem, size_t len0, const
     if (!fs || !orb_files_path(fs, stem, path, sizeof path)) return "its name no longer resolves";
     s->fd = open(path, O_RDONLY);
     if (s->fd < 0) return "the file is gone";
+    const char *ew = src_card_attach(s, stem);   /* M1f: the same reader as the first hold */
+    if (ew) return ew;
     if (src_len(s) != len0) return "its length changed";
     uint8_t dig[32];
     if (src_digest(s, len0, dig) != ESP_OK) return "it could not be read back";
@@ -848,6 +956,7 @@ static void ans_kind_sig(const esp_err_t sg)
 {
     if (!s_ans_job) return;
     if (sg == ESP_ERR_NO_MEM) { ans_refuse("no_memory", 503); return; }
+    if (sg == ESP_ERR_NOT_ALLOWED) { ans_refuse("licence", 403); return; }   /* M1f: a paid app, no licence */
     if (s_ans.verdict[0])     { ans_refuse("signature", 403); return; }
     ans_refuse("bad_file", 422);
 }
@@ -987,6 +1096,9 @@ int orb_app_answer_reply(const orb_app_answer_t *a, const char *stem,
  * say the same thing. The code region hashes during this same pass — the seal
  * stores the digest and the boot's load rung compares the module against it.
  * A refusal here erases nothing: it returns before copy_prefix ever runs. */
+/* M1f: the last check saw a paid app (worker-serial, like the ladder itself). */
+static bool s_last_paid;
+
 static esp_err_t sig_gate(const appsrc_t *src, const orbapp_hdr_t *h, orb_seal_t *seal,
                           char *msg, size_t msgsz)
 {
@@ -1005,6 +1117,18 @@ static esp_err_t sig_gate(const appsrc_t *src, const orbapp_hdr_t *h, orb_seal_t
             seal->state = ORB_SEAL_SIGNED;
             seal->role  = (uint32_t)v.role;
             memcpy(seal->key_id, v.key_id, sizeof seal->key_id);
+            if (v.paid) {
+                /* M1f (design §2.3): a paid app installs only with a licence that is good
+                 * for this orb now, for the container's OWN slug; developer mode does not
+                 * lift it. The seal says paid, so the boot asks again every time. */
+                s_last_paid = true;
+                seal->flags = ORB_SEAL_PAID;
+                const orb_lic_rule_t lr = orb_lic_store_rule(h->slug);
+                if (lr != ORB_LIC_RUN) {
+                    snprintf(msg, msgsz, "%s", orb_lic_rule_word(lr, ORB_LIC_FORM_SENTENCE));
+                    return ESP_ERR_NOT_ALLOWED;
+                }
+            }
             break;
         case ORB_SIG_UNSIGNED:
             /* The next-key case arrives here too: a trailer from a key this orb
@@ -1484,6 +1608,77 @@ out:
  * marks the installs that arrived over the wire — the version order and its
  * knob ask below belong to those alone (docs/specs/k1-3-app-install.md): a hub
  * is a stranger with opinions about versions, the menu is an owner with a card. */
+/* M1f (design §3.4): rewrite the plain card file of a paid app encrypted to this orb.
+ * <stem>.orbapp.enc is written chunk by chunk, read back whole through the decrypting
+ * reader and compared by SHA-256 with what was read, and only then put in place of the
+ * plain file (FatFs will not rename over an open or an existing file: the source closes
+ * and the plain file goes first). Any failure leaves the plain file and no .enc. The
+ * card lock is held throughout; on return src->fd is -1 when the swap happened. */
+static void seal_card_file(appsrc_t *src, const char *stem)
+{
+    const orb_file_src_t *fs = orb_files_src(ORB_APP_SCAN_SLUG, ORB_APP_SCAN_ID);
+    char path[ORB_SD_PATH_MAX], encp[ORB_SD_PATH_MAX + 8];
+    const uint8_t *k = card_key();
+    const size_t len = src_len(src);
+    if (!fs || !orb_files_path(fs, stem, path, sizeof path) || !k || len == 0 ||
+        len > ORB_APP_UPLOAD_MAX) {
+        ESP_LOGW(TAG, "paid app %s: its card file could not be encrypted (no path, key or size)", stem);
+        return;
+    }
+    snprintf(encp, sizeof encp, "%s.enc", path);
+    (void)unlink(encp);
+    uint8_t salt[16], np[8], hdr[ORB_ENC_HDR], d0[32], d1[32];
+    esp_fill_random(salt, sizeof salt);
+    esp_fill_random(np, sizeof np);
+    bool ok = false;
+    const int out = open(encp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out >= 0 && orb_enc_begin(&s_enc, k, stem, (uint32_t)len, salt, np, hdr) == ORB_ENC_OK &&
+        write(out, hdr, sizeof hdr) == (ssize_t)sizeof hdr) {
+        mbedtls_sha256_context sha;
+        mbedtls_sha256_init(&sha);
+        ok = mbedtls_sha256_starts(&sha, 0) == 0;
+        for (uint32_t i = 0; ok && i < s_enc.n_chunks; i++) {
+            const uint32_t n = orb_enc_chunk_len(&s_enc, i);
+            ok = src_read(src, (size_t)i * ORB_ENC_CHUNK, s_enc_pt, n) == (ssize_t)n &&
+                 mbedtls_sha256_update(&sha, s_enc_pt, n) == 0 &&
+                 orb_enc_seal_chunk(&s_enc, i, s_enc_pt, s_enc_ct, s_enc_ct + n) == ORB_ENC_OK &&
+                 write(out, s_enc_ct, n + ORB_ENC_TAG) == (ssize_t)(n + ORB_ENC_TAG);
+        }
+        ok = ok && mbedtls_sha256_finish(&sha, d0) == 0 && fsync(out) == 0;
+        mbedtls_sha256_free(&sha);
+    }
+    orb_enc_close(&s_enc);
+    if (out >= 0) close(out);
+    if (ok) {                                     /* read it back as every later reader will */
+        appsrc_t rb = { .fd = open(encp, O_RDONLY), .locked = true };
+        ok = rb.fd >= 0 && src_card_attach(&rb, stem) == NULL && rb.enc && src_len(&rb) == len;
+        mbedtls_sha256_context sha;
+        mbedtls_sha256_init(&sha);
+        ok = ok && mbedtls_sha256_starts(&sha, 0) == 0;
+        for (size_t off = 0; ok && off < len; off += ORB_ENC_CHUNK) {
+            const size_t n = len - off > ORB_ENC_CHUNK ? ORB_ENC_CHUNK : len - off;
+            ok = src_read(&rb, off, s_enc_pt, n) == (ssize_t)n && mbedtls_sha256_update(&sha, s_enc_pt, n) == 0;
+        }
+        ok = ok && mbedtls_sha256_finish(&sha, d1) == 0 && memcmp(d0, d1, sizeof d0) == 0;
+        mbedtls_sha256_free(&sha);
+        src_card_detach(&rb);
+        if (rb.fd >= 0) close(rb.fd);
+    }
+    if (!ok) {
+        (void)unlink(encp);
+        ESP_LOGW(TAG, "paid app %s: encrypting its card file failed; the file is left as it was", stem);
+        return;
+    }
+    close(src->fd);
+    src->fd = -1;
+    if (unlink(path) != 0 || rename(encp, path) != 0) {
+        ESP_LOGE(TAG, "paid app %s: the encrypted file could not take the plain one's place (%s)",
+                 stem, strerror(errno));
+        return;                                   /* the boot sweep removes a stray .enc */
+    }
+    ESP_LOGI(TAG, "paid app %s: its card file is now encrypted to this orb (%u B)", stem, (unsigned)len);
+}
+
 static esp_err_t install_from_stem(const char *stem, bool lan, char *why, size_t whysz)
 {
     if (why && whysz) why[0] = '\0';
@@ -1509,7 +1704,18 @@ static esp_err_t install_from_stem(const char *stem, bool lan, char *why, size_t
     if (fd < 0) return install_failed(ESP_FAIL, cw, why, whysz);
 
     appsrc_t src = { .fd = fd, .locked = true };   /* F13: the ladder may reopen it */
+    const char *ew = src_card_attach(&src, stem);  /* M1f: an encrypted file reads through */
+    if (ew) {
+        install_close(src.fd);
+        return install_failed(ESP_FAIL, ew, why, whysz);
+    }
+    s_last_paid = false;
     const esp_err_t ret = install_ladder(p, &src, h, raw, stem, lan, why, whysz);
+    /* M1f (design §3.4): a paid app's file does not stay plain on the card. It is
+     * encrypted at its first install, whatever the install's outcome, here on the
+     * worker where K1's check already ran: the upload door (httpd) never verifies. */
+    if (s_last_paid && !src.enc && src.fd >= 0) seal_card_file(&src, stem);
+    src_card_detach(&src);
     install_close(src.fd);
     return ret;
 }
@@ -1739,6 +1945,38 @@ esp_err_t orb_app_install_post(const char *stem, bool defer, orb_app_answer_t *a
  * lock — only esp_partition_read. Granting is not here: card_upsert fills caps
  * from the header (D19) and orb_svc_init, which reads the table after this, masks
  * the owner's stored word against those caps. */
+/* M1f (design §3.4, H19): a power cut can leave the upload scratch (plain bytes of
+ * whatever was being uploaded) or a half-swapped encrypted file. At boot, with the card
+ * already up, the scratch goes; a <x>.orbapp.enc whose <x>.orbapp is gone is put in its
+ * place (the swap was cut between its unlink and its rename), and any other .enc goes.
+ * Nothing waits for a card that is not mounted yet: the next upload truncates the scratch
+ * and the next encryption removes a stale .enc first. */
+static void card_sweep(void)
+{
+    if (!orb_sd_mounted()) return;
+    orb_sd_lock();
+    (void)unlink(ORB_APP_DIR "/" APPS_SCRATCH);
+    DIR *d = opendir(ORB_APP_DIR);
+    if (d) {
+        static char enc[ORB_SD_PATH_MAX + 8], plain[ORB_SD_PATH_MAX + 8];   /* boot task: off its stack */
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            const size_t n = strlen(de->d_name);
+            static const char tail[] = ORB_APP_EXT ".enc";
+            if (n <= sizeof tail - 1 || strcmp(de->d_name + n - (sizeof tail - 1), tail) != 0) continue;
+            snprintf(enc, sizeof enc, "%s/%s", ORB_APP_DIR, de->d_name);
+            snprintf(plain, sizeof plain, "%.*s", (int)(strlen(enc) - 4), enc);
+            struct stat st;
+            if (stat(plain, &st) != 0 && rename(enc, plain) == 0)
+                ESP_LOGW(TAG, "card sweep: %s finished its swap", plain);
+            else if (unlink(enc) == 0)
+                ESP_LOGW(TAG, "card sweep: removed %s", enc);
+        }
+        closedir(d);
+    }
+    orb_sd_unlock();
+}
+
 int orb_app_install_resolve_boot(void)
 {
     const esp_partition_t *p = apps_partition();
@@ -1781,6 +2019,8 @@ int orb_app_install_resolve_boot(void)
      * as the contract demands (an app appearing after K1-3 is an install,
      * and installs seal). */
     const bool devmode = orb_sigstore_devmode();
+    (void)orb_lic_store_init();   /* M1f: the licence mirror the paid rows below are judged by */
+    card_sweep();                 /* M1f: no plaintext scratch or half-swapped file survives a boot */
     const bool legacy_new = !orb_sigstore_legacy_done();
     uint8_t  leg_slot[8];
     uint32_t leg_crc[8];
@@ -1874,6 +2114,11 @@ int orb_app_install_resolve_boot(void)
         }
         const orb_load_rule_t rule = orb_seal_load_rule(sst, &seal, hdr[ORBAPP_W_HDR_CRC],
                                                         devmode, on_legacy);
+        /* M1f (design §2.5): a paid row the seal lets run still needs its licence, now.
+         * The boot is the one authority: a licence that changed since the last boot
+         * changed nothing until this walk read it. */
+        const bool paid = (sst == ORB_SEAL_SIGNED) && (seal.flags & ORB_SEAL_PAID);
+        const orb_lic_rule_t lic = (paid && rule == ORB_LOAD_YES) ? orb_lic_store_rule(h.slug) : ORB_LIC_RUN;
 
         orb_app_t row;
         memset(&row, 0, sizeof row);
@@ -1908,8 +2153,15 @@ int orb_app_install_resolve_boot(void)
          * "dev" or "legacy" without opening the slot again; a held row says
          * HELD and keeps its reason in the refused word beside it. */
         row.sig_role   = (sst == ORB_SEAL_SIGNED) ? (uint8_t)seal.role : 0;
+        row.paid       = paid;
         const char *held_why = NULL;
-        if (rule == ORB_LOAD_YES) {
+        if (rule == ORB_LOAD_YES && lic != ORB_LIC_RUN) {
+            row.sig_state = ORB_APP_SIG_HELD;
+            row.sig_replaceable = true;            /* a delivery with a good licence replaces it */
+            row.held_lic  = (uint8_t)lic;
+            row.failed    = true;
+            held_why = orb_lic_rule_word(lic, ORB_LIC_FORM_HELD);
+        } else if (rule == ORB_LOAD_YES) {
             row.sig_state = (sst == ORB_SEAL_SIGNED)     ? ORB_APP_SIG_SIGNED :
                             (sst == ORB_SEAL_UNSIGNED_DEV) ? ORB_APP_SIG_DEV
                                                            : ORB_APP_SIG_LEGACY;
@@ -1981,6 +2233,12 @@ static esp_err_t wasm_row_load(const esp_partition_t *p, orb_app_t *row,
                                char *why, size_t whysz)
 {
     const int slot = row->flash_slot;
+    /* M1f: a held row never loads, whatever cleared its fault word since the boot held it
+     * (a paid app without its licence is held, and the boot is the one that decides). */
+    if (row->sig_state == ORB_APP_SIG_HELD) {
+        snprintf(why, whysz, "held: it may not run on this orb now");
+        return ESP_ERR_NOT_ALLOWED;
+    }
     if (orb_wasm_loaded(slot)) return ESP_OK;          /* already resident */
     uint32_t hdr[ORBAPP_HDR_WORDS];
     if (esp_partition_read(p, slot_base(slot), hdr, sizeof hdr) != ESP_OK) {
@@ -2188,6 +2446,10 @@ esp_err_t orb_app_clear_faults(const char *slug, char *why, size_t whysz)
         return door_refuse(ESP_ERR_NOT_FOUND,
                            "that app has no fault record to clear", why, whysz);
 
+    if (row->sig_state == ORB_APP_SIG_HELD && row->held_lic)   /* M1f: a licence, not a fault */
+        return door_refuse(ESP_ERR_NOT_ALLOWED,
+                           orb_lic_rule_word((orb_lic_rule_t)row->held_lic, ORB_LIC_FORM_SENTENCE),
+                           why, whysz);
     orb_app_t *a = (orb_app_t *)row;
     const esp_err_t e = orb_svc_clear_faults(a);
     if (e != ESP_OK)
@@ -2410,7 +2672,6 @@ static orb_app_up_t *s_up;
 /* Not .orbapp, so the walk never lists it and the install never resolves it. One
  * fixed name (in /sd/apps, where the theme's upload.part lives in /sd/themes), so
  * the two uploads cannot collide and a single scratch cannot race a second. */
-#define APPS_SCRATCH "upload.part"
 
 /* Validate an open container's header block the way the reader does — parse, then
  * the identity triple against the FILENAME the file will be filed under (derived
@@ -2817,8 +3078,16 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
      * and nothing past it, and a container copied to the card by an interrupted
      * transfer is exactly the file that reads a full header and stops early. */
     size_t pos = hp->editor_off;
+    appsrc_t es = { .fd = fd, .locked = true };   /* M1f: a paid app's editor is served decrypted (Q6) */
+    const char *ew = src_card_attach(&es, stem);
+    if (ew) {
+        install_close(fd);
+        if (why_out) *why_out = ew;
+        return ESP_ERR_NOT_FOUND;
+    }
     uint8_t *buf = heap_caps_malloc(ORB_APP_EDITOR_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) {
+        src_card_detach(&es);
         install_close(fd);
         if (why_out) *why_out = "no memory for an editor read";
         return ESP_ERR_NO_MEM;
@@ -2828,6 +3097,7 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
     const esp_err_t framed = chunk(NULL, hp->editor_size, ctx);
     if (framed != ESP_OK) {                     /* caller hung up before byte one */
         heap_caps_free(buf);
+        src_card_detach(&es);
         install_close(fd);
         return framed;
     }
@@ -2838,7 +3108,8 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
     while (done < hp->editor_size) {
         const size_t want = ((size_t)hp->editor_size - done) > ORB_APP_EDITOR_CHUNK
                           ? ORB_APP_EDITOR_CHUNK : (size_t)hp->editor_size - done;
-        const ssize_t got = rd_at(fd, &pos, buf, want);
+        const ssize_t got = src_read(&es, pos, buf, want);
+        pos += want;
         if (got != (ssize_t)want) {
             why = "the file is shorter than its editor claims — re-copy it";
             r = ESP_FAIL;
@@ -2860,6 +3131,7 @@ esp_err_t orb_app_editor_read(const char *stem, orb_app_editor_chunk_t chunk, vo
         r = ESP_FAIL;
     }
     heap_caps_free(buf);
+    src_card_detach(&es);
     install_close(fd);
     if (why_out) *why_out = why;
     return r;
@@ -2934,9 +3206,11 @@ esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t o
         if (why) *why = errno == ENOENT ? "no such app on the card" : "cannot open the app file";
         return ESP_ERR_NOT_FOUND;
     }
-    const appsrc_t s = { .fd = fd, .locked = true };   /* the fd carries the lock */
-    const char *bad = read_and_check_header(&s, &h, slug, NULL);
+    appsrc_t s = { .fd = fd, .locked = true };         /* the fd carries the lock */
+    const char *bad = src_card_attach(&s, slug);       /* M1f: an encrypted file reads through */
+    if (!bad) bad = read_and_check_header(&s, &h, slug, NULL);
     if (bad) {
+        src_card_detach(&s);
         close(fd);
         orb_sd_unlock();
         if (why) *why = bad;
@@ -2944,12 +3218,14 @@ esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t o
     }
     if (region_size) *region_size = h.editor_size; /* the header read: its size is the answer */
     if (h.editor_size == 0) {
+        src_card_detach(&s);
         close(fd);
         orb_sd_unlock();
         if (why) *why = "this app ships no editor";
         return ESP_ERR_NOT_FOUND;                  /* an app with no region has no page */
     }
     if (h.editor_crc != editor_crc) {
+        src_card_detach(&s);
         close(fd);
         orb_sd_unlock();
         if (why) *why = "the card holds a different build of this app than the one installed";
@@ -2958,19 +3234,22 @@ esp_err_t orb_app_region_pread(const char *slug, uint32_t editor_crc, uint32_t o
     /* The bound is checked in 64 bits: off + n is what the pread claims, and a region
      * whose last piece starts one byte before its end is legal. */
     if ((uint64_t)off + (uint64_t)n > (uint64_t)h.editor_size) {
+        src_card_detach(&s);
         close(fd);
         orb_sd_unlock();
         if (why) *why = "that read runs past the editor region";
         return ESP_ERR_INVALID_SIZE;
     }
     if (n == 0) {
+        src_card_detach(&s);
         close(fd);
         orb_sd_unlock();
         return ESP_OK;                             /* a size report, and nothing else */
     }
     size_t pos = (size_t)h.editor_off + (size_t)off;
-    r = (rd_at(fd, &pos, dst, n) == (ssize_t)n) ? ESP_OK : ESP_FAIL;
+    r = (src_read(&s, pos, dst, n) == (ssize_t)n) ? ESP_OK : ESP_FAIL;
     if (r != ESP_OK && why) *why = "the file is shorter than its editor claims — re-copy it";
+    src_card_detach(&s);
     close(fd);
     orb_sd_unlock();
     return r;

@@ -90,6 +90,47 @@ static void t_layout(void)
     want(ORB_SEAL_OFF == 0x800u, "the seal sits at 0x800");
 }
 
+/* M1f (m1f-licence-design.md §2.4): a paid row's seal is OSEAL2, the flags in the padding word,
+   and only a SIGNED app-role seal with exactly the paid flag parses; a free seal stays OSEAL1. */
+static void reseal(uint8_t *raw) { uint32_t c = mycrc(0, raw, 88); raw[88] = (uint8_t)c; raw[89] = (uint8_t)(c >> 8); raw[90] = (uint8_t)(c >> 16); raw[91] = (uint8_t)(c >> 24); }
+static void t_paid(void)
+{
+    orb_seal_t s; seal_fill(&s, ORB_SEAL_SIGNED, 2, 0xcafef00du);
+    s.flags = ORB_SEAL_PAID;
+    uint8_t raw[ORB_SEAL_BYTES];
+    orb_seal_pack(&s, raw, mycrc);
+    want(memcmp(raw, "OSEAL2\0\0", 8) == 0, "paid: magic is OSEAL2");
+    want(le32(raw + 84) == ORB_SEAL_PAID, "paid: the flags word at byte 84");
+    want(memcmp(raw, "OSEAL1\0\0", 8) != 0, "paid: a pre-M1f parser (OSEAL1 only) finds no seal it knows");
+    orb_seal_t back;
+    want(orb_seal_parse(raw, &back, mycrc) == ORB_SEAL_SIGNED && back.flags == ORB_SEAL_PAID &&
+         back.role == 2 && back.hdr_crc == 0xcafef00du, "paid: round trip keeps the flag");
+    for (int i = 0; i < (int)ORB_SEAL_BYTES; i++)
+        for (int b = 0; b < 8; b++) {
+            uint8_t m[ORB_SEAL_BYTES]; memcpy(m, raw, sizeof m); m[i] ^= (uint8_t)(1u << b);
+            orb_seal_t x;
+            if (orb_seal_parse(m, &x, mycrc) != ORB_SEAL_DAMAGED) { want(0, "paid: a bit flip reads as damaged"); return; }
+        }
+    uint8_t m[ORB_SEAL_BYTES];
+    memcpy(m, raw, sizeof m); m[84] = 2; reseal(m);
+    want(orb_seal_parse(m, &back, mycrc) == ORB_SEAL_DAMAGED, "paid: flags 2 (crc good) is damaged");
+    memcpy(m, raw, sizeof m); m[84] = 3; reseal(m);
+    want(orb_seal_parse(m, &back, mycrc) == ORB_SEAL_DAMAGED, "paid: flags 3 is damaged");
+    memcpy(m, raw, sizeof m); m[84] = 0; reseal(m);
+    want(orb_seal_parse(m, &back, mycrc) == ORB_SEAL_DAMAGED, "paid: OSEAL2 with no flag is damaged");
+    memcpy(m, raw, sizeof m); m[12] = 1; reseal(m);
+    want(orb_seal_parse(m, &back, mycrc) == ORB_SEAL_DAMAGED, "paid: a release-role paid seal is damaged");
+    memcpy(m, raw, sizeof m); m[8] = 2; m[12] = 0; reseal(m);
+    want(orb_seal_parse(m, &back, mycrc) == ORB_SEAL_DAMAGED, "paid: an unsigned-dev paid seal is damaged");
+    seal_fill(&s, ORB_SEAL_SIGNED, 2, 1u);
+    orb_seal_pack(&s, raw, mycrc);
+    want(memcmp(raw, "OSEAL1\0\0", 8) == 0 && orb_seal_parse(raw, &back, mycrc) == ORB_SEAL_SIGNED &&
+         back.flags == 0, "free: OSEAL1, flags 0");
+    memcpy(m, raw, sizeof m); m[84] = 1; reseal(m);
+    want(orb_seal_parse(m, &back, mycrc) == ORB_SEAL_SIGNED && back.flags == 0,
+         "free: an OSEAL1 never reads as paid, whatever its padding");
+}
+
 /* Round trip, and then a single bit flip in every one of the 92 bytes: every
    one of them, crc field included, must read as damaged. */
 static void t_roundtrip_bitflips(void)
@@ -300,6 +341,7 @@ int main(int argc, char **argv)
     mktab();
     t_held(argc > 1 ? argv[1] : ".");
     t_layout();
+    t_paid();
     t_roundtrip_bitflips();
     t_none_vs_damaged();
     t_state_and_role();
@@ -318,10 +360,22 @@ def fail(msg):
     print("  FAIL:", msg)
 
 
-def run_driver(tmp):
-    """Compile the seal as shipped, together with the driver, and run it."""
+MUTATIONS = [   # M1f: each must turn the driver red (--mutations)
+    ("memcpy(out, s->flags ? SEAL2_MAGIC : SEAL_MAGIC, 8);", "memcpy(out, SEAL_MAGIC, 8);"),
+    ("if (get_le32(in + 84) != ORB_SEAL_PAID || st != (uint32_t)ORB_SEAL_SIGNED || role != 2)",
+     "if (st != (uint32_t)ORB_SEAL_SIGNED)"),
+    ("        s->flags = ORB_SEAL_PAID;\n", ""),
+    ("    put_le32(out + 84, s->flags);", "    put_le32(out + 84, 0u);"),
+]
+
+
+def run_driver(tmp, seal_src=None):
+    """Compile the seal as shipped (or a mutant of it), together with the driver, and run it."""
     src = os.path.join(tmp, "orb_app_seal.c")
     shutil.copy(os.path.join(ROOT, "main", "app", "orb_app_seal.c"), src)
+    if seal_src is not None:
+        with open(src, "w") as f:
+            f.write(seal_src)
     shutil.copy(os.path.join(ROOT, "main", "app", "orb_app_seal.h"), os.path.join(tmp, "orb_app_seal.h"))
     drv = os.path.join(tmp, "host_app_seal_driver.c")
     files_c = open(os.path.join(ROOT, "main", "sd", "orb_files.c"), encoding="utf-8").read()
@@ -395,6 +449,25 @@ def main():
     if FAILURES:
         print(f"\n{len(FAILURES)} seal check(s) failed")
         return 1
+    if "--mutations" in sys.argv:
+        base = open(os.path.join(ROOT, "main", "app", "orb_app_seal.c"), encoding="utf-8").read()
+        caught = 0
+        for a, b in MUTATIONS:
+            if base.count(a) != 1:
+                print("mutant anchor missing or repeated: %r" % a[:60])
+                return 1
+            FAILURES.clear()
+            t = tempfile.mkdtemp(prefix="orbseal_m_")
+            try:
+                run_driver(t, base.replace(a, b))
+            finally:
+                shutil.rmtree(t, ignore_errors=True)
+            caught += bool(FAILURES)
+            print("%s mutant %r" % ("caught" if FAILURES else "MISSED", a.strip()[:60]))
+        FAILURES.clear()
+        print("%d/%d mutants caught" % (caught, len(MUTATIONS)))
+        if caught != len(MUTATIONS):
+            return 1
     print("seal: everything the host can check, checked")
     return 0
 

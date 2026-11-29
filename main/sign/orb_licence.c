@@ -145,6 +145,29 @@ orb_lic_rule_t orb_lic_rule(const char *slug, const orb_lic_state_t *st)
     return ORB_LIC_RUN;
 }
 
+orb_lic_put_t orb_lic_put_decide(const orb_licence_t *fresh, const orb_lic_state_t *st,
+                                 orb_lic_rule_t *why)
+{
+    orb_lic_rule_t w = ORB_LIC_RUN;
+    orb_lic_put_t r = ORB_LIC_PUT_STORE;
+    if (fresh == NULL || st == NULL || !st->have_holder) {
+        w = ORB_LIC_NO_LINK;
+        r = ORB_LIC_PUT_REFUSE;
+    } else if (memcmp(fresh->holder, st->holder, ORB_LIC_HOLDER) != 0) {
+        w = ORB_LIC_OTHER;
+        r = ORB_LIC_PUT_REFUSE;
+    } else if (st->have_mark && fresh->issued <= st->mark) {
+        w = ORB_LIC_WITHDRAWN;
+        r = ORB_LIC_PUT_REFUSE;
+    } else if (st->have_lic && st->verdict == ORB_LIC_OK &&
+               memcmp(st->lic.holder, st->holder, ORB_LIC_HOLDER) == 0 &&
+               strcmp(st->lic.slug, fresh->slug) == 0 && st->lic.issued >= fresh->issued) {
+        r = ORB_LIC_PUT_KEEP;
+    }
+    if (why) *why = w;
+    return r;
+}
+
 uint32_t orb_lic_withdraw_mark(bool have_mark, uint32_t mark, bool have_lic, uint32_t issued,
                                bool *out_have)
 {

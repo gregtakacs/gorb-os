@@ -290,6 +290,10 @@ struct orb_app {
     uint8_t                 sig_role;
     bool                    sig_replaceable;   /* BF8: HELD for a reason that makes it not the owner's
                                                   (orb_seal_held_replaceable): seeds replace it */
+    /* M1f (m1f-licence-design.md §2.4, §2.5): the seal is OSEAL2, a paid app, and for a row held
+     * for its licence the rule that held it (orb_lic_rule_t; 0 = not held for a licence). */
+    bool                    paid;
+    uint8_t                 held_lic;
 
     const orb_app_iface_t *iface;
 

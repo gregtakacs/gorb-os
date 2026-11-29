@@ -584,7 +584,11 @@ def lint():
         "row_decide stopped passing the filename to the reader"
     assert "orb_files_register(ORB_APP_SCAN_SLUG" in sc
     assert "orb_files_walk(src, scan_entry" in sc
-    assert "pread(fd," in sc                   # the walk's fd, never lseek
+    # the walk's fd, never lseek: M1f moved the header read into the installer's card
+    # reader (orb_app_card_head, which decrypts a paid app's file), and that reader preads
+    assert "orb_app_card_head(fd, rec->name," in sc
+    ins = open(os.path.join(ROOT, "main", "app", "orb_app_install.c")).read()
+    assert "pread(s->fd, hdr, sizeof hdr, 0)" in ins and "pread(s->fd, (uint8_t *)dst + done" in ins
 
     # ---- the caller side: the scan is no longer inert --------------------------
     # The boot ladder registers the drop zone; the log line says so if it does

@@ -97,6 +97,18 @@ int main(void)
             size_t on = 0;
             if (orb_lic_b64url_decode(a[1], strlen(a[1]), o, sizeof o, &on)) { hex(o, on); printf("\n"); }
             else printf("bad\n");
+        } else if (!strcmp(a[0], "p") && n == 5) {    /* p NEW HOLDER|- OLD|- MARK|- */
+            orb_lic_state_t st;
+            orb_licence_t fresh;
+            orb_lic_result_t fr;
+            orb_lic_rule_t why;
+            memset(&st, 0, sizeof st);
+            verify_text(a[1], &fresh, &fr);
+            st.have_holder = strcmp(a[2], "-") && orb_lic_holder_hex(a[2], strlen(a[2]), st.holder);
+            if (strcmp(a[3], "-")) { st.have_lic = 1; verify_text(a[3], &st.lic, &st.verdict); }
+            if (strcmp(a[4], "-")) { st.have_mark = 1; st.mark = (uint32_t) strtoul(a[4], NULL, 10); }
+            int put = (int) orb_lic_put_decide(&fresh, &st, &why);
+            printf("%d %d\n", put, (int) why);
         } else if (!strcmp(a[0], "rw") && n == 3) {
             const char *w = orb_lic_rule_word((orb_lic_rule_t) atoi(a[1]), atoi(a[2]));
             printf("%s\n", w ? w : "(null)");
@@ -261,6 +273,26 @@ def run_cases(exe):
     for name, slug, h, lic, mark, want in rules:
         got = d.ask("r %s %s %s %s" % (slug, h, lic, mark))
         check("rule " + name, got == str(R[want]), "got %s want %s" % (got, want))
+    A = priv("TEST-ONLY-app-a.pem")
+    newer = b64(orbsign.sign_licence(A, "gallery", HA, T0 + 10))
+    other_h = b64(orbsign.sign_licence(A, "gallery", HB, T0 + 10))
+    puts = [   # (name, new, holder, old, mark, put, why): put 0 store, 1 keep, 2 refuse
+        ("first licence", g, ha, "-", "-", 0, 0),
+        ("no holder", g, "-", "-", "-", 2, 1),
+        ("another holder", other_h, ha, "-", "-", 2, 4),
+        ("H9 replay at the mark", g, ha, "-", str(T0), 2, 5),
+        ("H9 replay below the mark", g, ha, "-", str(T0 + 5), 2, 5),
+        ("re-purchase above the mark", newer, ha, "-", str(T0), 0, 0),
+        ("same licence again: keep", g, ha, g, "-", 1, 0),
+        ("an older one never replaces a newer", g, ha, newer, "-", 1, 0),
+        ("a newer one replaces", newer, ha, g, "-", 0, 0),
+        ("a good one replaces a bad one", g, ha, bad, "-", 0, 0),
+        ("a good one replaces another holder's", newer, ha, b64(orbsign.sign_licence(A, "gallery", HB, T0 + 99)),
+         "-", 0, 0),
+    ]
+    for name, new, h, old, mark, want_put, want_why in puts:
+        got = d.ask("p %s %s %s %s" % (new, h, old, mark))
+        check("put " + name, got == "%d %d" % (want_put, want_why), "got %r" % got)
     for args, want in [("0 0 0 0", "0 0"), ("0 0 1 5", "1 5"), ("1 9 0 0", "1 9"),
                        ("1 9 1 5", "1 9"), ("1 5 1 9", "1 9"), ("1 0 1 0", "1 0")]:
         got = d.ask("w " + args)
@@ -340,6 +372,11 @@ MUTATIONS = [
     ('    { "orb.lic.held-other", "bought on another Orb Studio account" },',
      '    { "orb.lic.held-other", "bought on another account" },'),
     ('    if (form == ORB_LIC_FORM_SENTENCE && r == ORB_LIC_OTHER) stem = "other-account";', "    ;"),
+    ("    } else if (st->have_mark && fresh->issued <= st->mark) {", "    } else if (0) {"),
+    ("               strcmp(st->lic.slug, fresh->slug) == 0 && st->lic.issued >= fresh->issued) {",
+     "               strcmp(st->lic.slug, fresh->slug) == 0) {"),
+    ("    } else if (memcmp(fresh->holder, st->holder, ORB_LIC_HOLDER) != 0) {", "    } else if (0) {"),
+    ("    } else if (st->have_lic && st->verdict == ORB_LIC_OK &&", "    } else if (st->have_lic &&"),
     ("    if (c >= 'a' && c <= 'f') return c - 'a' + 10;",
      "    if (c >= 'a' && c <= 'f') return c - 'a' + 10;\n    if (c >= 'A' && c <= 'F') return c - 'A' + 10;"),
 ]

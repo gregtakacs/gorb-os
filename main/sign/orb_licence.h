@@ -99,6 +99,14 @@ orb_lic_rule_t orb_lic_rule(const char *slug, const orb_lic_state_t *st);
 uint32_t orb_lic_withdraw_mark(bool have_mark, uint32_t mark, bool have_lic, uint32_t issued,
                                bool *out_have);
 
+/* Whether a licence that verified (`fresh`) is kept (design §2.1, §2.5): refused when the
+ * orb has no holder (*why NO_LINK), names another holder (OTHER) or is at or below the
+ * slug's watermark (WITHDRAWN); otherwise kept over an older, bad or other-holder record
+ * (STORE), and the stored one stays when it is good for this holder and no older (KEEP). */
+typedef enum { ORB_LIC_PUT_STORE = 0, ORB_LIC_PUT_KEEP, ORB_LIC_PUT_REFUSE } orb_lic_put_t;
+orb_lic_put_t orb_lic_put_decide(const orb_licence_t *fresh, const orb_lic_state_t *st,
+                                 orb_lic_rule_t *why);
+
 /* The NVS key a slug's record of kind `prefix` ('l' licence, 'w' watermark) lives
  * under: prefix + hex(sha256(slug)[0:7]), 15 characters and a NUL. */
 void orb_lic_nvs_key(char prefix, const char *slug, char out[16]);

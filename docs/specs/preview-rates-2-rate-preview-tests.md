@@ -1,5 +1,7 @@
 # preview-rates 2 — the rate-preview suite
 
+**Read first:** the "Orchestrator review (binding, 2026-11-29)" section in `docs/specs/preview-rates-design.md` overrides anything here that disagrees.
+
 Step 2 of 2, after `preview-rates-1-two-clock-timer.md` (read that and the design doc first). Also
 read: `apps/clock/editor/_selftest/README.md`, `headless-pace-choice.test.js` (the mount + stub-
 budget pattern this copies), `headless-pace.test.js`, and `headless-test.js:18` (suites named

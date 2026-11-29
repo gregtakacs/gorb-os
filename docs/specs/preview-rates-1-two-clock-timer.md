@@ -1,5 +1,7 @@
 # preview-rates 1 — two clock ticks over one canvas
 
+**Read first:** the "Orchestrator review (binding, 2026-11-29)" section in `docs/specs/preview-rates-design.md` overrides anything here that disagrees.
+
 Step 1 of 2. Branch `design/preview-rates`. Design doc: `docs/specs/preview-rates-design.md` (read
 it first; §2, §3, §4 are this step). Also read: `apps/clock/AGENTS.md` §5 and §6,
 `apps/clock/editor/clock-logic.js` — `budget()` 135-175 (`devFps`), `_devPace` 201+ and its plan-4

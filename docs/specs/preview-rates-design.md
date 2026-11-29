@@ -167,6 +167,17 @@ scalars, what the device runs, `OrbTheme.ticker`'s one-rate signature, the bank 
 and every non-preview label: the pane keeps quoting what it quotes — the preview is what starts
 agreeing with it.
 
+## Orchestrator review (binding, 2026-11-29)
+
+The owner's goal is that the preview looks exactly as the dial will. So:
+1. **Q1:** while paused, the gears keep stepping at the gears' rate, as on the orb. Not "train frozen".
+2. **Q2:** the preview steps the bank at the plan's own stride (skip frames as the device's re-timed
+   plan does), not every frame of the tier's bank at the plan's cadence.
+3. **Q3:** when the plan is split, the chip shows both rates (reuse the existing key).
+4. Verify commands fixed: `tools/bake-parity.test.js` does not exist (the bake parity runs inside
+   `make check-editor`, from `apps/clock/editor/_selftest/bake-parity.js`); each verify ends with the
+   gate exactly as written; step 2 may register its suite in `_selftest/headless-test.js`.
+
 ## Owner questions
 
 1. **Split preview and a paused live watch.** When paused (not playing) on a split plan, the gears

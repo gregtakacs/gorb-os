@@ -153,7 +153,7 @@ jobs:
   # A shelf bake is only portable if every machine bakes in the same pinned environment, and
   # the only proof of that is re-baking the committed bytes somewhere else: this job builds
   # tools/bake's baker (cached under the Dockerfile+pins hash, the same twelve hexes the
-  # Makefile's BAKE_HASH computes), forces a re-bake of both defaults inside it, and holds
+  # Makefile's BAKE_HASH computes), forces a re-bake of the three defaults (APPS in the Makefile) inside it, and holds
   # the result to the commit with tools/bake/bake_drift.py — every byte except the wall-clock
   # stamps a re-bake must move (bake time, serial, and the CRCs over them). `git diff
   # --exit-code` cannot be that gate across days: the stamps always move.
@@ -182,11 +182,11 @@ jobs:
           cp -a tools/orb-manager/themes /tmp/shelf-committed
           make rebake-shelf
           python3 tools/bake/bake_drift.py /tmp/shelf-committed tools/orb-manager/themes
-      - name: The re-bake moved only the shelf defaults
+      - name: The re-bake moved only the shelf defaults (clock, flights, news)
         run: |
           git diff --name-only > /tmp/rebake-moved
-          if grep -qvE '^tools/orb-manager/themes/(skeleton|flights-scope)\.orbtheme$' /tmp/rebake-moved; then
-            echo "the bake touched more than the two shelf defaults:"
+          if grep -qvE '^tools/orb-manager/themes/(skeleton|flights-scope|news-scope)\.orbtheme$' /tmp/rebake-moved; then
+            echo "the bake touched more than the three shelf defaults:"
             cat /tmp/rebake-moved
             exit 1
           fi

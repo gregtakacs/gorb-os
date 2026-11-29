@@ -472,7 +472,7 @@ rebake-shelf-check` stays.
 - **Recommended: a pull-mode setting** (new; proposed name `ORB_RELEASE_PULL=daily|manual`,
   default `daily`). Today the timer runs on every site where `ORB_SWEEP` is not `off`. Once mirrored,
   a release's firmware is "the newest" both the browser installer and `POST /api/me/orbs/work`
-  offer. **Pick: the beta keeps the daily auto-pull** (only published, signed, approved releases
+  offer. **Ruled (Q4): every site pulls by hand, beta included; the local-folder source stays for prototyping.** (Was: the beta keeps the daily auto-pull (only published, signed, approved releases
   ever reach it, and that is what the beta is for); **production is `manual`** — an admin click.
 - **Precondition to confirm** (not readable from here): both sites' `ORB_RELEASE_KEYS_FILE` lists
   `keys/release/release-2026.pem` and `release-2026-next.pem`.
@@ -661,35 +661,26 @@ Closed apps build the same way in orb-apps (`make pack APP=radar`), signed with 
 | a key the orb does not trust | boots | **refused**, as unsigned | counts as unsigned → developer mode only |
 | a key the orb trusts, but the signature fails | — | refused (`TAMPERED`) | refused, developer mode or not |
 
-**Recommended: a personal dev keypair** (`openssl genpkey ... rsa_keygen_bits:3072`, kept in
-`~/orb-dev/` on DOCKER-BOY and the laptop, never under `keys/`), used two ways:
-- **apps**: sign with it or leave unsigned; a dev orb in developer mode (Settings > DEVELOPER, two
-  presses) runs them, a customer orb never will;
-- **firmware over Wi-Fi on bench orbs**: cable-flash each bench orb once with a **bench key list**
-  that trusts the dev key plus `release-2026` (`python3 tools/make_trusted_keys.py --keys-dir
-  ~/orb-dev/keys`, the K1 bench recipe; two keys per role is the cap, so `-next` is dropped
-  there). Then dev-signed firmware goes over Wi-Fi to bench orbs, and bench orbs still take real
-  releases. `make dev` restores `main/sign/orb_trusted_keys.c` after the build, and
-  `make_trusted_keys.py --check` refuses it if it is ever committed (§5).
-
-**Not recommended: the release key or the next key on a dev machine.** Both are trusted by every
-orb in the field, so a dev build signed with either is installable on Bronze or any customer's
-orb exactly like a release, and a compromised laptop is a compromised fleet. The release key's
-custody is `release-signing` + offline storage, full stop; `-next` is the rotation key and must
-stay as clean as the current one. Dev builds signed with the release key are the exact practice
-this design ends. (If greg wants it anyway, `make dev SIGN_KEY=...` takes any path; the guards
-still keep the output out of git and out of releases.)
+**Ruled (Q8, 2026-11-29): dev builds are signed with the release keys** on DOCKER-BOY and the
+laptop, so a test build installs on any orb without developer mode. The key file stays outside the
+repo (DOCKER-BOY: under `~/docker/secrets/`, mode 600), is passed as `SIGN_KEY=<path>` to `make dev`,
+is read only by `tools/orbsign.py` on that host, and is never printed or committed. `make dev`
+refuses a key path inside the repository and a key whose id is not one of `keys/release/`'s. No
+personal dev key, no bench key list. What keeps a release-signed dev build from going further than
+the machine and the orbs it was put on: outputs only under gitignored `dist/dev/`, the no-binaries
+guard (§5) in pre-push and CI, and a release that only ever embeds its own CI build (§5). Every
+`make dev` output name carries `-dev-<git describe>` so a file on an orb is recognisable as one.
 
 ### 11.3 Flashing and installing
 
 - **Firmware by cable**: Orb Manager → Flash firmware → A file from this computer →
   `dist/dev/firmware/orb-firmware-*.zip`; or `idf.py flash`; or `tools/serflash.sh` (app slot only,
   checks `.orb-target`).
-- **Firmware over the LAN**: a dev-signed bundle to a bench orb carrying the bench key list
-  (§11.2); production orbs refuse it.
+- **Firmware over the LAN**: a release-signed `make dev` bundle installs on any orb like a release
+  (strictly newer goes without the knob; same or older needs the knob press).
 - **Apps**: Orb Manager → Library → import `dist/dev/apps/<slug>.orbapp` → Install. A re-import of
-  the same slug replaces the row on the press (library.go). Developer mode for unsigned or
-  dev-signed apps.
+  the same slug replaces the row on the press (library.go). Release-signed apps need no developer
+  mode; an unsigned `make dev` (no `SIGN_KEY`) app still needs it.
 
 ### 11.4 When a locally built Orb Manager is genuinely needed (testing Orb Manager itself)
 

@@ -762,3 +762,16 @@ Each step: one branch commit (or a small PR), reviewable alone. "full" = `make c
    `orbsign.py` (no dependency at all, but our own crypto code).
 10. **`-N` tags reuse the published base firmware** rather than rebuilding: **picked: yes** (ruling
     39); with no published base they build.
+
+## Owner rulings (greg, 2026-11-29)
+
+- §13 picks accepted as written, except:
+- **Q4: every site pulls by hand.** No daily auto-pull on the beta either: `ORB_RELEASE_PULL=manual` (or the
+  sweep's release pull switched off) on both sites; a release reaches a site only by the admin's "Pull this release".
+- **Q5: open.** Fine-grained token vs a GitHub App for reading orb-apps' private release; owner asked for context.
+- **Q8: dev builds are signed with the release keys** on DOCKER-BOY and the laptop, so test builds install on any
+  orb without developer mode ("I don't want to swap to dev mode myself for testing"). §11's personal dev key and
+  bench key lists are dropped. The release key therefore lives in three places: the `release-signing` environment,
+  DOCKER-BOY (`~/docker/secrets/`, mode 600, host-only use by `tools/orbsign.py`, never printed or committed) and
+  the laptop. Local outputs still go only to the gitignored `dist/dev/` and are never committed or shipped (the
+  no-binaries guard), so a release-signed dev build exists only on the machine and the orbs it was put on.

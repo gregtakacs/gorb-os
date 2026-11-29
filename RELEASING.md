@@ -337,8 +337,8 @@ The closed shelf apps (radar, weather, pomodoro, color_picker) are built, baked,
 published to the site by gregtakacs/orb-apps (its tag `<slug>-vX.Y.Z`). gorb-os takes a version
 in two steps, and never holds an orb-apps token outside the `vendor` job:
 
-1. **Mirror it.** Actions → vendor → Run workflow from `main`, tag `radar-v1.9.6`; approve
-   `vendor`. The run refuses an input that is not `<slug>-vX.Y.Z` before anything else, reads
+1. **Mirror it.** Actions → vendor → Run workflow from `main`, tags `radar-v1.9.6` (or several at once,
+   one per app: `radar-v1.9.6 weather-v1.9.6 pomodoro-v1.9.6 color_picker-v1.9.6`); approve `vendor` once. The run refuses an input that is not `<slug>-vX.Y.Z` before anything else, reads
    the private release, requires its `<slug>-site.txt` to show the site took the version
    (`live`, `pending` review or `already published`), runs every vendored check through
    `tools/vendor_app.py --fetch`, and attaches `<slug>-<ver>.orbapp`,

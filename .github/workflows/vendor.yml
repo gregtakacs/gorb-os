@@ -19,8 +19,8 @@ name: vendor
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: The orb-apps release to mirror (radar-v1.9.6)
+      tags:
+        description: "The orb-apps releases to mirror, one per app, separated by spaces or commas (radar-v1.9.6 weather-v1.9.6)"
         required: true
 
 permissions:
@@ -41,15 +41,25 @@ jobs:
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: The input is an orb-apps release tag
+      - name: The input is one to eight orb-apps release tags, one per app
         env:
-          TAG: ${{ inputs.tag }}   # data, never script: every use below quotes it
+          TAGS: ${{ inputs.tags }}   # data, never script: every use below quotes it
         run: |
-          if ! [[ "$TAG" =~ ^[a-z][a-z0-9_]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'$TAG' is not an orb-apps release tag (<slug>-vX.Y.Z, e.g. radar-v1.9.6)"
-            exit 1
+          read -ra list <<< "${TAGS//,/ }"
+          if (( ${#list[@]} < 1 || ${#list[@]} > 8 )); then
+            echo "::error::give one to eight orb-apps release tags, separated by spaces or commas"; exit 1
           fi
-          echo "orb-apps release $TAG"
+          seen=" "
+          for TAG in "${list[@]}"; do
+            if ! [[ "$TAG" =~ ^[a-z][a-z0-9_]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::'$TAG' is not an orb-apps release tag (<slug>-vX.Y.Z, e.g. radar-v1.9.6)"
+              exit 1
+            fi
+            slug=${TAG%-v*}
+            case "$seen" in *" $slug "*) echo "::error::$slug is named twice: one version per app per run"; exit 1 ;; esac
+            seen="$seen$slug "
+          done
+          echo "orb-apps releases: ${list[*]}"
 
   fetch:
     needs: [input]
@@ -58,12 +68,25 @@ jobs:
     permissions:
       contents: read
     env:
-      TAG: ${{ inputs.tag }}
+      TAGS: ${{ inputs.tags }}
     steps:
-      - name: The input is an orb-apps release tag
+      - name: The input is one to eight orb-apps release tags, one per app
         run: |
-          [[ "$TAG" =~ ^[a-z][a-z0-9_]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-            || { echo "::error::'$TAG' is not an orb-apps release tag (<slug>-vX.Y.Z)"; exit 1; }
+          read -ra list <<< "${TAGS//,/ }"
+          if (( ${#list[@]} < 1 || ${#list[@]} > 8 )); then
+            echo "::error::give one to eight orb-apps release tags, separated by spaces or commas"; exit 1
+          fi
+          seen=" "
+          for TAG in "${list[@]}"; do
+            if ! [[ "$TAG" =~ ^[a-z][a-z0-9_]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::'$TAG' is not an orb-apps release tag (<slug>-vX.Y.Z, e.g. radar-v1.9.6)"
+              exit 1
+            fi
+            slug=${TAG%-v*}
+            case "$seen" in *" $slug "*) echo "::error::$slug is named twice: one version per app per run"; exit 1 ;; esac
+            seen="$seen$slug "
+          done
+          printf '%s\n' "${list[@]}" > "$RUNNER_TEMP/tags.txt"
       - name: The read token is in the environment
         env:
           HAVE: ${{ secrets.ORB_APPS_READ != '' }}
@@ -83,6 +106,7 @@ jobs:
           ORB_APPS_READ: ${{ secrets.ORB_APPS_READ }}
         run: |
           set -u
+          while read -r TAG; do
           body="$RUNNER_TEMP/release.json"
           code=$(curl -sS -o "$body" -w '%{http_code}' \
             -H "Authorization: Bearer $ORB_APPS_READ" \
@@ -95,6 +119,7 @@ jobs:
             404) echo "::error::gregtakacs/orb-apps has no release $TAG, or ORB_APPS_READ was not given that repository (HTTP 404)"; exit 1 ;;
             *) echo "::error::GitHub answered HTTP $code for orb-apps release $TAG"; exit 1 ;;
           esac
+          done < "$RUNNER_TEMP/tags.txt"
       # The pin records the orb-apps commit the tag names (vendored.json format 2); the mirror
       # cannot know it, so it is read here, with the token, as the commit the tag resolves to.
       - name: The commit the tag names
@@ -102,24 +127,28 @@ jobs:
           ORB_APPS_READ: ${{ secrets.ORB_APPS_READ }}
         run: |
           set -eu
+          while read -r TAG; do
           curl -fsS -H "Authorization: Bearer $ORB_APPS_READ" \
             -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/gregtakacs/orb-apps/commits/$TAG" -o "$RUNNER_TEMP/commit.json" \
             || { echo "::error::could not read the commit orb-apps tag $TAG names"; exit 1; }
           python3 -c 'import json,re,sys; s=json.load(open(sys.argv[1]))["sha"]; assert re.fullmatch("[0-9a-f]{40}", s); print(s)' \
-            "$RUNNER_TEMP/commit.json" > "$RUNNER_TEMP/commit.txt" \
+            "$RUNNER_TEMP/commit.json" > "$RUNNER_TEMP/commit-$TAG.txt" \
             || { echo "::error::GitHub gave no commit sha for orb-apps tag $TAG"; exit 1; }
-          echo "orb-apps $TAG is commit $(cat "$RUNNER_TEMP/commit.txt")"
+          echo "orb-apps $TAG is commit $(cat "$RUNNER_TEMP/commit-$TAG.txt")"
+          done < "$RUNNER_TEMP/tags.txt"
       - name: Download the release
         env:
           GH_TOKEN: ${{ secrets.ORB_APPS_READ }}
         run: |
           set -eu
-          dl="$RUNNER_TEMP/release"
+          while read -r TAG; do
+          dl="$RUNNER_TEMP/release/$TAG"
           mkdir -p "$dl"
           gh release download -R gregtakacs/orb-apps "$TAG" --dir "$dl" \
             || { echo "::error::could not download orb-apps release $TAG"; exit 1; }
           ls -l "$dl"
+          done < "$RUNNER_TEMP/tags.txt"
       # vendor-pipeline §7: a vendored version is always on the site first. The orb-apps
       # release carries the site's answer as orbsdk.py publish printed it; anything but taken
       # (live), queued for review (pending) or already there (a duplicate, which names no version)
@@ -127,13 +156,15 @@ jobs:
       - name: The site took this version first
         run: |
           set -eu
+          while read -r TAG; do
           slug=${TAG%-v*}
           ver=${TAG#"$slug"-}
-          site="$RUNNER_TEMP/release/$slug-site.txt"
+          site="$RUNNER_TEMP/release/$TAG/$slug-site.txt"
           [ -f "$site" ] || { echo "::error::orb-apps release $TAG carries no $slug-site.txt: publish it to the site before vendoring"; exit 1; }
           cat "$site"
           grep -Eq "^publish: $slug( ${ver//./\\.})? -> (live|pending|already published)\$" "$site" \
             || { echo "::error::$slug-site.txt does not say the site took $TAG (live, pending review or already published)"; exit 1; }
+          done < "$RUNNER_TEMP/tags.txt"
       # The files under their mirror names, in a directory that stands in for the mirror, then
       # the same tool a contributor runs against the public one: every vendored check (unsigned,
       # parses, header slug and stamp, not an in-tree slug, a higher version when bytes moved),
@@ -142,11 +173,14 @@ jobs:
       - name: Every vendored check, through vendor_app.py
         run: |
           set -eu
-          slug=${TAG%-v*}
-          ver=${TAG#"$slug"-}
-          src="$RUNNER_TEMP/release"
           out="$RUNNER_TEMP/mirror"
           mkdir -p "$out"
+          cp "$RUNNER_TEMP/tags.txt" "$out/tags.txt"
+          : > "$out/commits.txt"
+          while read -r TAG; do
+          slug=${TAG%-v*}
+          ver=${TAG#"$slug"-}
+          src="$RUNNER_TEMP/release/$TAG"
           for pair in "$slug.orbapp:$slug-$ver.orbapp" "$slug-NOTICES.txt:$slug-$ver-NOTICES.txt"; do
             from=${pair%%:*}; to=${pair#*:}
             [ -f "$src/$from" ] || { echo "::error::orb-apps release $TAG lacks $from"; exit 1; }
@@ -157,11 +191,14 @@ jobs:
           if [ -f "$src/$slug-scope.orbtheme" ]; then
             cp "$src/$slug-scope.orbtheme" "$out/$slug-$ver-scope.orbtheme"
           fi
-          commit=$(cat "$RUNNER_TEMP/commit.txt")
+          commit=$(cat "$RUNNER_TEMP/commit-$TAG.txt")
+          # one app at a time in this checkout: each later --fetch sees the earlier ones' new rows
           python3 tools/vendor_app.py --fetch "$TAG" --mirror "$out" --commit "$commit" --this-app-only
-          printf '%s\n' "$commit" > "$out/commit.txt"
+          printf '%s %s\n' "$TAG" "$commit" >> "$out/commits.txt"
+          (cd "$out" && sha256sum -- "$slug-$ver".* "$slug-$ver"-* >> sha256s.txt)
+          done < "$RUNNER_TEMP/tags.txt"
           git diff -- tools/orb-manager/apps/vendored.json tools/orb-manager/themes/vendored.json > "$out/pin.diff"
-          (cd "$out" && sha256sum -- "$slug-$ver".* "$slug-$ver"-* > sha256s.txt && cat sha256s.txt)
+          cat "$out/sha256s.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vendor-files
@@ -175,7 +212,6 @@ jobs:
     permissions:
       contents: write
     env:
-      TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
     steps:
@@ -200,11 +236,12 @@ jobs:
       - name: Attach, never replace
         run: |
           set -eu
-          slug=${TAG%-v*}
-          ver=${TAG#"$slug"-}
           gh release view vendored-shelf -R "$REPO" --json assets \
             -q '.assets[] | "\(.name) \(.digest // "")"' > have.txt
           todo=()
+          while read -r TAG; do
+          slug=${TAG%-v*}
+          ver=${TAG#"$slug"-}
           for name in "$slug-$ver.orbapp" "$slug-$ver-scope.orbtheme" "$slug-$ver-NOTICES.txt"; do
             if [ ! -f "mirror/$name" ]; then
               [ "$name" = "$slug-$ver-scope.orbtheme" ] && continue   # an app with no shelf default
@@ -228,6 +265,7 @@ jobs:
               exit 1
             fi
           done
+          done < mirror/tags.txt
           for f in ${todo[@]+"${todo[@]}"}; do
             gh release upload vendored-shelf -R "$REPO" "$f"
             echo "attached ${f#mirror/} ($(sha256sum "$f" | cut -d' ' -f1))"
@@ -235,13 +273,17 @@ jobs:
       - name: The pin row
         run: |
           {
-            echo "### $TAG mirrored onto vendored-shelf"
+            echo "### $(tr '\n' ' ' < mirror/tags.txt)mirrored onto vendored-shelf"
             echo
             echo '```'
             cat mirror/sha256s.txt
             echo '```'
             echo
-            echo "On a branch: \`python3 tools/vendor_app.py --fetch $TAG --commit $(cat mirror/commit.txt)\` writes these rows; open a PR."
+            echo "On a branch, for each line of commits.txt: \`python3 tools/vendor_app.py --fetch <tag> --commit <commit>\` writes these rows; open one PR."
+            echo
+            echo '```'
+            cat mirror/commits.txt
+            echo '```'
             echo
             echo '```diff'
             cat mirror/pin.diff

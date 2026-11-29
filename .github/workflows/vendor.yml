@@ -158,7 +158,7 @@ jobs:
             cp "$src/$slug-scope.orbtheme" "$out/$slug-$ver-scope.orbtheme"
           fi
           commit=$(cat "$RUNNER_TEMP/commit.txt")
-          python3 tools/vendor_app.py --fetch "$TAG" --mirror "$out" --commit "$commit"
+          python3 tools/vendor_app.py --fetch "$TAG" --mirror "$out" --commit "$commit" --this-app-only
           printf '%s\n' "$commit" > "$out/commit.txt"
           git diff -- tools/orb-manager/apps/vendored.json tools/orb-manager/themes/vendored.json > "$out/pin.diff"
           (cd "$out" && sha256sum -- "$slug-$ver".* "$slug-$ver"-* > sha256s.txt && cat sha256s.txt)

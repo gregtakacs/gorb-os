@@ -404,6 +404,9 @@ def main(argv=None):
     ap.add_argument("--theme", action="append", default=[], metavar="PATH.orbtheme",
                     help="a built default theme of the vendored app, pinned with it (repeatable)")
     ap.add_argument("--strip-signature", action="store_true", help="drop a well-formed signature trailer first")
+    ap.add_argument("--this-app-only", action="store_true",
+                    help="with --fetch: the closing shelf check fails only on this app's own rows; another "
+                         "vendored app whose file is simply absent is noted (vendor.yml's fresh runner has none)")
     ap.add_argument("--root", default=os.path.abspath(os.path.join(HERE, os.pardir)),
                     help="the gorb-os checkout whose manifests are read and written (default: this one)")
     a = ap.parse_args(argv)
@@ -464,6 +467,15 @@ def main(argv=None):
     # the whole shelf as make check-apps will judge it; every in-tree slug counts as built here,
     # and make_factory_apps.py --check is the gate that holds those to their sources
     bad = va.verify(root, va.tree_slugs(root)) + va.verify_themes(root, source_defaults())
+    if a.this_app_only and row is not None:
+        # vendor.yml mirrors one app on a runner that holds no other closed app's file: those rows'
+        # absence is not this run's business (CI's `make embeds` fetches every pin and checks the whole
+        # shelf). Anything else, and anything naming this app, still fails.
+        mine = row["slug"]
+        absent = [b for b in bad if "is missing" in b and mine not in b]
+        bad = [b for b in bad if b not in absent]
+        for b in absent:
+            print("note (not this app): %s" % b)
     for b in bad:
         sys.stderr.write("the shelf still fails: %s\n" % b)
     if bad:

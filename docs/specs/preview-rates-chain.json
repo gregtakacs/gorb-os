@@ -1,0 +1,24 @@
+{
+  "name": "preview-rates",
+  "repo": "../..",
+  "base": "design/preview-rates",
+  "gate": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH PYTHON=python3; make check-editor",
+  "retries": 2,
+  "steps": [
+    {
+      "name": "two-clock-timer",
+      "spec": "docs/specs/preview-rates-1-two-clock-timer.md",
+      "scope": ["apps/clock/editor/clock-logic.js"],
+      "verify": "set -o pipefail; test -z \"$(git diff --name-only design/preview-rates -- apps tools main | grep -v '^apps/clock/editor/clock-logic.js$')\" && node apps/clock/editor/_selftest/headless-test.js && node tools/bake-parity.test.js && export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH PYTHON=python3 && make check-editor",
+      "hard": true,
+      "notes": "Timing logic is subtle: one ticker at max(hands,gears), integer beat accumulators, quantized _poseMs read by drawMain/poseNow, restart key on the pair. Equal rates must be today's behavior bit-for-bit; bake parity must not move."
+    },
+    {
+      "name": "rate-preview-tests",
+      "spec": "docs/specs/preview-rates-2-rate-preview-tests.md",
+      "scope": ["apps/clock/editor/_selftest/headless-preview-rates.test.js", "apps/clock/editor/clock-logic.js"],
+      "verify": "set -o pipefail; test -z \"$(git diff --name-only design/preview-rates -- apps tools main | grep -vE '^apps/clock/editor/(_selftest/headless-preview-rates\\.test\\.js|clock-logic\\.js)$')\" && node apps/clock/editor/_selftest/headless-test.js preview-rates && node apps/clock/editor/_selftest/headless-test.js && node tools/bake-parity.test.js && export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH PYTHON=python3 && make check-editor",
+      "notes": "Suite is auto-discovered by headless-test.js (line 18). Fake OrbTheme.ticker + frozen Date.now only: every assertion is an exact count or grid membership, never a timing tolerance. Fixes to step 1 allowed only where an assertion exposes a defect."
+    }
+  ]
+}

@@ -340,6 +340,72 @@ require('../clock-host.js');
     ok(strip() === null && ctl.state.playing === true, 'frame inspector: the toggle that opened it closes it, playing again');
   }
 
+  // ---- the dead chime (v1.9.11): a design's uploads never ride into the next design -----------
+  // stateOf(d) fell back to the uploads the editor currently holds for that dial (its `held`), so
+  // opening a design with no upRef took the PREVIOUS document's chime: on the 2026-11-28 beta
+  // import 340 designs came out carrying someone else's chime (3 across accounts). A snapshot's
+  // uploads come only from that snapshot: its upRef in ups, or a held whose signature equals its
+  // upSig (the Undo-within-one-design case); anything else is none.
+  {
+    const upName = (k) => (((ctl.sndDesign() || {}).up || {})[k] || {}).name || null;
+    // a design file for the plain dial, carrying (or not) an uploaded hour chime
+    const baseDoc = () => { const s = window.ClockHost.templateSnap('plain'); return { dial: 'plain', design: s.design, cfg: s.cfg, caseStyle: s.caseStyle, caseMetal: s.caseMetal, glassStyle: s.glassStyle, train: s.train, caseOpen: s.caseOpen, themeName: 'X' }; };
+    const chime = (name) => ({ chime_hour: { name: name, pcm: [1, 2, 3, 4, 5, 6, 7, 8], loop: false, rate: 22050, first: 0 } });
+    const docWith = (name, withChime) => { const d = baseDoc(); d.themeName = name; d.sounds = withChime ? { tick: 'upload', pattern: 'none', slots: { chime_hour: 'upload' }, up: chime('chime_hour.wav') } : { tick: 'mantel', pattern: 'none', slots: {}, up: {} }; return d; };
+
+    // opening A (with its chime) then B (with none) never carries A's chime into B
+    app.adopt(app.fromDoc(docWith('Design A', true)));
+    ok(upName('chime_hour') === 'chime_hour.wav', 'dead chime setup: design A opened with its uploaded chime', String(upName('chime_hour')));
+    app.adopt(app.fromDoc(docWith('Design B', false)));
+    ok(!upName('chime_hour'), 'dead chime: opening a design with no uploads carries none over', String(upName('chime_hour')));
+    const expB = await app.toDoc(window.ClockHost.snap(), true);
+    ok(!(expB.sounds && expB.sounds.up && expB.sounds.up.chime_hour), 'dead chime: that design\u2019s bake/export carries no chime_hour sound', JSON.stringify(Object.keys((expB.sounds && expB.sounds.up) || {})));
+
+    // the same through a template: A's chime never rides into a freshly chosen template
+    app.adopt(app.fromDoc(docWith('Design A', true)));
+    app.adopt(window.ClockHost.templateSnap('plain'));
+    ok(!upName('chime_hour'), 'dead chime: opening a template carries no upload over', String(upName('chime_hour')));
+
+    // and through From scratch (a scratch design with its own chime, then From scratch again)
+    const sDoc = Object.assign(baseDoc(), { dial: 'scratch', themeName: 'Scratch A', sounds: { tick: 'upload', pattern: 'none', slots: { chime_hour: 'upload' }, up: chime('chime_hour.wav') } });
+    app.adopt(app.fromDoc(sDoc));
+    ok(upName('chime_hour') === 'chime_hour.wav', 'dead chime setup: a scratch design with its uploaded chime', String(upName('chime_hour')));
+    app.adopt(window.ClockHost.scratchSnap());
+    ok(!upName('chime_hour'), 'dead chime: From scratch carries no upload over', String(upName('chime_hour')));
+
+    // inside one design (plain, no file uploads): an editor upload survives an edit, an Undo and a Redo
+    app.adopt(app.fromDoc(docWith('Design A', false)));
+    ctl.sndUpd((x) => { x.tick = 'upload'; (x.slots = x.slots || {}).chime_hour = 'upload'; x.up.chime_hour = { name: 'my_chime.wav', pcm: [9, 8, 7, 6, 5, 4, 3, 2, 1], loop: false, rate: 22050, first: 0 }; });
+    draw();
+    const hEdit = JSON.parse(JSON.stringify(window.ClockHost.snap()));
+    const hh = ctl.design().comps.find((x) => x.type === 'hand' && x.shows === 'hour');
+    ctl.setComp(hh.id, { size: (hh.size || 10) + 1 }); draw();
+    const hNow = JSON.parse(JSON.stringify(window.ClockHost.snap()));
+    app.adopt(hEdit);
+    ok(upName('chime_hour') === 'my_chime.wav', 'dead chime: Undo within one design keeps its own upload', String(upName('chime_hour')));
+    app.adopt(hNow);
+    ok(upName('chime_hour') === 'my_chime.wav', 'dead chime: and Redo keeps that design\u2019s own upload', String(upName('chime_hour')));
+
+    // the leaky undo (owner's beta import): A's editor-uploaded chime, then open another design B,
+    // then go back to A through the host's history — A must never come back wearing B's chime.
+    app.adopt(app.fromDoc(docWith('Design A', false)));
+    ctl.sndUpd((x) => { x.tick = 'upload'; (x.slots = x.slots || {}).chime_hour = 'upload'; x.up.chime_hour = { name: 'my_chime.wav', pcm: [1, 2, 3, 4], loop: false, rate: 22050, first: 0 }; });
+    draw();
+    const hA = JSON.parse(JSON.stringify(window.ClockHost.snap()));
+    app.adopt(app.fromDoc(Object.assign(baseDoc(), { themeName: 'Design B', sounds: { tick: 'upload', pattern: 'none', slots: { chime_hour: 'upload' }, up: chime('other_bell.wav') } })));
+    ok(upName('chime_hour') === 'other_bell.wav', 'dead chime: B shows its own upload', String(upName('chime_hour')));
+    app.adopt(hA);
+    ok(upName('chime_hour') !== 'other_bell.wav', 'dead chime: returning to A after B never carries B\u2019s upload into A', String(upName('chime_hour')));
+
+    // two designs each with its own file upload, opened in turn, keep exactly their own
+    const Ad = app.fromDoc(docWith('Design A', true));
+    const Bd = app.fromDoc(Object.assign(baseDoc(), { themeName: 'Design B', sounds: { tick: 'upload', pattern: 'none', slots: { chime_hour: 'upload' }, up: chime('other_bell.wav') } }));
+    app.adopt(Ad); const a1 = upName('chime_hour');
+    app.adopt(Bd); const b1 = upName('chime_hour');
+    app.adopt(Ad); const a2 = upName('chime_hour');
+    ok(a1 === 'chime_hour.wav' && b1 === 'other_bell.wav' && a2 === 'chime_hour.wav', 'dead chime: two designs with their own uploads keep exactly their own', [a1, b1, a2].join(' / '));
+  }
+
   console.log((fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'RESULT: PASS — ' + checked + ' checks'));
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw ' + (e && e.stack || e)); process.exit(1); });

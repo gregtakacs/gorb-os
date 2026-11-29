@@ -162,10 +162,24 @@
     o.designs[d.dial] = Ee.canonDesign(JSON.parse(JSON.stringify(d.design)));
     ['cfg', 'seeds', 'caseStyle', 'caseMetal', 'glassStyle', 'train', 'caseOpen'].forEach(function (k) { if (d[k] != null) o[k] = d[k]; });
     if (d.sounds) {
-      var held = ((ctl.state.sounds || {})[d.dial] || {}).up || {};
-      o.sounds = Object.assign({}, ctl.state.sounds); o.sounds[d.dial] = Object.assign({}, d.sounds, { up: (d.sounds.upRef && ups[d.sounds.upRef]) || held });
+      // a snapshot's uploads come ONLY from that snapshot: its uploads, held under a ref the
+      // snapshot names (an opened design, and Undo back to it — Gold, 2026-11-08); or, for a
+      // snapshot that carries the fingerprint of the uploads it was made over, the very uploads the
+      // class still holds whose signature equals it (Undo/Redo within one design, the case the old
+      // `|| held` was written for). Anything else is no uploads: the uploads the class holds for
+      // this dial may belong to the PREVIOUS document, and a new design never wears them (the
+      // "dead chime": v1.9.11, the 2026-11-28 beta import carried someone else's chime into 340
+      // designs, 3 across accounts).
+      var held = ((ctl.state.sounds || {})[d.dial] || {}).up || {}, up = {};
+      if (d.sounds.upRef && ups[d.sounds.upRef]) up = ups[d.sounds.upRef];
+      else if (d.sounds.upSig && upSig(held) === d.sounds.upSig) up = held;
+      o.sounds = Object.assign({}, ctl.state.sounds); o.sounds[d.dial] = Object.assign({}, d.sounds, { up: up });
       // the ref and the fingerprint are the snapshot's, never the class's: its files and bakes carry neither
       delete o.sounds[d.dial].upRef; delete o.sounds[d.dial].upSig;
+    } else {
+      // a template, From scratch and Start over carry no sound design: nothing rides in, and the
+      // dial's stale uploads (a previous document's) go, so the class falls back to its own preset
+      o.sounds = Object.assign({}, ctl.state.sounds); delete o.sounds[d.dial];
     }
     return o;
   }

@@ -1,20 +1,11 @@
 /* orb_cardenc.c — a paid app's file on the card, encrypted to this orb (M1f). See orb_cardenc.h. */
 #include "orb_cardenc.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 #include "mbedtls/gcm.h"
 #include "orb_crypto.h"
 
-#ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
-static void *gcm_alloc(void) { return heap_caps_calloc(1, sizeof(mbedtls_gcm_context), MALLOC_CAP_SPIRAM); }
-static void gcm_dealloc(void *p) { heap_caps_free(p); }
-#else
-static void *gcm_alloc(void) { return calloc(1, sizeof(mbedtls_gcm_context)); }
-static void gcm_dealloc(void *p) { free(p); }
-#endif
 
 static const char CARD_KEY_LABEL[] = "gorb-os card key v1";
 
@@ -80,11 +71,10 @@ static bool file_key(const uint8_t k_orb[32], const char *slug, const uint8_t sa
 
 static orb_enc_result_t gcm_ready(orb_enc_t *e)
 {
-    if (e->gcm) return ORB_ENC_OK;
-    e->gcm = gcm_alloc();
-    if (!e->gcm) return ORB_ENC_NOMEM;
-    mbedtls_gcm_init((mbedtls_gcm_context *) e->gcm);
-    if (mbedtls_gcm_setkey((mbedtls_gcm_context *) e->gcm, MBEDTLS_CIPHER_ID_AES, e->key, 256) != 0) {
+    if (e->gcm_on) return ORB_ENC_OK;
+    mbedtls_gcm_init(&e->gcm);
+    e->gcm_on = true;
+    if (mbedtls_gcm_setkey(&e->gcm, MBEDTLS_CIPHER_ID_AES, e->key, 256) != 0) {
         orb_enc_close(e);
         return ORB_ENC_NOMEM;
     }
@@ -124,9 +114,9 @@ orb_enc_result_t orb_enc_seal_chunk(orb_enc_t *e, uint32_t i, const uint8_t *pla
 {
     uint8_t iv[12], aad[ORB_ENC_HDR + 1];
     const uint32_t n = orb_enc_chunk_len(e, i);
-    if (n == 0 || !e->gcm) return ORB_ENC_DAMAGED;
+    if (n == 0 || !e->gcm_on) return ORB_ENC_DAMAGED;
     chunk_iv_aad(e, i, iv, aad);
-    if (mbedtls_gcm_crypt_and_tag((mbedtls_gcm_context *) e->gcm, MBEDTLS_GCM_ENCRYPT, n, iv, 12,
+    if (mbedtls_gcm_crypt_and_tag(&e->gcm, MBEDTLS_GCM_ENCRYPT, n, iv, 12,
                                   aad, sizeof aad, plain, ct_out, ORB_ENC_TAG, tag_out) != 0)
         return ORB_ENC_NOMEM;
     return ORB_ENC_OK;
@@ -159,9 +149,9 @@ orb_enc_result_t orb_enc_open_chunk(orb_enc_t *e, uint32_t i, const uint8_t *ct,
 {
     uint8_t iv[12], aad[ORB_ENC_HDR + 1];
     const uint32_t n = orb_enc_chunk_len(e, i);
-    if (n == 0 || !e->gcm) return ORB_ENC_DAMAGED;
+    if (n == 0 || !e->gcm_on) return ORB_ENC_DAMAGED;
     chunk_iv_aad(e, i, iv, aad);
-    const int rc = mbedtls_gcm_auth_decrypt((mbedtls_gcm_context *) e->gcm, n, iv, 12, aad, sizeof aad,
+    const int rc = mbedtls_gcm_auth_decrypt(&e->gcm, n, iv, 12, aad, sizeof aad,
                                             tag, ORB_ENC_TAG, ct, plain_out);
     if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) {
         memset(plain_out, 0, n);                   /* nothing unauthenticated leaves */
@@ -173,10 +163,9 @@ orb_enc_result_t orb_enc_open_chunk(orb_enc_t *e, uint32_t i, const uint8_t *ct,
 void orb_enc_close(orb_enc_t *e)
 {
     if (e == NULL) return;
-    if (e->gcm) {
-        mbedtls_gcm_free((mbedtls_gcm_context *) e->gcm);
-        gcm_dealloc(e->gcm);
-        e->gcm = NULL;
+    if (e->gcm_on) {
+        mbedtls_gcm_free(&e->gcm);
+        e->gcm_on = false;
     }
     orb_wipe(e->key, sizeof e->key);
 }

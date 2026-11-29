@@ -24,6 +24,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "mbedtls/gcm.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -47,7 +49,8 @@ typedef struct {
     uint8_t  hdr[ORB_ENC_HDR];
     uint32_t plain_len;
     uint32_t n_chunks;
-    void    *gcm;          /* mbedtls_gcm_context, PSRAM on the orb */
+    bool     gcm_on;       /* gcm holds a key */
+    mbedtls_gcm_context gcm; /* embedded: no allocation; the orb keeps an orb_enc_t in PSRAM */
 } orb_enc_t;
 
 /* True when the first 8 bytes of a card file are the encrypted file's magic. */

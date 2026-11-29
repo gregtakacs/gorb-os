@@ -1,6 +1,7 @@
 /* orb_licence.c — paid-app licences, the pure half (M1f). See orb_licence.h. */
 #include "orb_licence.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "mbedtls/sha256.h"
@@ -166,4 +167,47 @@ void orb_lic_nvs_key(char prefix, const char *slug, char out[16])
         out[2 + 2 * i] = hx[d[i] & 15];
     }
     out[15] = '\0';
+}
+
+/* ---- the words (main/net/words.en.json's orb.lic.* rows, byte for byte; host_licence_test.py
+ * pins both directions). A caller reads only this C copy. */
+static const struct { const char *key; const char *text; } s_lic_words[] = {
+    { "orb.lic.held-no-link", "needs this orb linked to Orb Studio" },
+    { "orb.lic.held-none", "waiting for its licence from Orb Studio" },
+    { "orb.lic.held-bad", "its licence did not check out" },
+    { "orb.lic.held-other", "bought on another Orb Studio account" },
+    { "orb.lic.held-withdrawn", "no longer owned on this orb's account" },
+    { "orb.lic.no-link", "Paid apps run only on an orb linked to the Orb Studio account that bought them." },
+    { "orb.lic.none", "This orb has no licence for this app yet. Send it again from Orb Studio." },
+    { "orb.lic.bad", "The licence for this app did not check out. Send it again from Orb Studio." },
+    { "orb.lic.other-account", "This app was bought on another Orb Studio account." },
+    { "orb.lic.withdrawn", "This app is no longer owned on this orb's account." },
+    { "orb.lic.card-other-orb", "This app's file on the card was made for another orb. Send it again from Orb Studio." },
+    { "orb.lic.card-damaged", "This app's file on the card is damaged. Send it again from Orb Studio." },
+    { "orb.lic.glass-no-link", "can't start: this orb isn't linked to the Orb Studio account that bought it." },
+    { "orb.lic.glass-none", "can't start: its licence hasn't come from Orb Studio yet." },
+    { "orb.lic.glass-bad", "can't start: its licence did not check out. Send it again from Orb Studio." },
+    { "orb.lic.glass-other", "can't start: it was bought on another Orb Studio account." },
+    { "orb.lic.glass-withdrawn", "can't start: it is no longer owned on this orb's account." },
+};
+
+const char *orb_lic_word(const char *key)
+{
+    if (!key) return NULL;
+    for (unsigned i = 0; i < sizeof s_lic_words / sizeof s_lic_words[0]; i++)
+        if (!strcmp(s_lic_words[i].key, key)) return s_lic_words[i].text;
+    return NULL;
+}
+
+static const char *const RULE_STEM[] = { NULL, "no-link", "none", "bad", "other", "withdrawn" };
+
+const char *orb_lic_rule_word(orb_lic_rule_t r, int form)
+{
+    if (r <= ORB_LIC_RUN || r > ORB_LIC_WITHDRAWN) return NULL;
+    char key[40];
+    const char *stem = RULE_STEM[r];
+    if (form == ORB_LIC_FORM_SENTENCE && r == ORB_LIC_OTHER) stem = "other-account";
+    snprintf(key, sizeof key, "orb.lic.%s%s",
+             form == ORB_LIC_FORM_HELD ? "held-" : form == ORB_LIC_FORM_GLASS ? "glass-" : "", stem);
+    return orb_lic_word(key);
 }

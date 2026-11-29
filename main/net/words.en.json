@@ -654,5 +654,22 @@
   "orb.link.ota-not-offered": {"text": "the image is not the version offered"},
   "orb.link.ota-damaged": {"text": "the download is damaged"},
   "orb.link.ota-unsigned": {"text": "not signed by a release key this orb trusts"},
-  "orb.link.ota-too-large": {"text": "too large for this orb's update slot"}
+  "orb.link.ota-too-large": {"text": "too large for this orb's update slot"},
+  "orb.lic.held-no-link": {"text": "needs this orb linked to Orb Studio"},
+  "orb.lic.held-none": {"text": "waiting for its licence from Orb Studio"},
+  "orb.lic.held-bad": {"text": "its licence did not check out"},
+  "orb.lic.held-other": {"text": "bought on another Orb Studio account"},
+  "orb.lic.held-withdrawn": {"text": "no longer owned on this orb's account"},
+  "orb.lic.no-link": {"text": "Paid apps run only on an orb linked to the Orb Studio account that bought them."},
+  "orb.lic.none": {"text": "This orb has no licence for this app yet. Send it again from Orb Studio."},
+  "orb.lic.bad": {"text": "The licence for this app did not check out. Send it again from Orb Studio."},
+  "orb.lic.other-account": {"text": "This app was bought on another Orb Studio account."},
+  "orb.lic.withdrawn": {"text": "This app is no longer owned on this orb's account."},
+  "orb.lic.card-other-orb": {"text": "This app's file on the card was made for another orb. Send it again from Orb Studio."},
+  "orb.lic.card-damaged": {"text": "This app's file on the card is damaged. Send it again from Orb Studio."},
+  "orb.lic.glass-no-link": {"text": "can't start: this orb isn't linked to the Orb Studio account that bought it."},
+  "orb.lic.glass-none": {"text": "can't start: its licence hasn't come from Orb Studio yet."},
+  "orb.lic.glass-bad": {"text": "can't start: its licence did not check out. Send it again from Orb Studio."},
+  "orb.lic.glass-other": {"text": "can't start: it was bought on another Orb Studio account."},
+  "orb.lic.glass-withdrawn": {"text": "can't start: it is no longer owned on this orb's account."}
 }

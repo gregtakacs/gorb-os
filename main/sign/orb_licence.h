@@ -103,6 +103,16 @@ uint32_t orb_lic_withdraw_mark(bool have_mark, uint32_t mark, bool have_lic, uin
  * under: prefix + hex(sha256(slug)[0:7]), 15 characters and a NUL. */
 void orb_lic_nvs_key(char prefix, const char *slug, char out[16]);
 
+/* The orb.lic.* words (main/net/words.en.json), from the compiled mirror. NULL for a key
+ * that is not one of them. */
+const char *orb_lic_word(const char *key);
+
+/* A rule's words in one of three forms: the apps list's held cell (<= 44 bytes), the install
+ * refusal and Studio report sentence (<= 120), or the glass's (after the app's title). NULL for
+ * ORB_LIC_RUN. */
+enum { ORB_LIC_FORM_HELD = 0, ORB_LIC_FORM_SENTENCE, ORB_LIC_FORM_GLASS };
+const char *orb_lic_rule_word(orb_lic_rule_t r, int form);
+
 #ifdef __cplusplus
 }
 #endif

@@ -97,6 +97,9 @@ int main(void)
             size_t on = 0;
             if (orb_lic_b64url_decode(a[1], strlen(a[1]), o, sizeof o, &on)) { hex(o, on); printf("\n"); }
             else printf("bad\n");
+        } else if (!strcmp(a[0], "rw") && n == 3) {
+            const char *w = orb_lic_rule_word((orb_lic_rule_t) atoi(a[1]), atoi(a[2]));
+            printf("%s\n", w ? w : "(null)");
         } else printf("?\n");
         fflush(stdout);
     }
@@ -334,19 +337,62 @@ MUTATIONS = [
      "    if (have_lic && !have) { w = issued; have = true; }"),
     ("        case ORB_SIG_TAMPERED:  return ORB_LIC_TAMPERED;", "        case ORB_SIG_TAMPERED:  return ORB_LIC_OK;"),
     ("    if (s == NULL || n != 2 * ORB_LIC_HOLDER) return false;", "    if (s == NULL) return false;"),
+    ('    { "orb.lic.held-other", "bought on another Orb Studio account" },',
+     '    { "orb.lic.held-other", "bought on another account" },'),
+    ('    if (form == ORB_LIC_FORM_SENTENCE && r == ORB_LIC_OTHER) stem = "other-account";', "    ;"),
     ("    if (c >= 'a' && c <= 'f') return c - 'a' + 10;",
      "    if (c >= 'a' && c <= 'f') return c - 'a' + 10;\n    if (c >= 'A' && c <= 'F') return c - 'A' + 10;"),
 ]
 
 
+WORDS = os.path.join(ROOT, "main", "net", "words.en.json")
+
+
+def words_check(src_text):
+    """The orb.lic.* rows: the C mirror and the word file agree both ways, byte for byte, and
+    each fits where it is shown (held cell 44 B, report sentence 120 B, glass after a 16 B
+    title within the 160 B note); no em dash."""
+    import re
+    c = dict(re.findall(r'\{ "(orb\.lic\.[a-z-]+)", "((?:[^"\\]|\\.)*)" \}', src_text))
+    c = {k: json.loads('"%s"' % v) for k, v in c.items()}
+    w = {k: v["text"] for k, v in json.load(open(WORDS, encoding="utf-8")).items() if k.startswith("orb.lic.")}
+    check("words: the C table and the word file hold the same keys", set(c) == set(w),
+          "C only %s, file only %s" % (sorted(set(c) - set(w)), sorted(set(w) - set(c))))
+    for k in sorted(set(c) & set(w)):
+        check("words: %s byte for byte" % k, c[k] == w[k], "%r vs %r" % (c[k], w[k]))
+    for k, v in w.items():
+        cap = 44 if ".held-" in k else 160 - 17 if ".glass-" in k else 120
+        check("words: %s fits %d bytes" % (k, cap), len(v.encode()) <= cap, "%d bytes" % len(v.encode()))
+        check("words: %s has no em dash" % k, "\u2014" not in v)
+    for stem in ("no-link", "none", "bad", "other", "withdrawn"):
+        for form in ("held-", "glass-"):
+            check("words: the %s%s row exists" % (form, stem), "orb.lic.%s%s" % (form, stem) in c)
+    for k in ("no-link", "none", "bad", "other-account", "withdrawn", "card-other-orb", "card-damaged"):
+        check("words: the %s sentence exists" % k, "orb.lic." + k in c)
+
+
+def rule_words(exe):
+    d = Drv(exe)
+    w = {k: v["text"] for k, v in json.load(open(WORDS, encoding="utf-8")).items()}
+    for r, stem, sent in ((1, "no-link", "no-link"), (2, "none", "none"), (3, "bad", "bad"),
+                          (4, "other", "other-account"), (5, "withdrawn", "withdrawn")):
+        for form, key in ((0, "held-" + stem), (1, sent), (2, "glass-" + stem)):
+            got = d.ask("rw %d %d" % (r, form))
+            check("rule word %d/%d" % (r, form), got == w["orb.lic." + key], "got %r" % got)
+    check("rule word RUN is none", d.ask("rw 0 0") == "(null)")
+    d.close()
+
+
 def one_run(src_text, doc):
     FAILS.clear()
+    words_check(src_text)
     with tempfile.TemporaryDirectory() as d:
         exe, err = build(src_text, d)
         if exe is None:
             FAILS.append("build: " + err)
             return False
         run_cases(exe)
+        rule_words(exe)
         if doc is not None:
             vector_c(exe, doc)
     return not FAILS

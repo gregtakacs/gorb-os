@@ -1,6 +1,8 @@
 # M1f: the orb-side licence check for paid apps (design, 2026-11-29)
 
-Status: **design, for review.** Source rulings: orb-os-net `docs/specs/m1-money-design.md` §7 and
+Status: **approved to build (2026-11-29), the eight picks standing.** Since the review: app and
+storage subscriptions are leaving the site entirely, so the site's "may have" rule is ownership
+only (bought, owner, joint payee, or the app free for that reader), and R1 (§6) is a binding rule. Source rulings: orb-os-net `docs/specs/m1-money-design.md` §7 and
 §9 (greg, 2026-11-27), corrected by greg on 2026-11-29: *apps are bought once and owned forever;
 there are no app subscriptions*. A licence therefore **never expires**, has no grace period and no
 expiry field. The site half (signing, delivery, the check-in answer) is orb-os-net
@@ -383,9 +385,11 @@ window leaves it, so the boot's card walk deletes any `upload.part` and `*.orbap
 
 ## 6. Risks
 
-- **R1 Deploy order.** Firmware that sends `fetch:["app","firmware","licence"]` to a site without
-  M1f gets its session refused 400. The site half must be on beta and live before the firmware
-  release is public, and beta must be on it before the bench.
+- **R1 Deploy order: a binding rule (orchestrator, 2026-11-29).** Firmware that sends
+  `fetch:["app","firmware","licence"]` to a site without M1f gets its session refused 400.
+  **The site half is deployed to the beta and is live before any firmware that sends `licence`
+  ships, and the firmware release (v1.9.15) says so in its notes.** Beta carries it before the
+  bench.
 - **R2 Free-signed copies.** A version delivered free-signed (before its price, or while paid apps
   are not public, M1c §1) runs free forever on the orbs that have it. Only paid-signed deliveries are
   protected. Accepted as the cost of signing per delivery rather than per version.

@@ -113,6 +113,18 @@ All integers little-endian.
 - **Signing** (`tools/orbsign.py sign-app`, the site at go-live): strip an existing
   well-formed trailer, then append a trailer of one record. A damaged trailer is never
   re-signed over: the signer refuses the file.
+- **The paid message** (M1f, `docs/specs/m1f-licence-design.md`): a paid app's app-role
+  record signs, instead of the message above,
+
+      "orbapp-paid-v1\n" + slug + "\n" + version + "\n" + hex(sha256(body)) + "\n"
+
+  The orb tries the `orbapp-sig-v1` message first and then this one, for app-role records
+  only: either verifies → `SIGNED`, and `paid` when any trusted app record verified over the
+  paid message; neither → `TAMPERED`. A release-role record is never paid. A firmware from
+  before M1f tries only the first message and so refuses a paid app as `TAMPERED`. Signing:
+  `tools/orbsign.py sign-app --paid` (app keys only; a release key is refused), and the site
+  when it delivers an app whose price applies to the receiving account. A paid app installs
+  only with a licence (§6).
 
 ## 4. Release manifests (release key)
 
@@ -149,3 +161,26 @@ Manager's server:
   timeout refuses). Every allowed downgrade is logged on the orb and by Orb Manager.
 - Over the cable, and installs started from the orb's own menu (someone is at the orb),
   the rule does not apply.
+
+## 6. App licences (app key, M1f)
+
+A licence lets one account's orbs run one paid app (`docs/specs/m1f-licence-design.md`). It
+travels as unpadded base64url (RFC 4648 §5, canonical: re-encoding gives the same text),
+at most 200 characters, of:
+
+    licence := ver:u8 (=1)  kind:u8 (=1)  issued:u32  holder:u8[16]
+               slug_len:u8  slug:u8[slug_len]  key_id:u8[32]  sig:u8[64]
+
+- Exactly `119 + slug_len` bytes, `slug_len` 1 to 31, the slug `[a-z0-9_-]`. Any other
+  length, trailing bytes or slug: `malformed`. `ver` or `kind` other than 1: `unknown`.
+  There is no expiry: an app is bought once and owned forever.
+- `holder` is the account's tag, `sha256("orb-holder-v1\n" + account id)[0:16]`
+  (`orbsign.py holder-of`). `issued` is Unix seconds on the signer's clock; the orb only
+  compares two licences' `issued` with each other, never with its own clock.
+- `key_id` must be a trusted key of the **app** role (else `untrusted`), and `sig` its raw
+  `r || s` ECDSA P-256 SHA-256 signature over the ASCII message (else `tampered`):
+
+      "orbapp-licence-v1\n" + slug + "\n" + hex(holder) + "\n" + decimal(issued) + "\n"
+
+- Tools: `orbsign.py sign-licence --key PRIV --slug S --holder HEX32 --issued N` and
+  `orbsign.py verify-licence --keys-dir DIR FILE`. Vectors: `tests/fixtures/m1f/`.

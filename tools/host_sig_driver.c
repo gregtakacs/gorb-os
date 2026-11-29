@@ -165,7 +165,7 @@ static void print_verdict(const orb_sig_verdict_t *v)
         for (i = 0; i < 32; i++) {
             printf("%02x", v->key_id[i]);
         }
-        printf("\n");
+        printf("%s\n", v->paid ? " paid" : "");   /* M1f: as orbsign.fmt_verdict */
         return;
     }
     if (v->result == ORB_SIG_UNSIGNED || v->result == ORB_SIG_UNTRUSTED) {

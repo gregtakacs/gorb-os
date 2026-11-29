@@ -93,6 +93,7 @@ EXT_RAM_BSS_ATTR static uint8_t s_block[SIG_BLOCK_SIZE];   /* one SBv2 block */
 EXT_RAM_BSS_ATTR static uint8_t s_trailer[TRAILER_MAX];    /* one app trailer */
 EXT_RAM_BSS_ATTR static uint8_t s_be[384];                 /* block field, byte-reversed */
 EXT_RAM_BSS_ATTR static uint8_t s_hash[32];
+EXT_RAM_BSS_ATTR static uint8_t s_hash_paid[32];             /* M1f: the paid message's hash */
 EXT_RAM_BSS_ATTR static char    s_hex[65];
 
 static uint32_t le32(const uint8_t *p)
@@ -613,6 +614,8 @@ static void app_check_unlocked(orb_sig_read_fn rd, void *ctx, size_t file_len,
     int alg, accepted = 0;
     orb_sig_result_t r;
     static const char prelude[] = "orbapp-sig-v1\n";
+    static const char paid_prelude[] = "orbapp-paid-v1\n";   /* M1f, docs/signing.md §3 */
+    int paid = 0;
     uint8_t *msg = s_buf; /* 14 + slug + ver + 64 + 2, all far below 4 KB */
     size_t slug_len, ver_len;
 
@@ -727,25 +730,30 @@ static void app_check_unlocked(orb_sig_read_fn rd, void *ctx, size_t file_len,
         return;
     }
     hex_lower(s_hash, 32, s_hex);
-    msg_len = 0;
-    memcpy(msg + msg_len, prelude, sizeof(prelude) - 1);
-    msg_len += sizeof(prelude) - 1;
-    memcpy(msg + msg_len, slug, slug_len);
-    msg_len += slug_len;
-    msg[msg_len++] = '\n';
-    memcpy(msg + msg_len, version, ver_len);
-    msg_len += ver_len;
-    msg[msg_len++] = '\n';
-    memcpy(msg + msg_len, s_hex, 64);
-    msg_len += 64;
-    msg[msg_len++] = '\n';
+    /* M1f: the same record may sign the paid message instead (docs/signing.md §3).
+     * Both messages share everything after the prelude, so the tail is laid down
+     * once after the longer prelude's room and each hash takes its own prelude. */
     r = ORB_SIG_OK;
-    {
+    for (int pass = 0; pass < 2 && r == ORB_SIG_OK; pass++) {
+        const char *pre = pass ? paid_prelude : prelude;
+        const size_t pre_len = pass ? sizeof(paid_prelude) - 1 : sizeof(prelude) - 1;
+        msg_len = 0;
+        memcpy(msg + msg_len, pre, pre_len);
+        msg_len += pre_len;
+        memcpy(msg + msg_len, slug, slug_len);
+        msg_len += slug_len;
+        msg[msg_len++] = '\n';
+        memcpy(msg + msg_len, version, ver_len);
+        msg_len += ver_len;
+        msg[msg_len++] = '\n';
+        memcpy(msg + msg_len, s_hex, 64);
+        msg_len += 64;
+        msg[msg_len++] = '\n';
         mbedtls_sha256_context sha;
         mbedtls_sha256_init(&sha);
         if (mbedtls_sha256_starts(&sha, 0) != 0 ||
             mbedtls_sha256_update(&sha, msg, msg_len) != 0 ||
-            mbedtls_sha256_finish(&sha, s_hash) != 0) {
+            mbedtls_sha256_finish(&sha, pass ? s_hash_paid : s_hash) != 0) {
             r = ORB_SIG_NOMEM;
         }
         mbedtls_sha256_free(&sha);
@@ -778,6 +786,12 @@ static void app_check_unlocked(orb_sig_read_fn rd, void *ctx, size_t file_len,
                 mbedtls_pk_free(&pk);
             } else {
                 ok = verify_p256(&keys[i], s_hash, s_trailer + off) == 0;
+                /* M1f: an app-role record that does not sign the free message may
+                 * sign the paid one; only a record that signs neither is tampered. */
+                if (!ok && verify_p256(&keys[i], s_hash_paid, s_trailer + off) == 0) {
+                    ok = 1;
+                    paid = 1;
+                }
             }
             if (!ok) {
                 verdict(v, ORB_SIG_TAMPERED, "the signature does not match the app");
@@ -793,7 +807,40 @@ static void app_check_unlocked(orb_sig_read_fn rd, void *ctx, size_t file_len,
     }
     if (!accepted) {
         v->result = ORB_SIG_UNSIGNED; /* no record from a trusted key of its role */
+    } else {
+        v->paid = paid;               /* any trusted app record over the paid message */
     }
+}
+
+/* M1f: one detached P-256 signature over `msg` by the trusted key of `role` whose id
+ * is `key_id` (a licence, docs/signing.md §6). */
+orb_sig_result_t orb_sig_p256_check(int role, const uint8_t key_id[32], const uint8_t *msg,
+                                    size_t msg_len, const uint8_t rs[64],
+                                    const orb_trusted_key_t *keys, size_t nkeys)
+{
+    uint8_t hash[32];
+    mbedtls_sha256_context sha;
+    int found = -1;
+    if (role != 2 || key_id == NULL || msg == NULL || rs == NULL) {
+        return ORB_SIG_UNTRUSTED;      /* only the app role signs licences */
+    }
+    for (size_t i = 0; i < nkeys; i++) {
+        if ((int) keys[i].role == role && memcmp(keys[i].id, key_id, 32) == 0) {
+            found = (int) i;
+            break;
+        }
+    }
+    if (found < 0) {
+        return ORB_SIG_UNTRUSTED;
+    }
+    mbedtls_sha256_init(&sha);
+    if (mbedtls_sha256_starts(&sha, 0) != 0 || mbedtls_sha256_update(&sha, msg, msg_len) != 0 ||
+        mbedtls_sha256_finish(&sha, hash) != 0) {
+        mbedtls_sha256_free(&sha);
+        return ORB_SIG_NOMEM;
+    }
+    mbedtls_sha256_free(&sha);
+    return verify_p256(&keys[found], hash, rs) == 0 ? ORB_SIG_OK : ORB_SIG_TAMPERED;
 }
 
 void orb_sig_fw_check(orb_sig_read_fn rd, void *ctx, size_t file_len,

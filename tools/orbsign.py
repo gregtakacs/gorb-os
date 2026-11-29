@@ -55,6 +55,11 @@ TRAILER_MAGIC = b"ORBSIG01"
 TRAILER_MIN = 120           # header(4) + one P-256 record(36+64) + footer(16)
 TRAILER_MAX = 1700          # header(4) + four release records(4*420) + footer(16)
 MSG_PRELUDE = b"orbapp-sig-v1\n"
+PAID_PRELUDE = b"orbapp-paid-v1\n"     # M1f: the same record, signed over the paid message
+LICENCE_PRELUDE = b"orbapp-licence-v1\n"
+HOLDER_PRELUDE = b"orb-holder-v1\n"
+LIC_FIXED = 119                       # ver kind issued holder slug_len key_id sig, slug apart
+SLUG_RE = re.compile(r"\A[a-z0-9_-]{1,31}\Z")
 SUMS_PRELUDE = b"orb-release-sums-v1\n"
 HEX64 = re.compile(r"\A[0-9a-f]{64}\Z")
 SIG_KEYS = {"format", "alg", "key", "sig"}
@@ -69,8 +74,9 @@ class Fail(Exception):
 class Verdict(Exception):
     """A checker's answer: (word, why, role, key_id)."""
 
-    def __init__(self, word, why="", role=0, key_id=b""):
+    def __init__(self, word, why="", role=0, key_id=b"", paid=False):
         self.word, self.why, self.role, self.key_id = word, why, role, key_id
+        self.paid = paid
         super().__init__(word)
 
 
@@ -156,7 +162,7 @@ def load_role_keys(keys_dir):
 
 def fmt_verdict(v):
     if v.word == "ok":
-        return "ok %s %s" % (ROLE_NAMES[v.role], v.key_id.hex())
+        return "ok %s %s%s" % (ROLE_NAMES[v.role], v.key_id.hex(), " paid" if v.paid else "")
     if v.word in ("unsigned", "untrusted"):
         return v.word
     return "%s: %s" % (v.word, v.why)
@@ -257,13 +263,16 @@ def orb_cmd(sub, argv, cwd=None):
 
     if sub in ("sign-image", "sign-app"):
         keys = _all_flags(argv, "--key")
-        files = _rest(argv, "--key")
+        paid = "--paid" in argv
+        if paid and sub != "sign-app":
+            raise Fail("--paid marks an app, not an image")
+        files = _rest([a for a in argv if a != "--paid"], "--key")
         if len(keys) == 0 or len(files) != 2:
-            raise Fail("%s wants --key PRIV [more] IN OUT" % sub)
+            raise Fail("%s wants --key PRIV [more] [--paid] IN OUT" % sub)
         if sub == "sign-image":
             n = sign_image(path(files[0]), path(files[1]), keys)
         else:
-            n = sign_app(path(files[0]), path(files[1]), keys)
+            n = sign_app(path(files[0]), path(files[1]), keys, paid=paid)
         return 0, "%s: %d signature record%s\n" % (sub, n, "" if n == 1 else "s")
 
     if sub == "sign-sums":
@@ -292,6 +301,36 @@ def orb_cmd(sub, argv, cwd=None):
                           load_role_keys(path(kd) if kd else "keys"))
         return (0 if v.word == "ok" else 3 if v.word == "unsigned" else 1), \
             fmt_verdict(v) + "\n"
+
+    if sub == "holder-of":
+        if len(argv) != 1:
+            raise Fail("holder-of wants one account id")
+        return 0, holder_of(argv[0]).hex() + "\n"
+
+    if sub == "sign-licence":
+        key = _flag(argv, "--key")
+        slug = _flag(argv, "--slug")
+        holder = _flag(argv, "--holder")
+        issued = _flag(argv, "--issued")
+        if not key or slug is None or holder is None or issued is None or \
+                len(_rest(argv, "--key", "--slug", "--holder", "--issued")) != 0:
+            raise Fail("sign-licence wants --key PRIV --slug SLUG --holder HEX32 --issued N")
+        if not re.fullmatch(r"[0-9a-f]{32}", holder) or not re.fullmatch(r"[0-9]{1,10}", issued):
+            raise Fail("--holder is 32 lower-case hex and --issued a number")
+        return 0, b64url(sign_licence(load_private(path(key)), slug, bytes.fromhex(holder),
+                                      int(issued))) + "\n"
+
+    if sub == "verify-licence":
+        kd = _flag(argv, "--keys-dir")
+        files = _rest(argv, "--keys-dir")
+        if len(files) != 1:
+            raise Fail("verify-licence wants --keys-dir DIR FILE")
+        text = _read(path(files[0])).decode("ascii", "replace").strip()
+        try:
+            v = licence_check(b64url_strict(text), load_role_keys(path(kd) if kd else "keys"))
+        except Verdict as e:
+            v = e
+        return (0 if v.word == "ok" else 1), fmt_licence(v) + "\n"
 
     raise Fail("unknown subcommand %s" % sub)
 
@@ -661,9 +700,9 @@ def app_trailer_parse(data):
     return parse_app_trailer(data)
 
 
-def app_message(slug, version, body):
-    """The exact signed message bytes (docs/signing.md §3)."""
-    return (MSG_PRELUDE + slug.encode("latin-1") + b"\n" + version.encode("latin-1")
+def app_message(slug, version, body, paid=False):
+    """The exact signed message bytes (docs/signing.md §3; paid: M1f, §3's paid message)."""
+    return ((PAID_PRELUDE if paid else MSG_PRELUDE) + slug.encode("latin-1") + b"\n" + version.encode("latin-1")
             + b"\n" + hashlib.sha256(body).hexdigest().encode("ascii") + b"\n")
 
 
@@ -708,23 +747,31 @@ def app_check(data, keys, slug=None, version=None):
     elif slug != hdr["slug"] or (version or "") != hdr["version"]:
         raise Verdict("tampered", "the claimed identity is not the header's own")
     msg = app_message(hdr["slug"], hdr["version"], body)
+    paid_msg = app_message(hdr["slug"], hdr["version"], body, paid=True)
     win = None
+    paid = False
     for role, alg, sig_len, kid, sig in recs:
         for krole, der, pub in keys:
             if krole != role or key_id_of_der(der) != kid:
                 continue
-            if not verify_message(pub, msg, sig):
+            if verify_message(pub, msg, sig):
+                pass
+            elif role == 2 and verify_message(pub, paid_msg, sig):
+                paid = True          # M1f: only an app-role record can carry the paid mark
+            else:
                 raise Verdict("tampered", "the signature does not match the app")
             if win is None:
                 win = Verdict("ok", role=role, key_id=kid)
     if win is not None:
+        win.paid = paid
         return win
     return Verdict("unsigned", "no record from a key this orb trusts")
 
 
-def sign_app(in_path, out_path, key_paths):
+def sign_app(in_path, out_path, key_paths, paid=False):
     """Strip a well-formed trailer (refuse a damaged one), append one record
-    per key — role from the key type: RSA-3072 release, P-256 app."""
+    per key — role from the key type: RSA-3072 release, P-256 app. paid (M1f):
+    sign the paid message; app keys only, a release key never marks an app paid."""
     with open(in_path, "rb") as f:
         data = f.read()
     try:
@@ -734,11 +781,13 @@ def sign_app(in_path, out_path, key_paths):
         if v.word == "damaged":
             raise Fail("%s: refusing to sign over a damaged trailer" % in_path)
     hdr = orbapp.parse_header(data)  # Fail if this body is not a container
-    msg = app_message(hdr["slug"], hdr["version"], data)
+    msg = app_message(hdr["slug"], hdr["version"], data, paid=paid)
     recs = []
     for path in key_paths:
         key = load_private(path)
         der = spki_der(key)
+        if paid and isinstance(key, rsa.RSAPrivateKey):
+            raise Fail("%s: only an app key (P-256) signs a paid app" % path)
         if isinstance(key, rsa.RSAPrivateKey):
             if key.private_numbers().public_numbers.n.bit_length() != 3072 or \
                key.private_numbers().public_numbers.e != 65537:
@@ -750,6 +799,80 @@ def sign_app(in_path, out_path, key_paths):
     with open(out_path, "wb") as f:
         f.write(data + build_trailer(recs))
     return len(recs)
+
+
+# ---- M1f licences (docs/signing.md §6) ----------------------------------------
+
+def holder_of(account_id):
+    """The 16-byte account tag a licence names: sha256("orb-holder-v1\n" + id)[0:16]."""
+    return hashlib.sha256(HOLDER_PRELUDE + account_id.encode("utf-8")).digest()[:16]
+
+
+def licence_message(slug, holder, issued):
+    """The exact bytes a licence signature covers."""
+    return (LICENCE_PRELUDE + slug.encode("ascii") + b"\n" + holder.hex().encode("ascii")
+            + b"\n" + str(issued).encode("ascii") + b"\n")
+
+
+def b64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def b64url_strict(text):
+    """Decode unpadded base64url, refusing anything a canonical encoder would not write."""
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", text) or len(text) % 4 == 1:
+        raise Verdict("malformed", "the licence is not base64url")
+    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    if b64url(raw) != text:
+        raise Verdict("malformed", "the licence is not canonical base64url")
+    return raw
+
+
+def sign_licence(key, slug, holder, issued):
+    """The licence bytes (docs/signing.md §6) for one app and one holder, signed by `key`."""
+    if not SLUG_RE.match(slug):
+        raise Fail("%r is not an app slug" % slug)
+    if len(holder) != 16 or not 0 <= issued <= 0xFFFFFFFF:
+        raise Fail("a holder is 16 bytes and issued a u32")
+    if not isinstance(key, ec.EllipticCurvePrivateKey):
+        raise Fail("only an app key (P-256) signs a licence")
+    kid = key_id_of_der(spki_der(key))
+    sig = sign_message(key, licence_message(slug, holder, issued))
+    return (bytes([1, 1]) + struct.pack("<I", issued) + holder + bytes([len(slug)])
+            + slug.encode("ascii") + kid + sig)
+
+
+def licence_check(raw, keys):
+    """Parse and verify licence bytes; returns Verdict("ok") carrying .slug .holder .issued,
+    or raises the refusal: malformed, unknown, untrusted, tampered."""
+    if len(raw) < LIC_FIXED + 1 or len(raw) > LIC_FIXED + 31:
+        raise Verdict("malformed", "the licence is not a licence's length")
+    if raw[0] != 1 or raw[1] != 1:
+        raise Verdict("unknown", "the licence is a format or kind this build does not read")
+    issued = struct.unpack_from("<I", raw, 2)[0]
+    holder = raw[6:22]
+    n = raw[22]
+    if len(raw) != LIC_FIXED + n:
+        raise Verdict("malformed", "the licence's length is not its slug's")
+    slug = raw[23:23 + n].decode("latin-1")
+    if not SLUG_RE.match(slug):
+        raise Verdict("malformed", "the licence names no app slug")
+    kid = raw[23 + n:55 + n]
+    sig = raw[55 + n:]
+    for krole, der, pub in keys:
+        if krole == 2 and key_id_of_der(der) == kid:
+            if not verify_message(pub, licence_message(slug, holder, issued), sig):
+                raise Verdict("tampered", "the licence's signature does not match it")
+            v = Verdict("ok", role=2, key_id=kid)
+            v.slug, v.holder, v.issued = slug, holder, issued
+            return v
+    raise Verdict("untrusted", "the licence is signed by a key this orb does not trust for apps")
+
+
+def fmt_licence(v):
+    if v.word == "ok":
+        return "ok %s %s %d %s" % (v.slug, v.holder.hex(), v.issued, v.key_id.hex())
+    return "%s: %s" % (v.word, v.why)
 
 
 # ---- release sums (docs/signing.md §4) ---------------------------------------

@@ -46,6 +46,7 @@ typedef struct {
     int      role;          /* ORB_KEY_* of the verifying key, 0 if none */
     uint8_t  key_id[32];    /* the verifying key's id, zero if none */
     size_t   body_len;      /* app: bytes before the trailer; firmware: signed length */
+    int      paid;          /* app, OK only: a trusted app record signs the paid message (M1f) */
     char     why[112];      /* one sentence for the owner, "" on OK; never echoes file bytes */
 } orb_sig_verdict_t;
 
@@ -68,6 +69,14 @@ void orb_sig_fw_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
 void orb_sig_app_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
                        const char *slug, const char *version,
                        const orb_trusted_key_t *keys, size_t nkeys, orb_sig_verdict_t *v);
+
+/* M1f (docs/signing.md §6): a detached ECDSA P-256 signature `rs` over `msg` by the
+ * trusted key of `role` (only 2, app, is accepted) whose id is `key_id`. OK, UNTRUSTED
+ * (no such key of that role, or a role other than app), TAMPERED, or NOMEM. Not locked:
+ * it touches no static scratch. */
+orb_sig_result_t orb_sig_p256_check(int role, const uint8_t key_id[32], const uint8_t *msg,
+                                    size_t msg_len, const uint8_t rs[64],
+                                    const orb_trusted_key_t *keys, size_t nkeys);
 
 const char *orb_sig_result_name(orb_sig_result_t r);   /* "ok","unsigned","untrusted",... */
 

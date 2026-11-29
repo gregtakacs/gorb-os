@@ -276,12 +276,12 @@ def parse_header_app(path):
     return hdr["slug"], hdr["version"]
 
 
-def app_sign_bytes(data, key_names, keys_dir=None, workdir=None):
+def app_sign_bytes(data, key_names, keys_dir=None, workdir=None, paid=False):
     src = os.path.join(workdir, "in.orbapp")
     dst = os.path.join(workdir, "out.orbapp")
     with open(src, "wb") as f:
         f.write(data)
-    argv = ["sign-app"]
+    argv = ["sign-app"] + (["--paid"] if paid else [])
     for k in key_names:
         argv += ["--key", os.path.join(PRIVATE, k)]
     argv += [src, dst]
@@ -459,6 +459,49 @@ def app_cases(drivers, workdir):
     rs0s = rebuild_app_trailer(sa, lambda r: [[r[0][0], r[0][1], r[0][2], r[0][3],
                                                r[0][4][32:] and b"\x00" * 64]])
     app_case("ecdsa-s0", drivers, workdir, rs0s, slug, version, "tampered")
+
+
+def paid_cases(drivers, workdir):
+    """M1f (docs/signing.md §3): the paid message. Both checkers say `paid` exactly when a
+    trusted app record signs it, never for a free one, and a pre-M1f checker (the v1
+    message only) finds the paid record tampered."""
+    plain = open(os.path.join(FIX, "plain.orbapp"), "rb").read()
+    slug, version = parse_header_app(os.path.join(FIX, "plain.orbapp"))
+    AA, AB = "TEST-ONLY-app-a.pem", "TEST-ONLY-app-b.pem"
+    ka, kb = kid_of(AA), kid_of(AB)
+    pa = app_sign_bytes(plain, [AA], workdir=workdir, paid=True)
+    fa = app_sign_bytes(plain, [AA], workdir=workdir)
+    app_case("paid-a", drivers, workdir, pa, slug, version, "ok app %s paid" % ka)
+    exact = lambda line: line == "ok app %s" % ka      # noqa: E731
+    path = os.path.join(workdir, "free.orbapp")
+    with open(path, "wb") as f:
+        f.write(fa)
+    check("c  free app carries no paid mark", exact(drivers["trusted"].verdict("app", path, slug, version)))
+    check("py free app carries no paid mark",
+          exact(py_line("verify-app", ["--keys-dir", TRUSTED, path])[1]))
+    os.unlink(path)
+    app_case("paid-body-flipped", drivers, workdir, flip(pa, 300), slug, version, "tampered")
+    app_case("paid-b-aonly", drivers, workdir,
+             app_sign_bytes(plain, [AB], workdir=workdir, paid=True), slug, version,
+             "unsigned", aonly=True)
+    app_case("paid-other-slug", drivers, workdir, pa, slug + "x", version, "tampered", claim=True)
+    # a paid record beside a free one from another trusted key: paid (the stricter answer)
+    pb = app_sign_bytes(plain, [AB], workdir=workdir, paid=True)
+    mixed = rebuild_app_trailer(fa, lambda r: r + [list(x) for x in orbsign.parse_app_trailer(pb)[1]])
+    app_case("free-a-paid-b", drivers, workdir, mixed, slug, version, "ok app %s paid" % ka)
+    del kb
+    # H14: what a pre-M1f orb computes (the v1 message only) does not verify the paid record
+    body_len, recs = orbsign.parse_app_trailer(pa)
+    pub = [k for r, der, k in orbsign.load_role_keys(TRUSTED) if orbsign.key_id_of_der(der) == recs[0][3]][0]
+    check("pre-M1f: the paid record fails the v1 message",
+          not orbsign.verify_message(pub, orbsign.app_message(slug, version, pa[:body_len]), recs[0][4]))
+    check("the paid record passes the paid message",
+          orbsign.verify_message(pub, orbsign.app_message(slug, version, pa[:body_len], paid=True), recs[0][4]))
+    try:
+        app_sign_bytes(plain, ["TEST-ONLY-release-a.pem"], workdir=workdir, paid=True)
+        check("sign-app --paid refuses a release key", False)
+    except (orbsign.Fail, AssertionError):
+        check("sign-app --paid refuses a release key", True)
 
 
 # ---- release sums (docs/signing.md §4) — Python side only --------------------
@@ -1039,6 +1082,7 @@ def main(argv):
     else:
         firmware_cases(drivers, workdir)
         app_cases(drivers, workdir)
+        paid_cases(drivers, workdir)
         short_rs_cases(drivers, workdir)
         sums_cases(workdir)
         version_cases(drivers)

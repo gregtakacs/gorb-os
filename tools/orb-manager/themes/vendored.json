@@ -4,31 +4,31 @@
     {
       "file": "pomodoro-scope.orbtheme",
       "app": "pomodoro",
-      "app_version": "v1.9.5",
-      "sha256": "0598b201c629431f0a39b49fbdb09dfbacb573b3e4a6710ae94cfb4b761f5d1e",
-      "release": "pomodoro-v1.9.5",
-      "mirror": "pomodoro-v1.9.5-scope.orbtheme",
-      "source": "gregtakacs/orb-apps pomodoro-v1.9.5, default re-baked as wc-design (8159342)",
+      "app_version": "v1.9.6",
+      "sha256": "f5a8e339635e41b400a92c3b3b349e3cc24d3f5c36cce4de67c342285e14a88b",
+      "release": "pomodoro-v1.9.6",
+      "mirror": "pomodoro-v1.9.6-scope.orbtheme",
+      "source": "gregtakacs/orb-apps pomodoro-v1.9.6 (efeea0f)",
       "licence": "the theme (its design and art): CC0 1.0, shared by @gregtakacs on Orb Studio; the app's code stays proprietary, free to use with gorb-os"
     },
     {
       "file": "radar-scope.orbtheme",
       "app": "radar",
-      "app_version": "v1.9.5",
-      "sha256": "75e9c5c7db9aba13355835277a40c904cb68ab67fe63e307d476c52c09d5fd9f",
-      "release": "radar-v1.9.5",
-      "mirror": "radar-v1.9.5-scope.orbtheme",
-      "source": "gregtakacs/orb-apps radar-v1.9.5 (be8a1e3)",
+      "app_version": "v1.9.6",
+      "sha256": "65dc5e2a81664441a5982368acb20738ff4ba4b3995a18a73dce34923a555eef",
+      "release": "radar-v1.9.6",
+      "mirror": "radar-v1.9.6-scope.orbtheme",
+      "source": "gregtakacs/orb-apps radar-v1.9.6 (efeea0f)",
       "licence": "the theme (its design and art): CC0 1.0, shared by @gregtakacs on Orb Studio; the app's code stays proprietary, free to use with gorb-os"
     },
     {
       "file": "weather-scope.orbtheme",
       "app": "weather",
-      "app_version": "v1.9.5",
-      "sha256": "ab2b6ac6c79a6080628fab2169f8c22b053cdde51236bd90a0e0bfd6ac1c6c6e",
-      "release": "weather-v1.9.5",
-      "mirror": "weather-v1.9.5-scope.orbtheme",
-      "source": "gregtakacs/orb-apps weather-v1.9.5 (be8a1e3)",
+      "app_version": "v1.9.6",
+      "sha256": "7daf9bc50a2c695c1850ba29049cd26491d97cda176313562f2c2557b66ad5c2",
+      "release": "weather-v1.9.6",
+      "mirror": "weather-v1.9.6-scope.orbtheme",
+      "source": "gregtakacs/orb-apps weather-v1.9.6 (efeea0f)",
       "licence": "the theme (its design and art): CC0 1.0, shared by @gregtakacs on Orb Studio; the app's code stays proprietary, free to use with gorb-os"
     }
   ]

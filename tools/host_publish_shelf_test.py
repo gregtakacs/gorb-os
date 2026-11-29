@@ -22,9 +22,10 @@ version and a stale container header are the release's failure, not the site's; 
 false app is invisible; a duplicate answer is `already published`, not a failure; bad
 --site/--tag are usage errors that dial nothing; GITHUB_STEP_SUMMARY gets the table appended
 after what was there; and across every case the token string never appears in any output.
-And the vendored shelf apps (docs/specs/vendored-shelf-design.md): a vendored.json row is
-published on its own version, measured against the previous release's manifest, told to
-re-vendor when its header disagrees, and a tag whose manifest does not parse fails.
+And the vendored shelf apps (docs/specs/vendored-shelf-design.md): since ruling Q1 a vendored.json
+row is never posted — orb-apps publishes it — but reported and counted apart, and a tag whose
+manifest does not parse still fails. --shelf DIR (release-flow-design §2.7) posts DIR's bytes, not
+the tag's tree's, and fails an app DIR lacks.
 """
 import http.server
 import importlib.util
@@ -408,13 +409,14 @@ def cases(s, site, host):
     s.ok("one table row per shelf app", len(rows) == 2, str(rows))
     s.ok("the summary holds no token", TOKEN not in body)
 
-    # 14. vendored shelf apps (docs/specs/vendored-shelf-design.md): no apps/<slug>/, the version
-    #     is the row's in vendored.json at the tag and at the previous release. The real weather
-    #     container stands in for a vendored build (header slug weather, its own stamp).
+    # 14. vendored shelf apps (docs/specs/vendored-shelf-design.md): never posted since ruling Q1
+    #     (release-flow-design §2.7) — orb-apps publishes them — each reported and counted apart,
+    #     whatever its row says, raised, lowered or disagreeing with a container.
     def vend(slug, ver):
-        return {"tools/orb-manager/apps/vendored.json": json.dumps({"format": 1, "apps": [
-            {"slug": slug, "version": ver, "sha256": "0" * 64, "source": "test fixture",
-             "licence": "test fixture", "os_min": None}]})}
+        return {"tools/orb-manager/apps/vendored.json": json.dumps({"format": 2, "apps": [
+            {"slug": slug, "version": ver, "sha256": "0" * 64, "release": "%s-%s" % (slug, ver),
+             "commit": "ab" * 20, "mirror": "%s-%s.orbapp" % (slug, ver), "notices": None,
+             "editor_modules": [], "licence": "test fixture", "os_min": None}]})}
     vrepo = make_repo("vendored", [
         (both(app_files("clock", BASEV["clock"], blob=CONT["clock"]),
               dict(vend("weather", "v1.0.0"),
@@ -423,22 +425,40 @@ def cases(s, site, host):
         (vend("weather", "v0.0.1"), ["v1.0.2"]),
     ])
     n = hits(site)
-    script(site, (200, {"status": "live", "version": BASEV["weather"]}))
     rc, out, err = run_publish(vrepo, ["--site", host, "--tag", "v1.0.1"])
-    s.exits("a raised vendored row posts", rc, 0)
-    s.exact("the vendored app is published on its row's version", out, "weather %s: live" % BASEV["weather"])
+    s.exits("a raised vendored row is no failure", rc, 0)
+    s.exact("the vendored app is reported, not posted", out,
+            "weather %s: not published: orb-apps publishes this" % BASEV["weather"])
     s.exact("the source-built app beside it is unchanged", out,
             "clock %s: not published: %s unchanged since v1.0.0" % (BASEV["clock"], BASEV["clock"]))
-    s.ok("the vendored upload is its committed container",
-         hits(site) == n + 1 and site["hits"][-1]["body"] == CONT["weather"], "%d new hits" % (hits(site) - n))
-    rc, out, err = run_publish(vrepo, ["--site", host, "--tag", "v1.0.0", "--dry-run"], token=None)
-    s.exact("a vendored row whose header says otherwise is told to re-vendor", out,
-            "weather v1.0.0: failed: the shelf container says weather %s, vendored.json says weather "
-            "v1.0.0: re-vendor it (tools/vendor_app.py)" % HDRV["weather"])
+    s.exact("the counts name the vendored row apart", out,
+            "shelf apps: 0 published, 1 unchanged, 0 failed, 1 vendored (orb-apps publishes them)")
+    s.ok("nothing reached the site", hits(site) == n, "%d new hits" % (hits(site) - n))
     rc, out, err = run_publish(vrepo, ["--site", host, "--tag", "v1.0.2", "--dry-run"], token=None)
-    s.exits("a lowered vendored row", rc, 1)
-    s.exact("a lowered vendored row is measured against the previous manifest", out,
-            "weather v0.0.1: failed: v0.0.1 is lower than %s at v1.0.1" % BASEV["weather"])
+    s.exits("a lowered vendored row is not this repo's to judge any more", rc, 0)
+    s.exact("and is reported the same way", out, "weather v0.0.1: not published: orb-apps publishes this")
+
+    # 14b. --shelf DIR: the bytes come from the run's embeds, not the tag's tree
+    shelf = tempfile.mkdtemp(prefix="publish-shelf-dir-")
+    with open(os.path.join(shelf, "clock.orbapp"), "wb") as f:
+        f.write(CONT["clock"])
+    srepo = make_repo("shelfdir", [
+        (app_files("clock", "v0.0.1"), ["v1.0.0"]),
+        (app_files("clock", BASEV["clock"], blob=b"not the bytes to post"), ["v1.0.1"]),
+    ])
+    n = hits(site)
+    script(site, (200, {"status": "live", "version": BASEV["clock"]}))
+    rc, out, err = run_publish(srepo, ["--site", host, "--tag", "v1.0.1", "--shelf", shelf])
+    s.exits("--shelf posts a raised app", rc, 0)
+    s.ok("the upload is DIR's container, not the tag's committed bytes",
+         hits(site) == n + 1 and site["hits"][-1]["body"] == CONT["clock"], "%d new hits" % (hits(site) - n))
+    os.remove(os.path.join(shelf, "clock.orbapp"))
+    rc, out, err = run_publish(srepo, ["--site", host, "--tag", "v1.0.1", "--shelf", shelf, "--dry-run"], token=None)
+    s.exits("--shelf without the app's file fails", rc, 1)
+    s.exact("and names the directory", out, "clock %s: failed: no clock.orbapp in %s" % (BASEV["clock"], shelf))
+    rc, out, err = run_publish(srepo, ["--site", host, "--tag", "v1.0.1", "--shelf", os.path.join(shelf, "nope")])
+    s.exits("--shelf that is not a directory is a usage error", rc, 2)
+    os.rmdir(shelf)
     broken = make_repo("vendored-broken", [
         (both(app_files("clock", BASEV["clock"], blob=CONT["clock"]),
               {"tools/orb-manager/apps/vendored.json": "{not json"}), ["v1.0.0"]),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """publish_shelf.py — a release posts its raised shelf apps to the site (SH1, rulings 45 and 57).
 
-    publish_shelf.py --site HOST --tag TAG [--root DIR] [--dry-run]
+    publish_shelf.py --site HOST --tag TAG [--shelf DIR] [--root DIR] [--dry-run]
 
 The shelf apps are ordinary apps on the site now (ruling 45), owned by the owner's developer
 account, and one developer token publishes every app that account owns (ruling 57) — so this
@@ -13,6 +13,14 @@ through `apps/sdk/orbsdk.py publish`, the same client an outside developer runs 
 whose `apps/<slug>/version.txt` went up since that previous release. An app that did not move
 is already on the site under that stamp; posting it again would be noise, so it is reported
 unchanged and not sent. Everything the site answers comes back as one line per app.
+
+Vendored rows (vendored.json) are never posted (orb-os-net ruling Q1, 2026-11-22; release-flow-
+design §2.7): orb-apps is the one publisher of the closed apps, from its own release, so each row is
+reported `not published: orb-apps publishes this` and counted apart.
+
+The container bytes: --shelf DIR reads `<slug>.orbapp` from DIR — the release run's own
+`signed-embeds` artifact, since the tree commits no shelf file any more (release-flow §4) — and
+without it the tag's committed container is read with `git show` (every tag before the switch).
 
 Every app is judged before anything is sent: a version.txt the release forgot to raise, a
 container whose header still carries the old stamp (`run make apps`), a version that went
@@ -76,16 +84,11 @@ def git_text(root, *args):
     return None if raw is None else raw.decode("utf-8", "replace")
 
 
-def vendored_version(root, rev, slug):
-    """A vendored app's version in REV's vendored.json, or None (no manifest there, no row)."""
-    raw = git_show(root, rev, vendored_apps.MANIFEST_GIT)
-    return check_app_versions.vendored_version(None if raw is None else raw.decode("utf-8", "replace"), slug)
-
-
-def shelf_apps(root, tag):
+def shelf_apps(root, tag, shelf=None):
     """(slug, version, container bytes-or-None, vendored) for every shelf app in the tag's tree,
     by slug: each "shelf": true app of apps/, and each row of the tag's vendored.json
-    (docs/specs/vendored-shelf-design.md), whose version is its row's."""
+    (docs/specs/vendored-shelf-design.md), whose version is its row's. An in-tree app's bytes are
+    `shelf`/<slug>.orbapp when a directory is given, else the tag's committed container."""
     out = []
     raw = git_bytes(root, "ls-tree", "--name-only", tag, "apps/") or b""
     for entry in raw.decode("utf-8", "replace").splitlines():
@@ -103,7 +106,11 @@ def shelf_apps(root, tag):
             continue
         ver = git_show(root, tag, "apps/%s/version.txt" % slug)
         ver = "absent" if ver is None else ver.decode("utf-8", "replace").strip()
-        blob = git_show(root, tag, "%s/%s.orbapp" % (SHELF_DIR, slug))
+        if shelf is not None:
+            p = os.path.join(shelf, slug + ".orbapp")
+            blob = open(p, "rb").read() if os.path.isfile(p) else None
+        else:
+            blob = git_show(root, tag, "%s/%s.orbapp" % (SHELF_DIR, slug))
         out.append((slug, ver, blob, False))
     raw = git_show(root, tag, vendored_apps.MANIFEST_GIT)
     if raw is not None:
@@ -116,8 +123,7 @@ def shelf_apps(root, tag):
             if "error" in r:
                 out.append((r["slug"], r["version"], None, r["error"]))
                 continue
-            blob = git_show(root, tag, "%s/%s.orbapp" % (SHELF_DIR, r["slug"]))
-            out.append((r["slug"], r["version"], blob, True))
+            out.append((r["slug"], r["version"], None, True))      # never read: never posted
     return sorted(out, key=lambda t: t[0])
 
 
@@ -142,6 +148,14 @@ def previous_release(root, tag):
     return best
 
 
+VENDORED = "not published: orb-apps publishes this"
+SHELF_FROM = []                     # the --shelf directory, for the words (main sets it)
+
+
+def shelf_where(tag):
+    return SHELF_FROM[0] if SHELF_FROM else "%s at %s" % (SHELF_DIR, tag)
+
+
 def stamped(hdr_v, ver):
     """The header stamp is version.txt plus the content hash (make_factory_apps' comment);
     agreement means the stamp's base is this app's version."""
@@ -151,20 +165,18 @@ def stamped(hdr_v, ver):
 def judge(root, tag, prev, slug, ver, blob, vendored=False):
     """The verdict for one app before any request: has its version gone up, and do its bytes
     answer to that promise? Returns (header, None) for a raised app or (None, outcome line).
-    A vendored app's version, then and now, is its row's in vendored.json; a string in place of
-    `vendored` is the tag's manifest refusing to parse."""
+    A vendored row is never posted (ruling Q1: orb-apps publishes it); a string in place of
+    `vendored` is the tag's manifest refusing to parse, which fails the release."""
     if isinstance(vendored, str):
         return None, "failed: %s" % vendored
+    if vendored:
+        return None, VENDORED
     cur = parse_version(ver)
     if cur is None:
-        return None, "failed: %s says %s, which is not vX.Y.Z" % (
-            "vendored.json" if vendored else "version.txt", ver)
+        return None, "failed: version.txt says %s, which is not vX.Y.Z" % ver
     if prev:
-        if vendored:
-            at = vendored_version(root, prev, slug)
-        else:
-            at = git_show(root, prev, "apps/%s/version.txt" % slug)
-            at = None if at is None else at.decode("utf-8", "replace").strip()
+        at = git_show(root, prev, "apps/%s/version.txt" % slug)
+        at = None if at is None else at.decode("utf-8", "replace").strip()
         prev_k = parse_version(at or "")
         if at is not None and prev_k is not None:
             if cur == prev_k:
@@ -174,15 +186,12 @@ def judge(root, tag, prev, slug, ver, blob, vendored=False):
         # absent there, or stamped with something unparseable: nothing to measure against,
         # so the app counts as raised — the site keeps its own review either way.
     if blob is None:
-        return None, "failed: no %s/%s.orbapp at %s" % (SHELF_DIR, slug, tag)
+        return None, "failed: no %s.orbapp in %s" % (slug, shelf_where(tag))
     try:
         hdr = orbapp.parse_header(blob)
     except ValueError as e:
         return None, "failed: %s.orbapp: %s" % (slug, e)
     if hdr["slug"] != slug or not stamped(hdr.get("version") or "", ver):
-        if vendored:
-            return None, ("failed: the shelf container says %s %s, vendored.json says %s %s: "
-                          "re-vendor it (tools/vendor_app.py)" % (hdr["slug"], hdr.get("version") or "", slug, ver))
         return None, ("failed: the shelf container says %s %s, apps/%s/version.txt says %s: "
                       "run make apps" % (hdr["slug"], hdr.get("version") or "", slug, ver))
     return hdr, None
@@ -239,6 +248,8 @@ def main(argv=None):
     ap.add_argument("--tag", required=True, help="the release tag to publish")
     ap.add_argument("--root", default=os.path.abspath(os.path.join(HERE, os.pardir)),
                     help="the repository to read (default: this checkout)")
+    ap.add_argument("--shelf", metavar="DIR",
+                    help="read each in-tree app's .orbapp from DIR (the run's signed embeds), not the tag's tree")
     ap.add_argument("--dry-run", action="store_true",
                     help="report what would go; ask for no token, send no request")
     a = ap.parse_args(argv)
@@ -252,6 +263,11 @@ def main(argv=None):
         sys.stderr.write("publish_shelf: %s is not a commit in %s\n" % (a.tag, root))
         return 2
 
+    if a.shelf is not None:
+        if not os.path.isdir(a.shelf):
+            sys.stderr.write("publish_shelf: --shelf %s is not a directory\n" % a.shelf)
+            return 2
+        SHELF_FROM[:] = [a.shelf]
     prev = previous_release(root, a.tag)
     token = os.environ.get("ORB_SITE_TOKEN") or ""
     no_token = not token and not a.dry_run
@@ -260,7 +276,7 @@ def main(argv=None):
     # failure and must not hide behind a site's silence
     rows = []                                    # [slug, version, outcome], slug order
     raised = []                                  # (row index, slug, container bytes)
-    for slug, ver, blob, vendored in shelf_apps(root, a.tag):
+    for slug, ver, blob, vendored in shelf_apps(root, a.tag, a.shelf):
         hdr, verdict = judge(root, a.tag, prev, slug, ver, blob, vendored)
         if verdict:
             rows.append([slug, ver, verdict])
@@ -286,16 +302,19 @@ def main(argv=None):
             rows[idx][2] = outcome               # nothing else the child said is ever printed
 
     print("shelf apps for %s on %s, against %s" % (a.tag, a.site, prev or "no earlier release"))
-    published = unchanged = failed = 0
+    published = unchanged = failed = vendored = 0
     for slug, ver, outcome in rows:
         print("%s %s: %s" % (slug, ver, outcome))
         if outcome in ("live", "pending review", "skipped by the site", "already published"):
             published += 1
+        elif outcome == VENDORED:
+            vendored += 1
         elif outcome.startswith("not published: "):
             unchanged += 1
         elif outcome.startswith("failed: ") or outcome.startswith("refused: "):
             failed += 1
-    print("shelf apps: %d published, %d unchanged, %d failed" % (published, unchanged, failed))
+    print("shelf apps: %d published, %d unchanged, %d failed%s"
+          % (published, unchanged, failed, ", %d vendored (orb-apps publishes them)" % vendored if vendored else ""))
     if no_token:
         print("::notice::ORB_SITE_TOKEN is not set, so no shelf app was published to %s "
               "(RELEASING.md)" % a.site)

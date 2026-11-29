@@ -330,6 +330,8 @@ def lints(files):
        "bump(&s_st.skips);" in fn_body(glue, "static bool ensure_conn(void)") and "WK_MIN_LARGEST   1536" in files["main/net/orb_reach.c"])
     ck("studio: the session holds the channel before its first step and lets it go when it ends",
        re.search(r"if \(session_on\(\)\) \{\s*orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*session_step\(\);\s*if \(!session_on\(\)\) \{\s*session_close\(\);\s*orb_reach_release\(ORB_REACH_BY_STUDIO\);", st_task))
+    ck("studio: a session stopped from the menu lets the channel go once the task sees it off",
+       re.search(r"\n        session_close\(\);\s*(?:/\*.*?\*/\s*)?orb_reach_release\(ORB_REACH_BY_STUDIO\);\s*if \(s_checkin_at", st_task, re.S))
     ck("studio: the check-in and the seed order hold it too",
        re.search(r"orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*checkin\(\);", st_task) and
        re.search(r"orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*run_order\(\);", st_task))
@@ -367,6 +369,9 @@ MUTATIONS = [
     ("glue: a hold from the studio task leaves the connection open", "main/net/orb_reach.c",
      "        if (s_open) { bump(&s_st.closes); close_all(); }\n        return;\n    }\n    if (had", "        return;\n    }\n    if (had"),
     ("studio: the check-in without the hold", "main/net/orb_studio.c", "            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in", "            (void)0;       /* SV 2a: and for the check-in"),
+    ("studio: a menu stop keeps the channel held", "main/net/orb_studio.c",
+     "         * release above, so let the channel go here too (a release is idempotent) */\n        orb_reach_release(ORB_REACH_BY_STUDIO);",
+     "         * release above, so let the channel go here too (a release is idempotent) */\n        (void)0;"),
     ("jobs: no hold", "main/app/orb_jobs.c", "        orb_reach_hold(ORB_REACH_BY_JOB);", "        (void)0;"),
 ]
 

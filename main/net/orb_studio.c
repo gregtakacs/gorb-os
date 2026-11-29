@@ -2414,6 +2414,9 @@ static void studio_task(void *arg)
             continue;
         }
         session_close();
+        /* SV 2a: a session stopped from another task (the menu's Leave Studio Mode) never passes the
+         * release above, so let the channel go here too (a release is idempotent) */
+        orb_reach_release(ORB_REACH_BY_STUDIO);
         if (s_checkin_at && now_us() >= s_checkin_at) {
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in and its seed */
             checkin();

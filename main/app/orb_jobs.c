@@ -39,6 +39,7 @@
 #include "esp_timer.h"
 #include "orb_svc.h"        /* orb_svc_note_clean_reboot: an owned reboot bills nobody */
 #include "orb_restart.h"    /* F8: the reboot names its reason in RTC memory first */
+#include "orb_reach.h"       /* SV 2a: one TLS connection at a time: the wake closes for a job */
 
 static const char *TAG = "jobs";
 
@@ -80,7 +81,9 @@ static void job_worker(void *arg)
         if (xQueueReceive(s_q, &j, portMAX_DELAY) != pdTRUE) continue;
         /* Run with the gate still closed: a job that finishes and a second post
          * from the LVGL task must not interleave, or two walks hit one card. */
+        orb_reach_hold(ORB_REACH_BY_JOB);    /* SV 2a: the wake channel's wait closes for the job */
         j.fn(j.arglen ? j.arg : NULL);
+        orb_reach_release(ORB_REACH_BY_JOB);
         ESP_LOGI(TAG, "job done, %u B stack never used",
                  (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)));
         s_busy = false;

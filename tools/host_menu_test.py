@@ -642,6 +642,11 @@ static void orb_studio_describe(char *out, unsigned outsz)
 static bool orb_studio_checkin_enabled(void) { return g_st_checkin; }
 static void orb_studio_set_checkin(bool on) { g_st_checkin = on; }
 static void orb_studio_notice(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_st_notice); }
+/* SV 2a: the wake channel's switch (orb_wake.h), kept as the module keeps it. */
+static bool g_wk_reach = true;
+static int  g_wk_sets;
+static bool orb_reach_reachable(void) { return g_wk_reach; }
+static void orb_reach_set_reachable(bool on) { g_wk_reach = on; g_wk_sets++; }
 
 /* WL LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §5): the link's doors, kept as the
  * module keeps them — a press that starts only for a hand and stops for any press, a leave that
@@ -1468,10 +1473,11 @@ int main(void)
     g_st_notice[0] = 0;
     menu_view_apply_input(0, true);
     ck("the STUDIO MODE row opens its page at the session row", s_pg == &s_pages[PG_STUDIO] && s_cur == 0);
-    ck("R1: the page is the session, the setting, the notice and back: no usage-data row",
-       page_rows() == 4 && !strcmp(rowline(0), "off - press to start") &&
+    ck("R1: the page is the session, the setting, the reach switch, the notice and back: no usage-data row",
+       page_rows() == 5 && !strcmp(rowline(0), "off - press to start") &&
        !strcmp(rowline(1), "check for updates: on") &&
-       !strcmp(rowline(2), "check for updates now") && !strcmp(rowline(3), "<- back"));
+       !strcmp(rowline(2), "reachable remotely: on") &&
+       !strcmp(rowline(3), "check for updates now") && !strcmp(rowline(4), "<- back"));
     ck("the page names itself", !strcmp(title_studio(), "STUDIO MODE") &&
        !strcmp(page_hint(), "push: designs from the site reach this orb"));
     menu_view_apply_input(0, true);
@@ -1488,15 +1494,21 @@ int main(void)
     ck("the check for updates toggles off", !g_st_checkin && !strcmp(rowline(1), "check for updates: off"));
     menu_view_apply_input(0, true);
     ck("and on", g_st_checkin);
+    /* SV 2a: Reachable remotely, default on, toggles through the wake channel's own setter */
+    s_cur = 2; g_wk_reach = true; g_wk_sets = 0; menu_view_apply_input(0, true);
+    ck("SV 2a: reachable remotely toggles off", !g_wk_reach && g_wk_sets == 1 &&
+       !strcmp(rowline(2), "reachable remotely: off") && g_st_starts == 1 && !g_st_on);
+    menu_view_apply_input(0, true);
+    ck("SV 2a: and on again", g_wk_reach && g_wk_sets == 2 && !strcmp(rowline(2), "reachable remotely: on"));
     snprintf(g_st_notice, sizeof g_st_notice, "weather v1.9.1 available");
-    ck("the check-in's notice shows on its row", !strcmp(rowline(2), "weather v1.9.1 available - update"));
-    s_cur = 2; menu_view_apply_input(0, true);
+    ck("the check-in's notice shows on its row", !strcmp(rowline(3), "weather v1.9.1 available - update"));
+    s_cur = 3; menu_view_apply_input(0, true);
     ck("its press opens a session that asks for updates", g_st_on && g_st_ask && g_st_starts == 2);
     g_st_on = false; g_st_linked = false; s_cur = 0;
     ck("not linked, the row says so", !strcmp(rowline(0), "not linked: set up at /setup"));
     menu_view_apply_input(0, true);
     ck("and a press starts nothing", !g_st_on && g_st_starts == 2);
-    s_cur = 3; menu_view_apply_input(0, true);
+    s_cur = 4; menu_view_apply_input(0, true);
     ck("back from STUDIO MODE lands on its top row", s_pg == &s_pages[PG_TOP] && s_cur == 6);
     g_st_linked = true; g_st_notice[0] = 0;
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
@@ -4296,7 +4308,9 @@ def main():
     for _m, _k in (("ORB_MENU_W_LINK_ACCOUNT", "orb.link.row-account"),
                    ("ORB_MENU_W_STUDIO_MODE", "orb.link.row-studio"),
                    ("ORB_MENU_W_STUDIO_LEAVE", "orb.link.row-studio-leave"),
-                   ("ORB_MENU_W_STUDIO_LEAVE_ROW", "orb.link.studio-leave-row")):
+                   ("ORB_MENU_W_STUDIO_LEAVE_ROW", "orb.link.studio-leave-row"),
+                   ("ORB_MENU_W_REACH_ON", "orb.link.reach-on"),        # SV 2a
+                   ("ORB_MENU_W_REACH_OFF", "orb.link.reach-off")):
         _mir = re.search(r'#define %s\s+"((?:[^"\\]|\\.)*)"' % _m, menu_src)
         ck_ = _mir and _mir.group(1) == _wtxt.get(_k, {}).get("text")
         check("words: %s mirrors %s byte for byte" % (_m, _k), bool(ck_),

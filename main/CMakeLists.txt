@@ -160,6 +160,10 @@ idf_component_register(
         # O3 delivery (docs/specs/o3-delivery-firmware.md): Studio Mode, the work poll, the
         # report, the check-in; the core is pure C, compiled verbatim by tools/host_studio_test.py.
         "net/orb_studio_core.c"
+        # SV 2a (orb-os-net docs/specs/services-design.md §5): the wake channel's wait loop and
+        # its pure core (request, answer reader, verdicts, bench lines: tools/host_reach_test.py).
+        "net/orb_reach.c"
+        "net/orb_reach_core.c"
         "net/orb_studio.c"
         # SH (orb-os-net sh-design §10, T5): the face-time meter the check-in's holds.themes
         # carries - the pure rule and table (tools/host_face_time_test.py) and its glue.

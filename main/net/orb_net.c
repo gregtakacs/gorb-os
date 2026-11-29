@@ -102,6 +102,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_sd_dma.h"
 #include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
 #include "orb_theme.h"
+#include "orb_reach.h"       /* SV 2a: the wake channel: closed for an upload, counted in the status */
 #include "orb_boot_words.h"
 #if CONFIG_ORB_USB_MTP || CONFIG_ORB_USB_MSC
 #include "orb_usb_mtp.h"   /* §13.3: the share window has no console, so status is its only witness */
@@ -2654,7 +2655,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1334 B, full 6540 B, against the
+     * frame grows past what is claimed here. Plain 1334 B, full 6987 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
      * that block beside them — %s of true or false, so the full frame moved 6364 →
@@ -2668,9 +2669,10 @@ static esp_err_t h_status(httpd_req_t *req)
      * "host" (the .local name, 2026-11-22) took 54 B of each, to 1284 and 6364 B; BF10's
      * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B; v1.9.8's "keys" (the
      * API-key switch, %s of true or false) took 50 B of each, to 1334 and 6468 B, and the full frame's "pace" (v1.9.8, three u32) 72 B
-     * more, to 6540 B: the plain
-     * frame keeps about 5.8 KB of headroom, the full frame about 750 B — the full frame is
-     * still the one to size a new diagnostic against. */
+     * more, to 6540 B; SV 2a's "wake" object (the wake channel's bench counters, a 448 B
+     * buffer) 447 B more at most, to 6987 B: the plain
+     * frame keeps about 5.8 KB of headroom, the full frame about 180 B; the full frame is
+     * still the one to size a new diagnostic against, and the next one needs a bigger buffer. */
     EXT_RAM_BSS_ATTR static char json[7168];
 
     /* Which A/B slot is running, and whether the bootloader still considers it
@@ -2991,6 +2993,15 @@ static esp_err_t h_status(httpd_req_t *req)
     int cv_state = 0;
     uint32_t cv_fails = 0, cv_rec = 0;
     orb_bg_canvas_state(&cv_state, &cv_fails, &cv_rec);
+    /* SV 2a: the wake channel's counters, the same numbers as its minute line on the serial log */
+    EXT_RAM_BSS_ATTR static char wake_json[448];
+    {
+        orb_reach_stats_t ws;
+        orb_reach_stats(&ws);
+        const int wn = orb_reach_core_json(wake_json, sizeof wake_json - 1, &ws);
+        if (wn > 0) { wake_json[wn] = ','; wake_json[wn + 1] = '\0'; }
+        else wake_json[0] = '\0';
+    }
     uint32_t pace_asks = 0, pace_runs = 0, pace_floor = 0;
     orb_sched_pace(&pace_asks, &pace_runs, &pace_floor);
     const int n = snprintf(json, sizeof(json),
@@ -3098,6 +3109,8 @@ static esp_err_t h_status(httpd_req_t *req)
         "\"rst\":%d,\"rst_name\":\"%s\",\"dev_mode\":%s,%s%s"
         /* v1.9.8: the dial's pace (orb_sched_pace): what the theme asks, what the glass runs */
         "\"pace\":{\"asks\":%lu,\"runs\":%lu,\"floor\":%lu},"
+        /* SV 2a: the wake channel's bench counters (orb_reach_core_json, ~360 B at most) */
+        "%s"
         "\"auth\":1,\"keys\":%s,\"boot\":\"%s\",\"apps\":%s}",
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
@@ -3169,6 +3182,7 @@ static esp_err_t h_status(httpd_req_t *req)
         rst, rst_nm, orb_sigstore_devmode() ? "true" : "false", panic_json ? panic_json : "",
         photo_json ? photo_json : "",
         (unsigned long)pace_asks, (unsigned long)pace_runs, (unsigned long)pace_floor,
+        wake_json,
         ORB_AUTH_KEYS_JSON, boot32,              /* v1.9.8: the API-key switch */
         apps_json ? apps_json : "[{\"error\":\"ledger unavailable\"}]");
 
@@ -6270,9 +6284,11 @@ static esp_err_t h_ota_body(httpd_req_t *req)
  * it for their time budget (orb_io_window.h). */
 static esp_err_t h_ota(httpd_req_t *req)
 {
+    orb_reach_hold(ORB_REACH_BY_LAN);     /* SV 2a: the wake channel's wait closes first */
     orb_io_heavy_begin();
     const esp_err_t e = h_ota_body(req);
     orb_io_heavy_end();
+    orb_reach_release(ORB_REACH_BY_LAN);
     return e;
 }
 
@@ -10056,10 +10072,16 @@ static bool bulk_claim(void)
         if (!s_bulk_free) return false;
         xSemaphoreGive(s_bulk_free);
     }
-    return xSemaphoreTake(s_bulk_free, pdMS_TO_TICKS(BULK_WAIT_MS)) == pdTRUE;
+    if (xSemaphoreTake(s_bulk_free, pdMS_TO_TICKS(BULK_WAIT_MS)) != pdTRUE) return false;
+    orb_reach_hold(ORB_REACH_BY_LAN);     /* SV 2a: one body on the card, and the wake's wait closed */
+    return true;
 }
 
-static void bulk_release(void) { xSemaphoreGive(s_bulk_free); }
+static void bulk_release(void)
+{
+    orb_reach_release(ORB_REACH_BY_LAN);
+    xSemaphoreGive(s_bulk_free);
+}
 
 /* O3: the same lane for Studio Mode's downloads (orb_net.h). */
 bool orb_net_bulk_take(uint32_t wait_ms)

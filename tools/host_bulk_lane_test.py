@@ -81,6 +81,11 @@ static int xTaskCreateWithCaps(void (*fn)(void *), const char *n, unsigned st, v
 static void xTaskNotifyGive(TaskHandle_t t) { (void)t; g_notified++; }
 static unsigned ulTaskNotifyTake(int c, unsigned t) { (void)c; (void)t; return 1; }
 static void *heap_caps_malloc(size_t n, int caps) { (void)caps; return malloc(n); }
+/* SV 2a: the wake channel's hold, which the lane takes with the body and gives back with it */
+#define ORB_REACH_BY_LAN 2u
+static int g_reach_held;
+static void orb_reach_hold(unsigned who) { (void)who; g_reach_held++; }
+static void orb_reach_release(unsigned who) { (void)who; g_reach_held--; }
 /* the digest core: a counter per context, so the test sees which one each read fed */
 typedef struct { int fed; bool armed, bad; } orb_auth_body_t;
 static bool orb_auth_body_feed(orb_auth_body_t *b, const void *p, size_t n) { (void)p; b->fed += (int)n; return true; }

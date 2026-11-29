@@ -783,6 +783,9 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
         } else if (key_is(&t, "work")) {      /* OM F1 (§3.2): the check-in's work-is-waiting */
             if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) goto bad;
             u->work = r == ORB_JSON_TRUE;
+        } else if (key_is(&t, "wait")) {      /* SV 2a (services-design §5.2): hold GET /wait */
+            if (!once(&seen, 32) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) goto bad;
+            u->wait = r == ORB_JSON_TRUE;
         } else if (key_is(&t, "seed")) {      /* BF13: the check-in's too */
             /* Skipped whole here and read alone after: a broken seed drops the seed, never the
              * answer (the prompt still comes). A second seed drops both. */

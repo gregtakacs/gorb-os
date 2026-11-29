@@ -7,6 +7,7 @@
 #   make check          every check that needs no board: host suites, apps, hub, editor
 #   make firmware       idf.py build (needs ESP-IDF v5.4 sourced: . ~/esp/esp-idf/export.sh)
 #   make apps           re-bake the shelf apps into tools/orb-manager/apps/
+#   make embeds         fill the hub's gitignored embed paths: firmware, shelf apps, themes (EMBED_FROM=DIR)
 #   make hub            build tools/orb-manager/bin/orb-manager for this machine
 #   make sdk            write build/orb-sdk-<version>.tar.gz, the standalone app SDK
 #   make dist           the hub's release archives (unsigned), into tools/orb-manager/bin/dist/
@@ -45,7 +46,7 @@ BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # so every stage of a run shares this one writable dir under the host's uid.
 BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
-.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
+.PHONY: embeds check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -75,7 +76,7 @@ check-sandbox:
 	    tail -5 $(SANDBOX_LOG); fail=1; fi; \
 	done; exit $$fail
 	tools/orb_version.sh --self-test
-	@# the hub's bundle guard compares the committed firmware bundle with build/; a slice that
+	@# the hub's bundle guard compares the embedded firmware bundle with build/; a slice that
 	@# changes main/ always differs until the ship step repacks it, so the guard is off here only
 	@echo "SKIP hub bundle guard: a slice that changes main/ differs from the committed bundle until its ship step runs make -C tools/orb-manager firmware; make check arms it"
 	$(MAKE) --no-print-directory check-apps check-editor
@@ -331,6 +332,16 @@ firmware:
 
 apps:
 	$(PYTHON) tools/make_factory_apps.py
+
+## embeds: fill Orb Manager's embed paths (tools/make_embeds.py; release-flow-design §11.4) — the
+## firmware bundle, the in-tree shelf apps (make apps), the vendored apps and themes by their pins
+## (vendor_app.py --fetch-pinned from the public mirror; ORB_VENDOR_MIRROR overrides it) and the
+## in-tree themes (make rebake-shelf where Docker is, else the reference release's). They are
+## gitignored build outputs, never committed. EMBED_FROM=DIR takes DIR's firmware/, apps/ and
+## themes/ files first (make dev writes dist/dev). No token is needed.
+EMBED_FROM ?=
+embeds:
+	$(PYTHON) tools/make_embeds.py $(if $(EMBED_FROM),--from "$(EMBED_FROM)")
 
 hub:
 	$(MAKE) -C tools/orb-manager manager

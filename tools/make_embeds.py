@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""make_embeds.py — fill Orb Manager's gitignored embed paths (`make embeds`, release-flow §11.4).
+
+    python3 tools/make_embeds.py [--from DIR] [--mirror SRC] [--keys-dir DIR]
+
+Since the release flow (docs/specs/release-flow-design.md §4) the repository commits no built
+binary. What the hub compiles in — tools/orb-manager/internal/firmware/bundle/orb-firmware.zip,
+tools/orb-manager/apps/*.orbapp and tools/orb-manager/themes/*.orbtheme — is a build output, made
+by the release's own jobs in CI and by this command on a contributor's machine. Each kind comes
+from the first source that has it:
+
+  firmware   --from DIR's firmware/orb-firmware*.zip (one file: `make dev`'s output, or a
+             bootstrap copy); else a current `idf.py build` in build/ (`make -C tools/orb-manager
+             firmware`, which packs and checks it); else the embed already there, kept; else the
+             reference release's orb-firmware-<tag>.zip, its sha256 held to that release's
+             sha256sums.txt and the sums' signature verified against keys/ (tools/orbsign.py).
+  in-tree    `make apps` (tools/make_factory_apps.py, clang 21), then --from DIR's
+  apps       apps/<slug>.orbapp or apps/<slug>-dev-*.orbapp over the fresh build, when given.
+  vendored   tools/vendor_app.py --fetch-pinned from the mirror (--mirror, else $ORB_VENDOR_MIRROR,
+  apps and   else the public vendored-shelf prerelease): every pin's sha256 held. Never from
+  themes     --from: a vendored file is only ever its pin's bytes.
+  in-tree    --from DIR's themes/<file>; else the file already there when its design names the
+  themes     app's release (rebake_shelf.py's own staleness rule); else `make rebake-shelf APPS=...`
+             in the pinned baker when Docker is on PATH; else the reference release's
+             orb-shelf-<tag>.zip (verified as the firmware is), with a note that those are the
+             released bakes.
+
+The reference release is ruling 39's: the newest vX.Y.Z tag reachable from HEAD. Its files are
+read from https://github.com/gregtakacs/gorb-os/releases/download/<tag>/ (ORB_RELEASE_DOWNLOAD
+names another https base or a local directory holding <tag>/<file>). Nothing here needs a token.
+
+Exit 0 when every embed path is filled, 1 when one could not be (each refusal in words), 2 for
+bad arguments. Then `make -C tools/orb-manager manager` (or `run`, `check`).
+"""
+import argparse
+import glob
+import hashlib
+import io
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, os.pardir))
+sys.path.insert(0, HERE)
+import vendor_app                   # noqa: E402
+import vendored_apps as va          # noqa: E402
+
+BUNDLE_REL = os.path.join("tools", "orb-manager", "internal", "firmware", "bundle", "orb-firmware.zip")
+RELEASE_DOWNLOAD = "https://github.com/gregtakacs/gorb-os/releases/download/"
+RELEASE_ENV = "ORB_RELEASE_DOWNLOAD"
+
+
+class EmbedError(RuntimeError):
+    """A kind that could not be filled, worded for the person running make embeds."""
+
+
+def reference_tag():
+    """Ruling 39's reference: the newest vX.Y.Z tag reachable from HEAD, or None."""
+    import check_app_versions          # noqa: E402  (loads the SDK; only when a release is needed)
+    return check_app_versions.newest_release_tag()
+
+
+def release_file(tag, name, keys_dir, src=None):
+    """One asset of the published release `tag`, its sha256 held to that release's
+    sha256sums.txt and the sums' release signature verified against `keys_dir`. EmbedError for a
+    missing file, a sums line that is not there or differs, and a signature that does not verify."""
+    base = src or os.environ.get(RELEASE_ENV) or RELEASE_DOWNLOAD
+    if "://" in base:
+        base = base.rstrip("/") + "/" + tag
+    else:
+        base = os.path.join(base, tag)
+    try:
+        m = vendor_app.Mirror(base)
+        data, sums, sig = m.get(name), m.get("sha256sums.txt"), m.get("sha256sums.txt.sig")
+    except va.VendorError as e:
+        raise EmbedError(str(e))
+    for what, b in ((name, data), ("sha256sums.txt", sums), ("sha256sums.txt.sig", sig)):
+        if b is None:
+            raise EmbedError("the release %s has no %s (%s)" % (tag, what, m))
+    try:
+        import orbsign                  # noqa: E402  (needs the cryptography package)
+    except ImportError as e:
+        raise EmbedError("checking %s's signed sums needs tools/orbsign.py with the cryptography package (%s)"
+                         % (tag, e))
+    try:
+        v = orbsign.verify_sum(sums, sig, tag, orbsign.load_role_keys(keys_dir))
+    except orbsign.Verdict as e:
+        v = e
+    if v.word != "ok":
+        raise EmbedError("%s's sha256sums.txt.sig does not verify against %s: %s"
+                         % (tag, keys_dir, orbsign.fmt_verdict(v)))
+    want = None
+    for ln in sums.decode("utf-8", "replace").splitlines():
+        parts = ln.split()
+        if len(parts) == 2 and parts[1].lstrip("*") in (name, "./" + name):
+            want = parts[0]
+    if want is None:
+        raise EmbedError("%s's signed sha256sums.txt does not list %s" % (tag, name))
+    got = hashlib.sha256(data).hexdigest()
+    if got != want:
+        raise EmbedError("%s from %s: sha256 %s is not the signed sums' %s" % (name, tag, got, want))
+    return data
+
+
+def _write(rel, data):
+    path = os.path.join(ROOT, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".embeds-tmp"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def from_files(src, sub, pattern):
+    return sorted(glob.glob(os.path.join(src, sub, pattern))) if src else []
+
+
+def firmware(src, keys_dir):
+    """The firmware bundle; returns the line saying where it came from."""
+    got = from_files(src, "firmware", "orb-firmware*.zip")
+    if len(got) > 1:
+        raise EmbedError("%s/firmware holds %d bundles (%s): leave one" % (src, len(got), ", ".join(map(os.path.basename, got))))
+    if got:
+        with open(got[0], "rb") as f:
+            _write(BUNDLE_REL, f.read())
+        return "firmware: %s (from %s)" % (BUNDLE_REL, got[0])
+    if os.path.isfile(os.path.join(ROOT, "build", "flasher_args.json")):
+        r = subprocess.run(["make", "--no-print-directory", "-C", os.path.join(ROOT, "tools", "orb-manager"), "firmware"])
+        if r.returncode:
+            raise EmbedError("make -C tools/orb-manager firmware failed on this clone's build/ (a -dirty build is "
+                             "refused: commit, or remove build/ to take the reference release's bundle)")
+        return "firmware: %s (packed from build/)" % BUNDLE_REL
+    if os.path.isfile(os.path.join(ROOT, BUNDLE_REL)):
+        return "firmware: %s kept (no build/ and no --from; delete it to take the reference release's)" % BUNDLE_REL
+    tag = reference_tag()
+    if tag is None:
+        raise EmbedError("no firmware: no --from DIR/firmware, no idf.py build in build/, and no vX.Y.Z release "
+                         "tag reachable from HEAD to fetch one from (git fetch --tags)")
+    _write(BUNDLE_REL, release_file(tag, "orb-firmware-%s.zip" % tag, keys_dir))
+    return "firmware: %s (the released orb-firmware-%s.zip, its signed sums verified)" % (BUNDLE_REL, tag)
+
+
+def in_tree_apps(src):
+    r = subprocess.run([sys.executable, os.path.join(HERE, "make_factory_apps.py")], capture_output=True, text=True)
+    if r.returncode:
+        raise EmbedError("make apps failed:\n%s" % (r.stdout + r.stderr).strip())
+    lines = [r.stdout.strip()]
+    for path in from_files(src, "apps", "*.orbapp"):
+        base = os.path.basename(path)[:-len(".orbapp")]
+        slug = base.split("-dev-")[0]
+        target = os.path.join(va.SHELF_REL, slug + ".orbapp")
+        if not os.path.isfile(os.path.join(ROOT, target)):
+            raise EmbedError("%s names no shelf app of this tree (%s is not built here)" % (path, slug))
+        with open(path, "rb") as f:
+            _write(target, f.read())
+        lines.append("app: %s (from %s)" % (target, path))
+    return lines
+
+
+def vendored(mirror):
+    try:
+        return vendor_app.fetch_pinned(ROOT, vendor_app.mirror_from(mirror), ROOT)
+    except va.VendorError as e:
+        raise EmbedError("the vendored shelf:\n  " + str(e).replace("\n", "\n  "))
+
+
+def in_tree_themes(src, keys_dir, docker=None):
+    import rebake_shelf                 # noqa: E402  (DEFAULTS and the staleness rule)
+    lines, need = [], []
+    for slug, fname in sorted(rebake_shelf.DEFAULTS.items()):
+        rel = os.path.join(va.THEMES_REL, fname)
+        given = from_files(src, "themes", fname)
+        if given:
+            with open(given[0], "rb") as f:
+                _write(rel, f.read())
+            lines.append("theme: %s (from %s)" % (rel, given[0]))
+        elif rebake_shelf.stale(slug):
+            need.append(slug)
+        else:
+            lines.append("theme: %s kept (made with %s %s)" % (rel, slug, rebake_shelf.app_version(slug)))
+    if not need:
+        return lines
+    if docker is None:
+        docker = shutil.which("docker")
+    if docker:
+        r = subprocess.run(["make", "--no-print-directory", "-C", ROOT, "rebake-shelf", "APPS=" + " ".join(need)])
+        if r.returncode:
+            raise EmbedError("make rebake-shelf APPS='%s' failed" % " ".join(need))
+        return lines + ["theme: %s baked in the pinned baker" % ", ".join(rebake_shelf.DEFAULTS[s] for s in need)]
+    tag = reference_tag()
+    if tag is None:
+        raise EmbedError("no baker for %s: no Docker (make rebake-shelf), no --from DIR/themes, and no release tag "
+                         "to take the released bakes from" % ", ".join(need))
+    data = release_file(tag, "orb-shelf-%s.zip" % tag, keys_dir)
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        for slug in need:
+            fname = rebake_shelf.DEFAULTS[slug]
+            _write(os.path.join(va.THEMES_REL, fname), zf.read(fname))
+    except (zipfile.BadZipFile, KeyError) as e:
+        raise EmbedError("orb-shelf-%s.zip does not carry the theme: %s" % (tag, e))
+    lines.append("theme: %s from orb-shelf-%s.zip — the RELEASED bakes (no Docker here to bake them); "
+                 "make rebake-shelf where Docker is to bake this tree's"
+                 % (", ".join(rebake_shelf.DEFAULTS[s] for s in need), tag))
+    return lines
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="make_embeds.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--from", dest="src", metavar="DIR",
+                    help="take firmware/, apps/ and themes/ files from DIR first (EMBED_FROM; make dev writes dist/dev)")
+    ap.add_argument("--mirror", metavar="SRC", help="the vendored mirror (default: $ORB_VENDOR_MIRROR, else the public one)")
+    ap.add_argument("--keys-dir", default=os.path.join(ROOT, "keys"),
+                    help="the pinned keys a fetched release's sums are verified against (default: keys/)")
+    a = ap.parse_args(argv)
+    if a.src and not os.path.isdir(a.src):
+        sys.stderr.write("make_embeds: --from %s is not a directory\n" % a.src)
+        return 2
+    src = os.path.abspath(a.src) if a.src else None
+    fails = []
+    for step in (lambda: [firmware(src, a.keys_dir)], lambda: in_tree_apps(src), lambda: vendored(a.mirror),
+                 lambda: in_tree_themes(src, a.keys_dir)):
+        try:
+            for ln in step():
+                print(ln)
+        except EmbedError as e:
+            fails.append(str(e))
+    for f in fails:
+        sys.stderr.write("refused: %s\n" % f)
+    if fails:
+        return 1
+    print("embeds: every embed path filled; next make -C tools/orb-manager manager (or check)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

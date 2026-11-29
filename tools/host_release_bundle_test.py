@@ -7,19 +7,19 @@ the stamp refuses it - A21.2; a hub whose embedded bundle hashes differently fro
 release asset refuses to compile - A21.1). What this file guards is the wiring around
 it, which no in-process test can reach:
 
-  1 release.yml runs one firmware build: the firmware job carries no need on build,
-    the sign job needs the firmware job (it takes that job's signed file as the built-in
-    bundle and never re-signs it), the build job needs both, and idf.py is invoked exactly
-    once in the workflow.
-  2 the build job overwrites the embedded bundle with the dist-firmware artifact
-    (download into embed-staging, cp over internal/firmware/bundle/) and refuses the
-    pair unless the digests match (--digest-check, --want computed from the artifact).
-  3 the tag path runs --stamp-check before the IDF build, and release-check.yml
-    re-runs it on the tag with a full fetch.
+  1 release.yml runs one firmware build: the firmware job needs only preflight and makes
+    its checkout a safe directory first, sign-embeds needs the firmware job and is the one
+    place the bundle is signed, the build job needs both, draft needs sign-embeds, and
+    idf.py is invoked exactly once in the workflow (docs/specs/release-flow-design.md §2).
+  2 the build job overwrites the embed paths with the signed-embeds artifact, downloads
+    dist-firmware into embed-staging and refuses the pair unless the digests match
+    (--digest-check, --want computed from the artifact).
+  3 release-check.yml verifies the published firmware and reads its stamp, with a full
+    fetch (the committed bundle and its stamp gate went with the committed binaries).
   4 the Makefile's firmware comment calls the committed bundle a dev convenience and
     the firmware-check target exists, running self-test then stamp-check.
-  5 RELEASING.md tells the tagger both halves: the workflow embeds the run's own
-    build, and a stale bundle still refuses the tag.
+  5 RELEASING.md says the repository commits no built binary and lists the firmware
+    job first.
 
 --mutations plants the relapse each line rules out - the old job order, the missing
 overwrite, a digested check wired to nothing, a stamp gate deleted, a checker that
@@ -107,52 +107,50 @@ def check(files):
 
     fw = job_body(yml, "firmware") or ""
     bd = job_body(yml, "build") or ""
-    sg = job_body(yml, "sign") or ""
-    pb = job_body(yml, "publish") or ""
+    sg = job_body(yml, "sign-embeds") or ""
+    dr = job_body(yml, "draft") or ""
 
-    # 1 one build, and it is the first
-    need(fw and not re.search(r"needs:.*\bbuild\b", fw),
-         "the firmware job needs no build (it is the release's first build)")
-    need(bd and re.search(r"needs: \[[^\]]*firmware[^\]]*\]", bd),
+    # 1 one build, and it is the first (release flow §2.3-2.6)
+    need(fw and re.search(r"needs: \[preflight\]", fw) and not re.search(r"needs:.*\bbuild\b", fw),
+         "the firmware job needs only preflight (it is the release's first build)")
+    need(bd and re.search(r"needs: \[[^\]]*\bfirmware\b[^\]]*\]", bd),
          "the build job needs the firmware job")
-    need(sg and re.search(r"needs: \[[^\]]*firmware[^\]]*\]", sg) and not re.search(r"needs:.*\bbuild\b", sg),
-         "the sign job follows the firmware job, not the build")
-    need(bd and re.search(r"needs: \[[^\]]*\bsign\b[^\]]*\]", bd),
-         "the build job waits for sign (it embeds the signed shelf apps)")
-    need(sg and "sign-bundle" not in sg and "name: dist-firmware" in sg
-         and 'cp "${zips[0]}" tools/orb-manager/internal/firmware/bundle/orb-firmware.zip' in sg
-         and re.search(r"release_bundle_check\.py --digest-check(?!-)", sg),
-         "the sign job embeds the firmware job's signed file and never re-signs the bundle")
-    need(pb and re.search(r"needs: \[[^\]]*sign[^\]]*\]", pb),
-         "publish waits for sign, so unsigned embeds never draft")
+    need(sg and re.search(r"needs: \[[^\]]*\bfirmware\b[^\]]*\]", sg) and not re.search(r"needs:.*\bbuild\b", sg),
+         "sign-embeds follows the firmware job, not the build")
+    need(bd and re.search(r"needs: \[[^\]]*\bsign-embeds\b[^\]]*\]", bd),
+         "the build job waits for sign-embeds (it embeds the signed bundle and shelf)")
+    need(sg and "sign-bundle" in sg and re.search(r"release_bundle_check\.py --digest-check(?!-)", sg)
+         and "out/internal/firmware/bundle/orb-firmware.zip" in sg,
+         "sign-embeds signs the firmware job's file and embeds exactly those bytes, digest-held")
+    need(yml.count("sign-bundle") == sg.count("sign-bundle"),
+         "the bundle is signed in sign-embeds and nowhere else")
+    need(dr and re.search(r"needs: \[[^\]]*\bsign-embeds\b[^\]]*\]", dr),
+         "draft waits for sign-embeds, so unsigned embeds never draft")
     need(len(re.findall(r"^\s+idf\.py build\s*$", yml, re.M)) == 1,
          "idf.py build runs exactly once in the workflow (a real step line)")
+    need(re.search(r"steps:\n(?:\s+#[^\n]*\n)*\s+- name: The checkout is a safe directory\n"
+                   r"\s+run: git config --global --add safe\.directory", fw),
+         "the firmware job's first step makes the checkout a safe directory (v1.9.13)")
 
-    # 2 the embed: download, overwrite, digest-gate (A21.1)
-    need("name: dist-firmware" in bd
-         and "path: tools/orb-manager/embed-staging" in bd,
+    # 2 the embed: download, digest-gate (A21.1)
+    need(re.search(r"name: dist-firmware\n\s+path: tools/orb-manager/embed-staging\n", bd),
          "the build job downloads the release's firmware artifact to embed-staging")
-    need('cp "${zips[0]}" internal/firmware/bundle/orb-firmware.zip' in bd,
-         "the artifact overwrites the embedded bundle before the hub compiles")
+    need("name: signed-embeds" in bd and re.search(r"name: signed-embeds\n\s+path: tools/orb-manager\n", bd),
+         "the signed embeds overwrite the embed paths before the hub compiles")
     need("--digest-check" in bd and "--bundle internal/firmware/bundle" in bd,
          "the embed step runs the digest gate on the embedded bundle")
     need('want=$(sha256sum "${zips[0]}"' in bd,
          "the expected digest comes from the artifact, not from the embed copy")
-    need(bd.find("download-artifact") < bd.find("make release VERSION"),
+    need(bd.find("download-artifact") < bd.find('make release VERSION'),
          "the embed lands before make release compiles the hub")
 
-    # 3 the stamp gate (A21.2) on the tag paths
-    need(re.search(r"--stamp-check(?!-)", fw) and "release_bundle_check.py" in fw,
-         "the firmware job runs the stamp gate")
-    need(re.search(r"working-directory: .[^\n]*\n\s+run: \|\n"
-                   r"\s+python3 tools/release_bundle_check\.py --stamp-check", fw),
-         "the stamp step overrides the manager-dir default cwd to run at the root")
-    need("github.ref_type == 'tag'" in fw,
-         "the stamp gate runs on the tag path")
-    need("--stamp-check" in (job_body(chk, "bundle-stamp") or ""),
-         "release-check.yml re-runs the stamp gate on the tag")
-    need("fetch-depth: 0" in (job_body(chk, "bundle-stamp") or ""),
-         "the release-check stamp job fetches the history the diff needs")
+    # 3 the published firmware, held to its tag (release-check.yml; the committed bundle and
+    #   its stamp gate are gone with the committed binaries)
+    rc = job_body(chk, "firmware") or ""
+    need("verify-bundle" in rc and re.search(r"tools/orbsign\.py image-version \"", rc),
+         "release-check.yml verifies the published firmware and reads its stamp")
+    need("fetch-depth: 0" in rc,
+         "the release-check firmware job fetches the tags the stamp is held to")
 
     # 4 the checker's own rules, executed
     r = checker_run(tool, "--self-test")
@@ -225,10 +223,10 @@ def check(files):
     need("firmware-check:" in mk.splitlines() and "--self-test" in mk
          and "--stamp-check" in mk and "\nfirmware-check:\n" in mk,
          "make firmware-check runs both gates")
-    need("dev convenience" in rel and "firmware-check" in rel,
-         "RELEASING.md tells step 1 both halves of spec 21")
+    need("commits no built binary" in rel.replace("\n", " "),
+         "RELEASING.md says the repository commits no built binary")
     need("`firmware` job runs first" in rel.replace("\n", " "),
-         "RELEASING.md's now-runs paragraph puts firmware first")
+         "RELEASING.md's job list puts firmware first")
 
 
 # The first release tag the stamp gate is held to over the real history (owner, 2026-11-24): the
@@ -256,26 +254,30 @@ CHK = ".github/workflows/release-check.yml"
 TOOL = "tools/release_bundle_check.py"
 
 MUTANTS = {
-    "firmware_back_on_build": (YML, "  firmware:\n    needs: []",
-                               "  firmware:\n    needs: build"),
-    "build_skips_sign": (YML, "needs: [firmware, sign]", "needs: [firmware]"),
-    "build_skips_firmware": (YML, "needs: [firmware, sign]", "needs: [sign]"),
-    "embed_overwrite_gone": (YML,
-                             'cp "${zips[0]}" internal/firmware/bundle/orb-firmware.zip',
-                             'cp "${zips[0]}" bin/dist/orb-firmware-unused.zip'),
-    "embed_downloaded_elsewhere": (YML, "path: tools/orb-manager/embed-staging",
-                                   "path: tools/orb-manager/bin/dist"),
+    "firmware_back_on_build": (YML, "  firmware:\n    needs: [preflight]",
+                               "  firmware:\n    needs: [preflight, build]"),
+    "build_skips_sign": (YML, "needs: [preflight, firmware, shelf, sign-embeds]",
+                         "needs: [preflight, firmware, shelf]"),
+    "build_skips_firmware": (YML, "needs: [preflight, firmware, shelf, sign-embeds]",
+                             "needs: [preflight, shelf, sign-embeds]"),
+    "embed_overwrite_gone": (YML, "name: signed-embeds\n          path: tools/orb-manager\n",
+                             "name: signed-embeds\n          path: tools/orb-manager/unused\n"),
+    "embed_downloaded_elsewhere": (YML, "name: dist-firmware\n          path: tools/orb-manager/embed-staging",
+                                   "name: dist-firmware\n          path: tools/orb-manager/bin/dist"),
     "digest_gate_gone": (YML, "python3 ../../tools/release_bundle_check.py --digest-check",
                          "python3 ../../tools/release_bundle_check.py --no-digest-check"),
-    "sign_digest_gate_gone": (YML, "python3 tools/release_bundle_check.py --digest-check",
-                              "python3 tools/release_bundle_check.py --no-digest-check"),
-    "stamp_gate_gone": (YML, "--stamp-check", "--stamp-check-disabled"),
-    "sign_first_relapse": (YML, "  sign:\n    needs: [firmware]\n", "  sign:\n"),
-    "sign_after_build_relapse": (YML, "  sign:\n    needs: [firmware]\n", "  sign:\n    needs: [build]\n"),
-    "sign_resigns_the_bundle": (YML, "          for app in tools/orb-manager/apps/*.orbapp; do\n            python3 tools/orbsign.py sign-app",
-                                "          python3 tools/orbsign.py sign-bundle --key \"$key\" b b.new\n          for app in tools/orb-manager/apps/*.orbapp; do\n            python3 tools/orbsign.py sign-app"),
-    "publish_ignores_sign": (YML, "needs: [build, sign, windows, macos]",
-                             "needs: [build, windows, macos]"),
+    "sign_digest_gate_gone": (YML, '"$IDF_PYTHON_ENV_PATH/bin/python" tools/release_bundle_check.py --digest-check',
+                              '"$IDF_PYTHON_ENV_PATH/bin/python" tools/release_bundle_check.py --no-digest-check'),
+    "sign_after_build_relapse": (YML, "  sign-embeds:\n    needs: [preflight, firmware, shelf]\n",
+                                 "  sign-embeds:\n    needs: [preflight, build]\n"),
+    "bundle_signed_twice": (YML, "      - name: Firmware stamp\n",
+                            "      - name: Sign again\n        run: python3 ../../tools/orbsign.py sign-bundle --key k a b\n      - name: Firmware stamp\n"),
+    "draft_ignores_sign": (YML, "needs: [preflight, build, sign-embeds, windows, macos]",
+                           "needs: [preflight, build, windows, macos]"),
+    "safe_directory_late": (YML, "      - name: The checkout is a safe directory\n        run: git config --global --add safe.directory \"$GITHUB_WORKSPACE\"\n",
+                            ""),
+    "release_check_job_gone": (CHK, "  firmware:\n", "  firmware-x:\n"),
+    "release_check_reads_no_stamp": (CHK, "tools/orbsign.py image-version", "tools/orbsign.py image-versionx"),
     "stamp_gate_always_refuses": (TOOL, "if diff.returncode == 0:", "if True:"),
     "stamp_gate_inverted": (TOOL, "if diff.returncode == 0:",
                             "if diff.returncode != 0:"),
@@ -284,16 +286,15 @@ MUTANTS = {
     "path_list_narrowed": (TOOL, '    "sdkconfig.defaults",\n', ""),
     "digest_trusts_the_embed_copy": (TOOL, "    want = args.want.strip().lower()",
                                      "    want = digest"),
-    "release_check_job_gone": (CHK, "  bundle-stamp:\n", "  bundle-stamp-x:\n"),
     "make_gate_renamed": ("tools/orb-manager/Makefile",
                           "firmware-check:\n\t@python3",
                           "firmware-checkx:\n\t@python3"),
     "makefile_doc_relapse": ("tools/orb-manager/Makefile",
                              "Dev convenience (docs/specs",
                              "Release prerequisite (docs/specs"),
-    "doc_relapse": ("RELEASING.md", "dev convenience now", "frozen contract now"),
-    "doc_order_relapse": ("RELEASING.md", "`firmware` job runs first",
-                          "`firmware` job runs last"),
+    "doc_relapse": ("RELEASING.md", "commits no built binary", "commits a built binary"),
+    "doc_order_relapse": ("RELEASING.md", "The `firmware` job runs first",
+                          "The `firmware` job runs last"),
 }
 
 

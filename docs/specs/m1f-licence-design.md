@@ -8,6 +8,47 @@ there are no app subscriptions*. A licence therefore **never expires**, has no g
 expiry field. The site half (signing, delivery, the check-in answer) is orb-os-net
 `docs/specs/m1f-licence-design.md`, written against §1 and §2 of this page, which are the contract.
 
+## As built (gorb-os `feat/m1f`, 2026-11-29): where the build differs from the sections below
+
+The sections below are the design as reviewed; these are the changes the build made, each for
+the reason given. Where they disagree, this list is the truth.
+
+1. **Update offers carry no `licence`** (§1.3). The session answer's `licences` map already names
+   every held app, and an update is always of a held app, so one place carries them. The site must
+   therefore name, in `licences`, every slug of the body's `apps` that has a paid copy **or whose
+   offered update is a paid copy**. Work items (new apps) keep their `licence`.
+2. **Long strings**: `orb_json` keeps at most 95 bytes of a string; a licence is up to 200. The
+   reader takes a licence's base64url straight from the body behind the parsed string (it holds no
+   quote and no escape), and refuses anything else (`take_b64_long`, host-tested past 95).
+3. **`OSEAL2` is the same 92 bytes** (§2.4): the flags sit in the word OSEAL1 keeps as zero padding
+   inside the CRC cover. Only the magic and that word differ. A pre-M1f firmware still reads it as
+   damaged (the magic), and an OSEAL1 never reads as paid whatever its padding holds.
+4. **Licences are verified when received, not at boot** (§2.5, risk R6 closed). The boot runs on
+   the main task's 3.5 KB stack, so it parses the stored licences (structure only); a licence is
+   stored only after its signature verified. Editing NVS by hand is past casual.
+5. **The card file is encrypted at its first install, not at filing** (§3.4). Filing runs on the
+   httpd task for a LAN upload, which must not run the ECDSA check; the install already runs K1's
+   check on the worker. Every delivery installs right after filing, so the plain window is the same
+   seconds. A swap cut by a power cut is finished by the boot's card sweep (a `<x>.orbapp.enc`
+   whose `<x>.orbapp` is gone is put in its place; any other `.enc`, and `upload.part`, go).
+6. **No allocation in the card layer**: the GCM context is embedded in `orb_enc_t`, and the one
+   open encrypted file's state and its two chunk buffers are PSRAM statics, guarded by the card lock
+   (the walk's callback may not allocate).
+7. **The notice is the existing held badge** (§2.5, §2.7). BF8's badge already speaks once a boot
+   and on a refused switch to a held app; for a row held for its licence it now says the
+   `orb.lic.glass-*` sentence after the app's title. The `orb.lic.stopped-*` words are not used.
+   Words as shipped: `orb.lic.held-{no-link,none,bad,other,withdrawn}` (apps list, ≤ 44 B),
+   `orb.lic.{no-link,none,bad,other-account,withdrawn,card-other-orb,card-damaged}` (install and
+   report sentences, ≤ 120 B), `orb.lic.glass-{no-link,none,bad,other,withdrawn}` (the badge), and
+   `orb.err.licence` (the install answer's new code, 403; orbfake answers it too).
+8. **The restart is made when nothing is mid-way**: armed by any licence change that moves a paid
+   row's decision, made after the check-in's dial or when a session ends, never during a session or
+   a card job. A row K1 holds for its own reasons never arms it.
+9. **Held rows never load**, whatever cleared their fault word since (a guard in `wasm_row_load`),
+   and the fault-clear door refuses a row held for its licence with the licence sentence.
+10. **`fetch` gains `licence`** in the session body, and `tests/fixtures/studio-shelf-bodies.json`
+    (the site's copy too) carries it.
+
 ## 0. What M1f is, in one screen
 
 - **Not a lockout.** It stops casual sharing so buying is the convenient way. Nothing permanent is
@@ -410,6 +451,12 @@ bench. Nothing waits on it: D12 keeps paid apps private until this firmware ship
 can go to beta beside v1.9.14 because old orbs ignore every new key. M1f branches from `main` and
 merges to `main`; v1.9.15 is cut from `main` once v1.9.14 has merged back.
 
+**R1 in the release notes.** `docs/releases/v1.9.15.md` (written by hand at release, RELEASING.md)
+carries, for whoever publishes it: "This firmware tells Orb Studio it checks paid-app licences.
+Publish it only after the Orb Studio site that knows this (M1f, site half) is live on the beta and
+on the public site: an older site refuses this firmware's Studio sessions." The publisher checks
+the beta and the live site's `FETCH_KINDS` holds `licence` before approving the release.
+
 ## 8. Steps (gorb-os)
 
 Each step: its files, its tests, its acceptance command. Every host suite added runs with
@@ -424,6 +471,14 @@ Each step: its files, its tests, its acceptance command. Every host suite added 
 | F5 | Studio: `holder`, `licences`, item `licence`, `fetch` word, restart and notice | `main/net/orb_studio_core.{c,h}`, `main/net/orb_studio.c`, `main/net/orb_claim.c` (clear on claim), `main/net/words.en.json` | `tools/host_studio_test.py --mutations`: readers (H18, H21, malformed licences), session body `fetch`, H10 path, word lengths ≤ 44 / ≤ 120 |
 | F6 | Apps list `paid`, Orb Manager's orbfake | `main/net/orb_net.c` (`h_apps_list`), `tools/orb-manager/internal/orbfake/apps.go` + test | `make -C tools/orb-manager check` |
 | Gate | whole slice | | `/home/greg/scratch/claude/9f5a7c33-a46b-4541-9997-de4f8b01f5d2/gates/fw-make.sh <worktree> make check-sandbox` (firmware build + `stack_budget.py` + every host suite) |
+
+As built, the suites that hold each step: F1 `host_sig_test.py` (paid cases, both checkers);
+F2 `host_licence_test.py --mutations` (parse, verify, rule, put decision, watermark, NVS key, the
+word mirror, vectors); F3 `host_cardenc_test.py --mutations` (against a Python AES-GCM twin);
+F4 `host_app_seal_test.py --mutations` (OSEAL2), `host_orbapp_scan_test.py` and
+`host_app_install_answer_test.py --mutations` (the lifted ladder with the card layer in it);
+F5 `host_studio_test.py --mutations` (holder, licences, item licence, the fetch word),
+`host_claim_test.py --mutations`, `host_err_words_test.py --mutations`; F6 orbfake's go tests.
 
 Cross-repo vectors: `tests/fixtures/m1f/` is written by `orbsign.py` with the TEST-ONLY app key
 (`tests/fixtures/keys/TEST-ONLY-*`) and checked byte for byte by the site's tests (orb-os-net §S6).

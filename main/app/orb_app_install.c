@@ -1706,7 +1706,7 @@ static esp_err_t install_from_stem(const char *stem, bool lan, char *why, size_t
     appsrc_t src = { .fd = fd, .locked = true };   /* F13: the ladder may reopen it */
     const char *ew = src_card_attach(&src, stem);  /* M1f: an encrypted file reads through */
     if (ew) {
-        install_close(src.fd);
+        install_close(fd);                         /* nothing reopened it yet: still the one fd */
         return install_failed(ESP_FAIL, ew, why, whysz);
     }
     s_last_paid = false;

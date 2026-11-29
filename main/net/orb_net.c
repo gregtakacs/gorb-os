@@ -8726,7 +8726,8 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * worst "release"; held 55: key, quotes, comma, and the cell's own %.44s cap on the
  * sentence, which admits no escapable character). 1050 + 71 = 1121 < 1152: the row
  * bound was re-measured and does not move. The integration-9 merge puts both words on the
- * row: gal46's "editor" (at most 15 B) beside K1-3's 71 B, 1050 + 71 + 15 = 1136 < 1152. */
+ * row: gal46's "editor" (at most 15 B) beside K1-3's 71 B, 1050 + 71 + 15 = 1136 < 1152.
+ * M1f adds `,"paid":true` (12 B) to a paid row: 1136 + 12 = 1148 < 1152. */
 #define APPS_ROW_MAX 1152
 
 /* P4a's installed tier — streamed by h_apps_list on every response, card or

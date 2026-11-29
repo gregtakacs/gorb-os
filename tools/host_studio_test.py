@@ -3034,6 +3034,17 @@ static orb_app_t g_inst; static bool g_have;
 static const orb_app_t *orb_app_find_slug(const char *slug) { return g_have && !strcmp(slug, g_inst.slug) ? &g_inst : NULL; }
 static size_t orb_app_count(void) { return 1; }
 #define ORB_APP_CAP 24
+/* M1f: the licence store, shimmed: every item licence is kept and good (host_licence_test.py
+ * holds the real rules), and the settle that follows a change is the glue's, not this flow's. */
+#define ORB_LIC_SLUG_MAX 31
+typedef enum { ORB_LIC_OK = 0, ORB_LIC_MALFORMED } orb_lic_result_t;
+typedef enum { ORB_LIC_RUN = 0, ORB_LIC_BAD = 3 } orb_lic_rule_t;
+enum { ORB_LIC_FORM_SENTENCE = 1 };
+static orb_lic_result_t orb_lic_store_put(const char *t, size_t n, char *slug, orb_lic_rule_t *why)
+{ (void)t; (void)n; snprintf(slug, ORB_LIC_SLUG_MAX + 1, "%s", g_inst.slug); *why = ORB_LIC_RUN; return ORB_LIC_OK; }
+static const char *orb_lic_word(const char *k) { (void)k; return "licence word"; }
+static const char *orb_lic_rule_word(orb_lic_rule_t r, int f) { (void)r; (void)f; return "licence rule"; }
+static void licences_settle(void) {}
 static uint32_t free_kb(void) { return 1u << 20; }
 static bool work_asked(const char *id) { (void)id; return false; }
 static void input_router_page_activity(void *a, bool b) { (void)a; (void)b; }

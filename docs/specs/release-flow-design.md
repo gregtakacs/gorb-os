@@ -832,3 +832,68 @@ holds `collect seal go-live`; `vendor.yml`; `ci.yml` gains `shelf` (replaces `ba
 uploads artifact `embeds` that `hub`/`firmware`/`apps` consume; `release-check.yml` skips
 prereleases and non-`v*` tags. Artifact names: `firmware-unsigned`, `firmware-signed`,
 `shelf-unsigned`, `signed-embeds`, `draft-assets`, `sums`, plus today's `dist-*`.
+
+**Amendments from the workflow slice (feat/rf-workflows, 2026-11-29).** Built to the above,
+with these corrections and the names the text left open:
+
+- `release.yml` jobs are `preflight firmware shelf sign-embeds build windows macos draft seal
+  apps apps-dry-run`. `seal` is one job that calls `release-seal.yml` (`uses:`), so `collect`,
+  `seal` and `go-live` are defined once and show as `seal / collect` etc.; the environment
+  secret reaches the called `seal` job through its own `environment: release-signing` (no
+  `secrets:` is passed). The test-mode publish dry-run is its own job `apps-dry-run` with no
+  environment, because `site` admits `v*` tags only and would refuse a `test-v*` run.
+- Mode is derived from the tag in `release-seal.yml` too (`test-` prefix → test). A by-hand
+  `release-seal`/`notarize` run must be started **from the tag** ("Use workflow from: Tags"):
+  every environment admits tags only, and `collect` refuses an input that is not the run's own
+  tag. A Mac still pending at Apple sets `macos.outputs.pending`, and the in-run `seal` is then
+  skipped (it would otherwise seal and publish without the dmg).
+- Artifacts, with layouts. `release.yml`: `reference-shelf` (preflight → shelf: the reference
+  release's verified, unzipped `orb-shelf-<ref>.zip`), `firmware-base` (preflight → firmware:
+  the -N base release's `orb-firmware-<os>.zip`, `sha256sums.txt`, `.sig`), `firmware-unsigned`
+  / `firmware-signed` (the zip at the artifact root), `shelf-unsigned` (`apps/*.orbapp`,
+  `themes/*.orbtheme`), `signed-embeds` (`apps/`, `themes/`, `internal/firmware/bundle/
+  orb-firmware.zip`, i.e. rooted at `tools/orb-manager/`), `dist-firmware` (from sign-embeds:
+  the signed release file), `dist-shelf` (from build), `draft-assets`, `sums`. `vendor.yml`:
+  `vendor-files`. `ci.yml`: `embeds` (shelf job, `apps/` + `themes/` rooted at
+  `tools/orb-manager/`) and `firmware-bundle` (firmware job: `orb-firmware.zip`, downloaded into
+  `tools/orb-manager/internal/firmware/bundle/`). CI places the embeds directly (download into
+  the embed paths), not through `make embeds EMBED_FROM=`. The ci `firmware` job needs `shelf`
+  (its host suites read the shelf) and `hub` needs `shelf` and `firmware`.
+- Tool arguments as the workflows call them: `publish_shelf.py --shelf DIR` with DIR the
+  directory of the signed `<slug>.orbapp` files (`signed-embeds`' `apps/`);
+  `check_app_versions.py --shelf-ref DIR` with DIR the unzipped `orb-shelf-<ref>.zip`, where
+  `<ref>` is the newest `vX.Y.Z` tag reachable from HEAD **other than a tag on HEAD itself** (at
+  a release tag the tag is HEAD; the tool's own git-history fallback must apply the same
+  exclusion); `orb-shelf.py --check` runs on the reference zip (preflight, ci) and on the draft's
+  (seal), and seal verifies every `.orbapp` found in the zip at any depth;
+  `vendor_app.py --fetch TAG --mirror DIR` with DIR a local directory of mirror-named files (the
+  vendor run's fetch job); `vendored_apps.py --check-pins --assets FILE` with the
+  `gh release view vendored-shelf --json assets` dump; `check_no_binaries.py` bare and with
+  `--range` in ci.yml's guard step.
+- §2.2 hygiene as built (`tools/check_workflows.py`): the signing jobs' run text may also use
+  shell builtins and plain file tools (`cp mv rm mkdir cat ls basename dirname cut head tail wc
+  grep sort tr cmp`), `tools/orb-manager/packaging/orb-shelf.py`, and `python -m zipfile` (seal
+  reads the shelf zip); it may not `cd`, set `PATH`-like variables, write `GITHUB_ENV`/
+  `GITHUB_PATH`, or hide a command in a trap. It also refuses, in every workflow, `${{ }}` inside
+  `run:`, `pull_request_target`/`workflow_run`, `secrets: inherit`, a job with no
+  `permissions:`, workflow-level write, and a container not pinned by digest. The key may be
+  named only by `release.yml`'s `sign-embeds` and `release-seal.yml`'s `seal`.
+- §2.5's trap: `trap 'rm -f …' EXIT INT TERM` would run the handler on SIGINT and then carry on
+  with the script; the jobs use `trap 'rm -f …' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM`,
+  so a signal exits and the EXIT trap deletes the key.
+- The IDF image does not set `IDF_PYTHON_ENV_PATH` (only `export.sh` does, which the signing
+  jobs never run); the signing jobs set it at job level to the image's venv,
+  `/opt/esp/python_env/idf5.5_py3.12_env` (cryptography 44.0.3), and call
+  `"$IDF_PYTHON_ENV_PATH/bin/python"`. Digest pinned: `espressif/idf:v5.5.6@sha256:bf72fe7a15c2
+  2849a9a94147301165a545fb8905d97c176cf748e3e4614cac84`.
+- The `vendored-shelf` prerelease is created once by the owner (the tag ruleset reserves the
+  name, so `vendor.yml`'s create-if-absent can only work where no ruleset does).
+- `release-check.yml`'s second job is `firmware` (was `bundle-stamp`). A release published by
+  `go-live` with the run's `GITHUB_TOKEN` raises no `published` event that starts a workflow
+  (GitHub does not start runs from that token's events, `workflow_dispatch` aside), so
+  `go-live` starts `release-check.yml` with `gh workflow run --ref <tag> -f tag=<tag>`
+  (`actions: write` on go-live and on release.yml's calling `seal` job).
+- `release-seal.yml` also holds an `apps` job that runs only on a by-hand dispatch (a late Mac):
+  the release run's own `apps` waits for the in-run seal, which a pending Mac skips, so the
+  by-hand seal publishes the raised in-tree apps from the published `orb-shelf-<tag>.zip`
+  (environment `site`).

@@ -9,9 +9,11 @@
 # This catches that the moment anyone presses Publish: the same check the release job runs, on
 # what GitHub says the release actually holds. Run it by hand for any tag to check an old one.
 #
-# The second job re-runs the spec 21 bundle stamp gate (A21.2) on the tag — the release's
-# firmware job refuses the same mismatch before building; this one answers for releases
-# published from elsewhere and for the by-hand rehearsal before a tag is pushed.
+# The second job holds the published firmware to the tag: it verifies against the pinned keys
+# and its stamp names the tag's own commit (or, on a -N tag, the base release's).
+#
+# Only releases: the `vendored-shelf` byte mirror is a prerelease (release-flow §3.4) and a
+# test-v* draft is never published, so both jobs skip a prerelease and any tag not v*.
 name: release-check
 
 on:
@@ -28,9 +30,12 @@ permissions:
 
 jobs:
   assets:
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The release carries exactly what its checksums list
@@ -78,31 +83,54 @@ jobs:
             echo "::notice::$TAG carries no sha256sums.txt.sig: nothing to verify (releases before k1-5, or unsigned by-hand drafts)"
           fi
 
-  # A21.2 (spec 21), second seat: the bundle stamp gate the release's firmware job runs
-  # before building, re-applied to the tag the event names. The bundle a tag carries was
-  # packed from the commit its stamp declares; if the tag differs from that commit on any
-  # firmware source path, checking the tag out and building the hub by hand embeds older
-  # bytes than the tag claims, so the tag is refused. tools/release_bundle_check.py
-  # --self-test proves the rule on a throwaway repo; this job applies it to the real one.
-  bundle-stamp:
-    runs-on: ubuntu-latest
+  # The published firmware, held to the tag it shipped under (release-flow §4.2: the repo
+  # commits no bundle, so there is no committed file to be stale; what is left to check is the
+  # asset itself). It must verify against the pinned keys, declare version.txt's OS version,
+  # and carry the stamp of the tag's own commit, or, on a hub-only -N tag, the commit of the
+  # base release whose signed file the -N run reused (release-flow §2.3).
+  firmware:
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0          # the stamp commit and the tag must both resolve
+          fetch-depth: 0          # the tag and its base tags must resolve
           persist-credentials: false
-      - name: The tag's committed bundle is current with the tag
+      - name: The published firmware verifies and names its commit
         env:
           # the tag is data, never script: it arrives as TAG and every use quotes it
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          [ -n "$TAG" ] || { echo "::error::no tag: publish a release or run this with one"; exit 1; }
-          git checkout -q --detach "$TAG"
-          if [ ! -f tools/release_bundle_check.py ]; then
-            echo "::notice::$TAG predates the bundle stamp gate: nothing to check"
-            exit 0
-          fi
-          python3 tools/release_bundle_check.py --stamp-check \
-            --bundle tools/orb-manager/internal/firmware/bundle/orb-firmware.zip \
-            --ref "$TAG"
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "::error::'$TAG' is not a release tag (vX.Y.Z or vX.Y.Z-N)"; exit 1; }
+          os=$(git show "$TAG:version.txt" 2>/dev/null | tr -d '[:space:]') || os=""
+          [ -n "$os" ] || { echo "::error::no tag $TAG in this repository (or it carries no version.txt)"; exit 1; }
+          d="$RUNNER_TEMP/fw"
+          mkdir -p "$d"
+          gh release download "$TAG" --dir "$d" --pattern "orb-firmware-$os.zip" \
+            || { echo "::error::$TAG attaches no orb-firmware-$os.zip"; exit 1; }
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
+          py="$RUNNER_TEMP/venv/bin/python"
+          "$py" tools/orbsign.py verify-bundle --keys-dir keys "$d/orb-firmware-$os.zip" \
+            || { echo "::error::$TAG's orb-firmware-$os.zip does not verify against keys/"; exit 1; }
+          mkdir -p "$d/x"
+          unzip -q "$d/orb-firmware-$os.zip" images/gorb-os.bin -d "$d/x"
+          # "<project name> <version>"; the project name can be empty, so match, do not split
+          stamp=$("$py" tools/orbsign.py image-version "$d/x/images/gorb-os.bin")
+          echo "the published firmware says $stamp"
+          [[ "$stamp" =~ (^|[[:space:]])(v[^+[:space:]]+)\+([0-9a-f]{7,40}) ]] \
+            || { echo "::error::the firmware's version ($stamp) carries no v...+<commit> stamp"; exit 1; }
+          ver=${BASH_REMATCH[2]}; commit=${BASH_REMATCH[3]}
+          [ "$ver" = "$os" ] || { echo "::error::the firmware declares $ver, and $TAG's version.txt says $os"; exit 1; }
+          ok=""
+          for t in $(git tag --list "$os" "$os-*"); do
+            [[ "$t" = "$os" || "$t" =~ -[0-9]+$ ]] || continue
+            full=$(git rev-parse "$t^{commit}")
+            case "$full" in "$commit"*) ok=$t; break ;; esac
+          done
+          [ -n "$ok" ] || { echo "::error::the firmware's stamp commit $commit is not the commit of $TAG or of another $os tag"; exit 1; }
+          echo "orb-firmware-$os.zip verifies and was built from $ok ($commit)"

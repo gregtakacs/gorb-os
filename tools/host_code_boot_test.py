@@ -90,10 +90,23 @@ def lift(text, pattern, where):
 
 
 inst, insth = read(INSTALL_C), read(INSTALL_H)
+# M1f: src_read reads a paid app's encrypted card file through orb_cardenc's reader. This suite
+# boots from flash slots and never opens one (tools/host_cardenc_test.py holds the real reader),
+# so the reader is a stub that is never reached: no source here sets enc.
+M1F_CARD_SHIM = r"""
+typedef struct { unsigned plain_len; } orb_enc_t;
+typedef struct { void *ctx; } orb_enc_reader_t;
+enum { ORB_ENC_OK = 0 };
+static orb_enc_t s_enc;
+static orb_enc_reader_t s_enc_rd;
+static int orb_enc_pread(orb_enc_reader_t *r, uint64_t o, void *d, size_t n)
+{ (void)r; (void)o; (void)d; (void)n; return -1; }
+"""
 wasm, wasmh = read(WASM_C), read(WASM_H)
 LIFTS = NL.join([
     lift(inst, r"static uint32_t slot_base\(int slot\) \{[^\n]*\}", INSTALL_C),
     lift(inst, r"typedef struct \{\s*\n\s*int\s+fd;[\s\S]*?\} appsrc_t;", INSTALL_C),
+    M1F_CARD_SHIM,
     lift(inst, r"static ssize_t src_read\(const appsrc_t \*s[\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static uint32_t seal_crc\([\s\S]*?\n\}", INSTALL_C),
     lift(inst, r"static void read_slots\(const esp_partition_t \*p[\s\S]*?\n\}", INSTALL_C),
@@ -139,7 +152,8 @@ SHIMS = {
     "esp_err.h": "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n"
                  "#define ESP_ERR_NO_MEM 0x101\n#define ESP_ERR_INVALID_ARG 0x102\n"
                  "#define ESP_ERR_INVALID_STATE 0x103\n#define ESP_ERR_INVALID_SIZE 0x104\n"
-                 "#define ESP_ERR_NOT_FOUND 0x105\n#define ESP_ERR_INVALID_CRC 0x109\n",
+                 "#define ESP_ERR_NOT_FOUND 0x105\n#define ESP_ERR_INVALID_CRC 0x109\n"
+                 "#define ESP_ERR_NOT_ALLOWED 0x10C\n",
     "esp_rom_crc.h": "#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"
                      "static inline uint32_t esp_rom_crc32_le(uint32_t crc, const uint8_t *b, size_t n)\n"
                      "{ crc = ~crc; for (size_t i = 0; i < n; i++) { crc ^= b[i];\n"

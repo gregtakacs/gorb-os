@@ -2575,7 +2575,7 @@ MUTANTS = [
     # B8, B11, B12 (docs/specs/o3-extras-firmware.md)
     ("any app is a seed", CORE, '    if (app) return seen == 15u && !strcmp(slug, "clock");', "    if (app) return seen == 15u;"),
     ("a seed field may be missing", CORE, "    return seen == 14u;\n}", "    return true;\n}"),
-    ("a broken seed breaks the answer", CORE, "        memset(&u->seed, 0, sizeof u->seed);\n    return ORB_STUDIO_A_WORK;", "        goto bad;\n    return ORB_STUDIO_A_WORK;"),
+    ("a broken seed breaks the answer", CORE, "        memset(&u->seed, 0, sizeof u->seed);\n    if (lic_at", "        goto bad;\n    if (lic_at"),
     ("two seeds read", CORE, "    if (seed_at && !seed_twice && ", "    if (seed_at && "),
     ("the owner's clock seeded over", CORE, "    if (mark != 1) return ORB_STUDIO_SEED_SKIP;", "    if (mark != 1) return ORB_STUDIO_SEED_BOTH;"),
     ("the resume never gives up", CORE, "    if (n < 1 || n > ORB_STUDIO_SEED_RESUMES) return 0;", "    if (n < 1) return 0;\n    if (n > ORB_STUDIO_SEED_RESUMES) return 30000;"),

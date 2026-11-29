@@ -193,11 +193,11 @@ jobs:
         run: |
           make sdk
           v=$(cat version.txt)
-          mkdir -p /tmp/sdk && tar -xzf build/orb-sdk-$v.tar.gz -C /tmp/sdk
-          cd /tmp && python3 /tmp/sdk/orb-sdk-$v/orbsdk.py new hello
-          cd hello && make SDK=/tmp/sdk/orb-sdk-$v
-          make check-migrations SDK=/tmp/sdk/orb-sdk-$v
-          python3 /tmp/sdk/orb-sdk-$v/orbsdk.py inspect build/hello.orbapp
+          mkdir -p /tmp/sdk && tar -xzf "build/orb-sdk-$v.tar.gz" -C /tmp/sdk
+          cd /tmp && python3 "/tmp/sdk/orb-sdk-$v/orbsdk.py" new hello
+          cd hello && make SDK="/tmp/sdk/orb-sdk-$v"
+          make check-migrations SDK="/tmp/sdk/orb-sdk-$v"
+          python3 "/tmp/sdk/orb-sdk-$v/orbsdk.py" inspect build/hello.orbapp
 
   # The hub embeds the shelf and the firmware bundle (//go:embed), so it waits for both:
   # the shelf from the shelf job, the bundle packed from this run's own firmware build.

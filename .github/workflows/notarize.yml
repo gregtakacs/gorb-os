@@ -1,9 +1,10 @@
 # Finish a Mac release that Apple answered late. The release workflow submits the signed dmg
 # and waits about 5 h; when Apple has not answered by then, the draft goes out without the
-# Mac download and the run keeps the signed dmg and its submission id (artifact
-# macos-signed, 14 days). This picks it up from that run: it waits for Apple again, staples
-# the ticket, checks it with Gatekeeper, and attaches the dmg to the release, with
-# sha256sums.txt brought up to date. Run it by hand: Actions > notarize > Run workflow.
+# Mac download and is NOT sealed, and the run keeps the signed dmg and its submission id
+# (artifact macos-signed, 14 days). This picks it up from that run: it waits for Apple again,
+# staples the ticket and attaches the dmg to the DRAFT. It never touches sha256sums.txt: the
+# sums are written and signed once every file is in, by release-seal.yml, which the owner runs
+# next from the release's tag (RELEASING.md). Run it by hand: Actions > notarize > Run workflow.
 name: notarize
 
 on:
@@ -17,8 +18,7 @@ on:
         required: true
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 defaults:
   run:
@@ -30,23 +30,35 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 345
     # The notary key lives in the `release` environment: the owner approves this run too.
+    # Run it from the release's tag ("Use workflow from" = Tags: the tag): the environment's
+    # rule admits tags only (RELEASING.md).
     environment: release
+    permissions:
+      contents: write   # the dmg onto the draft
+      actions: read     # macos-signed from the release run
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ inputs.tag }}            # data, never script: every use below quotes it
+      RUN_ID: ${{ inputs.run_id }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-signed
           path: tools/orb-manager/bin/signed
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
-      - name: The dmg is this release's
+      - name: The dmg is this release's, and the release is a draft
         run: |
+          [[ "$TAG" =~ ^(test-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "::error::'$TAG' is not a release tag"; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::'$RUN_ID' is not a run id"; exit 1; }
           dmg="bin/signed/orb-manager-$TAG-macos.dmg"
-          [ -f "$dmg" ] || { echo "::error::run ${{ inputs.run_id }} kept $(ls bin/signed | tr '\n' ' '), not orb-manager-$TAG-macos.dmg"; exit 1; }
-          gh release view "$TAG" --json tagName -q .tagName >/dev/null
+          kept=(bin/signed/*)
+          [ -f "$dmg" ] || { echo "::error::run $RUN_ID kept ${kept[*]#bin/signed/}, not orb-manager-$TAG-macos.dmg"; exit 1; }
+          draft=$(gh release view "$TAG" --json isDraft -q .isDraft) || { echo "::error::there is no release $TAG"; exit 1; }
+          [ "$draft" = true ] || { echo "::error::$TAG is already published; a published release takes no new file"; exit 1; }
       - id: notary
         name: Wait for Apple, staple
         env:
@@ -54,36 +66,15 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: packaging/notary_wait.sh "$(cat bin/signed/submission.txt)" "bin/signed/orb-manager-$TAG-macos.dmg" 320
-      - name: Attach to the release
+      # The draft only. The sums and their signature come after, from release-seal, over every
+      # file the draft then carries.
+      - name: Attach to the draft
         if: steps.notary.outputs.state == 'Accepted'
         run: |
-          dmg="bin/signed/orb-manager-$TAG-macos.dmg"
-          mkdir -p bin/sums && cd bin/sums
-          gh release download "$TAG" --pattern sha256sums.txt
-          grep -v -- "-macos.dmg\$" sha256sums.txt > sums.new || true
-          (cd ../signed && shasum -a 256 "orb-manager-$TAG-macos.dmg") >> sums.new
-          sort -k2 sums.new > sha256sums.txt && cat sha256sums.txt
-          cd ../..
-          gh release upload "$TAG" "$dmg" bin/sums/sha256sums.txt --clobber
-      # The sums this job rewrote, against the release as GitHub now holds it: the dmg came back
-      # from a run page, not from the job that drafted the release, so the whole file set is
-      # re-checked and not only the one line that changed. The same check the release job runs on
-      # its draft and release-check.yml runs on a published release; a draft this fails is a
-      # draft that must not be published.
-      - name: The release still matches its sha256sums.txt
-        if: steps.notary.outputs.state == 'Accepted'
-        working-directory: .
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/sums"
-          gh release download "$TAG" --pattern sha256sums.txt --dir "$RUNNER_TEMP/sums" || true
-          sums="$RUNNER_TEMP/sums/sha256sums.txt"
-          [ -f "$sums" ] || {
-            echo "::error::$TAG attaches no sha256sums.txt, so none of its files can be checked"
-            exit 1
-          }
-          gh release view "$TAG" --json assets > "$RUNNER_TEMP/assets.json"
-          python3 tools/release_assets_check.py --release "$RUNNER_TEMP/assets.json" --sums "$sums"
+          set -eu
+          gh release upload "$TAG" "bin/signed/orb-manager-$TAG-macos.dmg" --clobber
+          msg="orb-manager-$TAG-macos.dmg is on the draft of $TAG. Next: Actions > release-seal, Use workflow from Tags: $TAG, tag $TAG (RELEASING.md); approving its seal job publishes."
+          echo "::notice::$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
       - name: Still pending
         if: steps.notary.outputs.state != 'Accepted'
         run: |

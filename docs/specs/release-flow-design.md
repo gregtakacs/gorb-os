@@ -768,7 +768,12 @@ Each step: one branch commit (or a small PR), reviewable alone. "full" = `make c
 - §13 picks accepted as written, except:
 - **Q4: every site pulls by hand.** No daily auto-pull on the beta either: `ORB_RELEASE_PULL=manual` (or the
   sweep's release pull switched off) on both sites; a release reaches a site only by the admin's "Pull this release".
-- **Q5: open.** Fine-grained token vs a GitHub App for reading orb-apps' private release; owner asked for context.
+  **The local-folder source stays** (`ORB_RELEASE_LOCAL_DIR`, the admin page's local release folder): a release built
+  on DOCKER-BOY can still be put in that folder and pulled onto a site for quick prototyping, checked exactly as a
+  GitHub pull (sums signature, every file's digest). It is a site-side prototyping door, not a release: nothing in it
+  is committed or published.
+- **Q5: a fine-grained personal access token** (read-only, orb-apps only, contents only) in the `vendor` environment as
+  `ORB_APPS_READ`; greg renews it before it expires (at most a year) and the vendor run fails in words when it has.
 - **Q8: dev builds are signed with the release keys** on DOCKER-BOY and the laptop, so test builds install on any
   orb without developer mode ("I don't want to swap to dev mode myself for testing"). §11's personal dev key and
   bench key lists are dropped. The release key therefore lives in three places: the `release-signing` environment,

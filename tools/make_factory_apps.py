@@ -143,7 +143,7 @@ def main():
         print("wrote unreleased %s to %s" % (", ".join(held), dest))
         return 0
     if "--check" in args:
-        return check(apps, files, held)
+        return check(files, held)
     out = OUT_DIR
     if "--out" in args:
         i = args.index("--out")
@@ -180,7 +180,7 @@ def second_build(slugs):
     return out
 
 
-def check(apps, files, held):
+def check(files, held):
     """--check: see the module docstring. Returns the exit code."""
     rc = 0
     for slug in held:

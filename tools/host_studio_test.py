@@ -2039,6 +2039,23 @@ def lint_checks(files):
     ck("session: the task's TLS lives in PSRAM", "orb_tls_mem_psram_for_me();" in fn_body(glue, "static void studio_task(void *arg)"))
     ck("session: the task's stack is PSRAM", re.search(r"heap_caps_malloc\(ST_STACK, MALLOC_CAP_SPIRAM", glue) is not None)
 
+    # bench v1.9.11: every end of a session writes exactly one off line, on this task, whatever ended
+    # it. The idle time-out and a refusal end it inside session_step (the state flips OFF in the studio
+    # task); the menu's orb_studio_stop ends it from the menu's own task, so the studio task only ever
+    # sees a session it had open now closed. Logging on that transition — remembering the session with
+    # `open` and reporting when the step did NOT run its end — is what gives the menu's leave its line.
+    stk = fns.get("studio_task", "")
+    ck("menu: the studio task logs one 'studio mode: off (<why>)' for every end it sees, menu included",
+       stk.count('ESP_LOGI(TAG, "studio mode: off (%d)", why);') == 1 and          # never two lines for one end
+       re.search(r"const int why = s_sm\.why;", stk) is not None and               # the reason, same %d format as the time-out
+       re.search(r"if \(session_on\(\)\) \{\s*open = true;\s*session_step\(\);\s*if \(session_on\(\)\) continue;\s*\}"
+                  r"\s*if \(open\) \{\s*open = false;\s*session_close\(\);[\s\S]*?"
+                  r"ESP_LOGI\(TAG, \"studio mode: off \(%d\)\", why\);", stk) is not None)
+    ck("menu: the off line is not gated on session_step (a menu end never ran a step that closed it)",
+       re.search(r"if \(session_on\(\)\) \{[^}]*session_step\(\);[^}]*ESP_LOGI\(TAG, \"studio mode: off", stk) is None)
+    ck("menu: orb_studio_stop ends the session for ORB_STUDIO_END_MENU and wakes the studio task to log it",
+       re.search(r"void orb_studio_stop\(void\)[\s\S]*?stop_for\(ORB_STUDIO_END_MENU\);\s*if \(s_task\) xTaskNotifyGive\(s_task\);", glue) is not None)
+
     # F2: nothing filed before the hash matched; a refusal's body never reaches the card.
     sink = fn_body(glue, "static bool dl_sink(const char *buf, size_t len, void *ctx)")
     ck("F2 the sink writes only a 200, only after the length check",
@@ -2553,6 +2570,11 @@ MUTANTS = [
     ("the token logged", G, 'ESP_LOGI(TAG, "studio mode: in session");', 'ESP_LOGI(TAG, "studio mode: in session %s", s_link.token);'),
     ("the Authorization buffer kept", G, "    wipe(s_auth, sizeof s_auth);\n", ""),
     ("a session without a link", G, "    if (!orb_claim_link_get(&s_link)) { stop_for(ORB_STUDIO_END_UNLINKED); return; }\n", "    (void)orb_claim_link_get(&s_link);\n"),
+    # bench v1.9.11: leaving Studio Mode from the menu must still log its end (orb_studio.c studio_task)
+    ("the menu's leave logs no off line: the studio task's end-of-session transition guard gone", G,
+     "        if (open) {\n            open = false;", "        if (false) {\n            open = false;"),
+    ("the studio task forgets a session it opened, so no end is ever logged", G,
+     "            open = true;                             /* a session is up: this task will say its end */\n", ""),
     ("Studio Mode on without a link", G, "if (!s_mu || s_setup || !s_task || !orb_studio_linked()) return false;", "if (!s_mu || s_setup || !s_task) return false;"),
     ("a check-in without a link", G, "!s_hooks.leased() || !orb_claim_link_get(&s_link)) {", "!s_hooks.leased()) {"),
     ("a refusal's body on the card", G, "    if (!d->is200) {                     /* a refusal's body never reaches the card */",

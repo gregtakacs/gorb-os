@@ -2357,6 +2357,7 @@ static void studio_task(void *arg)
 {
     (void)arg;
     orb_tls_mem_psram_for_me();                     /* this task's TLS sessions live in PSRAM */
+    bool open = false;   /* this task has seen a session open: it owns that session's one off line */
     for (;;) {
         const uint32_t w = idle_wait_ms();
         if (w) ulTaskNotifyTake(pdTRUE, w == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(w) + 1);
@@ -2369,17 +2370,27 @@ static void studio_task(void *arg)
             (void)orb_studio_start(false);
         }
         if (session_on()) {
+            open = true;                             /* a session is up: this task will say its end */
             session_step();
-            if (!session_on()) {
-                session_close();
-                lock();
-                const int why = s_sm.why;
-                unlock();
-                ESP_LOGI(TAG, "studio mode: off (%d)", why);
-                if (s_reopen) {                      /* B12: the handover relinked it: go on */
-                    s_reopen = false;
-                    (void)orb_studio_start(false);
-                }
+            if (session_on()) continue;              /* still in session: the next beat polls again */
+        }
+        /* One end, one line, on this task, whatever ended it: the idle time-out or a refusal inside
+         * the step above (the state flips OFF within the studio task's own session_step), a site move,
+         * or the menu's orb_studio_stop — which calls stop_for(ORB_STUDIO_END_MENU) from the menu's
+         * task, so by the time this task wakes the session is already gone and no step ever ran the
+         * end. Logging here, on the transition this task first sees, rather than only inside the
+         * step's arms, is what gives the menu's leave its line and the reason; a handover's reopen
+         * starts a fresh session whose end this same path reports once more. */
+        if (open) {
+            open = false;
+            session_close();
+            lock();
+            const int why = s_sm.why;
+            unlock();
+            ESP_LOGI(TAG, "studio mode: off (%d)", why);
+            if (s_reopen) {                          /* B12: the handover relinked it: go on */
+                s_reopen = false;
+                (void)orb_studio_start(false);
             }
             continue;
         }

@@ -21,7 +21,7 @@ jobs:
     name: apps and SDK
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # check_app_versions needs the release tags to compare against
       # The shelf check is byte-for-byte, and a different clang emits a different module,
@@ -65,8 +65,8 @@ jobs:
     name: orb-manager
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/orb-manager/go.mod
           cache-dependency-path: tools/orb-manager/go.sum
@@ -76,8 +76,8 @@ jobs:
     name: theme editor
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
       - name: Toolchain
@@ -96,9 +96,9 @@ jobs:
   firmware:
     name: firmware build and host suites
     runs-on: ubuntu-24.04
-    container: espressif/idf:v5.5.6   # v1.8.2 moved to IDF v5.5.6 (the CMD59 retry; app-platform-plan §65)
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84   # v1.8.2 moved to IDF v5.5.6 (the CMD59 retry; app-platform-plan §65)
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # the image's version stamp carries the commit SHA
       - name: Build
@@ -107,7 +107,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
           idf.py build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware
           path: |
@@ -125,10 +125,10 @@ jobs:
           python3 -m pip install pillow numpy tzdata==2026.5   # tzdata: make_cities.py's pinned release
       # node (host_firmware_sigline) and go (host_orbsdk_pair) are what BUILDING.md lists for the
       # suites; the image carries neither.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24          # host_page_reset_test stubs no `navigator`, which node 20 lacks as a global (21+ has it): it fails on 20, passes on 24
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/orb-manager/go.mod
           cache: false
@@ -161,14 +161,14 @@ jobs:
     name: baker image and shelf drift
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
         id: tag
         run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       # The docker driver, not docker-container: the image must land in the daemon the
       # later `make rebake-shelf…` steps run their own (cache-hit) builds against.
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: tools/bake
           load: true

@@ -54,7 +54,7 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # orbsign.py needs the cryptography package (RELEASING.md's openssl line generates
       # the key it signs with; the Python does the PSS math and the SBv2 block). A venv in
       # RUNNER_TEMP, on this job's PATH, from the runner's own python.
@@ -79,7 +79,7 @@ jobs:
           python3 tools/make_trusted_keys.py --release-check
       # The built-in bundle is the firmware job's own release file (spec 21's one build),
       # signed there: copied in byte for byte, its digest held to the artifact's.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-firmware
           path: embed-staging
@@ -129,7 +129,7 @@ jobs:
           for app in tools/orb-manager/apps/*.orbapp; do
             python3 tools/orbsign.py verify-app "$app" --keys-dir keys
           done
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-embeds
           path: |
@@ -150,10 +150,10 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # git describe needs the tags
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/orb-manager/go.mod
           cache-dependency-path: tools/orb-manager/go.sum
@@ -174,7 +174,7 @@ jobs:
       # the suite, and `make release` must all see the files the sign job signed. Their
       # bundle is the firmware job's file already; the embed step below copies that same
       # file from dist-firmware again and holds its digest, on every run.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.ref_type == 'tag'
         with:
           name: signed-embeds
@@ -202,7 +202,7 @@ jobs:
       # /api/build reports sha256 of the embedded zip bytes (internal/firmware's
       # digestOf), so comparing that digest against the artifact's proves the hub will
       # report the release asset's own sha256 without asking a running hub.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-firmware
           path: tools/orb-manager/embed-staging
@@ -244,12 +244,12 @@ jobs:
         run: |
           packaging/dist.sh stage linux bin/release '${{ steps.v.outputs.version }}' bin/dist
           packaging/dist.sh pack linux '${{ steps.v.outputs.version }}' bin/dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries
           path: tools/orb-manager/bin/release
           retention-days: 3
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux
           path: tools/orb-manager/bin/dist/*.tar.gz
@@ -257,7 +257,7 @@ jobs:
       # container writer and the app template, named after the OS release it describes.
       - name: App SDK
         run: python3 ../../apps/sdk/orbsdk.py dist -o bin/sdk
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-sdk
           path: tools/orb-manager/bin/sdk/*.tar.gz
@@ -271,7 +271,7 @@ jobs:
       # no place for (`names no platform the download page knows`), and the runtimes zip below is
       # what carries the runtime to a site now. A site pinned to an orb-web build makes one
       # itself with `make web` from the commit its lock names (RELEASING.md).
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-release
           path: tools/orb-manager/bin/web/*.tar.gz
@@ -309,7 +309,7 @@ jobs:
           (cd "$dir" && sha256sum --quiet -c expected.txt) ||
             { echo "::error::${zips[0]} carries a member that does not match its own orb-runtimes.json"; exit 1; }
           python3 packaging/orb-runtimes.py --check "${zips[0]}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-runtimes
           path: tools/orb-manager/bin/runtimes/orb-runtimes-*.zip
@@ -327,11 +327,11 @@ jobs:
     needs: []
     runs-on: ubuntu-24.04
     environment: release
-    container: espressif/idf:v5.5.6   # ci.yml's firmware job's image, and the image's own IDF version (BUILDING.md:53)
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84   # ci.yml's firmware job's image, and the image's own IDF version (BUILDING.md:53)
     # No job-wide working-directory: idf.py builds the project at the repo root, and
     # tools/orb-manager has no CMakeLists.txt to find there.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # the build's version stamp carries the commit SHA
       # A21.2 (spec 21): the committed bundle is a dev convenience now, but a tag cut
@@ -421,7 +421,7 @@ jobs:
         working-directory: tools/orb-manager
         run: |
           echo "::notice::this firmware file is unsigned: only a pushed tag signs (orb-firmware-*.zip carries no .sig; docs/specs/k1-5-release-signing.md)"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-firmware
           path: tools/orb-manager/bin/dist/orb-firmware-*.zip
@@ -438,8 +438,8 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
       HAS_AZURE: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-binaries
           path: tools/orb-manager/bin/release
@@ -447,7 +447,7 @@ jobs:
         run: packaging/dist.sh stage windows bin/release "$VERSION" bin/dist
       - name: Sign (Azure Artifact Signing)
         if: env.HAS_AZURE == 'true'
-        uses: azure/artifact-signing-action@v2
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -482,7 +482,7 @@ jobs:
           "signed=$signed" >> $env:GITHUB_OUTPUT
       - name: Package
         run: packaging/dist.sh pack windows "$VERSION" bin/dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-windows
           path: tools/orb-manager/bin/dist/*.zip
@@ -500,8 +500,8 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
       HAS_APPLE: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-binaries
           path: tools/orb-manager/bin/release
@@ -565,7 +565,7 @@ jobs:
           [ -n "$id" ] || { echo "::error::notarytool gave no submission id"; exit 1; }
           mkdir -p bin/signed && cp "$dmg" bin/signed/ && echo "$id" > bin/signed/submission.txt
           echo "id=$id" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.HAS_APPLE == 'true'
         with:
           name: macos-signed
@@ -581,7 +581,7 @@ jobs:
           ID: ${{ steps.submit.outputs.id }}
           WAIT_MIN: 320 # inside the job's timeout-minutes, itself inside GitHub's 6 h
         run: packaging/notary_wait.sh "$ID" "bin/dist/orb-manager-$VERSION-macos.dmg" "$WAIT_MIN"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.HAS_APPLE != 'true' || steps.notary.outputs.state == 'Accepted'
         with:
           name: dist-macos
@@ -610,10 +610,10 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the notes list every commit since the previous tag
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           merge-multiple: true
@@ -739,7 +739,7 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # the previous release is found among the tags
           persist-credentials: false

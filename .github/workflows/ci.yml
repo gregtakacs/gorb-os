@@ -127,7 +127,7 @@ jobs:
       # suites; the image carries neither.
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24          # host_page_reset_test stubs no `navigator`, which node 20 lacks as a global (21+ has it): it fails on 20, passes on 24
       - uses: actions/setup-go@v7
         with:
           go-version-file: tools/orb-manager/go.mod

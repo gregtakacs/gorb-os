@@ -9,6 +9,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -343,14 +344,46 @@ func TestReleasePlanProjectsFixtureBundle(t *testing.T) {
 	}
 }
 
-// TestReleasePlanBuiltInBundleHasNoFile: the built-in bundle carries no flash.json
-// member, which stays legal — and ReleasePlan says so with nil, not with a refusal.
+// TestReleasePlanBuiltInBundleHasNoFile: a bundle that carries no flash.json member stays
+// legal — and ReleasePlan says so with nil, not with a refusal. The built-in bundle is the
+// release's own firmware file since the release flow (spec 21's one build, release-flow-design
+// §2), which does carry flash.json, so the planless case is the built-in bundle with that one
+// member taken out.
 func TestReleasePlanBuiltInBundleHasNoFile(t *testing.T) {
-	b, err := BuiltIn()
+	if len(embedded) == 0 {
+		t.Fatal("no firmware is compiled into this build of the hub")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(embedded), int64(len(embedded)))
 	if err != nil {
-		t.Fatalf("BuiltIn: %v", err)
+		t.Fatalf("read the built-in bundle: %v", err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range zr.File {
+		if f.Name == FlashJSONName {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: f.Method, Modified: f.Modified})
+		if err != nil {
+			t.Fatalf("write %s: %v", f.Name, err)
+		}
+		if _, err := io.Copy(w, rc); err != nil {
+			t.Fatalf("copy %s: %v", f.Name, err)
+		}
+		rc.Close()
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	b, err := Load(buf.Bytes(), "built-in without flash.json")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
 	}
 	if p := b.ReleasePlan(); p != nil {
-		t.Errorf("the embedded bundle gained a flash.json member: %+v", p)
+		t.Errorf("a bundle with no flash.json member reported a plan: %+v", p)
 	}
 }

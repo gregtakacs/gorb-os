@@ -687,8 +687,13 @@ jobs:
       # commit and declare the OS version being released.
       - name: Firmware stamp
         run: ORB_RELEASE_VERSION="$OS" go test -count=1 -v ./internal/firmware/ -run 'BuiltInBundleIsReleasable$'
+      # A release embeds the sign-embeds job's release-signed bundle, and A19.1
+      # (TestShippedBundleIsSignedWithTheReleaseKey) holds it to that; a test or by-hand run
+      # embeds a TEST-ONLY-signed or unsigned one, where the test skips.
       - name: Test
-        run: make test vet crosscheck vendor-check
+        run: |
+          if [ "$MODE" = release ]; then export ORB_RELEASE_SIGNED=1; fi
+          make test vet crosscheck vendor-check
       - name: Windows icon and version resource
         run: |
           w=$(printf '%s' "$VERSION" | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p')

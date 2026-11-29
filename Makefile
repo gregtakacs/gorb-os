@@ -121,16 +121,18 @@ check-apps: check-closed
 	$(PYTHON) tools/check_app_versions.py
 
 ## check-closed: no source of a vendored (closed) app in the working tree (apps-split-design
-## §4.4). CI also runs it over every commit of a push or pull request (--range), and
+## §4.4), and no built binary in a tracked path (tools/check_no_binaries.py, release-flow-design
+## §5). CI also runs them over every commit of a push or pull request (--range), and
 ## `make hooks` runs that before a push leaves this clone.
 check-closed:
 	$(PYTHON) tools/check_closed_paths.py
+	$(PYTHON) tools/check_no_binaries.py
 
 ## hooks: enable this repository's git hooks in this clone (tools/git-hooks/pre-push runs the
-## closed-path guard over every commit a push sends)
+## closed-path and no-binaries guards over every commit a push sends)
 hooks:
 	git config core.hooksPath tools/git-hooks
-	@echo 'hooks: core.hooksPath is tools/git-hooks (pre-push runs tools/check_closed_paths.py)'
+	@echo 'hooks: core.hooksPath is tools/git-hooks (pre-push runs tools/check_closed_paths.py and tools/check_no_binaries.py)'
 
 ## check-hub: the hub's Go suite, vet, every release platform, the vendored runtime
 check-hub:

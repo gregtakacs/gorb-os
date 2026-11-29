@@ -446,8 +446,13 @@ rebake-shelf-check` stays.
   `ci.yml`'s closed-path step: refuses any tracked or about-to-be-added file named `*.orbapp`,
   `*.orbtheme`, `orb-firmware*.zip`, `*.elf`, or any file that parses as an orbapp/orbtheme
   container or an ESP image (magic bytes), outside an allow-list of fixture directories
-  (`tests/fixtures/`, `apps/*/editor/_fixtures/`; the list is in the tool, reviewed like code).
-  History mode covers only commits after the cutover commit, which it names as a constant.
+  (`tests/fixtures/`, `apps/*/editor/_fixtures/`, `tools/orb-manager/testdata/`; the list is in
+  the tool, reviewed like code). History mode covers only commits after the cutover commit, which
+  it names as a constant: the `.gitignore` rule that commit added (`CUTOVER_MARKER`), not its hash,
+  so a rebase or a squash-merge cannot move it. *(Tools slice: `tools/orb-manager/testdata/` holds
+  two Go test containers and joined the list; `tools/orb-manager/lonely/lonely.bin`, the hub's
+  embedded lonely image built from `lonely/`, is an ESP image the tool lists as a named, reviewed
+  exception — it is not one of §4.1's fourteen, and retiring it is its own decision.)*
 - **`git add -f` is the only way past `.gitignore`**; the check catches that.
 - **`make_trusted_keys.py --check`** (exists) refuses a committed `main/sign/orb_trusted_keys.c`
   that does not match `keys/`, so a bench key list (§11.3) cannot ship; `preflight` and the IDF
@@ -793,18 +798,32 @@ overrides it with another https base or a local directory (tests, the bootstrap)
 
 | Command | Does | Exit |
 | --- | --- | --- |
-| `tools/vendor_app.py --fetch <slug>-vX.Y.Z [--mirror SRC]` | downloads that app (+ its theme and notices) from the mirror, runs every vendored check, writes/updates its rows in both manifests (format 2), writes no file in a tracked path | 0 ok, 1 refused, 2 usage |
+| `tools/vendor_app.py --fetch <slug>-vX.Y.Z [--commit SHA] [--mirror SRC]` | downloads that app (+ its theme and notices) from the mirror, runs every vendored check, writes/updates its rows in both manifests (format 2) and the files into the gitignored embed paths, writes no other file in a tracked path. `--commit` names the orb-apps commit (the mirror cannot know it; a re-fetch of the release a row already pins keeps its commit) | 0 ok, 1 refused, 2 usage |
+| `tools/vendor_app.py PATH.orbapp --commit SHA [--release TAG] [--notices PATH] [--theme PATH ...] [--root DIR]` | pins a local build (vendor.yml's scratch `--root` run): every check, rows written; `--release` must equal `<slug>-<the container's version>` | same |
 | `tools/vendor_app.py --fetch-pinned [--mirror SRC] [--dest-root DIR]` | every row of both manifests → its file in the embed paths (or under DIR), sha256 held to the row, all vendored checks | same |
 | `tools/vendored_apps.py --check-pins [--assets FILE]` | rows well-formed (format 2); with `--assets` (a `gh release view vendored-shelf --json assets` dump) every row's mirror names are listed | same |
 | `tools/make_factory_apps.py [--out DIR]` | builds the in-tree shelf apps (default: the embed path) | same |
-| `tools/check_no_binaries.py [--range A..B] [--root DIR]` | refuses a built binary in a tracked path (§5) | 0/1/2 |
+| `tools/check_no_binaries.py [--range A..B \| --unpushed B [--remote R]] [--root DIR]` | refuses a built binary in a tracked path (§5); `--unpushed` as `check_closed_paths.py`'s, for the pre-push hook's new refs | 0/1/2 |
 | `tools/check_app_versions.py [--shelf-ref DIR]` | ruling 39 (§4.3); DIR = an unpacked `orb-shelf-<ref>.zip` | 0/1 |
 | `tools/publish_shelf.py --site H --tag T [--shelf DIR] [--dry-run]` | as today, vendored rows reported not posted, bytes from DIR | as today |
-| `tools/orb-manager/packaging/orb-shelf.py <tag> <outdir> <apps dir> <themes dir>` and `--check <zip>` | writes/checks `orb-shelf-<tag>.zip` (files + `shelf.json`) | 0/1 |
+| `tools/orb-manager/packaging/orb-shelf.py <tag> <outdir> <apps dir> <themes dir>` and `--check <zip>` | writes/checks `orb-shelf-<tag>.zip` (files + `shelf.json`: `{format: 1, tag, apps: [{slug, file, version, stamp, sha256, body_sha256, signed}], themes: [{file, sha256}]}`); tags `vX.Y.Z[-N]` and `test-vX.Y.Z-N` | 0/1, 2 usage |
+| `tools/make_embeds.py [--from DIR] [--mirror SRC] [--keys-dir DIR]` | what `make embeds` runs (§11.4); a release file is read from `ORB_RELEASE_DOWNLOAD` (https base or local dir of `<tag>/`) or GitHub's release downloads | 0/1/2 |
+| `tools/make_dev.py [--app SLUG] [--sign-key PEM] [--keys-dir DIR]` | what `make dev` runs (§11.1) | 0/1/2 |
 | `tools/check_workflows.py [--root DIR]` | §2.2's workflow hygiene | 0/1 |
 
-**Make targets.** Root: `make embeds` (§11.4; `EMBED_FROM=DIR` takes local outputs), `make dev`
-(`APP=`, `SIGN_KEY=`; §11.1), `make check-closed` also runs `check_no_binaries.py`.
+**Make targets.** Root: `make embeds` (§11.4; `EMBED_FROM=DIR` takes local outputs: its
+`firmware/orb-firmware*.zip`, `apps/<slug>[-dev-*].orbapp`, `themes/<file>`), `make dev`
+(`APP=`, `SIGN_KEY=`, and `KEYS_DIR=` for the key-id check against a fixture set; §11.1),
+`make check-closed` also runs `check_no_binaries.py`. `make -C tools/orb-manager firmware-check`
+is retired (§4.2).
+
+**Pins, as built.** `notices` is `null` for a release that published no NOTICES file (all four
+v1.9.5 rows: orb-apps `be8a1e3` has none); `--fetch` records it when the mirror has
+`<slug>-<ver>-NOTICES.txt` and says so when it does not, `--fetch-pinned` holds a pinned one to its
+sha256 (it is fetched and checked, not embedded). Theme rows keep a free `source` (a theme's
+provenance can say more than its tag: pomodoro's was re-baked) beside `release` and `mirror`.
+Readers of an older commit's manifest (`check_closed_paths.py` history, ruling 39, `publish_shelf.py`
+at a tag) accept format 1 and 2; the working tree's must be format 2.
 `tools/orb-manager`: `manager`/`test`/`release` precheck the embeds and say `run make embeds`.
 
 **Workflows.** `release.yml` jobs `preflight firmware shelf sign-embeds build windows macos draft

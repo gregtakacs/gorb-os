@@ -52,7 +52,8 @@ FIXTURE = os.path.join(ROOT, "tests", "fixtures", "pagefix")
 HAS_SIGN = os.path.exists(os.path.join(HERE, "orbsign.py"))
 TOOLS = ("vendored_apps.py", "vendor_app.py", "make_factory_apps.py", "check_app_versions.py",
          "orbapp.py", "rebake_shelf.py", "orbbundle.py", "orbtheme.py", "theme_schema.py",
-         "latin_marks.py", "orbchrome.py", "check_closed_paths.py", "release_bundle_check.py") + (("orbsign.py",) if HAS_SIGN else ())
+         "latin_marks.py", "orbchrome.py", "check_closed_paths.py", "release_bundle_check.py",
+         "check_no_binaries.py") + (("orbsign.py",) if HAS_SIGN else ())
 SLUG = "vendor_standin"
 COMMIT = "1234567" + "89abcdef" * 4 + "0"     # a stand-in orb-apps commit: 40 hex, names nothing
 SOURCE = "gregtakacs/orb-apps %s-v1.0.0 (1234567)" % SLUG   # source_of() of the stand-in's v1.0.0 row

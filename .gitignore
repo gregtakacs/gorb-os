@@ -35,5 +35,12 @@ apps/weather/
 apps/pomodoro/
 apps/color_picker/
 .journal-live/
+# Orb Manager's embed paths: build outputs since the release flow (docs/specs/release-flow-design.md
+# §4, §5), filled by `make embeds` locally and by the release's own jobs in CI, never committed.
+# tools/check_no_binaries.py refuses one forced past these rules (git add -f), and names the first
+# rule below as its cutover marker: keep it verbatim.
+/tools/orb-manager/apps/*.orbapp
+/tools/orb-manager/themes/*.orbtheme
+/tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
 # make dev's outputs and every other local build output (release-flow-design §11): never committed
 /dist/

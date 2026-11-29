@@ -4,18 +4,22 @@ This repo builds four things, and each one feeds the next:
 
 ```
  main/  ──idf.py build──▶  firmware image ─┐
-                                           │  make -C tools/orb-manager firmware
- apps/<slug>/ ──orbsdk──▶  <slug>.orbapp ──┤  (committed into tools/orb-manager/)
-                                           │
+                                           │  make embeds (gitignored embed paths
+ apps/<slug>/ ──orbsdk──▶  <slug>.orbapp ──┤  under tools/orb-manager/, never committed)
+ vendored.json pins ──mirror──▶ .orbapp ───┤
  apps/clock/editor/ (inside clock.orbapp) ─┘
                                            ▼
                 tools/orb-manager ──go build──▶  orb-manager (one executable:
                                                  firmware, apps and default theme inside)
 ```
 
-The hub compiles in a **committed** firmware bundle, shelf apps and default theme. So
-building the hub needs only Go: no ESP-IDF, no clang, no network. You need the other
-toolchains only for the part you change.
+The repository holds sources and pins, never what is built from them
+([docs/specs/release-flow-design.md](docs/specs/release-flow-design.md) §4): the firmware
+bundle, the shelf apps and the shelf themes the hub compiles in are **build outputs**, made
+by the release's own jobs in CI and, on your machine, by `make embeds`. Building the hub
+needs Go and one `make embeds` first; you need the other toolchains only for the part you
+change. `tools/check_no_binaries.py` (in `make check-closed`, the pre-push hook and CI)
+refuses a built file in a tracked path.
 
 ## What to install
 
@@ -41,8 +45,25 @@ On macOS, Homebrew's `llvm` and `lld` provide a wasm-capable clang (set
 ## The one command
 
 ```sh
+make embeds                               # once, and after a change to what the hub embeds
 make check
 ```
+
+`make embeds` fills the hub's gitignored embed paths, each from the first source that has it,
+and needs no token:
+
+- the firmware bundle (`tools/orb-manager/internal/firmware/bundle/orb-firmware.zip`): from
+  `EMBED_FROM=DIR`'s `firmware/`, else a current `idf.py build` in `build/` (`make -C
+  tools/orb-manager firmware`), else the bundle already there, else the reference release's
+  `orb-firmware-<tag>.zip`, held to that release's signed `sha256sums.txt` (no release before
+  v1.9.14 carries one, so until then take it from a build or `EMBED_FROM`);
+- the in-tree shelf apps: `make apps`;
+- the vendored apps and their default themes: `tools/vendor_app.py --fetch-pinned`, each file
+  downloaded from the public `vendored-shelf` prerelease and held to its pin's sha256
+  (`ORB_VENDOR_MIRROR=<https base or local dir>` points it elsewhere);
+- the in-tree shelf themes: kept when their design names the app's release, else
+  `make rebake-shelf` in the pinned baker where Docker is, else the reference release's
+  `orb-shelf-<tag>.zip` (said out loud: those are the released bakes).
 
 This runs every check that needs no board: the host suites, the app/SDK checks, the
 hub's Go suite (with vet and a type-check of every release platform), and the editor's
@@ -83,7 +104,7 @@ architecture, flags and endpoints.
 ## Apps
 
 ```sh
-make apps                                 # re-bake the shelf into tools/orb-manager/apps/
+make apps                                 # build the shelf into tools/orb-manager/apps/ (gitignored)
 python3 apps/sdk/orbsdk.py build apps/flights    # compile one app, no packing
 python3 apps/sdk/orbsdk.py install apps/flights --orb 192.168.1.50
 make check-migrations                     # every app's schema fixtures, opened in its packed editor
@@ -91,7 +112,9 @@ make check-migrations                     # every app's schema fixtures, opened 
 
 An app's bytes are tied to its stamp. If a change alters an app's container, bump
 `apps/<slug>/version.txt`. `make apps` refuses to overwrite a container whose bytes
-changed under the same version. [apps/README.md](apps/README.md) is the app developer's
+changed under the same version, and `make_factory_apps.py --check` holds each built container
+to a second build of the same sources in a temporary directory (reproducible or refused).
+[apps/README.md](apps/README.md) is the app developer's
 guide, and it also covers writing apps outside this repo.
 
 The clock's theme editor ships inside `clock.orbapp`. After editing anything in
@@ -127,7 +150,9 @@ Ways to get a build onto a board:
 - In WSL there is no serial port until you attach it with usbipd-win.
   [docs/wsl-usb-reattach.md](docs/wsl-usb-reattach.md) gives the commands.
 
-To make the hub carry a new firmware, re-pack its bundle from your build and commit it:
+To make a hub you build carry your firmware, re-pack its bundle from your build (`make
+embeds` does the same when it finds a current `build/`). The bundle is a build output: it is
+never committed, and a release embeds the firmware its own CI job built.
 
 ```sh
 make -C tools/orb-manager firmware        # build/ -> internal/firmware/bundle/orb-firmware.zip
@@ -164,6 +189,30 @@ Bench signing of whole bundles and shelf apps works the same way with `sign-bund
 the directory it is given (`untrusted`), which is the tool telling the truth about a
 toy key. Production keys, their secrets and their rotation: RELEASING.md, "Signing (K1)".
 
+## Development builds: `make dev`
+
+For fast iteration on DOCKER-BOY or a laptop, `make dev` builds into the gitignored
+`dist/dev/`, and every name carries `-dev-<git describe>` so a file found on an orb is
+recognisable as a dev build ([docs/specs/release-flow-design.md](docs/specs/release-flow-design.md) §11):
+
+```sh
+make dev                                  # idf.py build + pack (when ESP-IDF is exported), every shelf app
+make dev APP=clock                        # that one app, no firmware
+make dev SIGN_KEY=/path/outside/the/repo/release.pem   # the same, signed by tools/orbsign.py
+```
+
+`dist/dev/firmware/orb-firmware-<version>-dev-<describe>.zip` goes onto a board through a
+released Orb Manager's **Flash firmware → A file from this computer** (or over the LAN, when
+signed); `dist/dev/apps/<slug>-dev-<describe>.orbapp` through **Library → import** and Install.
+Signed with the release key (ruled 2026-11-29), a dev build installs on any orb without
+developer mode; unsigned, an app needs developer mode and a Wi-Fi firmware update is refused.
+`make dev` refuses, before building anything, a `SIGN_KEY` path inside the repository and a
+key whose id is not one of `keys/release/*.pem`'s (`KEYS_DIR=` points that check at another
+set, as the test suite does with `tests/fixtures/keys/trusted`). The key is read only by
+`openssl pkey -pubout` (for its id) and `tools/orbsign.py`, and never printed or copied.
+`make embeds EMBED_FROM=dist/dev` builds an Orb Manager around the dev outputs instead, when
+it is Orb Manager itself you are testing.
+
 ## The default theme
 
 The theme every new orb receives is `tools/orb-manager/themes/skeleton.orbtheme`, baked
@@ -177,8 +226,9 @@ default search path — and `ORB_CHROME` points it at one that is not. To change
 hand instead, bake with
 `apps/clock/editor/_selftest/bank3-drive.html?dial=skeleton&name=Skeleton&appv=<clock version>`
 in Chrome, save the result as `skeleton.orbtheme`, then install it with
-`python3 tools/make_default_theme.py <file>`. `--check` re-verifies the committed copy, and
-refuses one that carries no sound; `make check-apps` runs it.
+`python3 tools/make_default_theme.py <file>`. `--check` re-verifies the copy in the embed path
+(after `make embeds`), and refuses one that carries no sound; `make check-apps` runs it. The
+file is a build output like the rest of the shelf: never committed.
 
 ## Automated builds on GitHub
 
@@ -211,9 +261,11 @@ by the same run and kept as its `web-release` artifact, not attached: see
 [RELEASING.md](RELEASING.md).
 
 1. **Firmware.** If `main/` changed since the last release, bump `version.txt`, run
-   `idf.py reconfigure && idf.py build`, check it on a board, then run
-   `make -C tools/orb-manager firmware` and commit the bundle.
-2. **Apps.** If an app changed, bump its `version.txt`, run `make apps`, and commit.
+   `idf.py reconfigure && idf.py build`, and check it on a board. Commit the sources only:
+   the release's own job builds the firmware it ships, and `tools/check_app_versions.py`
+   refuses changed firmware sources under an unraised `version.txt`.
+2. **Apps.** If an app changed, bump its `version.txt` and commit the sources; `make apps`
+   builds it locally to check, and the release builds the one it ships.
 3. **Notes.** Write `docs/releases/<tag>.md`: what the release brings users
    (docs/releases/README.md says what goes in), and preview the whole release's notes with
    `tools/release_notes.sh <tag>`. The release workflow refuses a tag without it.

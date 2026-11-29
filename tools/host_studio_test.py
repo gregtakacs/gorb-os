@@ -211,6 +211,27 @@ int main(void)
                 print_upd(r, &u);
             }
         }
+        else if (op == 'q') {                 /* M1f: q <w|s|c> <hex body>: the licence keys as read */
+            char kind; char hx[sizeof ln];
+            if (sscanf(a, "%c %s", &kind, hx) != 2) { puts("BAD"); continue; }
+            const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            if (kind == 'w') {
+                static orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
+                const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, 3000000, 0x00380000, &w);
+                printf("WLIC %d %d", r, w.n);
+                for (int i = 0; i < w.n && i < ORB_STUDIO_DELIV_MAX; i++)
+                    printf(" %d:%s", w.d[i].has_licence, w.d[i].has_licence ? w.d[i].licence : "-");
+                printf("\n");
+            } else {
+                static orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &u)
+                                          : orb_studio_core_checkin(body, (size_t)n, false, 3000000, 0x00820000u, &u);
+                printf("LIC %d %d %s %d %d", r, u.has_holder, u.has_holder ? u.holder : "-", u.has_licences, u.n_lic);
+                for (int i = 0; i < u.n_lic && i < ORB_STUDIO_LIC_MAX; i++)
+                    printf(" %s=%s", u.lic[i].slug, u.lic[i].withdrawn ? "null" : u.lic[i].text);
+                printf(" N %d\n", u.n);
+            }
+        }
         else if (op == 'N') {                 /* N <cap> <hex session body>: the prompt and the notice */
             unsigned cap; char hx[sizeof ln];
             if (sscanf(a, "%u %s", &cap, hx) != 2) { puts("BAD"); continue; }
@@ -598,6 +619,54 @@ def core_checks(exe):
         ck("F1 end not a bool is refused", wr(work('{"end":"true"}')) == A_BAD)
         ok4 = [d(id="d%d" % i) for i in range(4)]
         ck("F1 four deliveries are read", work({"deliveries": ok4}).startswith("WORK 2 4 "))
+
+        # ---- M1f (m1f-licence-design.md §1.3): holder, licences, an app item's licence --------
+        def lic(kind, doc):
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            return c.op("q %s %s" % (kind, hx(b)))
+        L200 = "A" * 199 + "Q"                                   # 200 base64url characters
+        HOLD = "0123456789abcdef" * 2
+        APPD = {"id": "w1", "kind": "app", "slug": "gallery", "version": "v1.2.3", "size": 1000,
+                "sha256": SHA, "release": "rel1"}
+        ck("M1f an app item's 200-character licence is read whole (past orb_json's 95)",
+           lic("w", {"deliveries": [dict(APPD, licence=L200)]}) == "WLIC 2 1 1:" + L200)
+        ck("M1f an app item with no licence is kept with none",
+           lic("w", {"deliveries": [APPD]}) == "WLIC 2 1 0:-")
+        for name, val in (("201 characters", L200 + "A"), ("a plus sign", "A+" + "A" * 10),
+                          ("padding", "AAAA=="), ("empty", ""), ("a number", 5), ("null", None),
+                          ("an escape", "\\u0041AAA")):
+            ck("M1f a licence of %s is dropped, the item kept" % name,
+               lic("w", {"deliveries": [dict(APPD, licence=val)]}) == "WLIC 2 1 0:-")
+        ck("M1f a second licence drops the licence, the item kept",
+           lic("w", '{"deliveries":[{"id":"w1","kind":"app","slug":"gallery","version":"v1.2.3","size":1000,'
+                    '"sha256":"%s","release":"rel1","licence":"AAAA","licence":"BBBB"}]}' % SHA) == "WLIC 2 1 0:-")
+        ck("M1f a theme item's licence is ignored, the item kept",
+           lic("w", {"deliveries": [dict(DEL, licence="AAAA")]}) == "WLIC 2 1 0:-")
+        for k in ("s", "c"):
+            ck("M1f %s: holder and licences are read" % k,
+               lic(k, {"holder": HOLD, "licences": {"gallery": L200, "radar": None}})
+               == "LIC 2 1 %s 1 2 gallery=%s radar=null N 0" % (HOLD, L200))
+            ck("M1f %s: no holder, no licences" % k, lic(k, {}) == "LIC 2 0 - 0 0 N 0")
+            for name, h in (("upper case", HOLD.upper()), ("31 characters", HOLD[:-1]),
+                            ("33 characters", HOLD + "0"), ("not hex", "g" * 32), ("a number", 7)):
+                ck("M1f %s: a holder in %s is left out, the answer stands" % (k, name),
+                   lic(k, {"holder": h, "updates": None}) == "LIC 2 0 - 0 0 N 0")
+            ck("M1f %s: a holder twice breaks the answer (H18)" % k,
+               lic(k, '{"holder":"%s","holder":"%s"}' % (HOLD, HOLD)).startswith("LIC -1 "))
+            for name, doc in (("a bad slug", {"Gallery": "AAAA"}), ("a bad value", {"gallery": "A+"}),
+                              ("a number", {"gallery": 3}), ("an object", {"gallery": {}}),
+                              ("17 entries", {"s%d" % i: "AAAA" for i in range(17)}),
+                              ("not an object", ["gallery"])):
+                ck("M1f %s: licences with %s are dropped alone, the holder stands" % (k, name),
+                   lic(k, {"holder": HOLD, "licences": doc}) == "LIC 2 1 %s 0 0 N 0" % HOLD)
+            ck("M1f %s: a slug twice drops the licences" % k,
+               lic(k, '{"holder":"%s","licences":{"a":"AAAA","a":"BBBB"}}' % HOLD) == "LIC 2 1 %s 0 0 N 0" % HOLD)
+            ck("M1f %s: sixteen licences are read" % k,
+               lic(k, {"licences": {"s%02d" % i: "AAAA" for i in range(16)}}).startswith("LIC 2 0 - 1 16 "))
+            ck("M1f %s: licences twice break the answer" % k,
+               lic(k, '{"licences":{},"licences":{}}').startswith("LIC -1 "))
+            ck("M1f %s: an empty licences object is read (and names nothing)" % k,
+               lic(k, {"licences": {}}) == "LIC 2 0 - 1 0 N 0")
         ck("F1 five deliveries: ignored whole", work({"deliveries": ok4 + [d(id="d9")]}) == "WORK -1 0")
         big = json.dumps({"deliveries": [DEL], "pad": "x" * 8200})
         ck("F1 a work answer over 8 KiB is ignored whole", work(big) == "WORK -1 0")
@@ -979,7 +1048,7 @@ def core_checks(exe):
                  holds_free=16777215, holds_lan="10.0.0.1", holds_fetch=1)
         j = json.loads(b[1]) if b else {}
         ck("session body with lan and fetch and 64 themes stays within 4096 bytes and parses back as JSON",
-           b and b[0] <= 4096 and j.get("lan") == {"ip": "10.0.0.1"} and j.get("fetch") == ["app", "firmware"]
+           b and b[0] <= 4096 and j.get("lan") == {"ip": "10.0.0.1"} and j.get("fetch") == ["app", "firmware", "licence"]
            and 0 < len(j["themes"]) <= 64)
         ck("F-D7 lan and fetch ride before themes",
            b and b[1].find('"lan"') < b[1].find('"themes"') and b[1].find('"fetch"') < b[1].find('"themes"'))
@@ -2414,6 +2483,28 @@ TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    # M1f: the licence keys of the answers
+    ("M1f the licence walk stops at the JSON reader's cap", CORE,
+     "        if (++n > ORB_STUDIO_LIC_TEXT_MAX) return false;", "        if (++n > 95) return false;"),
+    ("M1f a licence's opening quote is not required", CORE,
+     "    if (s[-1] != '\"' || n == 0 || n + 1 > cap) return false;", "    if (n == 0 || n + 1 > cap) return false;"),
+    ("M1f a second item licence is kept", CORE,
+     "            o->has_licence = first && take_b64_long(j, r, o->licence, sizeof o->licence);",
+     "            o->has_licence = take_b64_long(j, r, o->licence, sizeof o->licence);"),
+    ("M1f a theme item keeps a licence", CORE,
+     "    if (o->k != ORB_STUDIO_K_APP) { o->has_licence = false; o->licence[0] = '\\0'; }", ""),
+    ("M1f the holder may repeat", CORE,
+     "            if (!once(&seen, 32) || !skip_value(&j, r)) goto bad;", "            if (!skip_value(&j, r)) goto bad;"),
+    ("M1f an upper-case holder passes", CORE,
+     "                    if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f'))) hex = false;",
+     "                    if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f') || (*c >= 'A' && *c <= 'F'))) hex = false;"),
+    ("M1f licences past sixteen", CORE,
+     "        if (t.key_trunc || !orb_studio_slug_ok(t.key) || u->n_lic >= ORB_STUDIO_LIC_MAX) return false;",
+     "        if (t.key_trunc || !orb_studio_slug_ok(t.key) || u->n_lic >= ORB_STUDIO_LIC_MAX + 1) return false;"),
+    ("M1f a slug twice in licences", CORE,
+     "            if (!strcmp(u->lic[k].slug, t.key)) return false;", "            ;"),
+    ("M1f broken licences keep what was read", CORE,
+     "        u->has_licences = false;\n        u->n_lic = 0;", "        u->has_licences = false;"),
     # v1.9.5 A5: the apps every holds body carries
     ("A5 put_apps back on the bare version grammar (the v1.9.2-v1.9.4 bug)", CORE,
      "!orb_studio_app_stamp_ok(apps[i].version)) continue;", "!orb_studio_version_ok(apps[i].version)) continue;"),
@@ -2675,7 +2766,7 @@ MUTANTS = [
       '    if (!h->lan_ip || !orb_studio_core_private_ipv4(h->lan_ip)) return;',
       '    if (!h->lan_ip) return;'),
      ("F1 the session body drops fetch", CORE,
-      '    if (h->fetch) put(&w, ",\\"fetch\\":[\\"app\\",\\"firmware\\"]");   /* OM F1: session body only */',
+      '    if (h->fetch) put(&w, ",\\"fetch\\":[\\"app\\",\\"firmware\\",\\"licence\\"]");   /* OM F1, M1f: session body only */',
       '    /* fetch left out */'),
      ("F1 the report writes declined without the flag", CORE,
       '        if (!r->work_ok && r->work_declined) put(&w, ",\\"declined\\":true");',

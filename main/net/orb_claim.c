@@ -25,6 +25,7 @@
 #include "orb_claim_core.h"
 #include "orb_studio_core.h"   /* BF13: the seed order the claim writes with its link */
 #include "orb_link_core.h"    /* WL: the Wi-Fi link's every decision */
+#include "app/orb_app_licence.h"   /* M1f: a new owner, or none, holds no licences */
 #include "orb_claim_words.h"  /* O4: the takeover card's words */
 #include "orb_confirm.h"      /* O4: K1's knob card asks the takeover on the glass */
 #include "orb_https.h"
@@ -338,6 +339,12 @@ void orb_claim_store_on_radio(void)
     /* BF §12: the commit's second half, before CLAIM-OK and before any call with the new token:
      * every caller of another epoch leaves the paired list (a crash here is fine: the epoch
      * already refuses them, and the next boot's load purges again). */
+    /* M1f (m1f-licence-design.md §2.2): an orb claimed by another owner holds none of the old
+     * account's licences; the new account's arrive with its first answer. */
+    if (e == ESP_OK && change) {
+        orb_lic_store_clear();
+        orb_lic_store_flush();
+    }
     if (e == ESP_OK && change && s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();
     /* BF §14: the origin the orb called (the held one, never a body field) is the new home. */
     if (e == ESP_OK && home_store(s_link->origin) != ESP_OK) ESP_LOGW(TAG, "home: the new link's origin was not stored");
@@ -1397,6 +1404,8 @@ esp_err_t orb_claim_relink_on_radio(const orb_claim_link_t *link, uint8_t owed)
         if (s_mu) xSemaphoreGive(s_mu);
         if (s_hooks.owner_purge) s_signed_out = s_hooks.owner_purge();   /* BF §12: before the new token's first call */
         (void)home_store(link->origin);                   /* BF §14: the server that answered */
+        orb_lic_store_clear();                            /* M1f: a handover is an owner change */
+        orb_lic_store_flush();
     }
     ESP_LOGI(TAG, "site link: the handover's new link %s (%s)", e == ESP_OK ? "is stored" : "was NOT stored",
              esp_err_to_name(e));
@@ -1418,6 +1427,8 @@ void orb_claim_unlink_on_radio(void)
     s_linked_origin[0] = '\0';
     wipe(s_bearer, sizeof s_bearer);   /* SM: the record is gone, so its RAM bearer is gone too */
     if (s_mu) xSemaphoreGive(s_mu);
+    orb_lic_store_clear();             /* M1f: no link, no holder: paid apps hold at the next boot */
+    orb_lic_store_flush();
     ESP_LOGW(TAG, "site link: the site refused this orb's token; the record is erased (%s)",
              esp_err_to_name(e));
 }

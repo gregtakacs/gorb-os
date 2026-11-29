@@ -379,6 +379,36 @@ static bool once(unsigned *seen, unsigned bit)
     return true;
 }
 
+/* ---- M1f: a licence's base64url, longer than orb_json keeps a string -------------------------
+ *
+ * The JSON reader keeps at most ORB_JSON_STR_MAX bytes of a string; a licence is up to 200. The
+ * string just read ends at j->p - 1 (its closing quote), and base64url holds no quote and no
+ * backslash, so walking back over the alphabet from there meets the opening quote exactly when
+ * the value was plain base64url. Anything else (an escape, another character) stops the walk
+ * on a byte that is not the quote, and the value is refused. The walk never passes the opening
+ * quote, which the reader already found inside the buffer. */
+static bool b64url_char(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+}
+
+static bool take_b64_long(const orb_json_t *j, int32_t r, char *out, size_t cap)
+{
+    if (r != ORB_JSON_STR || !j->p) return false;
+    const char *e = j->p - 1;                    /* the closing quote */
+    if (*e != '"') return false;
+    const char *s = e;
+    size_t n = 0;
+    while (b64url_char(s[-1])) {
+        s--;
+        if (++n > ORB_STUDIO_LIC_TEXT_MAX) return false;
+    }
+    if (s[-1] != '"' || n == 0 || n + 1 > cap) return false;
+    memcpy(out, s, n);
+    out[n] = '\0';
+    return true;
+}
+
 /* ---- the work answer (§3.2, §9.4 step 1) ----------------------------------------------------- */
 
 /* The §3.2 kind keys, as bit i of the `seen` mask a delivery's members set: the five a
@@ -405,6 +435,7 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
 {
     unsigned seen = 0;
     bool dup_soft = false;                  /* a non-(id|kind) known key, twice */
+    bool lic_seen = false;                   /* M1f: a licence came (kept only once, and good) */
     bool soft = false;                       /* a known member off grammar */
     double size_raw = 0;                     /* size checked against the kind's max at the end */
     bool over_raw = false;
@@ -434,6 +465,14 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
             o->has_name = first && r == ORB_JSON_STR && !t.str_trunc && t.str[0];
             if (o->has_name) memcpy(o->name, t.str, strlen(t.str) + 1);
             else o->name[0] = '\0';
+        } else if (key_is(&t, "licence")) {
+            /* M1f: optional, as the name is: a bad one or a second one costs the licence,
+             * never the item (the install then says why). Only an app item keeps it. */
+            const bool first = !lic_seen;
+            lic_seen = true;
+            o->has_licence = first && take_b64_long(j, r, o->licence, sizeof o->licence);
+            if (!o->has_licence) o->licence[0] = '\0';
+            if (!skip_value(j, r)) return false;
         } else if ((seen & K_KIND) && o->k == ORB_STUDIO_K_OTHER) {
             if (!skip_value(j, r)) return false;  /* an unknown kind: everything else skipped */
         } else if (key_is(&t, "size")) {          /* a number kept raw, its door named by kind */
@@ -489,6 +528,7 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
     o->size = sz;
     o->overwrite = over_raw;
     o->takeable = true;
+    if (o->k != ORB_STUDIO_K_APP) { o->has_licence = false; o->licence[0] = '\0'; }
     return true;
 }
 
@@ -726,6 +766,34 @@ static bool read_seed(const char *b, size_t n, uint32_t app_max, uint32_t theme_
 }
 
 /* B11: "orb": {"name": …}, opened at depth 1. A name that breaks the grammar is left out. */
+/* M1f: the `licences` object, as a document of its own: at most ORB_STUDIO_LIC_MAX members, each
+ * a slug (the slug grammar) naming one licence string or null, no slug twice. Anything else
+ * breaks the object, and the caller drops the licences alone. */
+static bool read_licences(const char *b, size_t n, orb_studio_updates_t *u)
+{
+    orb_json_t j;
+    orb_json_tok_t t;
+    if (!doc_begin(&j, b, n, false)) return false;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == 0) break;
+        if (t.key_trunc || !orb_studio_slug_ok(t.key) || u->n_lic >= ORB_STUDIO_LIC_MAX) return false;
+        for (int k = 0; k < u->n_lic; k++)
+            if (!strcmp(u->lic[k].slug, t.key)) return false;
+        if (r == ORB_JSON_NULL) {
+            u->lic[u->n_lic].withdrawn = true;
+        } else if (!take_b64_long(&j, r, u->lic[u->n_lic].text, sizeof u->lic[u->n_lic].text)) {
+            return false;
+        }
+        memcpy(u->lic[u->n_lic].slug, t.key, strlen(t.key) + 1);
+        u->n_lic++;
+    }
+    if (!tail_clean(&j)) return false;
+    u->has_licences = true;
+    return true;
+}
+
 static bool read_orb(orb_json_t *j, char *name, bool *has)
 {
     unsigned seen = 0;
@@ -756,6 +824,8 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
     const char *seed_at = NULL;
     size_t seed_n = 0;
     bool seed_twice = false;
+    const char *lic_at = NULL;
+    size_t lic_n = 0;
     memset(u, 0, sizeof *u);
     if (!doc_begin(&j, body, len, over)) goto bad;
     for (;;) {
@@ -779,6 +849,26 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
             if (r == ORB_JSON_STR && !t.str_trunc && orb_studio_core_move_ok(t.str)) {
                 memcpy(u->move, t.str, strlen(t.str) + 1);
                 u->has_move = true;
+            }
+        } else if (key_is(&t, "holder")) {    /* M1f: the orb's account tag */
+            if (!once(&seen, 32) || !skip_value(&j, r)) goto bad;
+            if (r == ORB_JSON_STR && !t.str_trunc && strlen(t.str) == ORB_STUDIO_HOLDER_HEX) {
+                bool hex = true;
+                for (const char *c = t.str; *c; c++)
+                    if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f'))) hex = false;
+                if (hex) {
+                    memcpy(u->holder, t.str, ORB_STUDIO_HOLDER_HEX + 1);
+                    u->has_holder = true;
+                }
+            }
+        } else if (key_is(&t, "licences")) {  /* M1f: read alone after, like the seed */
+            if (!once(&seen, 64)) goto bad;
+            const char *at = j.p;
+            while (r == ORB_JSON_OBJ && at > body && *at != '{') at--;
+            if (!skip_value(&j, r)) goto bad;
+            if (r == ORB_JSON_OBJ && at >= body && *at == '{') {
+                lic_at = at;
+                lic_n = (size_t)(j.p - at);
             }
         } else if (key_is(&t, "work")) {      /* OM F1 (§3.2): the check-in's work-is-waiting */
             if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) goto bad;
@@ -807,6 +897,11 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
     if (!tail_clean(&j)) goto bad;
     if (seed_at && !seed_twice && !read_seed(seed_at, seed_n, app_max, theme_max, &u->seed))
         memset(&u->seed, 0, sizeof u->seed);
+    if (lic_at && !read_licences(lic_at, lic_n, u)) {
+        u->has_licences = false;
+        u->n_lic = 0;
+        memset(u->lic, 0, sizeof u->lic);
+    }
     return ORB_STUDIO_A_WORK;
 bad:
     memset(u, 0, sizeof *u);
@@ -1144,7 +1239,7 @@ int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
     put_lan(&w, h);
-    if (h->fetch) put(&w, ",\"fetch\":[\"app\",\"firmware\"]");   /* OM F1: session body only */
+    if (h->fetch) put(&w, ",\"fetch\":[\"app\",\"firmware\",\"licence\"]");   /* OM F1, M1f: session body only */
     /* BF20 (§20): what themes the card holds, in the shape the Apps row already reads for
      * apps. A card that cannot be listed now (`n_themes` is -1) says nothing about its
      * themes at all rather than an empty list the site would believe.

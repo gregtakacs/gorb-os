@@ -27,6 +27,7 @@
 #include "input_router.h"      /* the carousel held still while an update runs */
 #include "orb_app.h"
 #include "orb_app_install.h"   /* the app door and the installer (K1-3's signature check) */
+#include "orb_app_licence.h"   /* M1f: the paid apps' licences, and the holder they name */
 #include "orb_app_manifest.h"  /* OM F3: the caps a staged container declares, read off its header */
 #include "orb_claim.h"         /* the link: its one reader and its one eraser */
 #include "orb_claim_words.h"   /* BF v1.9.1: the glass's words */
@@ -244,9 +245,70 @@ static void host_of(const char *origin, char *out, size_t cap)
 
 /* 401 on any call: the token is dead. The record goes on the radio task; the orb keeps
  * everything it holds and says "not linked to <host>" until a new claim. */
+/* ---- M1f: the licences an answer carries (m1f-licence-design.md §2.2, §2.5) -------------------
+ *
+ * The holder first (a new one forgets the old account's licences), then each licence or its
+ * withdrawal. Every change is RAM here (this stack is PSRAM); the radio task writes the flash.
+ * Whether a paid app may run is the boot's to decide, so a change that moves any paid row's
+ * decision arms ONE restart, made when no install or session is running (licence_restart_due). */
+static bool s_lic_restart;      /* a paid row's decision moved: restart when it is safe */
+
+static void licences_settle(void)
+{
+    if (orb_lic_store_dirty() && s_hooks.post_nvs) (void)s_hooks.post_nvs();
+    for (size_t i = ORB_APP_BASE; i < orb_app_rows(); i++) {
+        const orb_app_t *a = orb_app_row(i);
+        if (!a || !a->paid || !a->slug) continue;
+        /* a row K1 held for its own reasons stays held whatever its licence says */
+        if (a->sig_state == ORB_APP_SIG_HELD && !a->held_lic) continue;
+        const bool ran = !a->held_lic;
+        const bool may = orb_lic_store_rule(a->slug) == ORB_LIC_RUN;
+        if (ran != may && !s_lic_restart) {
+            s_lic_restart = true;
+            ESP_LOGW(TAG, "licences: %s %s now; the orb restarts once to apply it", a->slug,
+                     may ? "may run" : "may not run");
+        }
+    }
+}
+
+static void licences_take(const orb_studio_updates_t *u)
+{
+    if (u->has_holder) {
+        uint8_t h[ORB_LIC_HOLDER];
+        if (orb_lic_holder_hex(u->holder, strlen(u->holder), h) && orb_lic_store_set_holder(h))
+            ESP_LOGI(TAG, "licences: the site named this orb's account");
+    }
+    for (int i = 0; u->has_licences && i < u->n_lic; i++) {
+        if (u->lic[i].withdrawn) {
+            orb_lic_store_withdraw(u->lic[i].slug);
+            continue;
+        }
+        char slug[ORB_LIC_SLUG_MAX + 1];
+        orb_lic_rule_t why;
+        const orb_lic_result_t r = orb_lic_store_put(u->lic[i].text, strlen(u->lic[i].text), slug, &why);
+        if (r != ORB_LIC_OK || why != ORB_LIC_RUN)
+            ESP_LOGW(TAG, "licences: %s's licence not kept (%s, rule %d)", u->lic[i].slug,
+                     orb_lic_result_name(r), (int)why);
+        else if (strcmp(slug, u->lic[i].slug) != 0)
+            ESP_LOGW(TAG, "licences: the licence sent for %s names %s", u->lic[i].slug, slug);
+    }
+    licences_settle();
+}
+
+/* The armed restart, at a moment nothing is mid-way: no session, no card job. */
+static void licence_restart_due(void)
+{
+    if (!s_lic_restart || session_on() || orb_jobs_busy()) return;
+    s_lic_restart = false;
+    ESP_LOGW(TAG, "licences: restarting so the boot decides which paid apps run");
+    (void)orb_jobs_reboot_soon("app licence changed");
+}
+
 static void unlink_now(void)
 {
     host_of(s_link.origin, s_unlinked, sizeof s_unlinked);
+    orb_lic_store_clear();                           /* M1f: no link, no holder, no paid app */
+    licences_settle();
     ESP_LOGW(TAG, "the site answered 401: this orb is no longer linked to %s", s_unlinked);
     s_pend_unlink = true;
     if (!s_hooks.post_nvs || !s_hooks.post_nvs())
@@ -1628,6 +1690,23 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
         (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-no-room"), false);
         return session_on();
     }
+    if (dv->has_licence) {
+        /* M1f (design §2.3): the item's licence is kept before the fetch. One that does not
+         * verify, names another app, another account, or a withdrawn purchase costs the
+         * item at once and nothing is fetched. No licence: the fetch goes on, and the
+         * install refuses a paid file for want of one (a free file needs none). */
+        char ls[ORB_LIC_SLUG_MAX + 1];
+        orb_lic_rule_t why;
+        const orb_lic_result_t lr = orb_lic_store_put(dv->licence, strlen(dv->licence), ls, &why);
+        const char *lw = lr != ORB_LIC_OK || strcmp(ls, dv->slug) != 0
+                             ? orb_lic_word("orb.lic.bad")
+                             : why != ORB_LIC_RUN ? orb_lic_rule_word(why, ORB_LIC_FORM_SENTENCE) : NULL;
+        licences_settle();
+        if (lw) {
+            (void)work_report(dv->id, false, lw, false);
+            return session_on();
+        }
+    }
     char path[sizeof P_APP + ORB_STUDIO_REL_MAX];
     snprintf(path, sizeof path, "%s%s", P_APP, dv->release);      /* the release id, never the slug */
     const char *why = NULL;
@@ -2133,6 +2212,7 @@ static void session_open(void)
         s_bad_logged = true;
         return;
     }
+    licences_take(&s_upd);                           /* M1f: before any update of a paid app */
     site_name(s_upd.has_name, s_upd.name);
     take_move(s_upd.has_move, s_upd.move);             /* SM: the session answer may order it */
     if (s_upd.seed.on) (void)run_seed(&s_upd.seed);
@@ -2319,6 +2399,7 @@ static void checkin(void)
             unlock();
             site_name(s_cupd.has_name, s_cupd.name);
             take_move(s_cupd.has_move, s_cupd.move);   /* SM: check-ins order it too */
+            licences_take(&s_cupd);                    /* M1f: the daily re-check (refunds, the account) */
             ESP_LOGI(TAG, "check-in: %s", s_notice[0] ? s_notice : "nothing new");
             /* BF13: the seed rides the check-in (o3-extras §1.2's rules: never over a clock it did
              * not bring); an order whose check-in brought none has nothing left to wait for */
@@ -2365,6 +2446,7 @@ static void checkin(void)
     wipe(s_resp, sizeof s_resp);
     wipe(&s_link, sizeof s_link);
     s_checkin_at = orb_studio_core_checkin_next(now_us(), esp_random());
+    licence_restart_due();                           /* M1f: after the dial, never inside it */
 }
 
 /* ---- the task ----------------------------------------------------------------------------------- */
@@ -2435,6 +2517,7 @@ static void studio_task(void *arg)
         /* SV 2a: a session stopped from another task (the menu's Leave Studio Mode) never passes the
          * release above, so let the channel go here too (a release is idempotent) */
         orb_reach_release(ORB_REACH_BY_STUDIO);
+        licence_restart_due();                       /* M1f: a session that moved a licence ended */
         if (s_checkin_at && now_us() >= s_checkin_at) {
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in and its seed */
             checkin();
@@ -2545,6 +2628,7 @@ void orb_studio_nvs_on_radio(void)
         s_pend_unlink = false;
         orb_claim_unlink_on_radio();
     }
+    orb_lic_store_flush();                           /* M1f: the licences, when the mirror moved */
     if (s_pend_resets) {
         s_pend_resets = false;
         s_resets = 0;

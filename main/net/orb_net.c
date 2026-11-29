@@ -8871,7 +8871,7 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             "\"geom_crc\":%" PRIu32 ",\"code_crc\":%" PRIu32 ","
             "\"code_size\":%" PRIu32 ",\"serial\":%" PRIu32 ","
             "\"editor_crc\":%" PRIu32 ",\"editor\":%s,\"version\":\"%s\",\"secrets\":%s,"
-            "\"reason\":\"%s\",\"sig\":\"%s\"%s%s}",
+            "\"reason\":\"%s\",\"sig\":\"%s\"%s%s%s}",
             seen++ ? "," : "", e_slug, e_title, (int)(i - ORB_APP_BASE), caps,
             a->period_ms, a->n_settings,
             orb_app_failed_live(a) ? "true" : "false",
@@ -8879,7 +8879,8 @@ static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
             (a == orb_app_current() || a->active) ? "true" : "false",
             a->init_done ? "true" : "false",
             a->geom_crc, a->code_crc, a->code_size, a->serial, a->editor_crc,
-            ed_word, e_version, secrets, e_why, sig, sig_role, held);
+            ed_word, e_version, secrets, e_why, sig, sig_role, held,
+            a->paid ? ",\"paid\":true" : "");   /* M1f: a paid app (an OSEAL2 row) */
         if (w < 0 || (size_t)w >= rowsz) {        /* cannot: bounds are arithmetic;
                                                   * a placeholder keeps the body valid */
             ESP_LOGE(TAG, "installed app row exceeded %d B", (int)rowsz);

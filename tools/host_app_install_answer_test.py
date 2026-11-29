@@ -77,6 +77,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_INVALID_SIZE 0x104
 #define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NOT_ALLOWED 0x10C   /* M1f: a paid app without its licence */
 #define ESP_ERR_INVALID_CRC 0x106
 #define ESP_ERR_NOT_SUPPORTED 0x107
 #define ESP_ERR_TIMEOUT 0x108
@@ -178,6 +179,41 @@ HAR_PRE = r"""
 #ifndef EXT_RAM_BSS_ATTR
 #define EXT_RAM_BSS_ATTR
 #endif
+
+/* M1f: the card's encryption and the licences, shimmed for a card of plain files and an orb
+ * whose licences always allow (tools/host_cardenc_test.py and tools/host_licence_test.py hold
+ * the real modules). The lifted card layer runs as shipped over these. */
+#define ORB_ENC_HDR 48u
+#define ORB_ENC_CHUNK 4096u
+#define ORB_ENC_TAG 16u
+typedef enum { ORB_ENC_OK = 0, ORB_ENC_OTHER_ORB, ORB_ENC_DAMAGED, ORB_ENC_IO, ORB_ENC_NOMEM } orb_enc_result_t;
+typedef struct { uint32_t plain_len, n_chunks; } orb_enc_t;
+typedef int (*orb_enc_read_fn)(void *ctx, uint64_t off, void *dst, size_t n);
+typedef struct { void *ctx; } orb_enc_reader_t;
+static bool orb_enc_is_sealed(const uint8_t *b) { return memcmp(b, "ORBENC01", 8) == 0; }
+static void orb_enc_orb_key(const uint8_t m[6], uint8_t k[32]) { memset(k, m[0], 32); }
+static orb_enc_result_t orb_enc_open(orb_enc_t *e, const uint8_t *k, const char *s, const uint8_t *h,
+                                     uint64_t fl, uint32_t mx)
+{ (void)k; (void)s; (void)h; (void)fl; (void)mx; memset(e, 0, sizeof *e); return ORB_ENC_DAMAGED; }
+static void orb_enc_close(orb_enc_t *e) { (void)e; }
+static void orb_enc_reader_init(orb_enc_reader_t *r, orb_enc_t *e, orb_enc_read_fn rd, void *ctx,
+                                uint8_t *ct, uint8_t *pt) { (void)e; (void)rd; (void)ct; (void)pt; r->ctx = ctx; }
+static orb_enc_result_t orb_enc_pread(orb_enc_reader_t *r, uint64_t o, void *d, size_t n)
+{ (void)r; (void)o; (void)d; (void)n; return ORB_ENC_DAMAGED; }
+static orb_enc_result_t orb_enc_begin(orb_enc_t *e, const uint8_t *k, const char *s, uint32_t n,
+                                      const uint8_t *sa, const uint8_t *np, uint8_t *h)
+{ (void)e; (void)k; (void)s; (void)n; (void)sa; (void)np; (void)h; return ORB_ENC_NOMEM; }
+static orb_enc_result_t orb_enc_seal_chunk(orb_enc_t *e, uint32_t i, const uint8_t *p, uint8_t *c, uint8_t *t)
+{ (void)e; (void)i; (void)p; (void)c; (void)t; return ORB_ENC_NOMEM; }
+static uint32_t orb_enc_chunk_len(const orb_enc_t *e, uint32_t i) { (void)e; (void)i; return 0; }
+#define ESP_MAC_BASE 0
+static int esp_read_mac(uint8_t *m, int t) { (void)t; memset(m, 0xaa, 6); return ESP_OK; }
+static void esp_fill_random(void *b, size_t n) { memset(b, 0x5a, n); }
+typedef enum { ORB_LIC_RUN = 0, ORB_LIC_NO_LINK, ORB_LIC_NONE, ORB_LIC_BAD, ORB_LIC_OTHER, ORB_LIC_WITHDRAWN } orb_lic_rule_t;
+enum { ORB_LIC_FORM_HELD = 0, ORB_LIC_FORM_SENTENCE, ORB_LIC_FORM_GLASS };
+static orb_lic_rule_t orb_lic_store_rule(const char *slug) { (void)slug; return ORB_LIC_RUN; }
+static const char *orb_lic_rule_word(orb_lic_rule_t r, int f) { (void)r; (void)f; return "a licence"; }
+static const char *orb_lic_word(const char *k) { (void)k; return "a card word"; }
 static size_t host_strlcpy(char *dst, const char *src, size_t sz)
 {
     size_t n = strlen(src);
@@ -872,12 +908,16 @@ def rx(text, pat, where):
         raise SystemExit("lift died by name: /%s/ not in %s" % (pat, where))
     return m.group(0)
 
-LIFT_FNS = ("static ssize_t rd_at(", "static ssize_t src_read(", "static size_t src_len(",
+LIFT_FNS = ("static ssize_t rd_at(",
+            # M1f's card layer, where the tree has it (its statics are lifted beside it)
+            "M1F?static const uint8_t *card_key(", "M1F?static int enc_fd_read(",
+            "M1F?static const char *src_card_attach(", "M1F?static void src_card_detach(",
+            "static ssize_t src_read(", "static size_t src_len(",
             "static int sig_src_read(", "static esp_err_t install_failed(",
             "bool install_decide(", "F13?bool install_new_build(",   # v1.9.8, where the tree has it
             "static const char *read_and_check_header(",
             "static const char *verify_payload(", "static bool resolve_entry(",
-            "static void install_close(", "F13?static esp_err_t src_digest(",
+            "static void install_close(", "F13?static esp_err_t src_digest(", "M1F?static void seal_card_file(",
             "F13?static void card_park(", "F13?static const char *card_resume(",
             "static esp_err_t sig_gate(",
             "static void app_confirm_words(", "static int open_verified_stem(",
@@ -914,8 +954,11 @@ def lift(root):
     out.append(ic[t0:end] + "\n")
     if not pre:
         out.append(rx(ic, r"/\* ==ANSWER-BEGIN==.*==ANSWER-END== \*/", ipath) + "\n")
+    if "static orb_enc_reader_t           s_enc_rd;" in ic:   # M1f: the card layer's statics
+        out.append(rx(ic, r"EXT_RAM_BSS_ATTR static orb_enc_t s_enc;.*?static bool +s_korb_ok;", ipath) + "\n")
+        out.append("static bool s_last_paid;\n")
     for sig in LIFT_FNS:
-        if sig.startswith("F13?"):          # F13's helpers: lifted where the tree has them
+        if sig.startswith(("F13?", "M1F?")):  # F13's and M1f's helpers: lifted where the tree has them
             sig = sig[4:]
             if sig not in ic:
                 continue

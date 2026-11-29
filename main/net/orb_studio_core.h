@@ -42,6 +42,9 @@
 #define ORB_STUDIO_FW_IMG_MAX   0x00380000u   /* OM F1: the largest image a v1.9.0+ OTA slot holds (3.5 MB) */
 #define ORB_STUDIO_IP_MAX       15            /* OM F1: "255.255.255.255"                                   */
 #define ORB_STUDIO_REL_MAX      ORB_STUDIO_ID_MAX   /* OM F1: an AppRelease id, the site's id grammar        */
+#define ORB_STUDIO_LIC_MAX      16      /* M1f: licences in one session or check-in answer       */
+#define ORB_STUDIO_LIC_TEXT_MAX 200     /* M1f: a licence's base64url (docs/signing.md §6)      */
+#define ORB_STUDIO_HOLDER_HEX   32      /* M1f: the account tag, lower-case hex                  */
 
 #define ORB_STUDIO_POLL_MS      15000u  /* the work poll                                   */
 #define ORB_STUDIO_JITTER_MS    1000u   /* + 0..1 s on every poll                          */
@@ -154,6 +157,11 @@ typedef struct {
      * twice, is dropped and the item kept. Only orb_studio_core_glass_name may show it. */
     bool     has_name;
     char     name[ORB_STUDIO_DNAME_RAW + 1];
+    /* M1f (m1f-licence-design.md §1.3): an app item's licence, base64url as the site sent it.
+     * Optional; one that is not one string of 1..200 base64url characters, or comes twice, is
+     * dropped and the item kept: the install then refuses a paid file for want of it. */
+    bool     has_licence;
+    char     licence[ORB_STUDIO_LIC_TEXT_MAX + 1];
 } orb_studio_delivery_t;
 
 typedef struct {
@@ -211,6 +219,18 @@ typedef struct {
     char                 name[ORB_STUDIO_NAME_MAX + 1];
     bool                 has_move;              /* SM: a move:{origin} that passed the grammar */
     char                 move[ORB_STUDIO_MOVE_MAX + 1];
+    /* M1f (m1f-licence-design.md §1.3): the orb's account tag, and the licences of the apps it
+     * holds (a string, or null: withdrawn). A holder off its grammar is left out; a broken
+     * `licences` object drops the licences alone (the seed's rule); has_licences says one came. */
+    bool                 has_holder;
+    char                 holder[ORB_STUDIO_HOLDER_HEX + 1];
+    bool                 has_licences;
+    int                  n_lic;
+    struct {
+        char slug[ORB_STUDIO_SLUG_MAX + 1];
+        bool withdrawn;                         /* the value was null                       */
+        char text[ORB_STUDIO_LIC_TEXT_MAX + 1];
+    } lic[ORB_STUDIO_LIC_MAX];
 } orb_studio_updates_t;
 
 /** The session answer: A_WORK with u filled (u->n may be 0), or A_BAD (the session goes

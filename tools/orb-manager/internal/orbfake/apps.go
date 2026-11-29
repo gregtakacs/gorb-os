@@ -158,6 +158,10 @@ type CardApp struct {
 	Sig     string
 	SigRole string
 	Held    string
+	// Paid is M1f's OSEAL2 seal: a paid app, whose row carries "paid":true
+	// (m1f-licence-design.md §2.7). The double runs no licence check; a test that wants a
+	// licence hold files it as Sig "held" with the licence sentence in Held.
+	Paid bool
 
 	// sha is the SHA-256 of the exact container bytes last stored for this row — the
 	// double's stand-in for the firmware's byte comparison (orb_app_install.c's
@@ -506,10 +510,10 @@ func (o *Orb) installedJSONLocked() string {
 			tail = built + fmt.Sprintf(`,"compiled":true,"reason":"%s"%s}`, jsonSafe(a.Why), sig)
 		} else {
 			tail = built + fmt.Sprintf(`,"geom_crc":%d,"code_crc":%d,"code_size":%d,"serial":%d,`+
-				`"editor_crc":%d,"version":"%s","secrets":[%s]%s%s%s}`,
+				`"editor_crc":%d,"version":"%s","secrets":[%s]%s%s%s%s}`,
 				a.GeomCRC, a.CodeCRC, a.CodeSize, a.Serial, editorCRC(a.Editor),
 				jsonSafe(a.slotVersion()),
-				strings.Join(ids, ","), sig, sigRole, held)
+				strings.Join(ids, ","), sig, sigRole, held, paidWord(a.Paid))
 		}
 		rows = append(rows, fmt.Sprintf(
 			`{"slug":%q,"title":%q,"slot":%d,"caps":%q,"period_ms":%d,"n_settings":%d,`+
@@ -588,6 +592,14 @@ func quotedList(csv string) string {
 // carrying the words at all: a sealed row whose seal the boot rule does not allow to run
 // reports `held` with that rule's sentence, and a card row with no recorded seal reports
 // `legacy` — the state every orb this double stood in for before K1 was actually in.
+// paidWord is the firmware's "paid" cell, present on a paid row alone.
+func paidWord(paid bool) string {
+	if paid {
+		return `,"paid":true`
+	}
+	return ""
+}
+
 func (o *Orb) sealWordsLocked(a *CardApp) (sig, role, held string) {
 	word, why := a.Sig, a.Held
 	if a.Builtin {
@@ -638,6 +650,7 @@ var AppInstallCodes = map[string]int{
 	"no_memory":               503,
 	"same_version":            409,
 	"signature":               403,
+	"licence":                 403, // M1f: a paid app with no licence good for this orb
 	"no_room":                 507,
 	"install_failed":          500,
 	"confirm_busy":            409,

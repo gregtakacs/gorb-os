@@ -590,6 +590,7 @@
   "orb.err.setup_busy": {"text": "busy"},
   "orb.err.shell_not_removable": {"text": "the shell menu is part of the dial — it cannot be uninstalled"},
   "orb.err.signature": {"text": "signature"},
+  "orb.err.licence": {"text": "licence"},
   "orb.err.sound_too_large": {"text": "sound body too large"},
   "orb.err.ssid_required": {"text": "ssid required or too long"},
   "orb.err.status_too_large": {"text": "status too large"},

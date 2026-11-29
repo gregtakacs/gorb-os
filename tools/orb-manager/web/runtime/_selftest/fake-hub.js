@@ -25,6 +25,11 @@
 // site (opts.site) answers none of the version routes: orb-os-net answers them since v1.9.5 (its
 // own suites hold them), and the kit offers them there only when GorbHost says versions.
 //   hub.versions // Map app -> Map name -> {next, list: [{n, label, pinned, at, appVersion, by, sum, doc}]}
+// opts.siteVersions (the editor save flow, orb-os-net editor-save-site): the site's half answers the
+// version routes as the site does since v1.9.5 — every save a version, the newest `current`, at most
+// nine pins (the tenth refused 409 pins_full), `pinCap: 9` — and the share lock's studio doors:
+// GET /design/info?id= and POST /design/lock?id= ({locked}), a save by id onto a locked design 409
+// design_locked. hub.locks: Map design id -> {locked, saves, orbs}.
 //
 // opts.site: the site's half (orb-os-net site-journal) instead of the hub's, by its rules
 // (ruling 42: an editor there only uses the owner's library; a new asset is added on the Assets
@@ -101,14 +106,18 @@ module.exports = function fakeHub(opts) {
   // versions.go's store, in short
   const KEPT = 10;
   const vsOf = (app, name) => { const m = of(versions, app); if (!m.has(name)) m.set(name, { next: 1, list: [] }); return m.get(name); };
-  const sumOf = (d) => { const c = Object.assign({}, d); delete c.made; delete c.saved; return sha(JSON.stringify(c, Object.keys(c).sort())); };
+  // the whole document, keys sorted at every depth (a replacer array of the top keys alone would drop
+  // every nested key, and two different designs would read as a repeat)
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.keys(v).sort().reduce((o, k) => { o[k] = canon(v[k]); return o; }, {}) : v);
+  const sumOf = (d) => { const c = Object.assign({}, d); delete c.made; delete c.saved; return sha(JSON.stringify(canon(c))); };
   const cleanLabel = (raw) => String(raw || '').replace(/[^A-Za-z0-9._-]+/g, ' ').trim().slice(0, 60).trim();
   const allPinned = (V) => V.list.filter((v) => v.pinned).length >= KEPT;
   const PINNED = 'Every version is pinned: unpin one to keep more';
   // keep doc as the entry's next version: null when none was made (a repeat, or every one pinned)
   const addVersion = (app, name, doc, by, label) => {
     const V = vsOf(app, name), sum = sumOf(doc);
-    if (label == null && V.list.length && V.list[0].sum === sum) return null;
+    // the hub keeps no repeat of its newest version; the site (siteVersions) makes one of every save
+    if (label == null && !hub.siteVersions && V.list.length && V.list[0].sum === sum) return null;
     while (V.list.length >= KEPT) {
       const un = V.list.filter((v) => !v.pinned);
       if (!un.length) return null;
@@ -116,7 +125,7 @@ module.exports = function fakeHub(opts) {
       V.list.splice(V.list.indexOf(old), 1);
     }
     const n = V.next++;
-    const row = { n, label: label != null ? (cleanLabel(label) || 'Version ' + n) : '', pinned: label != null, at: ++hub.at, appVersion: doc.appVersion || '', by: label != null ? 'named' : by, sum, doc: JSON.parse(JSON.stringify(doc)) };
+    const row = { n, label: label != null ? (cleanLabel(label) || 'Version ' + n) : '', pinned: label != null, at: hub.siteVersions ? Date.now() : ++hub.at, appVersion: doc.appVersion || '', by: label != null ? 'named' : by, sum, doc: JSON.parse(JSON.stringify(doc)) };
     V.list.unshift(row);
     return row;
   };
@@ -133,6 +142,7 @@ module.exports = function fakeHub(opts) {
   };
   const hub = {
     drafts, themes, journals, versions, calls, readTheme, sha, servedOf, assets, held, ids, site: !!opts.site,
+    siteVersions: !!opts.siteVersions, locks: new Map(),
     journalStore: opts.journal !== false,   // false: a host with no journal routes (the site before its half)
     previous: new Map(), previousDoors: opts.previous, now: () => Date.now(),   // v1.9.8: Undo replace
     source: opts.source || { source: 'library', relation: 'same' },
@@ -164,6 +174,17 @@ module.exports = function fakeHub(opts) {
       }
       if (hub.site && u.pathname === '/api/asset') return refuse(405, 'GET only');
       if (!u.pathname.startsWith('/api/design/') && !u.pathname.startsWith('/api/library/')) return opts.rest ? opts.rest(url, o) : no('no route ' + u.pathname);
+      // the share lock's studio doors (orb-os-net editor-save-site §2): the owner's own design by id
+      if (hub.siteVersions && (u.pathname === '/api/design/info' || u.pathname === '/api/design/lock')) {
+        const id = u.searchParams.get('id') || '', nm = [...of(ids, app || '').entries()].filter((x) => x[1] === id).map((x) => x[0])[0];
+        if (nm === undefined) return refuse(404, 'No such design.');
+        const L = hub.locks.get(id) || { locked: false, saves: 0, orbs: 0 };
+        if (u.pathname === '/api/design/info') return env({ design: id, name: nm, locked: !!L.locked, saves: L.saves, orbs: L.orbs });
+        let b = null; try { b = JSON.parse(o.body); } catch (e) { b = null; }
+        if (!b || typeof b.locked !== 'boolean') return no('Send {"locked": true} or {"locked": false}.');
+        hub.locks.set(id, Object.assign({}, L, { locked: b.locked }));
+        return env({ locked: b.locked, saves: L.saves, orbs: L.orbs });
+      }
       if (!/^[a-z0-9_-]{1,32}$/.test(app || '')) return no('expected ?app=<slug>');
       const ds = of(drafts, app), ts = of(themes, app);
       switch (u.pathname) {
@@ -176,6 +197,9 @@ module.exports = function fakeHub(opts) {
           // new design and never overwrites (409 with the nearest free name); id= beside rename=1 under
           // another name renames that design (its draft, theme, versions and journal move with it),
           // the new name free among the others; id= beside a changed name without it is a Save As
+          // the share lock, before anything is written (a rename included), as library.ts refuses it
+          const lk = hub.siteVersions && u.searchParams.has('id') && u.searchParams.get('saveAs') !== '1' ? hub.locks.get(u.searchParams.get('id')) : null;
+          if (lk && lk.locked) return refuse(409, 'This design is locked so a change can\u2019t reach the people who have it by accident', { code: 'design_locked' });
           const byId = u.searchParams.has('id') || u.searchParams.get('saveAs') === '1';
           if (byId) {
             const im = of(ids, app), fold = (n) => String(n).toLowerCase();
@@ -201,7 +225,7 @@ module.exports = function fakeHub(opts) {
           if (named && allPinned(vsOf(app, name))) return refuse(400, PINNED, { code: 'hub.refuse.every-version-is-pinned' });
           d.saved = { name, at: ++hub.at, extra: (d.saved && d.saved.extra) || undefined };
           ds.set(name, d);
-          if (!hub.site) addVersion(app, name, d, 'save', named ? u.searchParams.get('label') || '' : null);
+          if (!hub.site || hub.siteVersions) addVersion(app, name, d, 'save', named ? u.searchParams.get('label') || '' : null);
           end(app, name);
           if (u.searchParams.get('unsaved') === '1') end(app, '');
           // the site answers a save by design id with the id it wrote (orb-os-net W4b step 3)
@@ -236,10 +260,11 @@ module.exports = function fakeHub(opts) {
         case '/api/library/version/label':
         case '/api/library/version/put':
         case '/api/library/version/delete': {
-          if (hub.site) return refuse(404, 'no route ' + u.pathname);
+          if (hub.site && !hub.siteVersions) return refuse(404, 'no route ' + u.pathname);
           if (hub.versionsDown) return res(503, { ok: false, error: 'the hub is busy' });
           if (!name) return no('a design needs a name');
           const V = vsOf(app, name), op = u.pathname.split('/').pop();
+          if (op === 'versions' && hub.siteVersions) return env({ versions: V.list.map(rowOut).sort((a, b) => b.n - a.n).map((r, i) => Object.assign(r, { current: i === 0, version: true })), cap: KEPT, pinCap: KEPT - 1 });
           if (op === 'versions') return env({ versions: V.list.map(rowOut).sort((a, b) => b.n - a.n), cap: KEPT });
           if (op === 'save') {
             const served = servedOf(app, name);
@@ -263,6 +288,9 @@ module.exports = function fakeHub(opts) {
           }
           const hasLabel = u.searchParams.has('label'), pin = u.searchParams.get('pinned');
           if ((pin !== null && pin !== '0' && pin !== '1') || (!hasLabel && pin === null)) return no('expected &label=<name> or &pinned=1|0');
+          if (hub.siteVersions && !v.pinned && (pin === '1' || (hasLabel && pin === null && !v.label)) && V.list.filter((x) => x.pinned).length >= KEPT - 1) {
+            return refuse(409, 'Unpin a version first: one place is kept for your next save.', { code: 'pins_full', words: 'session.pins-full', vars: {} });
+          }
           if (hasLabel) {
             const l = cleanLabel(u.searchParams.get('label'));
             if (!l) return no('a version\'s name needs at least one letter or number');

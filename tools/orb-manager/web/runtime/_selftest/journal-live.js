@@ -2,9 +2,9 @@
 // journal-live.js — the autosave journal live (clock-bench-phase1-design §3.6, P1-8c's live
 // gate): a hub built from THIS tree on a temp library root, a seeded clock design, the real
 // clock editor in headless Chromium. Window A edits through the editor's own controls, the
-// hub's disk holds one step per edit, a reload offers "Restore your unsaved changes", Restore
+// hub's disk holds one step per edit, a reload asks "You have unsaved changes", Keep editing them
 // gives back the very document (by hash), Undo walks back through a replayed step; window B
-// opens the same entry, declines, saves; A is told another window is changing it, a reload
+// opens the same entry, discards them, changes one thing and saves; A is told another window is changing it, a reload
 // replays nothing onto B's save, and with the clear lost on purpose the anchor check refuses
 // the replay and offers the steps as a new design. Screenshots and report.json land in DIR.
 //
@@ -296,7 +296,7 @@ const STATE = '(function(){var s=' + SES + ';var j=s&&s.journal();var st=s&&s.jo
   'var m=document.querySelector(".st-journal");' +
   'return JSON.stringify({steps:j?j.steps.length:null,written:j?j.ver===j.written:null,name:j?j.name:null,status:st,undo:s?s.undoStack.length:null,' +
   'offer:m?{title:m.querySelector(".st-mtitle").textContent,body:m.querySelector(".st-mbody").textContent,buttons:[].slice.call(m.querySelectorAll("button")).map(function(b){return b.textContent;})}:null,' +
-  'top:(document.querySelector(".st-saved")||{}).textContent||null,search:location.search});})()';
+  'top:(document.querySelector(".st-state")||{}).textContent||null,search:location.search});})()';
 async function stateOf(driver, sid) { return JSON.parse(await driver.evalIn(sid, STATE)); }
 async function offerPress(driver, sid, label) {
   return driver.evalIn(sid, '(function(){var m=document.querySelector(".st-journal");if(!m)return "no-offer";' +
@@ -437,13 +437,14 @@ async function main() {
     const A2 = await reload(driver, A);
     const offer = await waitFor('restore offer', 60000, async () => { const s = await stateOf(driver, A2).catch(() => null); return s && s.offer ? s : null; });
     note('offer after reload', offer.offer);
-    check('the reload offers “Puts back the ' + N + ' steps you made since your last save, the last at …”', new RegExp('^Puts back the ' + N + ' steps you made since your last save, the last at \\d\\d:\\d\\d\\. Undo walks back through them\\.$').test(offer.offer.body), offer.offer.body);
+    // the save flow's coming back (docs/specs/editor-save-design.md §2.5)
+    check('the reload asks “Changes to “Sectional” from … aren’t saved yet: ' + N + ' changes.”', new RegExp('^Changes to “Sectional” from .+ aren’t saved yet: ' + N + ' changes\\.$').test(offer.offer.body), offer.offer.body);
     await shot(driver, A2, '2-restore-offer', report);
-    check('Restore pressed', (await offerPress(driver, A2, 'Restore')) === 'clicked');
+    check('Keep editing them pressed', (await offerPress(driver, A2, 'Keep editing them')) === 'clicked');
     await sleep(3500);
     const after = await driver.evalIn(A2, DOCHASH);
     const sr = await stateOf(driver, A2);
-    note('A after Restore', sr);
+    note('A after Keep editing them', sr);
     check('restored: the very document that was on screen, by hash', after === before, after + ' vs ' + before);
     check('the replayed steps are the undo stack', sr.undo === Math.min(N, 100) && sr.steps === N, JSON.stringify(sr));
     await shot(driver, A2, '3-restored', report);
@@ -465,11 +466,13 @@ async function main() {
     await openTab(driver, href);
     const B = await sessionOf(driver, href, [A]);
     const ob = await waitFor('B offer', 60000, async () => { const s = await stateOf(driver, B).catch(() => null); return s && s.offer ? s : null; });
-    check('window B, opening the same entry, is offered the steps too', /Restore your unsaved changes/.test(ob.offer.body), ob.offer.body);
-    check('B declines', (await offerPress(driver, B, 'Not now')) === 'clicked');
+    check('window B, opening the same entry, is offered the steps too', /aren’t saved yet/.test(ob.offer.body), ob.offer.body);
+    check('B discards them', (await offerPress(driver, B, 'Discard them')) === 'clicked');
     await sleep(1500);
-    await stepTab(driver, B, 'Render'); await sleep(800);
-    check('B presses Save to library', (await driver.evalIn(B, clickByTextExpr('button', 'Save to library'))) === 'clicked');
+    // the save flow: a design with nothing changed has nothing to save, so B changes one thing first
+    await stepTab(driver, B, 'Dial'); await sleep(600);
+    await editOnce(driver, B, 3); await sleep(1500);
+    check('B presses Save', (await driver.evalIn(B, clickByTextExpr('header button.st-save', '^Save$'))) === 'clicked');
     await sleep(3000);
     const bSaved = await driver.evalIn(B, DOCHASH);
     const j3 = await journal();

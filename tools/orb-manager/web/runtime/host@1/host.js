@@ -370,10 +370,12 @@
   }
   H.YourColours = YourColours;
 
-  /* ---- Versions (clock-yes-items-design §2, Y1b): under the stage, the open entry's versions on
-   * the hub, ten in all, pinned ones included. Save this version is an explicit save kept as a
-   * named, pinned version; a row opens its version as one undo step; its actions rename, pin or
-   * unpin, save over (asked), send it, or delete it (pressed twice). A site has none yet. ---- */
+  /* ---- Versions (docs/specs/editor-save-design.md §2.3; clock-yes-items-design §2): the top bar's
+   * Versions button opens this dialog over the editor. One row per version, newest first: its name
+   * (its label, else "Version N"), a pin mark, when, and the current one marked; Rename (inline),
+   * Pin / Unpin, and Use as draft on every row but the current one. History is never rewritten from
+   * here: no Save over, no Delete (their doors stay for released editors). At most cap - 1 pins
+   * (owner, 2026-11-28): one place is always kept for the next save. ---- */
   H.agoWords = function (at, now) {
     var s = Math.max(0, Math.round(((now || Date.now()) - (+at || 0)) / 1000));
     if (s < 60) return W('host.just-now');
@@ -381,90 +383,77 @@
     if (s < 86400) return W('host.n-h-ago', { n: Math.round(s / 3600) });
     return new Date(+at || 0).toLocaleDateString();
   };
-  // a row's name: its label, or what kept it
-  H.versionName = function (v) { return v.label || (v.by === 'send' ? W('host.sent-to-the-orb') : W('host.saved')); };
-  function Versions(p) {
+  // the chip's age: seconds under a minute, then the words above
+  H.keptAgo = function (at, now) {
+    var s = Math.max(0, Math.round(((now || Date.now()) - (+at || 0)) / 1000));
+    return s < 60 ? W('host.ago-s', { n: s }) : H.agoWords(at, now);
+  };
+  // a row's name: its label, or its number
+  H.versionName = function (v) { return v.label || W('host.version-n', { n: v.n }); };
+  function VersionsDialog(p) {
     var ses = p.ses, u = function (v) { return R.useState(v); };
     var stS = u({ state: 'reading', vs: null, why: '' }), st = stS[0], setSt = stS[1];
-    var openS = u(function () { try { return root.localStorage.getItem('orb.versions.open') !== '0'; } catch (e) { return true; } }), open = openS[0], setOpen = openS[1];
-    var nameS = u(null), naming = nameS[0], setNaming = nameS[1];        // the typed label, or null
-    var moreS = u(0), more = moreS[0], setMore = moreS[1];               // the row whose actions show
     var renS = u(null), ren = renS[0], setRen = renS[1];                 // {n, label} while renaming
-    var armS = u(null), arm = armS[0], setArm = armS[1];                 // {n, at}: Delete pressed once
     var busyS = u(false), busy = busyS[0], setBusy = busyS[1];
-    var here = ses.versionsHere(), nm = p.name;
+    var nm = p.name;
     var read = R.useCallback(function () {
-      if (!ses.versionsHere() || !nm) return;
+      if (!ses.versionsHere() || !nm) { setSt({ state: 'done', vs: { versions: [], cap: 10 }, why: '' }); return; }
       ses.versions(nm).then(function (vs) { setSt({ state: 'done', vs: vs, why: '' }); },
         function (e) { setSt({ state: 'error', vs: null, why: err(e) }); });
     }, [nm]);
-    // a name being typed is a new entry at every key: read once the typing pauses
-    R.useEffect(function () { var t = setTimeout(read, 250); return function () { clearTimeout(t); }; }, [nm, p.rev, read]);
-    // the box grows and shrinks under the glass: the editor draws again so the glass fits what is left
-    R.useEffect(function () { if (p.changed) p.changed(); }, [st.state, st.vs, open, more, naming != null, ren != null]);
-    var toggle = function () { var n = !open; setOpen(n); try { root.localStorage.setItem('orb.versions.open', n ? '1' : '0'); } catch (e) { /* this page only */ } };
+    R.useEffect(function () { read(); }, [nm, p.rev, read]);
+    // Escape closes the dialog (a rename's own Escape only leaves the rename)
+    R.useEffect(function () {
+      if (typeof root.addEventListener !== 'function') return;
+      var on = function (e) { if (e && e.key === 'Escape' && !ren) p.close(); };
+      root.addEventListener('keydown', on);
+      return function () { root.removeEventListener('keydown', on); };
+    }, [ren]);
     var act = function (f) { return function () { if (busy) return; setBusy(true); Promise.resolve(f()).then(function () { setBusy(false); read(); }, function () { setBusy(false); read(); }); }; };
-    var hd = function (extra) {
-      return h('div', { className: 'hs-vhd' },
-        h('button', { className: 'ui-ghost hs-vtoggle', onClick: toggle, 'aria-expanded': open ? 'true' : 'false', title: open ? W('host.hide-the-versions') : W('host.show-the-versions') },
-          h('span', { className: 'ui-label', id: 'hs-vh' }, W('host.versions')), h('span', { 'aria-hidden': 'true' }, open ? ' ▾' : ' ▸')),
-        extra);
-    };
-    if (!here) return h('section', { className: 'hs-vers', 'aria-labelledby': 'hs-vh' },
-      hd(null), open ? h('p', { className: 'hs-vwhy' }, ses.hubOrb() ? W('host.versions-are-kept-on-orb-studio') : W('host.versions-need-the-hub')) : null);
-    var vs = st.vs, rows = vs ? vs.versions : [], cap = vs ? vs.cap : 10;
-    var pins = rows.filter(function (v) { return v.pinned; }).length, full = pins >= cap;
-    var over = rows.length > cap ? rows.length - cap : 0;
-    var saveV = function () {
-      var l = String(naming || '').trim(); setNaming(null);
-      return p.saveVersion(l);
-    };
-    var saveBtn = h('button', { className: 'st-sm', disabled: busy || full || naming != null, title: full ? W('host.every-version-is-pinned') : W('host.save-this-version-tip'), onClick: function () { setNaming(''); } }, W('host.save-this-version'));
-    var count = vs ? h('span', { className: 'ui-mut hs-vcount' }, W('host.n-of-cap-kept', { n: rows.length, cap: cap })) : null;
+    var vs = st.vs, rows = vs ? vs.versions : [], cap = vs ? vs.cap : 10, pinCap = ses.pinCap ? ses.pinCap(vs) : cap - 1;
+    var pins = rows.filter(function (v) { return v.pinned; }).length, full = pins >= pinCap, all = pins >= cap;
+    var keepRen = function (v) { var l = ren.label; setRen(null); return ses.labelVersion(nm, v, { label: l }); };
     var body = [];
-    if (naming != null) body.push(h('div', { key: 'name', className: 'hs-vname' },
-      h('input', { type: 'text', value: naming, maxLength: 60, placeholder: W('host.name-this-version'), 'aria-label': W('host.name-this-version'), autoFocus: true,
-        onChange: function (e) { setNaming(e.target.value); },
-        onKeyDown: function (e) { if (e.key === 'Enter') act(saveV)(); else if (e.key === 'Escape') setNaming(null); } }),
-      h('button', { className: 'ui-primary st-sm', onClick: act(saveV), disabled: busy }, W('host.save')),
-      h('button', { className: 'st-sm', onClick: function () { setNaming(null); } }, W('studio.cancel'))));
-    if (st.state === 'reading') body.push(h('p', { key: 'r', className: 'hs-vwhy' }, W('host.reading-the-versions')));
-    else if (st.state === 'error') body.push(h('p', { key: 'e', className: 'hs-vwhy hs-vbad' }, W('host.the-versions-could-not-be-read-why', { why: st.why }), ' ',
+    if (!ses.versionsHere()) body.push(h('p', { key: 'here', className: 'st-mbody' }, ses.hubOrb() ? W('host.versions-are-kept-on-orb-studio') : W('host.versions-need-the-hub')));
+    else if (st.state === 'reading') body.push(h('p', { key: 'r', className: 'st-mbody' }, W('host.reading-the-versions')));
+    else if (st.state === 'error') body.push(h('p', { key: 'e', className: 'st-mbody st-warn' }, W('host.the-versions-could-not-be-read-why', { why: st.why }), ' ',
       h('button', { className: 'st-sm', onClick: read }, W('host.try-again'))));
-    else if (!rows.length) body.push(h('p', { key: 'none', className: 'hs-vwhy' }, W('host.no-saved-versions-yet')));
+    else if (!rows.length) body.push(h('p', { key: 'none', className: 'st-mbody' }, W('host.no-versions-yet')));
     else {
-      if (over) body.push(h('p', { key: 'over', className: 'hs-vwhy hs-vbad' }, W('host.n-versions-kept-cap-allowed', { n: rows.length, cap: cap, over: over })));
-      else if (full) body.push(h('p', { key: 'full', className: 'hs-vwhy' }, W('host.every-version-is-pinned')));
-      body.push(h('ul', { key: 'list', className: 'hs-vlist' }, rows.map(function (v) {
-        var name = H.versionName(v), armed = arm && arm.n === v.n && Date.now() - arm.at < 4000;
-        var acts = more === v.n ? h('div', { className: 'hs-vacts' },
-          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: act(function () { return p.sendVersion(v); }), title: W('host.send-this-version-tip') }, W('host.send-this-version')),
-          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: function () { p.ask({ title: W('host.save-over-name', { name: name }), body: W('host.its-design-becomes-what-is-on-screen'), yes: W('host.save-over'), on: act(function () { p.ask(null); return ses.putVersion(nm, v); }), cancel: function () { p.ask(null); } }); } }, W('host.save-over')),
-          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: function () { setRen({ n: v.n, label: v.label || '' }); } }, W('host.rename')),
-          v.missing ? null : h('button', { className: 'st-sm', disabled: busy, onClick: act(function () { return ses.labelVersion(nm, v, { pinned: !v.pinned }); }) }, v.pinned ? W('host.unpin') : W('host.pin')),
-          h('button', { className: 'st-sm ui-danger', disabled: busy, onClick: armed ? act(function () { setArm(null); setMore(0); return ses.deleteVersion(nm, v); }) : function () { setArm({ n: v.n, at: Date.now() }); } }, armed ? W('studio.press-again') : W('studio.delete'))) : null;
+      body.push(h('ul', { key: 'list', className: 'st-vlist' }, rows.map(function (v, i) {
+        var name = H.versionName(v), cur = v.current === true || (v.current === undefined && i === 0);
         var renaming = ren && ren.n === v.n;
-        var line = renaming ? h('div', { className: 'hs-vname' },
-          h('input', { type: 'text', value: ren.label, maxLength: 60, 'aria-label': W('host.new-name-for-name', { name: name }), autoFocus: true,
-            onChange: function (e) { setRen({ n: v.n, label: e.target.value }); },
-            onKeyDown: function (e) { if (e.key === 'Enter') act(function () { var l = ren.label; setRen(null); return ses.labelVersion(nm, v, { label: l }); })(); else if (e.key === 'Escape') setRen(null); } }),
-          h('button', { className: 'ui-primary st-sm', disabled: busy, onClick: act(function () { var l = ren.label; setRen(null); return ses.labelVersion(nm, v, { label: l }); }) }, W('host.save')),
-          h('button', { className: 'st-sm', onClick: function () { setRen(null); } }, W('studio.cancel')))
-          : h('div', { className: 'hs-vrow' },
-            h('button', { className: 'hs-vload', disabled: busy || !!v.missing, onClick: act(function () { return p.openVersion(v); }), title: v.missing ? W('host.its-file-is-missing') : W('host.open-this-version-undo-goes-back') },
-              v.pinned ? h('span', { className: 'hs-vpin', title: W('host.pinned'), 'aria-label': W('host.pinned') }, '●') : null,
-              h('span', { className: 'hs-vlabel' }, name),
-              h('span', { className: 'hs-vwhen' }, v.missing ? W('host.file-missing') : H.agoWords(v.at))),
-            h('button', { className: 'ui-ghost st-sm hs-vmore', 'aria-expanded': more === v.n ? 'true' : 'false', 'aria-label': W('host.more-for-name', { name: name }), title: W('host.more-for-name', { name: name }), onClick: function () { setMore(more === v.n ? 0 : v.n); setArm(null); } }, '⋯'));
-        return h('li', { key: v.n, className: v.missing ? 'hs-vmiss' : '' }, line, acts);
+        var pinOff = busy || !!v.missing || (!v.pinned && (full || v.version === false));
+        return h('li', { key: v.n, className: cur ? 'st-vcur' : '' },
+          h('span', { className: 'st-vname' },
+            v.pinned ? h('span', { className: 'st-vpin', title: W('host.pinned'), 'aria-label': W('host.pinned') }, '●') : null,
+            h('b', null, name), cur ? h('span', { className: 'ui-mut' }, W('host.version-current')) : null,
+            h('span', { className: 'st-vwhen' }, v.missing ? W('host.file-missing') : H.agoWords(v.at))),
+          h('span', { className: 'st-vacts' },
+            h('button', { className: 'st-sm', disabled: busy || !!v.missing, onClick: function () { setRen({ n: v.n, label: v.label || '' }); } }, W('host.rename')),
+            h('button', { className: 'st-sm', disabled: v.pinned ? busy : pinOff, 'aria-pressed': v.pinned ? 'true' : 'false', title: !v.pinned && full ? W('host.pins-full') : '',
+              onClick: act(function () { return ses.labelVersion(nm, v, { pinned: !v.pinned }); }) }, v.pinned ? W('host.unpin') : W('host.pin')),
+            cur ? null : h('button', { className: 'st-sm', disabled: busy || !!v.missing, title: W('host.use-as-draft-tip'),
+              onClick: act(function () { return p.useVersion(v).then(function (ok) { if (ok) p.close(); }); }) }, W('host.use-as-draft'))),
+          renaming ? h('span', { className: 'st-vren' },
+            h('input', { type: 'text', value: ren.label, maxLength: 60, 'aria-label': W('host.new-name-for-name', { name: name }), autoFocus: true,
+              onChange: function (e) { setRen({ n: v.n, label: e.target.value }); },
+              onKeyDown: function (e) { if (e.key === 'Enter') act(function () { return keepRen(v); })(); else if (e.key === 'Escape') { if (e.stopPropagation) e.stopPropagation(); setRen(null); } } }),
+            h('button', { className: 'ui-primary st-sm', disabled: busy, onClick: act(function () { return keepRen(v); }) }, W('host.save')),
+            h('button', { className: 'st-sm', onClick: function () { setRen(null); } }, W('studio.cancel'))) : null);
       })));
+      body.push(h('p', { key: 'pins', className: 'st-vline' }, W('host.pins-used', { n: Math.min(pins, pinCap), cap: pinCap })));
+      if (all) body.push(h('p', { key: 'all', className: 'st-vline st-warn' }, W('host.pins-all')));
+      else if (full) body.push(h('p', { key: 'full', className: 'st-vline st-warn' }, W('host.pins-full')));
     }
-    return h('section', { className: 'hs-vers' + (open ? ' on' : ''), 'aria-labelledby': 'hs-vh' },
-      hd(h('span', { className: 'hs-vhd-r' }, count, saveBtn)),
-      open ? h('p', { className: 'hs-vwhy' }, W('host.versions-why')) : null,
-      open ? body : (naming != null ? body[0] : null));
+    return h('div', { className: 'st-modal st-vers', role: 'dialog', 'aria-modal': 'true', 'aria-label': W('host.versions-of', { name: nm || '' }), onClick: p.close },
+      h('div', { onClick: function (e) { e.stopPropagation(); } },
+        h('div', { className: 'st-mtitle' }, W('host.versions-of', { name: nm || '' })),
+        body,
+        h('p', { className: 'st-hint' }, W('host.versions-foot')),
+        h('div', { className: 'st-mfoot' }, h('button', { className: 'ui-primary', onClick: p.close, autoFocus: !ren }, W('studio.close')))));
   }
-  H.Versions = Versions;
+  H.VersionsDialog = VersionsDialog;
 
   function Editor(p) {
     var A = p.app;
@@ -550,6 +539,10 @@
     var delS = u(null), mineDel = delS[0], setMineDel = delS[1];
     var delNS = u({}), delN = delNS[0], setDelN = delNS[1];      // the armed entry's version count
     var vtS = u(0), vtick = vtS[0], setVTick = vtS[1];            // versions may have changed
+    // the save flow (editor-save §2): the Versions dialog, and whether a locked design's banner was closed
+    var vdS = u(false), versOpen = vdS[0], setVersOpen = vdS[1];
+    var lbS = u(''), lockShut = lbS[0], setLockShut = lbS[1];     // the design id whose banner was closed
+    var smS = u(false), saveMenu = smS[0], setSaveMenu = smS[1];  // Save's arrow menu
     // Your colours (§5): the envelope's palette, kept beside the design in the history; the sheet
     var palS = u(H.palBlank), pal = palS[0], setPal = palS[1];
     var sheetS = u(false), palSheet = sheetS[0], setPalSheet = sheetS[1];
@@ -659,6 +652,19 @@
       // a send that ends may have kept the theme, folding the draft: the journal follows the entry
       return T.sender({ say: say, ask: function (x) { setDup(x); }, sending: function (x) { setSending(x); if (!x && ses.reanchor) ses.reanchor(); if (!x) setVTick(function (n) { return n + 1; }); } });
     }, []);
+    // Ctrl+S / Cmd+S (editor-save §2.1, D10): the bar's Save, anywhere on the page, a text box too;
+    // the browser's own Save page never opens over the editor. Registered before the undo keys
+    var saveKey = R.useRef(null);
+    R.useEffect(function () {
+      if (!chosen || typeof root.addEventListener !== 'function') return;
+      var on = function (e) {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || String(e.key || '').toLowerCase() !== 's') return;
+        if (e.preventDefault) e.preventDefault();
+        if (saveKey.current) saveKey.current();
+      };
+      root.addEventListener('keydown', on);
+      return function () { root.removeEventListener('keydown', on); };
+    }, [chosen]);
     // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y (⌘ on a Mac): the design's undo and redo, every app's, as
     // the clock's own page had them; a text box keeps its own (owner review, 2026-11-09)
     R.useEffect(function () {
@@ -673,6 +679,13 @@
       root.addEventListener('keydown', on);
       return function () { root.removeEventListener('keydown', on); };
     }, [chosen]);
+    // the chip's "kept safe Ns ago" moves on while a draft stands
+    var keptNow = chosen && ses.saveState ? ses.saveState().keptAt : null;
+    R.useEffect(function () {
+      if (!keptNow) return;
+      var t = setInterval(redraw, 1000);
+      return function () { clearInterval(t); };
+    }, [keptNow]);
     /* a stateful app (§8.12): the design it changes itself it pushes here (c.push); one the
      * host changes (a template, an opened design, Undo, Reset) it is handed (A.adopt), the
      * first one included */
@@ -971,16 +984,32 @@
     }
     // with no orb to send to, the main act is the plain download (greg, 2026-11-26): no send dialog
     var mainAct = sendWay === 'panel' ? function () { if (sp) setSp(null); else openSendPanel(); } : sendWay === 'download' ? exportTheme : send;
-    async function saveLib() { var dd = stateRef.current.d; await ses.saveDraft({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }); }
-    // v1.9.7: Save as a copy, beside Save: a second design under a name the sheet asks for
-    async function saveCopy() { var dd = stateRef.current.d; await ses.saveCopy({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }); }
+    // the save flow (editor-save §2.1): the design on screen as the entry a save posts
+    var entryNow = async function () { var dd = stateRef.current.d; return { name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }; };
+    var saving = R.useRef(false);
+    async function saveNow() {
+      if (saving.current) return;
+      saving.current = true;
+      try { await ses.saveNow(await entryNow()); } finally { saving.current = false; setVTick(function (n) { return n + 1; }); }
+    }
+    async function saveAsNew() { await ses.saveAsNew(await entryNow(), { prompt: true }); setVTick(function (n) { return n + 1; }); }
+    async function editCopy() {
+      var L = ses.lock; if (!L) return;
+      await ses.saveAsNew(await entryNow(), { name: ses.copyName(L.name) }); setVTick(function (n) { return n + 1; });
+    }
+    function askUnlock() {
+      var L = ses.lock; if (!L) return;
+      var reach = { people: W('host.n-people', { n: L.saves }), orbs: W('host.n-orbs', { n: L.orbs }) };
+      setAsk({ title: W('host.unlock-title', { name: L.name }), yes: W('host.unlock-yes'),
+        body: h('span', null, W('host.unlock-body', reach), h('br'), h('br'), W('host.unlock-relock')),
+        on: function () { setAsk(null); ses.unlock(); }, cancel: function () { setAsk(null); } });
+    }
+    function discardNow() { ses.discard().then(function () { setVTick(function (n) { return n + 1; }); }); }
     // the library name the design is saved under (its versions are that entry's), else the field's
     var savedNm = function () { return (ses.savedName && ses.savedName()) || stateRef.current.d.name; };
     // Y1b: the Versions panel's three acts that need the editor: an explicit save kept as a named
     // version, a version opened as one undo step, and a version opened then sent
-    var saveVersion = async function (label) { var dd = stateRef.current.d; return ses.saveVersion({ name: dd.name, doc: await ses.doc(true), thumb: await thumbOf(dd) }, label); };
-    var openVersion = function (v) { return ses.openVersion(savedNm(), v); };
-    var sendVersion = async function (v) { if (await ses.openVersion(savedNm(), v)) send(); };
+    var useVersion = function (v) { return ses.useVersion(savedNm(), v); };
     // import: into the library first, then open; a name already there asks before it is replaced.
     // Importing switches documents, so the design being left goes to the journal first (§3.3).
     function importFile(fl) {
@@ -1064,8 +1093,6 @@
             }) },
         ],
         badge: S.badgeProps(verdict, vw0.note),
-        save: { on: saveLib, note: W('host.keep-name-in-the-library', { name: d.name }), tip: W('host.keep-this-design-in-the-hub-library') },
-        copy: { on: saveCopy, note: W('host.save-as-copy-note'), tip: W('host.save-as-copy-tip') },
         send: { on: mainAct, note: W('host.save-name-bake-it-and-store-it-on', { name: d.name }), tip: W('host.save-it-to-the-hub-library-bake-it') },
         downloads: [
           { label: W('host.export-orbtheme'), note: W('host.bake-it-and-save-the-file-where-you'), on: exportTheme, title: W('host.the-same-orbtheme-send-to-orb-bakes') },
@@ -1149,7 +1176,7 @@
         // Asked over a design (Start over…) it is asked whatever the boot read said: the write that
         // has just landed may itself be steps to ask about, and beforeFresh reads the slot again.
         if (ses.freshNeedsAsk() || over) {
-          var yes = await ses.beforeFresh({ save: async function () { return ses.saveDraft({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); } });
+          var yes = await ses.beforeFresh({ save: async function () { return ses.saveNow({ name: d.name, doc: await ses.doc(true), thumb: await thumbOf(d) }); } });
           if (!yes) return;
         }
         go(over, leftName);
@@ -1250,13 +1277,28 @@
     var what = (A.play && A.play.what) || W('host.the-preview');
     var cursor = P && P.cursor ? P.cursor(pc()) : undefined;
 
-    // v1.9.7: the top bar's word on unsaved work is a Save while there is work to save (a step kept,
-    // a rename, or a host that keeps none); a failing journal's own retry keeps its press
-    var savedBtn = function (js) {
-      var J = ses.journal ? ses.journal() : null;
-      if (!js || js.on || !J || J.dead || !(J.nostore || J.steps.length)) return js;
-      return Object.assign({}, js, { on: saveLib, tip: js.tip ? js.tip + '. ' + W('host.save-now-tip') : W('host.save-now-tip') });
-    };
+    /* the save flow's top bar (editor-save §2.1): the chip, Save and its menu, Versions; a locked
+     * design's mark and banner (§2.4) */
+    var svs = chosen && ses.saveState ? ses.saveState() : null;
+    var locked = !!(ses.lock && ses.lock.locked);
+    var stateChip = svs ? (svs.dirty
+      ? { kind: 'draft', strong: svs.from ? W('host.state-from', { n: svs.from }) : W('host.state-draft'), warn: !!svs.warn,
+          rest: svs.from ? '' : svs.warn ? svs.warn : svs.keptAt ? W('host.state-kept', { ago: H.keptAgo(svs.keptAt) }) : '' }
+      : { kind: 'saved', strong: W('host.state-saved'), rest: svs.version ? W('host.state-version', { n: svs.version }) : '' }) : null;
+    // the chip's whole line in its tooltip (a narrow bar cuts its second half), then what Save means
+    if (stateChip) stateChip.tip = stateChip.strong + (stateChip.rest ? ' \u00b7 ' + stateChip.rest : '') + '. ' + W('host.save-tip');
+    var saveBar = svs ? {
+      label: locked ? W('host.save-as-new') : W('host.save'), on: locked ? saveAsNew : saveNow, off: !locked && !svs.dirty,
+      title: locked ? W('host.locked-tip') : svs.dirty ? W('host.save-tip') : W('host.save-nothing-tip'), more: W('host.more-ways-to-save'),
+      open: saveMenu, setOpen: setSaveMenu,
+      menu: [{ label: W('host.save-as-new'), note: W('host.save-as-new-note'), on: saveAsNew },
+        { label: W('host.discard'), note: W('host.discard-note'), on: discardNow, off: !svs.dirty || !svs.saved }] } : null;
+    saveKey.current = saveBar ? function () { if (!saveBar.off) saveBar.on(); } : null;
+    var lockBar = chosen && locked && lockShut !== ses.lock.design ? h(S.LockBanner, {
+      title: W('host.lock-banner-title', { name: ses.lock.name }),
+      body: W('host.lock-banner-reach', { people: W('host.n-people', { n: ses.lock.saves }), orbs: W('host.n-orbs', { n: ses.lock.orbs }) }),
+      copy: { label: W('host.edit-a-copy'), on: editCopy }, unlock: { label: W('host.unlock-and-edit-dots'), on: askUnlock },
+      close: { label: W('host.close-banner'), on: function () { setLockShut(ses.lock.design); } } }) : null;
     return h(S.Frame, null,
       h(S.TopBar, {
         // §ED1: the arrow goes where the owner came in from and says so. A token this kit has
@@ -1281,7 +1323,9 @@
         redo: chosen ? { on: function () { ses.redo(); }, tip: W('host.redo'), op: ses.redoStack.length ? 1 : 0.35 } : null,
         extra: chosen && step !== 'start' ? [{ label: startOver.title, title: startOver.note, on: startOver.on },
           { label: W('host.your-colours-button'), title: W('host.your-colours-tip'), on: function () { setPalSheet(true); } }] : [],
-        saved: chosen && ses.journalStatus ? savedBtn(ses.journalStatus()) : null,
+        state: stateChip, lock: chosen && locked ? { label: W('host.locked'), tip: W('host.locked-tip') } : null,
+        versions: chosen && step !== 'start' ? { label: W('host.versions'), tip: W('host.versions-tip'), on: function () { setVersOpen(true); } } : null,
+        save: saveBar,
         // the readout's panel opens Render too, for every app (N1: it was the list apps' alone)
         fit: chosen ? (step !== 'render' ? Object.assign({}, fit, { go: { label: W('host.open-render'), tip: W('host.open-render-tip'), on: function () { setStep('render'); } } }) : fit) : null,
         primary: !chosen ? null : sendWay === 'panel' ? { label: W('host.send'), title: W('host.send-panel-tip'), on: mainAct, popup: true, open: !!sp }
@@ -1296,6 +1340,7 @@
         if (step === 'render' && !(t && typeof t.closest === 'function' && t.closest('.st-lrender, .st-eye, .st-ph'))) setLeftPick(function (n) { return n + 1; });
       } }, chosen ? (PN.left ? PN.left(paneCtx()) : left) : null),
       h(S.Stage, null,
+        lockBar,
         h(S.Glass, Object.assign({ status: status, act: act && act.text === status ? act : null, onDismiss: function () { say(''); } }, g),
           PN.stage ? PN.stage(Object.assign(paneCtx(), { size: g.size })) :
           h('canvas', { ref: canvasRef, width: G, height: G, onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp, onPointerCancel: onUp,
@@ -1314,9 +1359,7 @@
           view: tool.view, zoom: tool.zoom, screen: vw.toolScreen(),
           render: A.layers ? T.RENDERS.map(function (r) { return { label: r[1], tip: r[2], cls: r[0] === rend ? 'on' : '', pick: function () { setRend(r[0]); } }; }) : null,
           wipe: A.layers && rend === 'compare' ? { value: wipe, on: function (e) { setWipe(+e.target.value); } } : null,
-        }, PN.tool ? PN.tool(paneCtx()) : null),
-        chosen && step !== 'start' ? h(Versions, { ses: ses, name: (ses.savedName && ses.savedName()) || d.name, rev: ses.versionsRev + ':' + vtick, ask: setAsk, changed: redraw,
-          saveVersion: saveVersion, openVersion: openVersion, sendVersion: sendVersion }) : null),
+        }, PN.tool ? PN.tool(paneCtx()) : null)),
       h(S.Pane, { side: 'right' }, right),
       h(S.OpeningModal, { line: ses.opening }),
       chosen && sp ? h(S.SendPanel, { open: true, loading: sp.loading, error: sp.error, busy: sp.busy,
@@ -1325,6 +1368,7 @@
       h(S.SendModal, S.sendProps(sending, status, function () { sender.cancel(); })),
       h(S.DupModal, S.dupProps(dup, function () { sender.replace(); }, function () { sender.dismiss(); })),
       h(S.Confirm, Object.assign({ open: !!ask }, ask || {})),
+      chosen && versOpen ? h(VersionsDialog, { ses: ses, name: savedNm(), rev: ses.versionsRev + ':' + vtick, useVersion: useVersion, close: function () { setVersOpen(false); } }) : null,
       palSheet && chosen ? h(YourColours, palSheetProps) : null);
   }
 

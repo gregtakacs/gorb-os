@@ -581,7 +581,10 @@ var hostUrlCall = regexp.MustCompile(`OrbTheme\.hostUrl\('(/[^'?]+)`)
 // itself and never asks it.
 // BF9 (owner ruling Q5): the site keeps one bake per design, so an explicit save on a `web` host
 // posts its bake to /theme/bake (session.js postBake); a hub has no such door and is never asked.
-var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true, "/theme/bake": true}
+// The editor save flow (docs/specs/editor-save-design.md §2.4): the share lock is the site's alone,
+// so a `web` host is asked whether the design open is locked (/design/info) and unlocks it from
+// the editor (/design/lock, orb-os-net editor-save-site §2); a hub has neither door.
+var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true, "/theme/bake": true, "/design/info": true, "/design/lock": true}
 
 func TestEditorAPIContractCoversTheRuntime(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("web", "runtime", "theme@1", "session.js"))

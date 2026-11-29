@@ -917,8 +917,8 @@ async function runFlows(G) {
   const buttonsDump = (sid) => driver.evalIn(sid, '(function(){return [].slice.call(document.querySelectorAll("button"))' +
     '.map(function(b){return (b.className||"?")+":"+String(b.textContent).slice(0,40);}).join(" | ").slice(0,600);})()')
     .catch((e) => 'dump failed: ' + e.message);
-  // toRenderStep switches the open editor to its Render step, where the clock editor
-  // paints Save to library (its own start-sheet words say as much). Exact-text match:
+  // toRenderStep switches the open editor to its Render step (the size and the send; Save is
+  // the top bar's since the save flow). Exact-text match:
   // a bare /Render/ would hit the "Render" field label beside the tabs.
   const toRenderStep = (sid) => waitFor('Render step tab', 30000, async () => {
     const r = await driver.evalIn(sid, '(function(){var b=[].slice.call(document.querySelectorAll("button"))' +
@@ -1005,8 +1005,9 @@ async function runFlows(G) {
       }).catch((e) => { throw new Error('the applied colour never reached the live design — ' + e.message); });
       void back;
       await toRenderStep(hs);
-      await pressAndWait(hs, 'button', 'Save to library').catch(async (e) => {
-        throw new Error('no Save to library button — ' + e.message + ' — buttons: ' + await buttonsDump(hs));
+      // the save flow (editor-save §2.1): the top bar's Save, on a design the colour above changed
+      await pressAndWait(hs, 'header button.st-save', '^Save$').catch(async (e) => {
+        throw new Error('no Save button in the top bar — ' + e.message + ' — buttons: ' + await buttonsDump(hs));
       });
       await waitFor('draft carries the new colour', 90000, async () => {
         const r = await api('/api/library/design?app=clock&name=' + encodeURIComponent('S2 rebake') + '&from=draft');

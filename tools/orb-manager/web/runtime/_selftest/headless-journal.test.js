@@ -341,9 +341,13 @@ const quiet = () => advance(20000);
     await quiet();
     ok(a.ses.undoStack.length === 100 && body('Long').steps.length === 130, 'the undo stack stops at 100, the journal keeps all 130', a.ses.undoStack.length + ' / ' + (body('Long') && body('Long').steps.length));
     const b = await boot('?entry=Long', {}, ['restore']);
-    ok(b.offers.length === 1 && b.offers[0].title === 'Restore your unsaved changes?' && /^Puts back the 130 steps you made since your last save, the last at \d\d:\d\d\. Undo walks back through them\.$/.test(b.offers[0].body) &&
-      b.offers[0].body.indexOf(b.offers[0].title.replace('?', '')) < 0 && (b.offers[0].body.match(/130/g) || []).length === 1,
-      'a reload asks “Restore your unsaved changes?” and the body says what restoring does, the step count once', b.offers[0] && b.offers[0].title + ' | ' + b.offers[0].body);
+    // the save flow's coming back (editor-save §2.5): two answers, the time and the count once
+    ok(b.offers.length === 1 && b.offers[0].title === 'You have unsaved changes' && /^Changes to “Long” from .+ aren’t saved yet: 130 changes\.$/.test(b.offers[0].body) &&
+      (b.offers[0].body.match(/130/g) || []).length === 1 && b.offers[0].buttons.map((x) => x.label + '=' + x.value).join(' / ') === 'Discard them=discard / Keep editing them=restore',
+      'a reload asks “You have unsaved changes”: Discard them or Keep editing them, the change count once', b.offers[0] && b.offers[0].title + ' | ' + b.offers[0].body);
+    const W0 = global.OrbStudio.words('kit');
+    ok(W0('session.journal.changes', { n: 1 }) === '1 change' && W0('session.journal.back-body-renamed', { name: 'Scope', at: '3:12 PM', steps: '2 changes', to: 'Scope night' }) === 'Changes to “Scope” from 3:12 PM aren’t saved yet: 2 changes, renamed to “Scope night”.',
+      'one change reads as one, and a rename among them is named');
     // one step is said as one change, not “1 steps”
     const W1 = global.OrbStudio.words('kit');
     const one = W1('session.journal.restore-body', { n: 1, at: '09:30' });
@@ -619,7 +623,7 @@ const quiet = () => advance(20000);
     await edits(a, 3, (i) => ({ color: 'u' + i }));
     await quiet();
     const b = await boot('?unsaved=1', {}, ['restore']);
-    ok(b.offers.length === 1 && /3 steps/.test(b.offers[0].body) && b.state.color === 'u2' && b.ses.undoStack.length === 3, '?unsaved=1 offers the unsaved design back, and restores it with its undo stack', b.state.color);
+    ok(b.offers.length === 1 && /your new design .*3 changes/.test(b.offers[0].body) && b.state.color === 'u2' && b.ses.undoStack.length === 3, '?unsaved=1 offers the unsaved design back, and restores it with its undo stack', b.state.color + ' | ' + (b.offers[0] && b.offers[0].body));
     const c = await boot('');
     ok(c.ses.unsavedSlot() && /Carry on with your unsaved new design \(3 steps, Sun, \d\d:\d\d\)/.test(c.ses.carryLabel('Sun')), 'the start screen: “Carry on with your unsaved new design (3 steps, Sun, …)”', c.ses.carryLabel('Sun'));
     ok(await c.ses.carryOn(false) && c.state.color === 'u2', 'Carry on restores it');

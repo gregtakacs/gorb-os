@@ -111,13 +111,53 @@
       }), fit.go ? h('button', { key: 'go', className: 'ui-ghost st-sm st-fit-go', title: fit.go.tip || '', onClick: function () { openS[1](false); fit.go.on(); } }, fit.go.label) : null) : null);
   }
   S.FitButton = FitButton;
+  /* the save flow (docs/specs/editor-save-design.md §2.1): one Save with an arrow menu.
+   * p: {label, title, more, on, off, menu: [{label, note, on, off}], open?, setOpen?} (open and setOpen:
+   * the menu held by the caller, as host@1 holds it; else the menu's own) */
+  function SaveSplit(p) {
+    var R = root.React, openS = R.useState(false), box = R.useRef(null);
+    var open = typeof p.setOpen === 'function' ? !!p.open : openS[0], setOpen = typeof p.setOpen === 'function' ? p.setOpen : openS[1];
+    R.useEffect(function () {
+      if (!open || typeof root.addEventListener !== 'function') return;
+      var off = function (e) { if (box.current && e && e.target && typeof box.current.contains === 'function' && !box.current.contains(e.target)) setOpen(false); };
+      var esc = function (e) { if (e && e.key === 'Escape') setOpen(false); };
+      root.addEventListener('mousedown', off); root.addEventListener('keydown', esc);
+      return function () { root.removeEventListener('mousedown', off); root.removeEventListener('keydown', esc); };
+    }, [open]);
+    var menu = list(p.menu);
+    return h('div', { className: 'st-split', ref: box },
+      h('button', { className: cx('ui-primary st-save', menu.length ? '' : 'st-alone'), onClick: p.on, disabled: !!p.off, title: p.title || '' }, p.label),
+      menu.length ? h('button', { className: 'ui-primary st-caret', 'aria-label': p.more || '', title: p.more || '', 'aria-haspopup': 'menu', 'aria-expanded': open ? 'true' : 'false',
+        onClick: function () { setOpen(!open); } }, '▾') : null,
+      open ? h('div', { className: 'st-smenu', role: 'menu' }, menu.map(function (m, i) {
+        return h('button', { key: i, role: 'menuitem', disabled: !!m.off, onClick: function () { setOpen(false); m.on(); } },
+          h('span', null, m.label), m.note ? h('small', null, m.note) : null);
+      })) : null);
+  }
+  S.SaveSplit = SaveSplit;
+  /* the chip (§2.1): {kind: 'saved'|'draft', strong, rest, warn, tip} */
+  S.SaveState = function (p) {
+    return h('span', { className: cx('st-state', p.kind === 'saved' ? 'st-state-saved' : 'st-state-draft', p.warn ? 'st-state-warn' : ''), title: p.tip || '', role: 'status', 'aria-live': 'polite' },
+      h('span', { className: 'st-state-dot', 'aria-hidden': 'true' }),
+      h('span', { className: 'st-state-txt' }, h('b', null, p.strong), p.rest ? ' · ' : null, p.rest ? h('span', null, p.rest) : null));
+  };
+  /* a locked design's banner (§2.4): {title, body, copy: {label, on}, unlock: {label, on}, close: {label, on}} */
+  S.LockBanner = function (p) {
+    return h('div', { className: 'st-lockbar', role: 'region', 'aria-label': p.title },
+      h('p', null, h('b', null, p.title), ' ', p.body),
+      p.copy ? h('button', { className: 'ui-primary st-sm', onClick: p.copy.on }, p.copy.label) : null,
+      p.unlock ? h('button', { className: 'st-sm', onClick: p.unlock.on }, p.unlock.label) : null,
+      p.close ? h('button', { className: 'ui-ghost st-lockx', onClick: p.close.on, 'aria-label': p.close.label, title: p.close.label }, '×') : null);
+  };
   S.TopBar = function (p) {
-    var nm = p.name || null, fit = p.fit || null, pr = p.primary || null;
+    var nm = p.name || null, fit = p.fit || null, pr = p.primary || null, sv = p.save || null;
     return h('header', { className: 'st-top' },
       h('div', { className: 'st-crumb' },
         p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
         h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
-        nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange }) : null),
+        nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange, 'aria-label': nm.label || nm.placeholder }) : null,
+        p.lock ? h('span', { className: 'st-lockchip', title: p.lock.tip || '' }, p.lock.label) : null,
+        p.state ? h(S.SaveState, p.state) : null),
       // N1 (v1.9.4, owner): no Go to menu of the steps any more: parts are added in the left pane
       // and edited in the right one. An app with no list of its own keeps its step tabs here.
       h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
@@ -133,7 +173,10 @@
       h(S.ThemeSwitch),
       // K3 (v1.9.4): the main act's secondary (the hub's Download beside its Send)
       p.secondary ? h('button', { className: 'ui-ghost st-alt', onClick: p.secondary.on, title: p.secondary.title || '' }, p.secondary.label) : null,
-      pr ? h('button', { className: 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null);
+      // with a Save in the bar (the save flow), Save is the bar's one primary and Send sits beside it
+      pr ? h('button', { className: sv ? 'st-main' : 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null,
+      p.versions ? h('button', { className: 'st-vbtn', onClick: p.versions.on, title: p.versions.tip || '', 'aria-haspopup': 'dialog' }, p.versions.label) : null,
+      sv ? h(SaveSplit, sv) : null);
   };
 
   S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left'), onClickCapture: p.onClickCapture }, p.children); };

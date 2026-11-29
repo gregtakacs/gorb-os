@@ -472,6 +472,87 @@ async function scenario(host, pathname, themeQuery, map) {
     ok(/&name=Sea&saveAs=1$/.test(posts().pop()) && fh.drafts.get('tint').has('Versioned'), 'and its first save makes a new design', posts().pop());
     delete global.GorbHost;
   }
+  // ---- 9c. the save flow (docs/specs/editor-save-design.md), the session's half, against the fake
+  // site with its versions and the share lock's studio doors (fake-hub siteVersions): saveState, Save
+  // and its line, Use as draft, Save as new design (the original's journal cleared), Edit a copy,
+  // Discard, the lock read at open, Unlock, the 409 backstop, pinCap
+  {
+    location.pathname = '/v1.4.2/'; location.search = '';
+    global.GorbHost = { kind: 'web', api: '/studio-api', designIds: true, journal: true, versions: true };
+    const fh = fakeHub({ site: true, siteVersions: true });
+    const posts = () => calls.filter((c) => /design\/save/.test(c[1])).map((c) => c[1]);
+    calls = []; fetchHandler = (url, o) => {
+      const u = String(url);
+      if (/\/studio-api\/assets$/.test(u)) return { ok: true, status: 200, json: async () => ({ ok: true, data: { assets: [] } }) };
+      return fh.fetch(u.replace(/^\/studio-api/, '/api'), o);
+    };
+    const prompts = [];
+    const answer = (v) => (o) => { prompts.push(o); return Promise.resolve(typeof v === 'function' ? v(o) : v); };
+    const a = mkArt({ renamePrompt: answer((o) => o.suggest) }); await a.ses.boot();
+    a.ses.restart({ from: 'blank' });
+    let st = a.ses.saveState();
+    ok(!st.saved && st.dirty && st.version === null, 'a design never saved is a draft with no version', JSON.stringify(st));
+    ok(await a.ses.saveNow({ name: 'Scope', doc: siteDoc('Scope') }) && a.ses.saveState().version === 1 && !a.ses.saveState().dirty && a.state.status === 'Saved version 1',
+      'Save makes version 1 and says so; nothing left to save', a.state.status + ' ' + JSON.stringify(a.ses.saveState()));
+    const id = a.ses.opened.id;
+    ok(await a.ses.saveNow({ name: 'Scope', doc: Object.assign(siteDoc('Scope'), { size: 6 }) }) && a.state.status === 'Saved version 2' && a.ses.current.n === 2, 'the next Save is version 2', a.state.status);
+    // Use as draft, then Save: "(from version 1)", history kept
+    const vs = await a.ses.versions('Scope');
+    ok(vs.pinCap === 9 && a.ses.pinCap(vs) === 9 && a.ses.pinCap({ cap: 10 }) === 9 && vs.versions.map((v) => v.n + (v.current ? '*' : '')).join() === '2*,1', 'the site’s list: current marked, pinCap 9 (and 9 for a hub’s cap of 10)', JSON.stringify(vs));
+    ok(await a.ses.useVersion('Scope', vs.versions[1]) && a.ses.draftFrom === 1 && a.state.status === 'Version 1 is your draft. Save to make it current', 'Use as draft: version 1 is the draft', a.state.status);
+    ok(await a.ses.saveNow({ name: 'Scope', doc: Object.assign(siteDoc('Scope'), { size: 5 }) }) && a.state.status === 'Saved version 3 (from version 1); older versions are kept' && a.ses.draftFrom === null,
+      'Save adds it as version 3, said with where it came from', a.state.status);
+    ok((await a.ses.versions('Scope')).versions.map((v) => v.n).join() === '3,2,1', 'and every older version is kept');
+    // pins: nine allowed, the tenth refused in the kit's words
+    for (let i = 0; i < 7; i++) await a.ses.saveNow({ name: 'Scope', doc: Object.assign(siteDoc('Scope'), { size: 20 + i }) });
+    let all = (await a.ses.versions('Scope')).versions;
+    for (const v of all.slice(0, 9)) await a.ses.labelVersion('Scope', v, { pinned: true });
+    all = (await a.ses.versions('Scope')).versions;
+    ok(all.filter((v) => v.pinned).length === 9, 'nine pinned', all.map((v) => v.n + (v.pinned ? 'p' : '')).join());
+    ok(!(await a.ses.labelVersion('Scope', all[9], { pinned: true })) && a.state.status === 'The version was not changed: Unpin a version first: one place is kept for your next save.', 'the tenth pin is refused, in the kit’s words', a.state.status);
+    // the lock: read at open, Save turned to Save as new; Unlock
+    fh.locks.set(id, { locked: true, saves: 14, orbs: 9 });
+    const b = mkArt({ renamePrompt: answer((o) => o.suggest) }); await b.ses.boot();
+    location.search = '?theme=' + id;
+    fetchHandler = (url, o) => {
+      const u = String(url);
+      if (/\/studio-api\/assets$/.test(u)) return { ok: true, status: 200, json: async () => ({ ok: true, data: { assets: [] } }) };
+      if (/\/studio-api\/theme\/design\?id=/.test(u)) return fh.fetch('/api/library/design?app=tint&name=Scope', o);
+      return fh.fetch(u.replace(/^\/studio-api/, '/api'), o);
+    };
+    await b.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
+    ok(b.ses.lock && b.ses.lock.locked && b.ses.lock.saves === 14 && b.ses.lock.orbs === 9 && b.ses.lock.name === 'Scope', 'a locked design is known at open, with who has it', JSON.stringify(b.ses.lock));
+    prompts.length = 0;
+    const n0 = posts().length;
+    ok(await b.ses.saveNow({ name: 'Scope', doc: siteDoc('Scope') }) && prompts.length === 1 && prompts[0].suggest === 'Scope 2' && /saveAs=1$/.test(posts().pop()) && posts().length === n0 + 1,
+      'Save on a locked design is Save as new design: asked, “Scope 2”, a new design', JSON.stringify([prompts.map((p) => p.suggest), posts().slice(n0)]));
+    ok(b.ses.opened.name === 'Scope 2' && b.ses.opened.id !== id && b.ses.lock === null && b.state.status === 'Saved as “Scope 2”, a new private design', 'the page holds the new design, unlocked', b.state.status);
+    const c = mkArt(); await c.ses.boot();
+    await c.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
+    ok(c.ses.lock && await c.ses.unlock() && c.ses.lock === null && fh.locks.get(id).locked === false && c.state.status === 'Unlocked. Save now updates Scope for everyone', 'Unlock: the studio lock door, and said', c.state.status);
+    ok(calls.some((x) => x[0] === 'POST' && /\/studio-api\/design\/lock\?app=tint&id=/.test(x[1])), 'through POST /studio-api/design/lock');
+    // the backstop: locked since the open
+    fh.locks.set(id, { locked: true, saves: 1, orbs: 0 });
+    ok(!(await c.ses.saveNow({ name: 'Scope', doc: Object.assign(siteDoc('Scope'), { size: 40 }) })) && c.ses.saveRefused === 'locked' && c.ses.lock && c.ses.lock.saves === 1 && c.state.status === 'Not saved: this design is locked. Edit a copy, or unlock it.',
+      'a save refused as locked reads the lock again and says so', c.state.status);
+    // Edit a copy: no sheet, the first free name, the original's journal cleared
+    prompts.length = 0;
+    const d = mkArt({ renamePrompt: answer((o) => o.suggest) }); await d.ses.boot();
+    await d.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
+    d.set({ color: 'navy' }); d.ses.track(); await new Promise((r) => setTimeout(r, 30)); d.ses.track();
+    await d.ses.journalFlush();
+    ok(await d.ses.saveAsNew({ name: 'Scope', doc: siteDoc('Scope') }, { name: d.ses.copyName('Scope') }) && !prompts.length && d.ses.opened.name === 'Scope 3' && d.state.status === 'You’re editing “Scope 3”, your private copy',
+      'Edit a copy: “Scope 3” (Scope 2 is taken), no sheet, the page on it', d.state.status);
+    const jj = fh.journals.get('tint') && fh.journals.get('tint').get('Scope');
+    ok(!(jj && jj.body), 'and the original’s journal is cleared', jj && JSON.stringify(jj.body && jj.body.steps));
+    // an older site: no info door; nothing is locked
+    const e = mkArt(); await e.ses.boot();
+    fetchHandler = (url, o) => (/design\/info/.test(String(url)) ? { ok: false, status: 404, json: async () => ({ ok: false, error: 'no route' }) } : (/theme\/design\?id=/.test(String(url)) ? fh.fetch('/api/library/design?app=tint&name=Scope', o) : fh.fetch(String(url).replace(/^\/studio-api/, '/api'), o)));
+    await e.ses.openTheme(); await new Promise((r) => setTimeout(r, 30));   // the lock is read beside the open
+    ok(e.ses.lock === null, 'a site without the info door: nothing is locked');
+    location.search = '';
+    delete global.GorbHost;
+  }
   // ---- 10. the shared download (?shared=<id>[&download=1])
   {
     const SID = 'abcdefghijklmnopqrstuv';

@@ -13,6 +13,7 @@
  * moved byte-for-byte, and the serial witness is the contract's.
  */
 #include <stdio.h>
+#include <stdlib.h>          /* atoi: the answer's status for OTA1 */
 #include <string.h>
 #include <sys/types.h>   /* strlcpy (newlib), as the moved ladder uses it */
 
@@ -21,8 +22,12 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"     /* esp_ota_begin / _write / _end / _abort / _set_boot_partition */
 #include "esp_partition.h"
+#include "esp_timer.h"       /* OTA1: the stage's clocks */
 
 #include "mbedtls/sha256.h"
+
+#include "display.h"         /* the tile ring, lent for the park; display_frames for OTA1 */
+#include "orb_boot_overlay.h" /* OTA1: the card's own frame count */
 
 #include "orb_ota_stage.h"
 
@@ -39,6 +44,17 @@
 static const char *TAG = "orb_net";
 
 #define OTA_CHUNK 4096   /* static buffer, not stack — see cfg.stack_size in httpd_start() */
+
+/* One flash page: the most st_write hands esp_ota_write at once, copied first into a buffer
+ * on the caller's own stack (internal RAM: every caller's stack must be, for the cache-off
+ * check). The chunk buffers are PSRAM, and esp_flash_write cannot read PSRAM with the cache
+ * off, so from a PSRAM source it programs 32 bytes per cache-off window (esp_flash_api.c,
+ * temp_buf[8] when !direct_write): 128 windows per 4 KB, each one stalling the other core.
+ * From an internal page it is one window per page, eight times fewer. */
+#define OTA_PAGE 256
+
+/* OTA1 samples the largest free internal block this often (it walks the heap). */
+#define OTA_LARGEST_EVERY (16u * 1024u)
 
 /* Smallest credible app image: 24 B image header + one segment header + the
  * appended SHA-256. Below this it is not an image, and rejecting it here saves
@@ -113,6 +129,15 @@ struct orb_ota_stage {
     const char *status;     /* NULL until answered */
     const char *body;       /* points at body_static, site_body, or a moved-in copy */
     char body_static[384];  /* the LAN ladder's PSRAM bodies, same sizes as they shipped with */
+    /* OTA1 (docs/bench/ota-memory.md): the stage's own accounting, PSRAM like the rest */
+    bool     ring_held;     /* this stage holds a share of the tile ring's loan count */
+    size_t   ring_was;      /* the bytes that loan handed over, for the OTA1 line */
+    size_t   wr_off;        /* bytes esp_ota_write has taken: the page grid is the slot's */
+    int64_t  t0_us, t_first_us, t_last_us;
+    uint32_t erase_ms;
+    uint64_t wr_us, wr_max_us;
+    uint32_t int_start, int_seen, largest_min, largest_at, frames0, card0;
+    bool     mon;           /* this stage started the heap's local-minimum monitor */
 };
 
 enum { ST_OPEN = 0,      /* accepting bytes, nothing erased */
@@ -237,6 +262,35 @@ static void ota_confirm_words(const char *from, const char *to, int which,
  * time, so one owner each is the same discipline, and the getter hands the
  * bytes straight to httpd_resp_sendstr(). */
 
+/* ---- the tile ring, lent for the park (docs/bench/ota-memory.md) -----------------
+ *
+ * The park's overlay paints through one 11,184 B band of internal DMA RAM, and
+ * band_get (orb_boot_overlay.c) takes it from the heap first: on the v1.9.11
+ * bench (B2) a Studio update then ran its whole download with that band out of
+ * a pool that bottomed at ~3.3 KB, while the display's tile ring (2 x 18,640 B,
+ * one after a card mount) sat idle behind the parked dial. Lending the ring
+ * before the park (SITE: from the claim) hands the heap those bytes for the
+ * stretch the dial cannot use them; the band then comes out of them, and the
+ * rest is the download's headroom. The return leaves the ring parked with the loan closed:
+ * the flush path re-funds it on the LVGL task once the network has had its
+ * window (display_dma_return), the same mechanism the card's loans ride. */
+static void st_ring_lend(orb_ota_stage_t *s)
+{
+    if (s->ring_held)
+        return;
+    /* Paired on the count, not the bytes: a loan nested inside the card's hands over 0 B
+     * yet still counts, and a return skipped for it would keep the ring away for good. */
+    s->ring_was = display_dma_borrow_counted(&s->ring_held);
+}
+
+static void st_ring_return(orb_ota_stage_t *s)
+{
+    if (!s->ring_held)
+        return;
+    s->ring_held = false;
+    (void)display_dma_return();   /* NO_MEM re-funds on the next flush: ignorable */
+}
+
 /* The glass goes back exactly once: every path that raises it clears the mark,
  * so the release in abort() never unparks a second time after finish() did. */
 static void st_unpark(orb_ota_stage_t *s)
@@ -245,6 +299,101 @@ static void st_unpark(orb_ota_stage_t *s)
         return;
     orb_theme_upload_unpark();
     s->parked = false;
+    st_ring_return(s);            /* after the band is freed: the dial owns the glass again */
+}
+
+/* ---- OTA1: the stage's accounting ------------------------------------------------- */
+
+static void st_sample(orb_ota_stage_t *s, bool largest)
+{
+    const uint32_t f = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (f < s->int_seen)
+        s->int_seen = f;
+    if (largest) {
+        const uint32_t l = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+        if (l < s->largest_min)
+            s->largest_min = l;
+    }
+}
+
+static void st_stats_open(orb_ota_stage_t *s)
+{
+    s->t0_us = esp_timer_get_time();
+    s->t_first_us = s->t_last_us = 0;
+    s->erase_ms = 0;
+    s->wr_us = s->wr_max_us = 0;
+    s->wr_off = 0;
+    s->ring_held = false;
+    s->ring_was = 0;
+    s->int_start = s->int_seen = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    s->largest_min = UINT32_MAX;
+    s->largest_at = 0;
+    st_sample(s, true);
+    s->frames0 = display_frames();
+    s->card0 = orb_boot_overlay_frames();
+    /* The heap's own low, tracked on every allocation: what sampling between feeds
+     * cannot see (a TLS record's bounce, a burst of Wi-Fi buffers). One monitor at a
+     * time on the board; a stage that cannot have it says int_low=-1 and the sampled
+     * figure stands. While it runs, heap_caps_get_minimum_free_size() answers the
+     * stage's low rather than the boot's; the stop folds it back into the boot's. */
+    s->mon = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
+}
+
+int orb_ota_stage_line(char *out, size_t cap, const orb_ota_stage_stats_t *st)
+{
+    if (!out || !st || cap == 0)
+        return -1;
+    const uint32_t bps = st->body_ms ? (uint32_t)((uint64_t)st->bytes * 1000u / st->body_ms) : 0;
+    /* what reached the glass, the dial's frames and the card's together */
+    const uint32_t fps10 = st->ms ? (uint32_t)((uint64_t)(st->frames + st->card) * 10000u / st->ms) : 0;
+    const int n = snprintf(out, cap,
+                           "OTA1 src=%s res=%s status=%d bytes=%u ms=%u body_ms=%u bps=%u "
+                           "erase_ms=%u write_ms=%u write_max_ms=%u int_start=%u int_low=%ld "
+                           "int_low_seen=%u largest_min=%u ring=%u frames=%u card=%u fps_x10=%u",
+                           st->site ? "site" : "lan", st->res ? st->res : "?", st->status,
+                           (unsigned)st->bytes, (unsigned)st->ms, (unsigned)st->body_ms, (unsigned)bps,
+                           (unsigned)st->erase_ms, (unsigned)st->write_ms, (unsigned)st->write_max_ms,
+                           (unsigned)st->int_start, (long)st->int_low, (unsigned)st->int_low_seen,
+                           (unsigned)st->largest_min, (unsigned)st->ring, (unsigned)st->frames,
+                           (unsigned)st->card, (unsigned)fps10);
+    if (n < 0)
+        return -1;
+    return (size_t)n < cap ? n : (int)cap - 1;
+}
+
+/* Once per stage, at its release: the monitor's low read before it stops. */
+static void st_stats_close(orb_ota_stage_t *s, bool was_answered)
+{
+    if (!s->t0_us)
+        return;
+    st_sample(s, true);
+    orb_ota_stage_stats_t st = {
+        .site = s->policy == ORB_OTA_SITE,
+        .res = s->committed ? "staged" : was_answered ? "refused" : "aborted",
+        .status = s->status ? atoi(s->status) : 0,
+        .bytes = (uint32_t)s->wr_off,
+        .ms = (uint32_t)((esp_timer_get_time() - s->t0_us) / 1000),
+        .body_ms = s->t_first_us ? (uint32_t)((s->t_last_us - s->t_first_us) / 1000) : 0,
+        .erase_ms = s->erase_ms,
+        .write_ms = (uint32_t)(s->wr_us / 1000),
+        .write_max_ms = (uint32_t)(s->wr_max_us / 1000),
+        .int_start = s->int_start,
+        .int_low = -1,
+        .int_low_seen = s->int_seen,
+        .largest_min = s->largest_min == UINT32_MAX ? 0 : s->largest_min,
+        .ring = (uint32_t)s->ring_was,
+        .frames = display_frames() - s->frames0,
+        .card = orb_boot_overlay_frames() - s->card0,
+    };
+    if (s->mon) {
+        st.int_low = (int32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+        (void)heap_caps_monitor_local_minimum_free_size_stop();
+        s->mon = false;
+    }
+    s->t0_us = 0;
+    EXT_RAM_BSS_ATTR static char line[320];   /* PSRAM: off the release's stack (httpd, jobs worker) */
+    if (orb_ota_stage_line(line, sizeof line, &st) > 0)
+        ESP_LOGI(TAG, "%s", line);
 }
 
 static const char *st_send(orb_ota_stage_t *s, const char *status, const char *body, const char *why)
@@ -360,13 +509,19 @@ esp_err_t orb_ota_stage_begin(orb_ota_stage_t **out, int clen, orb_ota_policy_t 
     s->body = NULL;
     s->why = NULL;
     s->state = ST_OPEN;
+    if (s->mon) {                       /* a stage that was never released: its monitor ends */
+        (void)heap_caps_monitor_local_minimum_free_size_stop();
+        s->mon = false;
+    }
+    s->t0_us = 0;                       /* OTA1 counts claimed stages only (st_stats_open) */
 
     /* Was `static char ota_buf[OTA_CHUNK]` — 4 KB out of internal .bss. The
      * 2026-10-24 boot audit put the ESP_ERR_HTTPD_TASK failure on the last few KB
      * of link-time internal RAM; this buffer is one of the reclaimed blocks.
      * PSRAM is correct here: the OTA stream handler is pure CPU between recv and
-     * esp_ota_write (the flash driver bounce-handles the PSRAM source itself),
-     * and the block is allocated once, on the first upload, then kept. */
+     * esp_ota_write, and the block is allocated once, on the first upload, then
+     * kept. The flash never reads it directly: st_write copies it out a page at a
+     * time onto the caller's internal stack (OTA_PAGE). */
     static char *s_ota_buf;
     if (!s_ota_buf) {
         s_ota_buf = heap_caps_malloc(OTA_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -448,6 +603,14 @@ esp_err_t orb_ota_stage_begin(orb_ota_stage_t **out, int clen, orb_ota_policy_t 
     }
 
     s_ota_busy = true;
+    st_stats_open(s);                                        /* OTA1: from the claim to the release */
+    /* SITE: the ring is lent from the claim, not only from the park. That door has no knob
+     * and nothing else to show before the park, so the glass loses nothing it would have
+     * drawn, and the stretch before the gate (the request, the site's first bytes, a TLS
+     * record's bounce, the Wi-Fi buffers of a full window) runs with the same headroom as
+     * the body. LAN lends at the park, after the knob: a downgrade's card needs the ring. */
+    if (p == ORB_OTA_SITE)
+        st_ring_lend(s);
     orb_restart_ota_stage("receiving", 0, (uint32_t)clen);   /* F8: stages kept in RTC memory */
     ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
              clen, target->label, (unsigned)target->address);
@@ -467,9 +630,29 @@ static esp_err_t st_write(orb_ota_stage_t *s, const void *bytes, size_t n)
         return ESP_OK;
     if (s->sha_live)
         mbedtls_sha256_update(&s->sha, (const unsigned char *)bytes, n);
-    const esp_err_t e = esp_ota_write(s->h, bytes, n);
-    if (e == ESP_OK)
+    /* A page at a time through internal RAM (OTA_PAGE): cut on the slot's own 256 B
+     * grid, so each esp_ota_write programs one page in one cache-off window. */
+    uint8_t page[OTA_PAGE];
+    const uint8_t *p = bytes;
+    const int64_t t0 = esp_timer_get_time();
+    esp_err_t e = ESP_OK;
+    while (n) {
+        size_t k = OTA_PAGE - (s->wr_off % OTA_PAGE);
+        if (k > n)
+            k = n;
+        memcpy(page, p, k);
+        e = esp_ota_write(s->h, page, k);
+        if (e != ESP_OK)
+            break;
         s->wrote = true;
+        s->wr_off += k;
+        p += k;
+        n -= k;
+    }
+    const uint64_t us = (uint64_t)(esp_timer_get_time() - t0);
+    s->wr_us += us;
+    if (us > s->wr_max_us)
+        s->wr_max_us = us;
     return e;
 }
 
@@ -554,6 +737,7 @@ static void ota_stage_gate(orb_ota_stage_t *s)
         char title[16], body[161];
         ota_confirm_words(running_v, incoming, which, title, body);
         orb_restart_ota_mark("asking");
+        st_ring_return(s);       /* the card is drawn through the ring: never ask with it lent */
         const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
         if (a == ORB_CONFIRM_YES) {
             ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
@@ -585,10 +769,16 @@ static void ota_stage_gate(orb_ota_stage_t *s)
      * task on its own, so the glass must already name the wait when it lands.
      * A park that loses to a raced resume says so once and the staging
      * proceeds anyway: the frames are courtesy, the image is the job. */
+    st_ring_lend(s);             /* LAN, or a SITE claim that got none: before the park, its band comes from these */
     s->parked = orb_theme_upload_park((uint32_t)s->clen, orb_boot_word(ORB_BOOT_UPLOAD_UPDATING));
+    if (!s->parked)
+        st_ring_return(s);        /* the dial raced back and is drawing: the ring is its own */
+    st_sample(s, true);
 
     orb_restart_ota_stage("erasing", 0, (uint32_t)s->clen);
+    const int64_t te = esp_timer_get_time();
     esp_err_t e = esp_ota_begin(s->target, (size_t)s->clen, &s->h);
+    s->erase_ms = (uint32_t)((esp_timer_get_time() - te) / 1000);
     if (e != ESP_OK) {
         /* ESP_ERR_OTA_ROLLBACK_INVALID_STATE lands here: rollback is compiled in
          * and this boot is still PENDING_VERIFY, i.e. esp_ota_mark_app_valid_cancel_rollback()
@@ -629,6 +819,9 @@ esp_err_t orb_ota_stage_feed(orb_ota_stage_t *s, const void *buf, size_t n)
         return ESP_ERR_INVALID_STATE;
     if (n == 0)
         return ESP_OK;
+    s->t_last_us = esp_timer_get_time();          /* OTA1's bytes/s clock: arrivals */
+    if (!s->t_first_us)
+        s->t_first_us = s->t_last_us;
 
     if (s->state == ST_OPEN) {
         /* Filling the head the gate reads. No byte has touched flash. A chunk
@@ -661,6 +854,10 @@ esp_err_t orb_ota_stage_feed(orb_ota_stage_t *s, const void *buf, size_t n)
      * every 4 KB the glass says how far the flash has actually come, which
      * is the figure the erase-stalled dial could not otherwise show. */
     if (s->parked) orb_theme_upload_progress((uint32_t)s->got, (uint32_t)s->clen);
+    const bool walk = s->wr_off - s->largest_at >= OTA_LARGEST_EVERY;
+    if (walk)
+        s->largest_at = (uint32_t)s->wr_off;
+    st_sample(s, walk);
     return ESP_OK;
 }
 
@@ -860,6 +1057,7 @@ void orb_ota_stage_abort(orb_ota_stage_t *s)
 {
     if (!s)
         return;
+    const bool was_answered = s->status != NULL;
     if ((s->state == ST_WRITING || (s->state == ST_OPEN && s_ota_busy)) && !s->status)
         st_reject(s, &s->h, "400 Bad Request", "upload aborted by client", ESP_OK);
     if (s->h) {
@@ -876,6 +1074,7 @@ void orb_ota_stage_abort(orb_ota_stage_t *s)
         orb_theme_upload_unpark();
         s->parked = false;
     }
+    st_ring_return(s);            /* after the unpark, and on every path: no loan outlives its stage */
     if (s->sha_live) {
         mbedtls_sha256_free(&s->sha);
         s->sha_live = false;
@@ -884,6 +1083,7 @@ void orb_ota_stage_abort(orb_ota_stage_t *s)
         s_ota_busy = false;
     s->wrote = false;
     s->state = ST_DONE;
+    st_stats_close(s, was_answered);   /* OTA1, once: the release every caller ends with */
 }
 
 /* ---- getters ------------------------------------------------------------------

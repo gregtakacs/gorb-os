@@ -1973,6 +1973,13 @@ uint32_t display_lvgl_passes(void)    { return s_lv_passes; }
 
 size_t display_dma_borrow(void)
 {
+    bool held;
+    return display_dma_borrow_counted(&held);
+}
+
+size_t display_dma_borrow_counted(bool *held)
+{
+    *held = false;
     if (!s_ring_mux) return 0;
     xSemaphoreTake(s_ring_mux, portMAX_DELAY);
     if (s_tile_lent) {                       /* a tile is out by pointer: freeing */
@@ -1980,6 +1987,7 @@ size_t display_dma_borrow(void)
         return 0;
     }
     if (s_ring_loan++ > 0) {                 /* nested: the outer loan covers it */
+        *held = true;                        /* 0 bytes, but a share of the count to return */
         xSemaphoreGive(s_ring_mux);
         return 0;
     }
@@ -2018,6 +2026,7 @@ size_t display_dma_borrow(void)
     s_tiles_ok  = false;
     s_tiles_n   = 0;
     s_ring_freed = freed;
+    *held = true;
     xSemaphoreGive(s_ring_mux);
     ESP_LOGI(TAG, "tile ring borrowed by the card: %u B internal DMA RAM free "
                   "(largest block %u B)",

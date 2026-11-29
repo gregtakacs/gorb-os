@@ -305,10 +305,34 @@ const esp_app_desc_t *esp_app_get_description(void);
 #define MALLOC_CAP_INTERNAL 4u
 #define EXT_RAM_BSS_ATTR
 void *heap_caps_malloc(size_t n, uint32_t caps);
+size_t heap_caps_get_free_size(uint32_t caps);
+size_t heap_caps_get_largest_free_block(uint32_t caps);
+size_t heap_caps_get_minimum_free_size(uint32_t caps);
+int heap_caps_monitor_local_minimum_free_size_start(void);
+int heap_caps_monitor_local_minimum_free_size_stop(void);
+""",
+    "esp_timer.h": r"""#pragma once
+#include <stdint.h>
+int64_t esp_timer_get_time(void);
+""",
+    "display.h": r"""#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+#include <stdbool.h>
+size_t display_dma_borrow_counted(bool *held);
+esp_err_t display_dma_return(void);
+uint32_t display_frames(void);
+""",
+    "orb_boot_overlay.h": r"""#pragma once
+#include <stdint.h>
+uint32_t orb_boot_overlay_frames(void);
 """,
     "esp_log.h": r"""#pragma once
 #include <stdio.h>
-#define ESP_LOGI(t, ...) (fprintf(stderr, "I %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
+/* every info line also reaches the driver, which counts the OTA1 lines a case printed */
+void g_logi_hook(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define ESP_LOGI(t, ...) (fprintf(stderr, "I %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr), g_logi_hook(__VA_ARGS__))
 #define ESP_LOGW(t, ...) (fprintf(stderr, "W %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
 #define ESP_LOGE(t, ...) (fprintf(stderr, "E %s: ", t), fprintf(stderr, __VA_ARGS__), fputc('\n', stderr))
 """,
@@ -449,6 +473,55 @@ static size_t s_wr;
 const char *esp_err_to_name(esp_err_t e) { static char b[16]; snprintf(b, sizeof b, "0x%x", (unsigned)e); return b; }
 const esp_app_desc_t *esp_app_get_description(void) { return &g_desc; }
 void *heap_caps_malloc(size_t n, uint32_t caps) { (void)caps; return malloc(n); }
+/* OTA1's heap reads, scripted: a pool that dips while the slot is written, and a monitor
+ * that is on between its start and stop (g_mon_busy: someone else holds it). */
+size_t g_free = 20000;
+int g_mon, g_mon_busy, g_mon_starts;
+size_t heap_caps_get_free_size(uint32_t caps) { (void)caps; return g_free; }
+size_t heap_caps_get_largest_free_block(uint32_t caps) { (void)caps; return g_free / 2; }
+size_t heap_caps_get_minimum_free_size(uint32_t caps) { (void)caps; return g_mon ? 4321 : 1111; }
+int heap_caps_monitor_local_minimum_free_size_start(void)
+{
+    if (g_mon || g_mon_busy) return ESP_FAIL;
+    g_mon = 1; g_mon_starts++;
+    return ESP_OK;
+}
+int heap_caps_monitor_local_minimum_free_size_stop(void) { if (!g_mon) return ESP_FAIL; g_mon = 0; return ESP_OK; }
+static int64_t s_now;
+int64_t esp_timer_get_time(void) { return s_now += 1000; }   /* 1 ms a read */
+/* The tile ring: lent, then returned once per loan. g_ring_lend: what a borrow hands over. */
+size_t g_ring_lend = 18640;
+int g_lent, g_lends, g_ring_parked_when_lent;
+/* g_ring_nested: the card already holds the loan, so this one is nested: 0 B, but counted. */
+int g_ring_nested;
+size_t display_dma_borrow_counted(bool *held)
+{
+    *held = false;
+    if (g_ring_nested) { *held = true; g_lent++; g_lends++; return 0; }
+    if (!g_ring_lend) return 0;
+    *held = true; g_lent++; g_lends++;
+    return g_ring_lend;
+}
+esp_err_t display_dma_return(void) { g_lent--; return ESP_OK; }
+uint32_t display_frames(void) { return 0; }
+uint32_t orb_boot_overlay_frames(void) { return 0; }
+/* Every info line: the OTA1 ones counted, the last one kept (the driver reads both). */
+#include <stdarg.h>
+int g_ota1;
+char g_ota1_line[400];
+void g_logi_hook(const char *fmt, ...)
+{
+    char b[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    if (!strncmp(b, "OTA1 ", 5)) { g_ota1++; snprintf(g_ota1_line, sizeof g_ota1_line, "%s", b); }
+}
+/* Every esp_ota_write: the largest piece, whether each one sat on the page grid, and
+ * whether its source was the stager's own page (never the caller's chunk). */
+size_t g_wr_max, g_wr_calls;
+int g_wr_off_grid;
 
 esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, size_t n)
 {
@@ -481,6 +554,9 @@ esp_err_t esp_ota_write(esp_ota_handle_t h, const void *buf, size_t n)
 {
     FLASH_OP();
     if (h != 7 || !g_open_handles || n > SLOT_SIZE - s_wr) return ESP_FAIL;
+    if (n > g_wr_max) g_wr_max = n;
+    if ((s_wr % 256u) + n > 256u) g_wr_off_grid++;     /* a piece that crosses a page */
+    g_wr_calls++;
     memcpy(g_slot + s_wr, buf, n);
     s_wr += n;
     return ESP_OK;
@@ -611,11 +687,12 @@ const char *orb_sig_result_name(orb_sig_result_t r) { return r == ORB_SIG_OK ? "
 
 int orb_auth_glass_busy_json(const char *t, char *out, size_t cap) { (void)t; return snprintf(out, cap, "{\"error\":\"confirm_busy\"}"); }
 const char *orb_boot_word(orb_boot_word_id_t id) { (void)id; return "updating"; }
-orb_confirm_t orb_confirm_ask(const char *t, const char *b, uint32_t w) { (void)t; (void)b; (void)w; g_asks++; return g_knob; }
+int g_ask_lent;   /* the knob asked while the ring was lent: its card could not be drawn */
+orb_confirm_t orb_confirm_ask(const char *t, const char *b, uint32_t w) { (void)t; (void)b; (void)w; g_asks++; if (g_lent) g_ask_lent++; return g_knob; }
 void orb_restart_ota_stage(const char *s, uint32_t d, uint32_t t) { (void)s; (void)d; (void)t; }
 void orb_restart_ota_mark(const char *s) { (void)s; }
 void orb_sigstore_downlog(const char *k, const char *f, const char *t) { (void)k; (void)f; (void)t; }
-bool orb_theme_upload_park(uint32_t t, const char *s) { (void)t; (void)s; g_parked++; return true; }
+bool orb_theme_upload_park(uint32_t t, const char *s) { (void)t; (void)s; g_parked++; if (g_lent) g_ring_parked_when_lent++; return true; }
 void orb_theme_upload_progress(uint32_t d, uint32_t t) { (void)d; (void)t; }
 void orb_theme_upload_unpark(void) { g_parked--; }
 void orb_tls_mem_psram_begin(void) {}
@@ -639,6 +716,23 @@ extern uint8_t g_slot[];
 extern int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
 extern orb_confirm_t g_knob;
 extern esp_app_desc_t g_desc;
+extern size_t g_ring_lend, g_wr_max, g_wr_calls;
+extern int g_lent, g_lends, g_ring_parked_when_lent, g_wr_off_grid, g_mon, g_mon_busy, g_ask_lent, g_ring_nested;
+extern int g_ota1;
+extern char g_ota1_line[400];
+
+/* "LINE": the formatter alone, on fixed numbers, whole and cut. */
+static void line_case(void)
+{
+    const orb_ota_stage_stats_t st = { .site = true, .res = "staged", .status = 200, .bytes = 2900000,
+        .ms = 41000, .body_ms = 29000, .erase_ms = 6100, .write_ms = 9000, .write_max_ms = 12,
+        .int_start = 24576, .int_low = 9001, .int_low_seen = 9500, .largest_min = 7400, .ring = 18640,
+        .frames = 5, .card = 200 };
+    char b[400], c[16];
+    const int n = orb_ota_stage_line(b, sizeof b, &st);
+    const int k = orb_ota_stage_line(c, sizeof c, &st);
+    printf("LINE\t%d\t%s\t%d\t%s\t%d\n", n, b, k, c, orb_ota_stage_line(b, sizeof b, NULL));
+}
 
 static void hex32(const unsigned char *d, char *o) { for (int i = 0; i < 32; i++) sprintf(o + 2 * i, "%02x", d[i]); }
 
@@ -647,6 +741,7 @@ int main(void)
     char line[1024];
     setvbuf(stdout, NULL, _IOLBF, 0);
     while (fgets(line, sizeof line, stdin)) {
+        if (!strncmp(line, "LINE", 4)) { line_case(); continue; }
         char pol[8], mode[8], path[512], chunks[256], wv[40], ws[80], run[32], opts[64];
         if (sscanf(line, "%7s %7s %511s %255s %39s %79s %31s %63s", pol, mode, path, chunks, wv, ws, run, opts) != 8) {
             printf("BADLINE\n");
@@ -661,8 +756,14 @@ int main(void)
         for (char *t = strtok(chunks, ","); t && nch < 64; t = strtok(NULL, ",")) ch[nch++] = (size_t)strtoul(t, NULL, 10);
         long cut = -1;
         g_knob = ORB_CONFIRM_YES;
+        g_ring_lend = 18640; g_mon_busy = 0; g_ring_nested = 0;
+        g_lends = 0; g_ring_parked_when_lent = 0; g_ask_lent = 0; g_wr_max = 0; g_wr_calls = 0; g_wr_off_grid = 0;
+        g_ota1 = 0; g_ota1_line[0] = '\0';
         for (char *t = strtok(opts, ","); t; t = strtok(NULL, ",")) {
             if (!strncmp(t, "cut=", 4)) cut = atol(t + 4);
+            else if (!strcmp(t, "ring=0")) g_ring_lend = 0;
+            else if (!strcmp(t, "ring=nested")) g_ring_nested = 1;
+            else if (!strcmp(t, "mon=busy")) g_mon_busy = 1;
             else if (!strcmp(t, "knob=no")) g_knob = ORB_CONFIRM_NO;
             else if (!strcmp(t, "knob=busy")) g_knob = ORB_CONFIRM_BUSY;
         }
@@ -708,11 +809,15 @@ int main(void)
         snprintf(jsb, sizeof jsb, "%s", js ? js : "-");
         snprintf(whyb, sizeof whyb, "%s", why ? why : "-");
         if (s) orb_ota_stage_abort(s);             /* the release every caller ends with */
+        if (s) orb_ota_stage_abort(s);             /* and it is idempotent: a second one changes nothing */
         unsigned char d[32]; char hx[65];
         mbedtls_sha256(g_slot, clen, d, 0);
         hex32(d, hx);
-        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\n", be, fe, stb, jsb, whyb, hx,
-               g_boot_set, (int)orb_ota_stage_busy(), g_slot[0], g_open_handles, g_asks, g_parked);
+        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%d\t%d\t%d\t%s\n",
+               be, fe, stb, jsb, whyb, hx,
+               g_boot_set, (int)orb_ota_stage_busy(), g_slot[0], g_open_handles, g_asks, g_parked,
+               g_ota1, g_lent, g_lends, g_ring_parked_when_lent, (unsigned)g_wr_max, g_wr_off_grid, g_mon,
+               g_ask_lent, g_ota1_line[0] ? g_ota1_line : "-");
     }
     return 0;
 }
@@ -767,12 +872,17 @@ def run_stage_cases(exe, lines):
     rows = []
     for out in r.stdout.splitlines():
         f = out.split("\t")
-        if f[0] != "RES" or len(f) != 13:
+        if f[0] == "LINE" and len(f) == 6:
+            rows.append(dict(line_n=int(f[1]), line=f[2], cut_n=int(f[3]), cut=f[4], null_n=int(f[5])))
+            continue
+        if f[0] != "RES" or len(f) != 22:
             rows.append(None)
             continue
         rows.append(dict(begin=int(f[1]), finish=int(f[2]), status=f[3], body=f[4], why=f[5], slot=f[6],
                          boot=f[7] == "1", busy=f[8] == "1", head=f[9], handles=int(f[10]),
-                         asks=int(f[11]), parked=int(f[12])))
+                         asks=int(f[11]), parked=int(f[12]), ota1=int(f[13]), lent=int(f[14]),
+                         lends=int(f[15]), park_lent=int(f[16]), wr_max=int(f[17]), off_grid=int(f[18]),
+                         mon=int(f[19]), ask_lent=int(f[20]), ota1_line=f[21]))
     while len(rows) < len(lines):
         rows.append(None)
     if r.returncode:
@@ -782,6 +892,42 @@ def run_stage_cases(exe, lines):
 
 CHUNKINGS = ("1", "7", "1000", "1024", "4096", "4097", "1024,1024,1000,1024", "1,7,4096,4097", "100000")
 SIZES = (96, 3000, 4096, 4097, 20001, 40000)
+
+
+def ota1_fields(line):
+    """The OTA1 line as a dict, or {} when it is not one."""
+    if not line.startswith("OTA1 "):
+        return {}
+    return dict(kv.split("=", 1) for kv in line[5:].split(" ") if "=" in kv)
+
+
+def memory_ok(row, pol, size, ring="18640", lent_for_park=True):
+    """docs/bench/ota-memory.md, as the stager must do it on every staged image: the ring lent
+    before the park and back by the release, every flash write one page or less on the page
+    grid, and exactly one OTA1 line that names what happened."""
+    f = ota1_fields(row["ota1_line"])
+    return (row["ota1"] == 1 and row["lent"] == 0 and row["mon"] == 0
+            and (row["lends"] == 1 and row["park_lent"] == 1) == lent_for_park
+            and 0 < row["wr_max"] <= 256 and row["off_grid"] == 0
+            and f.get("src") == pol and f.get("res") == "staged" and f.get("status") == "200"
+            and f.get("bytes") == str(size) and f.get("ring") == ring and f.get("int_low") == "4321"
+            and f.get("int_start") == "20000" and int(f.get("largest_min", "0")) == 10000
+            and int(f.get("erase_ms", "-1")) >= 0 and int(f.get("bps", "-1")) >= 0)
+
+
+def line_checks(exe):
+    """The formatter alone: every field, in order, cut cleanly, and NULL refused."""
+    rows = run_stage_cases(exe, ["LINE"])
+    r = rows[0] if rows else None
+    want = ("OTA1 src=site res=staged status=200 bytes=2900000 ms=41000 body_ms=29000 bps=100000 "
+            "erase_ms=6100 write_ms=9000 write_max_ms=12 int_start=24576 int_low=9001 "
+            "int_low_seen=9500 largest_min=7400 ring=18640 frames=5 card=200 fps_x10=50")
+    say(r is not None and r.get("line") == want and r.get("line_n") == len(want),
+        "OTA1: the line carries every field in order (src res status bytes ms body_ms bps erase_ms "
+        "write_ms write_max_ms int_start int_low int_low_seen largest_min ring frames card fps_x10)%s"
+        % ("" if r and r.get("line") == want else "  (got %r)" % (r and r.get("line"))))
+    say(r is not None and r.get("cut") == want[:15] and r.get("cut_n") == 15 and r.get("null_n") == -1,
+        "OTA1: a short buffer is cut and terminated, a NULL stats is refused")
 
 
 def drive_checks(stager_src=None, quiet=False):
@@ -802,13 +948,15 @@ def drive_checks(stager_src=None, quiet=False):
                         wv, ws = ("v1.1.0", sha) if pol == "site" else ("-", "-")
                         cases.append("%s %s %s %s %s %s v1.0.0 -" % (pol, mode, path, chunks, wv, ws))
                         want.append((pol, mode, size, chunks, sha))
+        line_checks(exe)
         rows = run_stage_cases(exe, cases)
         bad = {}
         for (pol, mode, size, chunks, sha), row in zip(want, rows):
             ok = (row is not None and row["begin"] == 0 and row["finish"] == 0
                   and row["status"] == "200 OK" and '"state":"staged"' in row["body"]
                   and '"bytes":%d' % size in row["body"] and row["slot"] == sha and row["boot"]
-                  and not row["busy"] and row["handles"] == 0 and row["parked"] == 0 and row["why"] == "-")
+                  and not row["busy"] and row["handles"] == 0 and row["parked"] == 0 and row["why"] == "-"
+                  and memory_ok(row, pol, size))
             if not ok:
                 bad.setdefault((pol, mode), []).append((size, chunks, row and (row["status"], row["finish"],
                                                                                 row["slot"] == sha, row["body"][:60])))
@@ -877,9 +1025,60 @@ def drive_checks(stager_src=None, quiet=False):
              "site push %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha),
              lambda r: r["status"] == "200 OK" and r["boot"] and r["slot"] == gsha),
         ]
+        # docs/bench/ota-memory.md: the ring loan, the page writes and the OTA1 line on the edges
+        tiny = os.path.join(d, "tiny.bin"); open(tiny, "wb").write(b"\xE9" * 50)
+        mem = [
+            ("memory: SITE lends the ring from the claim, so a refusal at its gate (no park) still lent and "
+             "returned it, and says res=refused status=409 bytes=0",
+             "site push %s 1000 v0.9.0 %s v1.0.0 -" % (op, osha),
+             lambda r: r["lends"] == 1 and r["park_lent"] == 0 and r["ota1"] == 1
+             and ota1_fields(r["ota1_line"]).get("res") == "refused"
+             and ota1_fields(r["ota1_line"]).get("status") == "409"
+             and ota1_fields(r["ota1_line"]).get("bytes") == "0"),
+            ("memory: a body cut mid-write returns the loan at the release and says res=aborted",
+             "site window %s 4096 v1.1.0 %s v1.0.0 cut=12288" % (gp, gsha),
+             lambda r: r["lends"] == 1 and r["lent"] == 0 and r["ota1"] == 1
+             and ota1_fields(r["ota1_line"]).get("res") == "aborted"
+             and ota1_fields(r["ota1_line"]).get("bytes") == "12288"),
+            ("memory: a signature refusal after the writes returns the loan and says res=refused status=403",
+             "site window %s 1024 v1.1.0 %s v1.0.0 -" % (up, usha),
+             lambda r: r["lends"] == 1 and r["lent"] == 0 and ota1_fields(r["ota1_line"]).get("status") == "403"),
+            ("memory: LAN lends nothing before its gate: a downgrade's knob card is asked with the ring home",
+             "lan push %s 1000 - - v1.0.0 knob=no" % op,
+             lambda r: r["asks"] == 1 and r["ask_lent"] == 0 and r["lends"] == 0
+             and ota1_fields(r["ota1_line"]).get("res") == "refused"),
+            ("memory: a LAN downgrade the knob allows lends the ring only after the card, for the park",
+             "lan push %s 1000 - - v1.0.0 knob=yes" % op,
+             lambda r: r["status"] == "200 OK" and r["asks"] == 1 and r["ask_lent"] == 0 and r["lends"] == 1
+             and r["park_lent"] == 1),
+            ("memory: a board with no ring to lend stages the same, ring=0",
+             "lan push %s 4097 - - v1.0.0 ring=0" % gp,
+             lambda r: r["status"] == "200 OK" and r["slot"] == gsha and memory_ok(r, "lan", 20001, ring="0",
+                                                                                   lent_for_park=False)),
+            ("memory: a loan nested inside the card's (0 B, still counted) is returned all the same, ring=0",
+             "site push %s 4097 v1.1.0 %s v1.0.0 ring=nested" % (gp, gsha),
+             lambda r: r["status"] == "200 OK" and r["lends"] == 1 and r["lent"] == 0
+             and ota1_fields(r["ota1_line"]).get("ring") == "0"),
+            ("memory: the heap monitor held elsewhere: the stage still stages, int_low=-1, its monitor untouched",
+             "site push %s 7 v1.1.0 %s v1.0.0 mon=busy" % (gp, gsha),
+             lambda r: r["status"] == "200 OK" and r["slot"] == gsha and r["ota1"] == 1
+             and ota1_fields(r["ota1_line"]).get("int_low") == "-1"),
+            ("memory: a stage refused before the claim (too small) prints no OTA1 line and lends nothing",
+             "lan push %s 50 - - v1.0.0 -" % tiny,
+             lambda r: r["ota1"] == 0 and r["lends"] == 0 and r["lent"] == 0),
+        ]
+        rows = run_stage_cases(exe, [c for _, c, _ in mem])
+        for (name, _, pred), row in zip(mem, rows):
+            ok = row is not None and pred(row) and not row["busy"] and row["parked"] == 0 and row["lent"] == 0 \
+                and row["mon"] == 0 and row["wr_max"] <= 256 and row["off_grid"] == 0
+            say(ok, name + ("" if ok or quiet else "  (got %r)" % (row and {k: row[k] for k in
+                                                                              ("status", "ota1", "lends", "lent", "mon", "wr_max", "ota1_line")})))
+
         rows = run_stage_cases(exe, [c for _, c, _ in neg])
         for (name, _, pred), row in zip(neg, rows):
-            ok = row is not None and pred(row) and not row["busy"] and row["handles"] == 0 and row["parked"] == 0
+            ok = (row is not None and pred(row) and not row["busy"] and row["handles"] == 0 and row["parked"] == 0
+                  and row["lent"] == 0 and row["ota1"] == 1 and row["mon"] == 0 and row["wr_max"] <= 256
+                  and row["ask_lent"] == 0)
             say(ok, name + ("" if ok or quiet else "  (got %r)" % (row and {k: row[k] for k in
                                                                               ("status", "why", "boot", "head", "busy", "handles", "parked", "asks")})))
 
@@ -912,6 +1111,8 @@ def mutate_all():
             open(p, "w").write(t)
 
     def sub1(path, text, a, b):
+        if a not in text:                    # a stale pattern would be a mutant that mutates nothing
+            raise SystemExit("mutation pattern not found in %s: %r" % (os.path.basename(path), a[:60]))
         open(path, "w").write(text.replace(a, b, 1))
 
     mutants = [
@@ -945,8 +1146,37 @@ def mutate_all():
         ("stager: abort keeps a half-written, uncommitted slot",
          lambda: sub1(STAGER, stager, "if (s->wrote && !s->committed && s->target)", "if (0)")),
         ("stager: the glass is unparked twice (finish, then the release)",
-         lambda: sub1(STAGER, stager, "    orb_theme_upload_unpark();\n    s->parked = false;\n}",
-                      "    orb_theme_upload_unpark();\n}")),
+         lambda: sub1(STAGER, stager, "    orb_theme_upload_unpark();\n    s->parked = false;\n    st_ring_return(s);",
+                      "    orb_theme_upload_unpark();\n    st_ring_return(s);")),
+        ("stager (ota-memory): the ring is never lent",
+         lambda: sub1(STAGER, stager, "    s->ring_was = display_dma_borrow_counted(&s->ring_held);",
+                      "    s->ring_was = 0;")),
+        ("stager (ota-memory): the return is paired on the bytes, so a nested loan is kept",
+         lambda: sub1(STAGER, stager, "    if (!s->ring_held)\n        return;\n    s->ring_held = false;",
+                      "    if (!s->ring_was)\n        return;\n    s->ring_held = false;")),
+        ("stager (ota-memory): SITE waits for the park to lend the ring",
+         lambda: sub1(STAGER, stager, "    if (p == ORB_OTA_SITE)\n        st_ring_lend(s);",
+                      "    if (0)\n        st_ring_lend(s);")),
+        ("stager (ota-memory): LAN lends from the claim too, and the knob card is asked with the ring away",
+         lambda: sub1(STAGER, stager, "    if (p == ORB_OTA_SITE)\n        st_ring_lend(s);",
+                      "    if (1)\n        st_ring_lend(s);")),
+        ("stager (ota-memory): the release keeps the loan of a stage cut mid-write",
+         lambda: sub1(STAGER, stager, "    st_ring_return(s);            /* after the unpark, and on every path",
+                      "    (void)0;            /* after the unpark, and on every path")),
+        ("stager (ota-memory): the writes go to the flash whole, straight from the caller's PSRAM chunk",
+         lambda: sub1(STAGER, stager, "        size_t k = OTA_PAGE - (s->wr_off % OTA_PAGE);", "        size_t k = n;")),
+        ("stager (ota-memory): the pages are cut off the slot's grid",
+         lambda: sub1(STAGER, stager, "        size_t k = OTA_PAGE - (s->wr_off % OTA_PAGE);", "        size_t k = OTA_PAGE;")),
+        ("stager (ota-memory): OTA1 is never printed",
+         lambda: sub1(STAGER, stager, "    st_stats_close(s, was_answered);", "    (void)was_answered;")),
+        ("stager (ota-memory): a second release prints OTA1 again",
+         lambda: sub1(STAGER, stager, "    s->t0_us = 0;\n    EXT_RAM_BSS_ATTR static char line[320];",
+                      "    EXT_RAM_BSS_ATTR static char line[320];")),
+        ("stager (ota-memory): the heap monitor is left running after the stage",
+         lambda: sub1(STAGER, stager, "        (void)heap_caps_monitor_local_minimum_free_size_stop();\n        s->mon = false;\n    }\n    s->t0_us = 0;\n    EXT_RAM",
+                      "        s->mon = false;\n    }\n    s->t0_us = 0;\n    EXT_RAM")),
+        ("stager (ota-memory): a cut body is called refused",
+         lambda: sub1(STAGER, stager, 'was_answered ? "refused" : "aborted"', '"refused"')),
         ("stager: a site offer's hash is never compared",
          lambda: sub1(STAGER, stager, "return memcmp(hex, s->want_sha, 65) == 0;", "return hex[0] != 1;")),
         ("CMakeLists: the stager is left out of the build",

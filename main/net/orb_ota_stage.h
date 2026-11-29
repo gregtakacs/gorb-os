@@ -22,6 +22,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 #include "orb_ota_policy.h"
 
@@ -96,6 +97,32 @@ const char *orb_ota_stage_why(const orb_ota_stage_t *s);
 /* True while some stage holds the door — the same flag /status's ota_busy
  * row answers from, now owned here. */
 bool orb_ota_stage_busy(void);
+
+/* The bench's one line per stage (docs/bench/ota-memory.md): what the stage cost the
+ * internal pool and how fast it ran, logged once when the stage is released (abort, which
+ * every caller ends with). The formatter is pure, so the host suite runs it without a board. */
+typedef struct {
+    bool        site;         /* the Studio download (SITE policy), else the LAN door          */
+    const char *res;          /* "staged", "refused" or "aborted"                             */
+    int         status;       /* the answer's HTTP status, 0 when none was chosen             */
+    uint32_t    bytes;        /* body bytes that reached the slot                             */
+    uint32_t    ms;           /* begin to release                                             */
+    uint32_t    body_ms;      /* first body byte to last (the bytes/s figure's clock)         */
+    uint32_t    erase_ms;     /* esp_ota_begin: the slot's erase                              */
+    uint32_t    write_ms;     /* every esp_ota_write, summed                                  */
+    uint32_t    write_max_ms; /* the longest single st_write (one caller chunk)               */
+    uint32_t    int_start;    /* internal free at begin                                       */
+    int32_t     int_low;      /* the heap's own low over the stage (its monitor), -1 = none   */
+    uint32_t    int_low_seen; /* the lowest internal free this stage sampled itself           */
+    uint32_t    largest_min;  /* the smallest largest-free internal block it sampled          */
+    uint32_t    ring;         /* display tile-ring bytes lent for the park, 0 = none          */
+    uint32_t    frames;       /* dial frames flushed during the stage (display_frames)        */
+    uint32_t    card;         /* "updating" card frames painted (orb_boot_overlay_frames)     */
+} orb_ota_stage_stats_t;
+
+/* "OTA1 src=site res=staged status=200 bytes=… bps=… …": one line, no newline. Bytes
+ * written, cut to cap; -1 for a NULL argument. */
+int orb_ota_stage_line(char *out, size_t cap, const orb_ota_stage_stats_t *st);
 
 #ifdef __cplusplus
 }

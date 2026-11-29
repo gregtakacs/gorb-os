@@ -192,6 +192,9 @@ static char      s_last_stage[48];
 static uint32_t  s_last_done;
 static uint32_t  s_last_secs;
 static bool      s_warned_no_panel;
+static uint32_t  s_frames;                     /* whole frames painted (OTA1's card=)  */
+
+uint32_t orb_boot_overlay_frames(void) { return s_frames; }
 
 /* Deviation from §6.2's letter, recorded honestly: the progress figure is a
  * bar, not a ring arc. A ring at a visible radius crosses every row band, so
@@ -460,6 +463,7 @@ void orb_boot_overlay(const char *stage, uint32_t done, uint32_t total, uint32_t
         else if (band_paint(BAR_Y, NULL, done, total, &ink) != ESP_OK) starved = true;
     }
     s_band_starved = starved;
+    if (!starved) s_frames++;
 
     if (stage_changed) {
         ESP_LOGI(TAG, "stage \"%s\" at +%u ms (ink %u px)%s", stage,

@@ -68,7 +68,8 @@ What a tag release runs, job by job:
   firmware and every `.orbapp` inside the `orb-shelf` zip, writes `sha256sums.txt` and signs it
   bound to the tag; `go-live` attaches the sums and `.sig`, holds the draft to them by GitHub's
   own digests, publishes, and holds the published release to them again (a failure after the
-  flip turns it back into a draft).
+  flip turns it back into a draft), then starts `release-check.yml` on it by name (a release
+  published with the run's own token raises no `published` run).
 - **`apps`** (environment `site`, you approve): the raised in-tree shelf apps to the site.
 
 `release-check.yml` then runs on the `published` event: the files against `sha256sums.txt`,
@@ -111,7 +112,9 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    workflow, **Use workflow from: Tags → vX.Y.Z**, with the release run's id and the tag; approve
    `release`. It attaches the stapled dmg to the draft. Then Actions → release-seal → Run
    workflow, **Use workflow from: Tags → vX.Y.Z**, tag `vX.Y.Z`; approve `release-signing` for
-   its seal (this publishes).
+   its seal (this publishes), then `site` for its `apps` job, which publishes the raised shelf
+   apps from the published `orb-shelf-vX.Y.Z.zip` (the release run's own `apps` job never ran,
+   since it waits for the in-run seal).
 
 To rebuild a draft after more commits, move the tag and push it again
 (`git tag -f vX.Y.Z && git push -f origin vX.Y.Z`): the run replaces the earlier draft. A

@@ -1036,7 +1036,8 @@ jobs:
     needs: [preflight, draft, macos]
     if: needs.preflight.outputs.mode != 'dry' && needs.macos.outputs.pending != 'true'
     permissions:
-      contents: write
+      contents: write   # go-live: the sums onto the release, the flip
+      actions: write    # go-live: release-check started by workflow_dispatch
     uses: ./.github/workflows/release-seal.yml
     with:
       tag: ${{ needs.preflight.outputs.tag }}

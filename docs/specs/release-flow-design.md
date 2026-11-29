@@ -869,4 +869,12 @@ with these corrections and the names the text left open:
   2849a9a94147301165a545fb8905d97c176cf748e3e4614cac84`.
 - The `vendored-shelf` prerelease is created once by the owner (the tag ruleset reserves the
   name, so `vendor.yml`'s create-if-absent can only work where no ruleset does).
-- `release-check.yml`'s second job is `firmware` (was `bundle-stamp`).
+- `release-check.yml`'s second job is `firmware` (was `bundle-stamp`). A release published by
+  `go-live` with the run's `GITHUB_TOKEN` raises no `published` event that starts a workflow
+  (GitHub does not start runs from that token's events, `workflow_dispatch` aside), so
+  `go-live` starts `release-check.yml` with `gh workflow run --ref <tag> -f tag=<tag>`
+  (`actions: write` on go-live and on release.yml's calling `seal` job).
+- `release-seal.yml` also holds an `apps` job that runs only on a by-hand dispatch (a late Mac):
+  the release run's own `apps` waits for the in-run seal, which a pending Mac skips, so the
+  by-hand seal publishes the raised in-tree apps from the published `orb-shelf-<tag>.zip`
+  (environment `site`).

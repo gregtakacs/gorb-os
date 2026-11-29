@@ -209,7 +209,8 @@ jobs:
       && (needs.seal.result == 'success' || needs.collect.outputs.mode == 'test') }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: write   # the sums onto the release, the flip
+      actions: write    # release-check started by workflow_dispatch
     env:
       TAG: ${{ inputs.tag }}
       MODE: ${{ needs.collect.outputs.mode }}
@@ -259,6 +260,12 @@ jobs:
             exit 1
           fi
           echo "$TAG is published and matches its signed sha256sums.txt" >> "$GITHUB_STEP_SUMMARY"
+      # A release published with the run's GITHUB_TOKEN raises no `published` event that starts
+      # a workflow (GitHub's rule against recursive runs), so release-check is started here, by
+      # name; a workflow_dispatch is the one event that token may raise.
+      - name: Run release-check on the published release
+        if: env.SEALED == 'true' && env.MODE == 'release'
+        run: gh workflow run release-check.yml --ref "$TAG" -f tag="$TAG"
       # Test mode (§7.1): never published. The files stay on the run page as draft-assets
       # (3 days); the draft goes.
       - name: Delete the test draft
@@ -269,3 +276,43 @@ jobs:
             gh release delete "$TAG" --yes
             echo "test draft $TAG deleted (its files: this run's draft-assets artifact)" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # A release sealed by hand (a late Mac) skipped release.yml's `apps`, which waits for the
+  # in-run seal: this publishes the raised in-tree shelf apps from the published
+  # orb-shelf-<tag>.zip instead (the same signed bytes, held to the signed sums by go-live).
+  # Called from release.yml, github.event_name is the caller's `push` and this job skips; that
+  # run's own `apps` job publishes.
+  apps:
+    needs: [collect, go-live]
+    if: github.event_name == 'workflow_dispatch' && needs.collect.outputs.mode == 'release'
+    runs-on: ubuntu-24.04
+    environment: site
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}
+      ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # the previous release is found among the tags
+          persist-credentials: false
+      - name: The published shelf
+        run: |
+          set -eu
+          d="$RUNNER_TEMP/shelf"
+          mkdir -p "$d/zip" "$d/apps"
+          gh release download "$TAG" --dir "$d" --pattern "orb-shelf-$TAG.zip"
+          unzip -q "$d/orb-shelf-$TAG.zip" -d "$d/zip"
+          find "$d/zip" -type f -name '*.orbapp' -exec cp {} "$d/apps/" \;
+          ls -l "$d/apps"
+      - name: No site token
+        if: env.HAS_SITE_TOKEN != 'true'
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/shelf/apps" --dry-run && echo "::notice::ORB_SITE_TOKEN is not set in the site environment, so no shelf app was published to $ORB_SITE (RELEASING.md)"
+      - name: Publish the shelf apps
+        if: env.HAS_SITE_TOKEN == 'true'
+        env:
+          ORB_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN }}
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/shelf/apps"

@@ -123,13 +123,32 @@ jobs:
           apt-get install -y lld-21
           . "$IDF_PATH/export.sh"
           python3 -m pip install pillow numpy tzdata==2026.5   # tzdata: make_cities.py's pinned release
+      # node (host_firmware_sigline) and go (host_orbsdk_pair) are what BUILDING.md lists for the
+      # suites; the image carries neither.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/orb-manager/go.mod
+          cache: false
+      # The suites' unreadable-file cases only mean something to an unprivileged user (root
+      # reads a chmod 000 file), and the image's job user is root: so they run as `ci`, which
+      # gets the workspace and the PATH (node, go, clang, IDF) this job built up.
       - name: Host suites
         shell: bash
         env:
           ORB_CLANG: /usr/lib/llvm-21/bin/clang
         run: |
+          useradd -m ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
-          make check-host
+          runuser -u ci -- env "PATH=$PATH" "HOME=/home/ci" "ORB_CLANG=$ORB_CLANG" \
+            IDF_PATH="$IDF_PATH" IDF_PYTHON_ENV_PATH="$IDF_PYTHON_ENV_PATH" \
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          runuser -u ci -- env "PATH=$PATH" "HOME=/home/ci" "ORB_CLANG=$ORB_CLANG" \
+            IDF_PATH="$IDF_PATH" IDF_PYTHON_ENV_PATH="$IDF_PYTHON_ENV_PATH" \
+            make -C "$GITHUB_WORKSPACE" check-host
 
   # A shelf bake is only portable if every machine bakes in the same pinned environment, and
   # the only proof of that is re-baking the committed bytes somewhere else: this job builds

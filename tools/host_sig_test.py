@@ -703,10 +703,13 @@ def keylist_cases(workdir):
 def espsecure_python():
     idf = os.environ.get("IDF_PATH")
     cands = []
+    envp = os.environ.get("IDF_PYTHON_ENV_PATH")   # export.sh sets it (the espressif/idf image keeps its env elsewhere)
+    if envp:
+        cands.append(os.path.join(envp, "bin", "python3"))
     if idf:
-        cands = [os.path.join(os.path.dirname(idf.rstrip("/")), "tools", "python_env",
-                              d, "bin", "python3")
-                 for d in sorted(os.listdir(os.path.join(os.path.dirname(idf.rstrip("/")), "tools", "python_env")))]
+        root = os.path.join(os.path.dirname(idf.rstrip("/")), "tools", "python_env")
+        if os.path.isdir(root):
+            cands += [os.path.join(root, d, "bin", "python3") for d in sorted(os.listdir(root))]
     for c in cands:
         if os.path.exists(c) and subprocess.run(
                 [c, "-c", "import espsecure"], capture_output=True).returncode == 0:

@@ -35,3 +35,5 @@ apps/weather/
 apps/pomodoro/
 apps/color_picker/
 .journal-live/
+# make dev's outputs and every other local build output (release-flow-design §11): never committed
+/dist/

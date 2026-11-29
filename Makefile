@@ -8,6 +8,7 @@
 #   make firmware       idf.py build (needs ESP-IDF v5.4 sourced: . ~/esp/esp-idf/export.sh)
 #   make apps           re-bake the shelf apps into tools/orb-manager/apps/
 #   make embeds         fill the hub's gitignored embed paths: firmware, shelf apps, themes (EMBED_FROM=DIR)
+#   make dev            a dev build into dist/dev/: firmware and shelf apps (APP=slug, SIGN_KEY=path outside the repo)
 #   make hub            build tools/orb-manager/bin/orb-manager for this machine
 #   make sdk            write build/orb-sdk-<version>.tar.gz, the standalone app SDK
 #   make dist           the hub's release archives (unsigned), into tools/orb-manager/bin/dist/
@@ -46,7 +47,7 @@ BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # so every stage of a run shares this one writable dir under the host's uid.
 BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
-.PHONY: embeds check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
+.PHONY: embeds dev check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
 check: check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
@@ -342,6 +343,18 @@ apps:
 EMBED_FROM ?=
 embeds:
 	$(PYTHON) tools/make_embeds.py $(if $(EMBED_FROM),--from "$(EMBED_FROM)")
+
+## dev: a development build, never committed (tools/make_dev.py; release-flow-design §11): idf.py
+## build + pack when ESP-IDF is exported, and the in-tree shelf apps, into the gitignored dist/dev/,
+## every name carrying -dev-<git describe>. APP=slug builds that one app and no firmware.
+## SIGN_KEY=path signs every output with tools/orbsign.py (ruled: the release key, so a test build
+## installs without developer mode); a key path inside the repository, and a key whose id is not one
+## of KEYS_DIR/release/*.pem's (keys/ by default), are refused before anything is built.
+APP ?=
+SIGN_KEY ?=
+KEYS_DIR ?=
+dev:
+	$(PYTHON) tools/make_dev.py $(if $(APP),--app "$(APP)") $(if $(SIGN_KEY),--sign-key "$(SIGN_KEY)") $(if $(KEYS_DIR),--keys-dir "$(KEYS_DIR)")
 
 hub:
 	$(MAKE) -C tools/orb-manager manager

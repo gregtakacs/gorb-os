@@ -265,8 +265,9 @@ base64 -w0 release.pem | gh secret set --env release-signing ORB_RELEASE_SIGNING
 gh secret set --env vendor ORB_APPS_READ          # paste the fine-grained token
 gh secret set --env site ORB_SITE_TOKEN           # the /dev developer token
 gh variable set ORB_SITE --body test.theorb.studio
-# orb-apps: environment `site`, tag policy '*-v*', reviewer greg, then
-gh secret set -R gregtakacs/orb-apps --env site ORB_SITE_TOKEN
+# orb-apps (private, GitHub Free: no environment rules there): a plain repository secret; its
+# publish job stays tags-only by its own if:
+gh secret set -R gregtakacs/orb-apps ORB_SITE_TOKEN
 gh variable set -R gregtakacs/orb-apps ORB_SITE --body test.theorb.studio
 ```
 

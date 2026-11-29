@@ -771,3 +771,45 @@ Each step: one branch commit (or a small PR), reviewable alone. "full" = `make c
   DOCKER-BOY (`~/docker/secrets/`, mode 600, host-only use by `tools/orbsign.py`, never printed or committed) and
   the laptop. Local outputs still go only to the gitignored `dist/dev/` and are never committed or shipped (the
   no-binaries guard), so a release-signed dev build exists only on the machine and the orbs it was put on.
+
+---
+
+## 14. Implementation contract (the names the slices build to)
+
+Fixed before the build so the tool slice and the workflow slice can be built in parallel. A slice
+that finds one of these wrong fixes it here in the same branch and says so.
+
+**Paths.** Gitignored embed paths: `tools/orb-manager/apps/*.orbapp`,
+`tools/orb-manager/themes/*.orbtheme`, `tools/orb-manager/internal/firmware/bundle/orb-firmware.zip`;
+local outputs `dist/`. Committed pins: `tools/orb-manager/apps/vendored.json`,
+`tools/orb-manager/themes/vendored.json` (format 2, §3.2).
+
+**Mirror.** Release tag `vendored-shelf` on `gregtakacs/gorb-os` (a prerelease). Asset names
+`<slug>-<ver>.orbapp`, `<slug>-<ver>-scope.orbtheme`, `<slug>-<ver>-NOTICES.txt`. Base URL
+`https://github.com/gregtakacs/gorb-os/releases/download/vendored-shelf/`. `ORB_VENDOR_MIRROR`
+overrides it with another https base or a local directory (tests, the bootstrap).
+
+**Tools (all `python3`, stdlib unless they already import more).**
+
+| Command | Does | Exit |
+| --- | --- | --- |
+| `tools/vendor_app.py --fetch <slug>-vX.Y.Z [--mirror SRC]` | downloads that app (+ its theme and notices) from the mirror, runs every vendored check, writes/updates its rows in both manifests (format 2), writes no file in a tracked path | 0 ok, 1 refused, 2 usage |
+| `tools/vendor_app.py --fetch-pinned [--mirror SRC] [--dest-root DIR]` | every row of both manifests → its file in the embed paths (or under DIR), sha256 held to the row, all vendored checks | same |
+| `tools/vendored_apps.py --check-pins [--assets FILE]` | rows well-formed (format 2); with `--assets` (a `gh release view vendored-shelf --json assets` dump) every row's mirror names are listed | same |
+| `tools/make_factory_apps.py [--out DIR]` | builds the in-tree shelf apps (default: the embed path) | same |
+| `tools/check_no_binaries.py [--range A..B] [--root DIR]` | refuses a built binary in a tracked path (§5) | 0/1/2 |
+| `tools/check_app_versions.py [--shelf-ref DIR]` | ruling 39 (§4.3); DIR = an unpacked `orb-shelf-<ref>.zip` | 0/1 |
+| `tools/publish_shelf.py --site H --tag T [--shelf DIR] [--dry-run]` | as today, vendored rows reported not posted, bytes from DIR | as today |
+| `tools/orb-manager/packaging/orb-shelf.py <tag> <outdir> <apps dir> <themes dir>` and `--check <zip>` | writes/checks `orb-shelf-<tag>.zip` (files + `shelf.json`) | 0/1 |
+| `tools/check_workflows.py [--root DIR]` | §2.2's workflow hygiene | 0/1 |
+
+**Make targets.** Root: `make embeds` (§11.4; `EMBED_FROM=DIR` takes local outputs), `make dev`
+(`APP=`, `SIGN_KEY=`; §11.1), `make check-closed` also runs `check_no_binaries.py`.
+`tools/orb-manager`: `manager`/`test`/`release` precheck the embeds and say `run make embeds`.
+
+**Workflows.** `release.yml` jobs `preflight firmware shelf sign-embeds build windows macos draft
+collect seal go-live apps`; `release-seal.yml` (`workflow_call` + `workflow_dispatch` input `tag`)
+holds `collect seal go-live`; `vendor.yml`; `ci.yml` gains `shelf` (replaces `bake-drift`) and
+uploads artifact `embeds` that `hub`/`firmware`/`apps` consume; `release-check.yml` skips
+prereleases and non-`v*` tags. Artifact names: `firmware-unsigned`, `firmware-signed`,
+`shelf-unsigned`, `signed-embeds`, `draft-assets`, `sums`, plus today's `dist-*`.

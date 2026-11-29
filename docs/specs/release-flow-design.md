@@ -897,3 +897,10 @@ with these corrections and the names the text left open:
   the release run's own `apps` waits for the in-run seal, which a pending Mac skips, so the
   by-hand seal publishes the raised in-tree apps from the published `orb-shelf-<tag>.zip`
   (environment `site`).
+- **Stop 1 answers (greg, 2026-11-29):** the closed apps are released at **v1.9.6** (v1.9.5 is already
+  released; orb-apps tags `radar-v1.9.6`, `weather-v1.9.6`, `pomodoro-v1.9.6`, `color_picker-v1.9.6`);
+  **`tools/orb-manager/lonely/lonely.bin` stays** (the stand-in firmware that resets an ESP32), allow-listed by
+  name in the no-binaries guard; a site answer of **`skipped` fails** orb-apps' publish job (the site's checks
+  refused the build, so the release must not look green). orb-apps has no environments (private repo on
+  GitHub Free): its `ORB_SITE_TOKEN` is a repository secret and the publish job is tags-only by its own `if:`.
+  GitHub creates no events for more than three tags in one push: push orb-apps tags one at a time.

@@ -10,14 +10,6 @@
       "os_min": null
     },
     {
-      "slug": "gallery",
-      "version": "v1.9.5",
-      "sha256": "ea36ea25775100273bfe5a6e04a63d1bbc36ebb8b8b0dff15f6cd90178e7050d",
-      "source": "gregtakacs/orb-apps gallery-v1.9.5 (be8a1e3)",
-      "licence": "proprietary, free to use with gorb-os",
-      "os_min": "v1.9.0"
-    },
-    {
       "slug": "pomodoro",
       "version": "v1.9.5",
       "sha256": "f2793cd6251e19ecf6bc08711164062ac47acd0c7da07b5e8699456bf5acaba6",

@@ -342,6 +342,7 @@ jobs:
         if: github.ref_type == 'tag'
         working-directory: .      # the workflow default cwd is tools/orb-manager; the checker and the paths here are root-relative
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"   # the container's root does not own the checkout
           python3 tools/release_bundle_check.py --stamp-check \
             --bundle tools/orb-manager/internal/firmware/bundle/orb-firmware.zip \
             --ref "$GITHUB_REF_NAME"

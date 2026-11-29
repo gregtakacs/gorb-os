@@ -8,7 +8,8 @@ and a later one that deletes it still publish it. This guard refuses, in a tree:
 
   * any path under apps/<slug>/ for a slug in apps/vendored.json;
   * any path listed in tools/closed_paths.txt (a closed app's tests or tools kept outside
-    apps/, one exact path per line; # starts a comment);
+    apps/, one exact path per line; # starts a comment), and anything under a listed directory
+    (a closed app that left the shelf: apps/<slug>/ stays closed without a vendored.json row);
   * any app.json, anywhere, whose "slug" is a vendored slug (a copy under another name);
   * any editor.json, anywhere, whose "module" list names a module file a vendored container's
     editor region carries (read out of the committed containers).
@@ -126,7 +127,7 @@ class Closed:
         top = path.split("/")
         if len(top) >= 3 and top[0] == "apps" and top[1] in self.slugs:
             return "apps/%s/ is the vendored app %s's source" % (top[1], top[1])
-        if path in self.paths:
+        if path in self.paths or any(path.startswith(p + "/") for p in self.paths):
             return "it is listed in %s" % LIST_GIT
         base = top[-1]
         if base not in ("app.json", "editor.json"):

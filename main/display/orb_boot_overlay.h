@@ -54,6 +54,10 @@ void orb_boot_overlay_backdrop(void);
  */
 void orb_boot_overlay_release(void);
 
+/** Whole overlay frames painted since boot (a starved, abandoned frame is not one): what a
+ *  parked update's card actually drew, which the dial's own frame count does not see. */
+uint32_t orb_boot_overlay_frames(void);
+
 #ifdef __cplusplus
 }
 #endif

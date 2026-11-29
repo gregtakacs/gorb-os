@@ -106,7 +106,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]] || { echo "::error::'$TAG' is not a release tag (vX.Y.Z or vX.Y.Z-N)"; exit 1; }
-          os=$(git show "$TAG:version.txt" | tr -d '[:space:]')
+          os=$(git show "$TAG:version.txt" 2>/dev/null | tr -d '[:space:]') || os=""
+          [ -n "$os" ] || { echo "::error::no tag $TAG in this repository (or it carries no version.txt)"; exit 1; }
           d="$RUNNER_TEMP/fw"
           mkdir -p "$d"
           gh release download "$TAG" --dir "$d" --pattern "orb-firmware-$os.zip" \
@@ -118,10 +119,12 @@ jobs:
             || { echo "::error::$TAG's orb-firmware-$os.zip does not verify against keys/"; exit 1; }
           mkdir -p "$d/x"
           unzip -q "$d/orb-firmware-$os.zip" images/gorb-os.bin -d "$d/x"
-          read -r _ stamp < <("$py" tools/orbsign.py image-version "$d/x/images/gorb-os.bin")
+          # "<project name> <version>"; the project name can be empty, so match, do not split
+          stamp=$("$py" tools/orbsign.py image-version "$d/x/images/gorb-os.bin")
           echo "the published firmware says $stamp"
-          [[ "$stamp" =~ ^([^+]+)\+([0-9a-f]{7,40}) ]] || { echo "::error::the firmware's version ($stamp) carries no +<commit> stamp"; exit 1; }
-          ver=${BASH_REMATCH[1]}; commit=${BASH_REMATCH[2]}
+          [[ "$stamp" =~ (^|[[:space:]])(v[^+[:space:]]+)\+([0-9a-f]{7,40}) ]] \
+            || { echo "::error::the firmware's version ($stamp) carries no v...+<commit> stamp"; exit 1; }
+          ver=${BASH_REMATCH[2]}; commit=${BASH_REMATCH[3]}
           [ "$ver" = "$os" ] || { echo "::error::the firmware declares $ver, and $TAG's version.txt says $os"; exit 1; }
           ok=""
           for t in $(git tag --list "$os" "$os-*"); do

@@ -19,9 +19,11 @@ FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a4
 # main at 20261115T211033Z; security at 20261120T001310Z, the first archive moment whose
 # Packages carries chromium 156.0.8078.79 (a DSA point release, live in security only until
 # it migrated to main) — and every other pinned version is in one of these two indexes.
+# check-valid-until=no: a snapshot's InRelease carries the Valid-Until of its day, so apt
+# refuses it once that day has passed; the archive is frozen on purpose, so expiry is moot.
 RUN printf '%s\n' \
-      'deb [by-hash=force] http://snapshot.debian.org/archive/debian/20261115T211033Z trixie main' \
-      'deb [by-hash=force] http://snapshot.debian.org/archive/debian-security/20261120T001310Z trixie-security main' \
+      'deb [by-hash=force check-valid-until=no] http://snapshot.debian.org/archive/debian/20261115T211033Z trixie main' \
+      'deb [by-hash=force check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261120T001310Z trixie-security main' \
       > /etc/apt/sources.list && \
     rm -f /etc/apt/sources.list.d/* && \
     apt-get -o Acquire::Retries=5 update

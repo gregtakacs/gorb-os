@@ -54,7 +54,10 @@ const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>tint</title></head><body>
 <div id="out"></div>
 <script src="orb-app.js"></script>
+<script src="/runtime/ui@1/words.js"></script>
+<script src="/runtime/studio@1/words.en.js"></script>
 <script src="/runtime/theme@1/session.js"></script>
+<script src="/runtime/studio@1/studio.js"></script>
 <script>
 var design = {color: 'red', size: 10}, status = '';
 var api = OrbTheme.session({

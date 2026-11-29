@@ -123,18 +123,37 @@ jobs:
           apt-get install -y lld-21
           . "$IDF_PATH/export.sh"
           python3 -m pip install pillow numpy tzdata==2026.5   # tzdata: make_cities.py's pinned release
+      # node (host_firmware_sigline) and go (host_orbsdk_pair) are what BUILDING.md lists for the
+      # suites; the image carries neither.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24          # host_page_reset_test stubs no `navigator`, which node 20 lacks as a global (21+ has it): it fails on 20, passes on 24
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/orb-manager/go.mod
+          cache: false
+      # The suites' unreadable-file cases only mean something to an unprivileged user (root
+      # reads a chmod 000 file), and the image's job user is root: so they run as `ci`, which
+      # gets the workspace and the PATH (node, go, clang, IDF) this job built up.
       - name: Host suites
         shell: bash
         env:
           ORB_CLANG: /usr/lib/llvm-21/bin/clang
         run: |
+          useradd -m ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
-          make check-host
+          runuser -u ci -- env "PATH=$PATH" "HOME=/home/ci" "ORB_CLANG=$ORB_CLANG" \
+            IDF_PATH="$IDF_PATH" IDF_PYTHON_ENV_PATH="$IDF_PYTHON_ENV_PATH" \
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          runuser -u ci -- env "PATH=$PATH" "HOME=/home/ci" "ORB_CLANG=$ORB_CLANG" \
+            IDF_PATH="$IDF_PATH" IDF_PYTHON_ENV_PATH="$IDF_PYTHON_ENV_PATH" \
+            make -C "$GITHUB_WORKSPACE" check-host
 
   # A shelf bake is only portable if every machine bakes in the same pinned environment, and
   # the only proof of that is re-baking the committed bytes somewhere else: this job builds
   # tools/bake's baker (cached under the Dockerfile+pins hash, the same twelve hexes the
-  # Makefile's BAKE_HASH computes), forces a re-bake of both defaults inside it, and holds
+  # Makefile's BAKE_HASH computes), forces a re-bake of the three defaults (APPS in the Makefile) inside it, and holds
   # the result to the commit with tools/bake/bake_drift.py — every byte except the wall-clock
   # stamps a re-bake must move (bake time, serial, and the CRCs over them). `git diff
   # --exit-code` cannot be that gate across days: the stamps always move.
@@ -163,11 +182,11 @@ jobs:
           cp -a tools/orb-manager/themes /tmp/shelf-committed
           make rebake-shelf
           python3 tools/bake/bake_drift.py /tmp/shelf-committed tools/orb-manager/themes
-      - name: The re-bake moved only the shelf defaults
+      - name: The re-bake moved only the shelf defaults (clock, flights, news)
         run: |
           git diff --name-only > /tmp/rebake-moved
-          if grep -qvE '^tools/orb-manager/themes/(skeleton|flights-scope)\.orbtheme$' /tmp/rebake-moved; then
-            echo "the bake touched more than the two shelf defaults:"
+          if grep -qvE '^tools/orb-manager/themes/(skeleton|flights-scope|news-scope)\.orbtheme$' /tmp/rebake-moved; then
+            echo "the bake touched more than the three shelf defaults:"
             cat /tmp/rebake-moved
             exit 1
           fi

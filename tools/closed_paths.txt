@@ -2,10 +2,14 @@
 # here: its tests and tools moved with it to gregtakacs/orb-apps. One exact repo-relative path
 # per line. tools/check_closed_paths.py refuses each one, and apps/<slug>/ for every slug in
 # tools/orb-manager/apps/vendored.json, in the working tree and in every pushed commit
-# (docs/specs/apps-split-design.md §4.4). The gallery has no such path; each app that moves to
+# (docs/specs/apps-split-design.md §4.4). Each app that moves to
 # orb-apps adds its own here in the commit that deletes them.
 tools/host_radar_test.py
 tools/host_weather_test.py
 tools/host_weather_fx_test.py
 tools/host_pomodoro_test.py
 tools/orb-manager/web/runtime/_selftest/headless-pomodoro-sound.test.js
+# The gallery left Orb Manager's shelf (owner 2026-11-29: it does not ship). It is still a closed
+# app, so its source stays out of this tree: the whole directory, now that no vendored.json row
+# names it.
+apps/gallery/

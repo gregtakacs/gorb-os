@@ -798,7 +798,7 @@
   "preview.1-1-466-px": { "text": "1:1 · 466 px" },
   "preview.true-size-value-in": { "text": "True size · {value} in" },
   "preview.k-scroll-to-pan": { "text": "{k}× · scroll to pan" },
-  "preview.rgb565-what-the-orb-will-show-the": { "text": "RGB565, what the orb will show: the plate as the bake stores it (RGB565, dithered), the moving rows and the glass blended the way the device blends them. Banding and the slight darkening the glass adds show here." },
+  "preview.rgb565-what-the-orb-will-show-the": { "text": "As the Orb shows it: the orb's colour depth (RGB565, dithered, as the bake stores it), the moving rows and the glass blended the way the device blends them, and the brighter colours of the orb's glass. Banding and the slight darkening the glass adds show here." },
   "preview.fitted-to-the-stage-value-the": { "text": "Fitted to the stage: {value}× the artwork, {valuex} in across on this screen · 1 px = {valuey} mm on the glass" },
   "preview.shown-at-the-artwork-s-own-scale": { "text": "Shown at the artwork’s own scale: {value} in across on this screen, {valuex}× the 1.75 in panel · 1 px = {valuey} mm on the glass" },
   "preview.magnified-value-the-frame-is-drawn": { "text": "Magnified {value}× — the frame is drawn at 466 px, so this enlarges it without adding detail · 1 px = {valuex} mm on the glass" },

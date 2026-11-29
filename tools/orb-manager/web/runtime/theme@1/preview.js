@@ -130,6 +130,33 @@
    * a still row dithered, as the bake ships it), top the glass and case (dithered), keep
    * an optional per-texel mask of plate texels the bake leaves undithered. In Split the
    * design pixels already on the canvas keep the right of the wipe. */
+  /* As the Orb shows it (owner, 2026-11-29, restoring the Clock Bench prototype's "the Orb's way";
+   * clock-yes-items-design Q13 as amended): the orb's glass shows colours brighter than a monitor
+   * does, so Panel shows the device's RGB565 blend with Orb Studio's fixed look on top, the CSS
+   * filter saturate(1.28) contrast(1.06) brightness(1.03) done here in sRGB with the same maths
+   * (each step clamped, as the browser clamps between filter functions). No sliders, nothing
+   * stored: it is the same for everyone. Display only: the codes, the bake and every check that
+   * reads them are untouched. Alpha is left as it is. */
+  OrbTheme.ORB_WAY = { saturate: 1.28, contrast: 1.06, brightness: 1.03 };
+  OrbTheme.orbWay = function (px) {
+    var s = OrbTheme.ORB_WAY.saturate, c = OrbTheme.ORB_WAY.contrast, b = OrbTheme.ORB_WAY.brightness;
+    var m00 = 0.213 + 0.787 * s, m01 = 0.715 - 0.715 * s, m02 = 0.072 - 0.072 * s;
+    var m10 = 0.213 - 0.213 * s, m11 = 0.715 + 0.285 * s, m12 = 0.072 - 0.072 * s;
+    var m20 = 0.213 - 0.213 * s, m21 = 0.715 - 0.715 * s, m22 = 0.072 + 0.928 * s;
+    var lut = new Uint8ClampedArray(256);            /* contrast then brightness, on a clamped 0..1 */
+    for (var v = 0; v < 256; v++) {
+      var k = Math.min(1, Math.max(0, (v / 255 - 0.5) * c + 0.5));
+      lut[v] = Math.round(Math.min(1, k * b) * 255);
+    }
+    for (var i = 0; i < px.length; i += 4) {
+      var r = px[i], g = px[i + 1], bl = px[i + 2];
+      var r2 = m00 * r + m01 * g + m02 * bl, g2 = m10 * r + m11 * g + m12 * bl, b2 = m20 * r + m21 * g + m22 * bl;
+      px[i] = lut[r2 < 0 ? 0 : r2 > 255 ? 255 : Math.round(r2)];
+      px[i + 1] = lut[g2 < 0 ? 0 : g2 > 255 ? 255 : Math.round(g2)];
+      px[i + 2] = lut[b2 < 0 ? 0 : b2 > 255 ? 255 : Math.round(b2)];
+    }
+    return px;
+  };
   OrbTheme.panel = function (ctx, layers, opts) {
     var G = root.GorbBake;
     if (!G || !G.panelPlate) return false;
@@ -143,6 +170,7 @@
     if (layers.top) G.panelLayer(codes, W, layers.top, W, W, { dither: true });
     var img = ctx.createImageData(W, W);
     G.panelRGBA(codes, img.data);
+    OrbTheme.orbWay(img.data);
     if (opts.mode === 'compare') {
       var w = Math.max(0, Math.min(W, opts.wipe | 0));
       if (w > 0) ctx.putImageData(img, 0, 0, 0, 0, w, W);

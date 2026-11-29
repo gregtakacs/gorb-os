@@ -26,7 +26,9 @@ type vendoredRow struct {
 	Slug    string  `json:"slug"`
 	Version string  `json:"version"`
 	SHA256  string  `json:"sha256"`
-	Source  string  `json:"source"`
+	Release string  `json:"release"`
+	Commit  string  `json:"commit"`
+	Mirror  string  `json:"mirror"`
 	Licence string  `json:"licence"`
 	OSMin   *string `json:"os_min"`
 }
@@ -45,8 +47,8 @@ func vendoredRows(t *testing.T) []vendoredRow {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("apps/vendored.json does not parse: %v", err)
 	}
-	if doc.Format != 1 {
-		t.Fatalf("apps/vendored.json is format %d, want 1", doc.Format)
+	if doc.Format != 2 {
+		t.Fatalf("apps/vendored.json is format %d, want 2 (pins, docs/specs/release-flow-design.md §3.2)", doc.Format)
 	}
 	return doc.Apps
 }
@@ -195,8 +197,8 @@ func vendoredThemeRows(t *testing.T) []vendoredThemeRow {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("themes/vendored.json does not parse: %v", err)
 	}
-	if doc.Format != 1 {
-		t.Fatalf("themes/vendored.json is format %d, want 1", doc.Format)
+	if doc.Format != 2 {
+		t.Fatalf("themes/vendored.json is format %d, want 2 (pins, docs/specs/release-flow-design.md §3.2)", doc.Format)
 	}
 	return doc.Themes
 }

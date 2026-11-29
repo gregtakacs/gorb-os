@@ -2,6 +2,21 @@
 
 Status: built on branch `vendored-shelf` (2026-11-22), not released.
 
+**Amended by the release flow (2026-11-29, [release-flow-design.md](release-flow-design.md)
+§3.2, §4, §5): no vendored file is committed any more.** What this design calls "the committed
+file" is now a gitignored embed path, filled by `tools/vendor_app.py --fetch-pinned` (in `make
+embeds` and the release's `shelf` job) from the public `vendored-shelf` prerelease and held to
+its row's sha256. The rows are pins, `vendored.json` format 2: `release`, `commit`, `mirror`,
+`notices` and `editor_modules` per app row (`source` is derived from release and commit), and
+`release` and `mirror` per theme row (§3 below describes format 1). `vendor_app.py --fetch
+<slug>-vX.Y.Z` pins a mirrored release, and its PATH form takes `--commit` (and `--release`,
+`--notices`) in place of `--source` (§6). Every check of §4 still runs, over the embed path or
+the download. `check_closed_paths.py` reads the editor module names from the rows'
+`editor_modules`, falling back to the container an older commit still carried. §7's publishing
+changed too: `publish_shelf.py` never posts a vendored row (orb-os-net ruling Q1); orb-apps
+publishes its own releases. And `tools/check_no_binaries.py` refuses a built file in a tracked
+path, so a vendored file can no longer be committed by hand.
+
 ## 1. Why
 
 Orb Manager's shelf ships every first-party app as a built `.orbapp` under

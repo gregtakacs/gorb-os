@@ -1,11 +1,15 @@
 {
-  "format": 1,
+  "format": 2,
   "apps": [
     {
       "slug": "color_picker",
       "version": "v1.9.5",
       "sha256": "ef34d55068afc6a7043c855499874be23c3bea94138be84509ba5975f0b77dc5",
-      "source": "gregtakacs/orb-apps color_picker-v1.9.5 (be8a1e3)",
+      "release": "color_picker-v1.9.5",
+      "commit": "be8a1e37a8e162cd116fbf0f093e3a555d90f46a",
+      "mirror": "color_picker-v1.9.5.orbapp",
+      "notices": null,
+      "editor_modules": [],
       "licence": "proprietary, free to use with gorb-os",
       "os_min": null
     },
@@ -13,7 +17,14 @@
       "slug": "pomodoro",
       "version": "v1.9.5",
       "sha256": "f2793cd6251e19ecf6bc08711164062ac47acd0c7da07b5e8699456bf5acaba6",
-      "source": "gregtakacs/orb-apps pomodoro-v1.9.5 (be8a1e3)",
+      "release": "pomodoro-v1.9.5",
+      "commit": "be8a1e37a8e162cd116fbf0f093e3a555d90f46a",
+      "mirror": "pomodoro-v1.9.5.orbapp",
+      "notices": null,
+      "editor_modules": [
+        "pomodoro-bake.js",
+        "pomodoro-editor.js"
+      ],
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     },
@@ -21,7 +32,14 @@
       "slug": "radar",
       "version": "v1.9.5",
       "sha256": "9bb90408f3910fb5a294656c3549f8eb53feb4e4125ce68074cfb7ec9854758a",
-      "source": "gregtakacs/orb-apps radar-v1.9.5 (be8a1e3)",
+      "release": "radar-v1.9.5",
+      "commit": "be8a1e37a8e162cd116fbf0f093e3a555d90f46a",
+      "mirror": "radar-v1.9.5.orbapp",
+      "notices": null,
+      "editor_modules": [
+        "radar-bake.js",
+        "radar-editor.js"
+      ],
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     },
@@ -29,7 +47,17 @@
       "slug": "weather",
       "version": "v1.9.5",
       "sha256": "795da2d10976798a08c022c216c9add6e9cca62e5c96c4a76a78d23fe6ea387b",
-      "source": "gregtakacs/orb-apps weather-v1.9.5 (be8a1e3)",
+      "release": "weather-v1.9.5",
+      "commit": "be8a1e37a8e162cd116fbf0f093e3a555d90f46a",
+      "mirror": "weather-v1.9.5.orbapp",
+      "notices": null,
+      "editor_modules": [
+        "fx.js",
+        "ground.js",
+        "weather-bake.js",
+        "weather-editor.js",
+        "wx-map.js"
+      ],
       "licence": "proprietary, free to use with gorb-os",
       "os_min": "v1.9.0"
     }

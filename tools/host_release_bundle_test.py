@@ -16,8 +16,9 @@ it, which no in-process test can reach:
     pair unless the digests match (--digest-check, --want computed from the artifact).
   3 the tag path runs --stamp-check before the IDF build, and release-check.yml
     re-runs it on the tag with a full fetch.
-  4 the Makefile's firmware comment calls the committed bundle a dev convenience and
-    the firmware-check target exists, running self-test then stamp-check.
+  4 the Makefile's firmware comment calls the bundle target a dev convenience, and the
+    firmware-check target is gone (release-flow-design §4.2: no bundle is committed, so no
+    committed bundle can be stale).
   5 RELEASING.md tells the tagger both halves: the workflow embeds the run's own
     build, and a stale bundle still refuses the tag.
 
@@ -222,9 +223,10 @@ def check(files):
     # 6 docs and laptop gates
     need("dev convenience" in mk or "Dev convenience" in mk,
          "the Makefile calls the committed bundle a dev convenience")
-    need("firmware-check:" in mk.splitlines() and "--self-test" in mk
-         and "--stamp-check" in mk and "\nfirmware-check:\n" in mk,
-         "make firmware-check runs both gates")
+    # retired with the committed bundle (release-flow-design §4.2): no make target holds a
+    # committed bundle's stamp to HEAD any more, because no bundle is committed
+    need("firmware-check:" not in mk and "--stamp-check" not in mk,
+         "make firmware-check (the committed-bundle stamp gate) is retired")
     need("dev convenience" in rel and "firmware-check" in rel,
          "RELEASING.md tells step 1 both halves of spec 21")
     need("`firmware` job runs first" in rel.replace("\n", " "),
@@ -285,9 +287,10 @@ MUTANTS = {
     "digest_trusts_the_embed_copy": (TOOL, "    want = args.want.strip().lower()",
                                      "    want = digest"),
     "release_check_job_gone": (CHK, "  bundle-stamp:\n", "  bundle-stamp-x:\n"),
-    "make_gate_renamed": ("tools/orb-manager/Makefile",
-                          "firmware-check:\n\t@python3",
-                          "firmware-checkx:\n\t@python3"),
+    "make_gate_back": ("tools/orb-manager/Makefile",
+                       "## library: mirror the two shelf kinds",
+                       "firmware-check:\n\t@python3 $(REPO)/tools/release_bundle_check.py --stamp-check\n\n"
+                       "## library: mirror the two shelf kinds"),
     "makefile_doc_relapse": ("tools/orb-manager/Makefile",
                              "Dev convenience (docs/specs",
                              "Release prerequisite (docs/specs"),

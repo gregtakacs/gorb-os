@@ -1,30 +1,48 @@
 #!/usr/bin/env python3
 """check_app_versions.py — one stamp names one set of bytes, across releases (ruling 39).
 
-Every shelf ``.orbapp`` and the hub's firmware bundle ship under a version string. That
-version is a promise: the bytes behind it do not move without it moving too. An app that
-re-bakes to different bytes under the same ``version.txt`` is a silent re-release — an
-operator who already installed v1.7.0 is handed a different v1.7.0 and the install ladder
-(its serial rides the same version) refuses the update, so the changed bytes never reach
-the orb. Ruling 39 makes that a gate failure here, at the tree, before it ships.
+Every shelf ``.orbapp`` and the hub's firmware ship under a version string. That version is a
+promise: the bytes behind it do not move without it moving too. An app that re-bakes to
+different bytes under the same ``version.txt`` is a silent re-release — an operator who already
+installed v1.7.0 is handed a different v1.7.0 and the install ladder (its serial rides the same
+version) refuses the update, so the changed bytes never reach the orb. Ruling 39 makes that a
+gate failure here, at the tree, before it ships.
 
-The reference is the newest reachable *release* tag: the last thing that left this tree as
-an artifact. For each shipped blob, if its working-tree bytes differ from that tag's copy
-while its version is not strictly higher than at the tag, that is a changed artifact under
-an unchanged version. Same bytes pass whatever the version says; a moved version over still
-bytes is a harmless bump with no bake.
+    python3 tools/check_app_versions.py [--shelf-ref DIR]
 
-    python3 tools/check_app_versions.py
+The REFERENCE is the newest reachable *release* tag (``vX.Y.Z``): the last thing that left this
+tree as an artifact. A suffixed hub-rebuild tag (``v1.2.9-2``) is a re-cut of the same OS
+version, not a release, so it is never the reference.
 
-The firmware bundle is versioned by the tree's own ``version.txt`` (RELEASING.md: the
-release refuses a bundle whose version is not ``version.txt``), so it rides the root
-version against the tag; each app rides its own ``apps/<slug>/version.txt``.
+Since the release flow (docs/specs/release-flow-design.md §4.3) the tree commits no built
+binary, so neither side of the comparison is a committed file:
 
-Only ``vX.Y.Z`` tags count. A suffixed hub-rebuild tag (``v1.2.9-2``, RELEASING.md step 2)
-is a re-cut of the same OS version, not a release: it carries no new version fact, so it is
-not the reference a bump is measured against.
+  * HEAD's bytes: an in-tree shelf app is the embed path's file when `make embeds` filled it
+    (the body under any signature trailer), else a fresh build of its source (make_factory_apps,
+    clang 21); a vendored app is its pin, the row's sha256 in vendored.json.
+  * The reference's bytes: with --shelf-ref DIR, an unpacked ``orb-shelf-<ref>.zip`` from that
+    release (every file and its shelf.json, tools/orb-manager/packaging/orb-shelf.py: the CI job
+    that downloads it verifies the release's signed sums first), versions from its shelf.json;
+    else ``git show <ref>:tools/orb-manager/apps/<slug>.orbapp`` — every tag before the switch
+    still carries its containers — with versions from that tag's version.txt / vendored.json.
+    Bodies under trailers are compared, so the release's signature moves nothing.
+
+For each app: bytes changed since the reference while its version is not strictly higher is a
+refusal. Same bytes pass whatever the version says; a raised version over still bytes is a
+harmless bump. An app the reference never shipped has nothing to measure against.
+
+The FIRMWARE is source-based: if any firmware source path (tools/release_bundle_check.py's
+FIRMWARE_PATHS, the set its stamp gate reads) differs between the reference and this working
+tree, the tree's ``version.txt`` must be strictly higher than the reference's. A ``-N`` tag
+reuses the published firmware (release-flow §2.3), so it never ships new firmware bytes under
+an old version.
+
+Exit 0 when every check holds, 1 on a refusal (each said in words).
 """
+import argparse
+import hashlib
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -38,11 +56,16 @@ _mk = importlib.util.spec_from_file_location(
 make_factory_apps = importlib.util.module_from_spec(_mk)
 _mk.loader.exec_module(make_factory_apps)
 vendored_apps = make_factory_apps.vendored_apps
+import release_bundle_check        # noqa: E402  (FIRMWARE_PATHS: one list of what builds the firmware)
 
 RELEASE_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 SHELF_DIR = os.path.join("tools", "orb-manager", "apps")
-FIRMWARE = os.path.join("tools", "orb-manager", "internal", "firmware", "bundle",
-                        "orb-firmware.zip")
+SHELF_GIT = "tools/orb-manager/apps"
+SHELF_JSON = "shelf.json"
+
+
+class Refusal(RuntimeError):
+    pass
 
 
 def git_show(tag, rel):
@@ -75,56 +98,136 @@ def parse_version(v):
     return tuple(int(g) for g in m.groups()) if m else None
 
 
-def references():
-    """(label, artifact_rel, version_rel) for every blob ruling 39 guards: each shelf app
-    against its own version.txt, the firmware bundle against the root version.txt, and each
-    vendored shelf app against its row in vendored.json (version_rel is then
-    ("vendored", slug): the version is the row's, at the tag and in the working tree)."""
-    refs = []
-    for slug, m in sorted(make_factory_apps.app_dirs().items()):
-        if not m.get("shelf"):
-            continue
-        refs.append((slug, os.path.join(SHELF_DIR, slug + ".orbapp"),
-                     os.path.join("apps", slug, "version.txt")))
-    for r in vendored_apps.load(ROOT):
-        refs.append((r["slug"] + " (vendored)", os.path.join(SHELF_DIR, r["slug"] + ".orbapp"),
-                     ("vendored", r["slug"])))
-    refs.append(("firmware", FIRMWARE, "version.txt"))
-    return refs
-
-
 def vendored_version(text, slug):
-    """A vendored app's version in a manifest's text, or None (no manifest, no row). A manifest
-    the tag shipped is not re-judged here: one that does not parse names no version."""
+    """A vendored app's version in a manifest's text (format 1 or 2), or None (no manifest, no
+    row). A manifest the tag shipped is not re-judged here: one that does not parse names no
+    version."""
     if text is None:
         return None
     try:
-        rows = vendored_apps.parse_manifest(text)
+        rows = vendored_apps.parse_manifest(text, formats=vendored_apps.READ_FORMATS)
     except vendored_apps.VendorError:
         return None
     return next((r["version"] for r in rows if r["slug"] == slug), None)
 
 
-def versions(tag, version_rel):
-    """(working-tree version, version at the tag) for one reference, either absent as None. A
-    vendored app with no row in the tag's manifest takes apps/<slug>/version.txt at the tag."""
-    if isinstance(version_rel, tuple):
-        slug = version_rel[1]
-        work = os.path.join(ROOT, vendored_apps.MANIFEST_REL)
-        cur = vendored_version(open(work, encoding="utf-8").read() if os.path.exists(work) else None, slug)
-        at = git_show(tag, vendored_apps.MANIFEST_GIT)
-        tag_v = vendored_version(None if at is None else at.decode("utf-8", "replace"), slug)
-        if tag_v is None:
-            # an app that was source-built at the tag and is vendored since (the apps split,
-            # docs/specs/apps-split-design.md §5.3): its version there is its version.txt
-            tag_v = (git_show(tag, "apps/%s/version.txt" % slug) or b"").decode("utf-8", "replace").strip() or None
-        return cur, tag_v
-    work = os.path.join(ROOT, version_rel)
-    cur = open(work).read().strip() if os.path.exists(work) else None
-    return cur, (git_show(tag, version_rel) or b"").decode("utf-8", "replace").strip() or None
+def body_sha(data):
+    return None if data is None else hashlib.sha256(vendored_apps.unsigned_body(data)).hexdigest()
 
 
-def main():
+# ---- the two sides ----------------------------------------------------------------------------
+
+class Head:
+    """This tree's side: every shelf app's (label, slug, version, body sha256, vendored)."""
+
+    def __init__(self):
+        self._built = None
+
+    def built(self, slug):
+        if self._built is None:
+            try:
+                self._built = {s: b for s, _m, b in make_factory_apps.containers()}
+            except SystemExit as e:
+                raise Refusal("the shelf apps do not build here, so there are no HEAD bytes to compare "
+                              "(run make embeds first): %s" % e)
+        return self._built[slug]
+
+    def apps(self):
+        out = []
+        for slug, m in sorted(make_factory_apps.app_dirs().items()):
+            if not m.get("shelf"):
+                continue
+            path = os.path.join(ROOT, SHELF_DIR, slug + ".orbapp")
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    data = f.read()
+            else:
+                data = self.built(slug)
+            with open(os.path.join(ROOT, "apps", slug, "version.txt")) as f:
+                ver = f.read().strip()
+            out.append((slug, slug, ver, body_sha(data), False))
+        for r in vendored_apps.load(ROOT):
+            out.append((r["slug"] + " (vendored)", r["slug"], r["version"], r["sha256"], True))
+        return out
+
+
+class GitRef:
+    """The reference as its tag's tree carries it (every tag before the release flow)."""
+
+    def __init__(self, tag):
+        self.tag = tag
+        raw = git_show(tag, vendored_apps.MANIFEST_GIT)
+        self.manifest = None if raw is None else raw.decode("utf-8", "replace")
+        self.what = "git history (%s's committed shelf)" % tag
+
+    def app(self, slug, vendored):
+        """(version, body sha256) at the reference, either None when absent."""
+        sha = body_sha(git_show(self.tag, "%s/%s.orbapp" % (SHELF_GIT, slug)))
+        ver = vendored_version(self.manifest, slug) if vendored else None
+        if ver is None:
+            # an in-tree app, or one that was source-built at the tag and is vendored since (the
+            # apps split, docs/specs/apps-split-design.md §5.3): its version there is its version.txt
+            ver = (git_show(self.tag, "apps/%s/version.txt" % slug) or b"").decode("utf-8", "replace").strip() or None
+        return ver, sha
+
+
+class ShelfRef:
+    """The reference as its release's orb-shelf-<ref>.zip carries it, unpacked in a directory."""
+
+    def __init__(self, d, tag):
+        self.what = "orb-shelf-%s.zip (%s)" % (tag, d)
+        path = os.path.join(d, SHELF_JSON)
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError) as e:
+            raise Refusal("--shelf-ref %s: %s does not read: %s" % (d, SHELF_JSON, e))
+        if not isinstance(doc, dict) or not isinstance(doc.get("apps"), list):
+            raise Refusal("--shelf-ref %s: %s is not an orb-shelf manifest" % (d, SHELF_JSON))
+        if doc.get("tag") != tag:
+            raise Refusal("--shelf-ref %s is the shelf of %s, and the reference release is %s"
+                          % (d, doc.get("tag"), tag))
+        self.rows = {}
+        for e in doc["apps"]:
+            if not isinstance(e, dict):
+                raise Refusal("--shelf-ref %s: an apps entry of %s is not an object" % (d, SHELF_JSON))
+            f = os.path.join(d, os.path.basename(str(e.get("file", ""))))
+            if not os.path.isfile(f):
+                raise Refusal("--shelf-ref %s lists %s, which is not there" % (d, e.get("file")))
+            with open(f, "rb") as fh:
+                sha = body_sha(fh.read())
+            if sha != e.get("body_sha256"):
+                raise Refusal("--shelf-ref %s: %s's body is sha256 %s and shelf.json says %s: not the "
+                              "release's file" % (d, e.get("file"), sha, e.get("body_sha256")))
+            self.rows[e.get("slug")] = (e.get("version"), sha)
+
+    def app(self, slug, vendored):
+        return self.rows.get(slug, (None, None))
+
+
+def firmware_check(tag):
+    """The refusal for the firmware, or None (release-flow §4.3)."""
+    r = subprocess.run(["git", "diff", "--quiet", tag, "--"] + release_bundle_check.FIRMWARE_PATHS, cwd=ROOT)
+    if r.returncode not in (0, 1):
+        raise Refusal("git diff %s over the firmware sources failed" % tag)
+    if r.returncode == 0:
+        return None
+    with open(os.path.join(ROOT, "version.txt")) as f:
+        cur = f.read().strip()
+    at = (git_show(tag, "version.txt") or b"").decode("utf-8", "replace").strip() or None
+    cur_k, tag_k = parse_version(cur), parse_version(at)
+    if cur_k is not None and tag_k is not None and cur_k > tag_k:
+        return None
+    return ("firmware sources (%s) changed since %s but version.txt is %s, the same as or lower than %s "
+            "at %s: raise it" % (" ".join(release_bundle_check.FIRMWARE_PATHS), tag, cur or "absent",
+                                at or "absent", tag))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="check_app_versions.py", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--shelf-ref", metavar="DIR",
+                    help="the reference release's orb-shelf-<ref>.zip, unpacked: its bytes instead of git history")
+    a = ap.parse_args(argv)
     tag = newest_release_tag()
     if tag is None:
         sys.stderr.write(
@@ -132,35 +235,31 @@ def main():
             "needs a released reference (git tag --merged HEAD). Fetch tags — in CI the "
             "checkout must run with fetch-depth: 0.\n")
         return 1
-    fails = []
+    fails, apps = [], []
     try:
-        refs = references()
-    except vendored_apps.VendorError as e:
-        sys.stderr.write("refused: %s\n" % e)
-        return 1
-    for label, artifact, version_rel in refs:
-        cur, tag_v = versions(tag, version_rel)
-        tag_bytes = git_show(tag, artifact)
-        work_path = os.path.join(ROOT, artifact)
-        work_bytes = open(work_path, "rb").read() if os.path.exists(work_path) else None
-        # one stamp names one BUILD: a shelf file compares by the body under any signature
-        # trailer, so the release's signature (or its absence between releases) moves nothing.
-        # Whether a working-tree trailer is the release's is make_factory_apps.py --check's call.
-        if artifact.endswith(".orbapp"):
-            work_bytes = None if work_bytes is None else vendored_apps.unsigned_body(work_bytes)
-            tag_bytes = None if tag_bytes is None else vendored_apps.unsigned_body(tag_bytes)
-        changed = work_bytes is None or tag_bytes is None or work_bytes != tag_bytes
-        if changed and not (tag_bytes is None and tag_v is None):
+        ref = ShelfRef(a.shelf_ref, tag) if a.shelf_ref else GitRef(tag)
+        apps = Head().apps()
+        for label, slug, cur, sha, vendored in apps:
+            tag_v, tag_sha = ref.app(slug, vendored)
+            if tag_sha is None and tag_v is None:
+                continue                     # the reference never shipped it
+            if sha is not None and sha == tag_sha:
+                continue
             cur_k, tag_k = parse_version(cur), parse_version(tag_v)
             if not (cur_k is not None and tag_k is not None and cur_k > tag_k):
                 fails.append("%s changed since %s but its version is %s, the same as or lower than "
-                             "%s at %s: raise it"
-                             % (label, tag, cur or "absent", tag_v or "absent", tag))
+                             "%s at %s: raise it" % (label, tag, cur or "absent", tag_v or "absent", tag))
+        fw = firmware_check(tag)
+        if fw:
+            fails.append(fw)
+    except (Refusal, vendored_apps.VendorError) as e:
+        fails.append(str(e))
     for f in fails:
         sys.stderr.write("refused: %s\n" % f)
     if fails:
         return 1
-    print("app versions: %d checked against %s" % (len(refs), tag))
+    print("app versions: %d checked against %s, bytes from %s; firmware sources held to version.txt"
+          % (len(apps) + 1, tag, ref.what))
     return 0
 
 

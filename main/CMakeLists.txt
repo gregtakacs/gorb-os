@@ -8,6 +8,7 @@ idf_component_register(
         # generated trusted-key list (orb_trusted_keys.c — regenerate with
         # `make trusted-keys`; committed as an empty list until M0 ships).
         "sign/orb_sig.c"
+        "sign/orb_licence.c"
         "sign/orb_version.c"
         "sign/orb_trusted_keys.c"
         # K1-2: the NVS downgrade log behind the knob confirm card, and the

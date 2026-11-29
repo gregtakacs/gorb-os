@@ -130,8 +130,8 @@ struct orb_ota_stage {
     const char *body;       /* points at body_static, site_body, or a moved-in copy */
     char body_static[384];  /* the LAN ladder's PSRAM bodies, same sizes as they shipped with */
     /* OTA1 (docs/bench/ota-memory.md): the stage's own accounting, PSRAM like the rest */
-    size_t   ring_lent;     /* tile-ring bytes display_dma_borrow handed over for the park */
-    size_t   ring_was;      /* the same, kept for the OTA1 line after the return */
+    bool     ring_held;     /* this stage holds a share of the tile ring's loan count */
+    size_t   ring_was;      /* the bytes that loan handed over, for the OTA1 line */
     size_t   wr_off;        /* bytes esp_ota_write has taken: the page grid is the slot's */
     int64_t  t0_us, t_first_us, t_last_us;
     uint32_t erase_ms;
@@ -274,11 +274,20 @@ static void ota_confirm_words(const char *from, const char *to, int which,
  * rest is the download's headroom. The return leaves the ring parked with the loan closed:
  * the flush path re-funds it on the LVGL task once the network has had its
  * window (display_dma_return), the same mechanism the card's loans ride. */
+static void st_ring_lend(orb_ota_stage_t *s)
+{
+    if (s->ring_held)
+        return;
+    /* Paired on the count, not the bytes: a loan nested inside the card's hands over 0 B
+     * yet still counts, and a return skipped for it would keep the ring away for good. */
+    s->ring_was = display_dma_borrow_counted(&s->ring_held);
+}
+
 static void st_ring_return(orb_ota_stage_t *s)
 {
-    if (!s->ring_lent)
+    if (!s->ring_held)
         return;
-    s->ring_lent = 0;
+    s->ring_held = false;
     (void)display_dma_return();   /* NO_MEM re-funds on the next flush: ignorable */
 }
 
@@ -314,7 +323,8 @@ static void st_stats_open(orb_ota_stage_t *s)
     s->erase_ms = 0;
     s->wr_us = s->wr_max_us = 0;
     s->wr_off = 0;
-    s->ring_lent = s->ring_was = 0;
+    s->ring_held = false;
+    s->ring_was = 0;
     s->int_start = s->int_seen = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     s->largest_min = UINT32_MAX;
     s->largest_at = 0;
@@ -600,7 +610,7 @@ esp_err_t orb_ota_stage_begin(orb_ota_stage_t **out, int clen, orb_ota_policy_t 
      * record's bounce, the Wi-Fi buffers of a full window) runs with the same headroom as
      * the body. LAN lends at the park, after the knob: a downgrade's card needs the ring. */
     if (p == ORB_OTA_SITE)
-        s->ring_lent = s->ring_was = display_dma_borrow();
+        st_ring_lend(s);
     orb_restart_ota_stage("receiving", 0, (uint32_t)clen);   /* F8: stages kept in RTC memory */
     ESP_LOGW(TAG, "ota: staging %d B into %s (0x%x)",
              clen, target->label, (unsigned)target->address);
@@ -759,8 +769,7 @@ static void ota_stage_gate(orb_ota_stage_t *s)
      * task on its own, so the glass must already name the wait when it lands.
      * A park that loses to a raced resume says so once and the staging
      * proceeds anyway: the frames are courtesy, the image is the job. */
-    if (!s->ring_lent)                                /* LAN, or a SITE claim that got none */
-        s->ring_lent = s->ring_was = display_dma_borrow();   /* before the park: its band comes from these */
+    st_ring_lend(s);             /* LAN, or a SITE claim that got none: before the park, its band comes from these */
     s->parked = orb_theme_upload_park((uint32_t)s->clen, orb_boot_word(ORB_BOOT_UPLOAD_UPDATING));
     if (!s->parked)
         st_ring_return(s);        /* the dial raced back and is drawing: the ring is its own */

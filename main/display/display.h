@@ -275,6 +275,11 @@ void      display_capture_disarm(void);
  * ignore the status. Until it does, the glass holds its last frame.
  */
 size_t  display_dma_borrow(void);
+/* The same loan, and *held says whether the caller now holds a share of the count: true for a
+ * first loan and for a nested one (which hands over 0 bytes yet still counts, so it must be
+ * returned), false when nothing was lent at all. Pair display_dma_return() on *held, never on
+ * the bytes, or a nested 0 leaves the count up and the ring is never re-funded. */
+size_t  display_dma_borrow_counted(bool *held);
 esp_err_t display_dma_return(void);
 /** True while the ring is lent and the flush path drops frames on purpose —
  *  the explanation a stall probe must take before it believes the silence. */

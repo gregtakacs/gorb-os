@@ -319,7 +319,8 @@ int64_t esp_timer_get_time(void);
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
-size_t display_dma_borrow(void);
+#include <stdbool.h>
+size_t display_dma_borrow_counted(bool *held);
 esp_err_t display_dma_return(void);
 uint32_t display_frames(void);
 """,
@@ -491,7 +492,16 @@ int64_t esp_timer_get_time(void) { return s_now += 1000; }   /* 1 ms a read */
 /* The tile ring: lent, then returned once per loan. g_ring_lend: what a borrow hands over. */
 size_t g_ring_lend = 18640;
 int g_lent, g_lends, g_ring_parked_when_lent;
-size_t display_dma_borrow(void) { if (!g_ring_lend) return 0; g_lent++; g_lends++; return g_ring_lend; }
+/* g_ring_nested: the card already holds the loan, so this one is nested: 0 B, but counted. */
+int g_ring_nested;
+size_t display_dma_borrow_counted(bool *held)
+{
+    *held = false;
+    if (g_ring_nested) { *held = true; g_lent++; g_lends++; return 0; }
+    if (!g_ring_lend) return 0;
+    *held = true; g_lent++; g_lends++;
+    return g_ring_lend;
+}
 esp_err_t display_dma_return(void) { g_lent--; return ESP_OK; }
 uint32_t display_frames(void) { return 0; }
 uint32_t orb_boot_overlay_frames(void) { return 0; }
@@ -707,7 +717,7 @@ extern int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
 extern orb_confirm_t g_knob;
 extern esp_app_desc_t g_desc;
 extern size_t g_ring_lend, g_wr_max, g_wr_calls;
-extern int g_lent, g_lends, g_ring_parked_when_lent, g_wr_off_grid, g_mon, g_mon_busy, g_ask_lent;
+extern int g_lent, g_lends, g_ring_parked_when_lent, g_wr_off_grid, g_mon, g_mon_busy, g_ask_lent, g_ring_nested;
 extern int g_ota1;
 extern char g_ota1_line[400];
 
@@ -746,12 +756,13 @@ int main(void)
         for (char *t = strtok(chunks, ","); t && nch < 64; t = strtok(NULL, ",")) ch[nch++] = (size_t)strtoul(t, NULL, 10);
         long cut = -1;
         g_knob = ORB_CONFIRM_YES;
-        g_ring_lend = 18640; g_mon_busy = 0;
+        g_ring_lend = 18640; g_mon_busy = 0; g_ring_nested = 0;
         g_lends = 0; g_ring_parked_when_lent = 0; g_ask_lent = 0; g_wr_max = 0; g_wr_calls = 0; g_wr_off_grid = 0;
         g_ota1 = 0; g_ota1_line[0] = '\0';
         for (char *t = strtok(opts, ","); t; t = strtok(NULL, ",")) {
             if (!strncmp(t, "cut=", 4)) cut = atol(t + 4);
             else if (!strcmp(t, "ring=0")) g_ring_lend = 0;
+            else if (!strcmp(t, "ring=nested")) g_ring_nested = 1;
             else if (!strcmp(t, "mon=busy")) g_mon_busy = 1;
             else if (!strcmp(t, "knob=no")) g_knob = ORB_CONFIRM_NO;
             else if (!strcmp(t, "knob=busy")) g_knob = ORB_CONFIRM_BUSY;
@@ -1044,6 +1055,10 @@ def drive_checks(stager_src=None, quiet=False):
              "lan push %s 4097 - - v1.0.0 ring=0" % gp,
              lambda r: r["status"] == "200 OK" and r["slot"] == gsha and memory_ok(r, "lan", 20001, ring="0",
                                                                                    lent_for_park=False)),
+            ("memory: a loan nested inside the card's (0 B, still counted) is returned all the same, ring=0",
+             "site push %s 4097 v1.1.0 %s v1.0.0 ring=nested" % (gp, gsha),
+             lambda r: r["status"] == "200 OK" and r["lends"] == 1 and r["lent"] == 0
+             and ota1_fields(r["ota1_line"]).get("ring") == "0"),
             ("memory: the heap monitor held elsewhere: the stage still stages, int_low=-1, its monitor untouched",
              "site push %s 7 v1.1.0 %s v1.0.0 mon=busy" % (gp, gsha),
              lambda r: r["status"] == "200 OK" and r["slot"] == gsha and r["ota1"] == 1
@@ -1133,15 +1148,18 @@ def mutate_all():
         ("stager: the glass is unparked twice (finish, then the release)",
          lambda: sub1(STAGER, stager, "    orb_theme_upload_unpark();\n    s->parked = false;\n    st_ring_return(s);",
                       "    orb_theme_upload_unpark();\n    st_ring_return(s);")),
-        ("stager (ota-memory): the ring is never lent for the park",
-         lambda: sub1(STAGER, stager, "s->ring_lent = s->ring_was = display_dma_borrow();",
-                      "s->ring_lent = s->ring_was = 0;")),
+        ("stager (ota-memory): the ring is never lent",
+         lambda: sub1(STAGER, stager, "    s->ring_was = display_dma_borrow_counted(&s->ring_held);",
+                      "    s->ring_was = 0;")),
+        ("stager (ota-memory): the return is paired on the bytes, so a nested loan is kept",
+         lambda: sub1(STAGER, stager, "    if (!s->ring_held)\n        return;\n    s->ring_held = false;",
+                      "    if (!s->ring_was)\n        return;\n    s->ring_held = false;")),
         ("stager (ota-memory): SITE waits for the park to lend the ring",
-         lambda: sub1(STAGER, stager, "    if (p == ORB_OTA_SITE)\n        s->ring_lent = s->ring_was = display_dma_borrow();",
-                      "    if (0)\n        s->ring_lent = s->ring_was = display_dma_borrow();")),
+         lambda: sub1(STAGER, stager, "    if (p == ORB_OTA_SITE)\n        st_ring_lend(s);",
+                      "    if (0)\n        st_ring_lend(s);")),
         ("stager (ota-memory): LAN lends from the claim too, and the knob card is asked with the ring away",
-         lambda: sub1(STAGER, stager, "    if (p == ORB_OTA_SITE)\n        s->ring_lent = s->ring_was = display_dma_borrow();",
-                      "    if (1)\n        s->ring_lent = s->ring_was = display_dma_borrow();")),
+         lambda: sub1(STAGER, stager, "    if (p == ORB_OTA_SITE)\n        st_ring_lend(s);",
+                      "    if (1)\n        st_ring_lend(s);")),
         ("stager (ota-memory): the release keeps the loan of a stage cut mid-write",
          lambda: sub1(STAGER, stager, "    st_ring_return(s);            /* after the unpark, and on every path",
                       "    (void)0;            /* after the unpark, and on every path")),

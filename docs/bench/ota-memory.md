@@ -49,6 +49,12 @@ session's kept `esp_http_client` (`orb_https.c`) and hands each 1 KB piece to th
    the network has had its window (`display_dma_return`, `ring_refund_due`), the same mechanism the
    card's loans use. While the loan is open the flush path drops frames, which the parked dial does
    not need.
+
+   The loan is paired on the loan count, not on the bytes: `display_dma_borrow_counted()` (new in
+   `display.c`) says whether the caller now holds a share. A loan nested inside the card's hands
+   over 0 bytes but still counts; the old pattern every caller uses (return only when the bytes
+   were non-zero) would leave that count up and the ring never re-funded, a frozen dial. The
+   existing callers keep `display_dma_borrow()` unchanged.
 2. **Flash writes go through an internal page** (`st_write`). From a PSRAM buffer,
    `esp_flash_write` cannot write directly (`spi_flash_hal_supports_direct_write` is false on SPI1)
    and copies 32 bytes per cache-off window: 128 windows per 4 KB, each stalling the other core and

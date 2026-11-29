@@ -50,6 +50,7 @@
 #include "orb_empty_core.h"      /* v1.9.8: what an orb with nothing to show says */
 #include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
 #include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates */
+#include "orb_reach.h"            /* SV 2a: the Reachable remotely switch */
 #include "orb_sd.h"
 #include "orb_app.h"
 #include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
@@ -666,6 +667,10 @@ static void shape_check(int rows)
  * orb.link.row-studio-leave and orb.link.studio-leave-row; {left} is the idle timer, m:ss. */
 #define ORB_MENU_W_STUDIO_LEAVE     "Leave Studio Mode"
 #define ORB_MENU_W_STUDIO_LEAVE_ROW "leave Studio Mode ({left} left)"
+/* SV 2a (orb-os-net docs/specs/services-design.md §5, SV13/SV37): the owner's own switch for the
+ * wake channel, on the STUDIO MODE page. Mirrors of orb.link.reach-on and orb.link.reach-off. */
+#define ORB_MENU_W_REACH_ON  "reachable remotely: on"
+#define ORB_MENU_W_REACH_OFF "reachable remotely: off"
 
 /* BF37's icon slots (ruling 6, amended 2026-11-25: the cards are drawn and committed; the
  * plumbing names their ids and the label path picks them up when it grows an icon column,
@@ -1042,8 +1047,10 @@ static void act_dev(int row)
  * (not linked; the last end). A press turns it on or off. Then the owner's setting — the daily
  * check for updates (default on; it gates the update notice, the daily check-in runs while linked: R8) — then the check-in's notice, whose press opens a session that
  * asks for updates whatever was declined before ("check for updates now" when there is no
- * notice). Usage data has no row: it is the link's (owner ruling R1), on while linked. */
-static int rows_studio(void) { return 4; }        /* session, check, notice, back */
+ * notice). Usage data has no row: it is the link's (owner ruling R1), on while linked.
+ * SV 2a: after the setting, the owner's "Reachable remotely" switch (default on): off, the orb
+ * holds no wait for the site's wake channel, whatever the site says. */
+static int rows_studio(void) { return 5; }        /* session, check, reach, notice, back */
 
 static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
 {
@@ -1069,6 +1076,10 @@ static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
         return;
     }
     if (row == 2) {
+        snprintf(out, outsz, "%s", orb_reach_reachable() ? ORB_MENU_W_REACH_ON : ORB_MENU_W_REACH_OFF);
+        return;
+    }
+    if (row == 3) {
         char n[64];
         orb_studio_notice(n, sizeof n);
         if (n[0]) snprintf(out, outsz, "%s - update", n);
@@ -1089,6 +1100,8 @@ static void act_studio(int row)
     } else if (row == 1) {
         orb_studio_set_checkin(!orb_studio_checkin_enabled());
     } else if (row == 2) {
+        orb_reach_set_reachable(!orb_reach_reachable());
+    } else if (row == 3) {
         (void)orb_studio_start(true);
     }
     repaint();

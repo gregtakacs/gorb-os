@@ -480,7 +480,9 @@ WIDTH = {"d": 11, "i": 11, "u": 10, "x": 8, "ld": 11, "lu": 10, "lld": 20, "llu"
 # its own to attribute a width to, so they are named positionally.
 # The integration-9 merge adds the laptop line's photo object between them (a 384 B buffer,
 # its own "photo" key and object; 383 B at most).
-BLOBS = [("panic_json", 319), ("photo_json", 383), ("apps_json", 2047)]
+# SV 2a (services-design §5.3) adds the wake channel's object after "pace" (a 448 B buffer, its
+# own "wake" key, object and comma; 447 B at most).
+BLOBS = [("panic_json", 319), ("photo_json", 383), ("wake_json", 447), ("apps_json", 2047)]
 
 # Where each frame's format string starts, as the line that opens its snprintf.
 STATUS_ANCHORS = {"plain": "const int sn = snprintf(json, sizeof(json),",

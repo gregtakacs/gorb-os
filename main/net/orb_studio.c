@@ -46,6 +46,7 @@
 #include "orb_theme.h"         /* the store door */
 #include "orb_version.h"       /* OM F3 (F-D2): the one version order, before any byte */
 #include "orb_tls_mem.h"
+#include "orb_reach.h"           /* SV 2a: the wake channel, closed while this task holds the network */
 
 static const char *TAG = "orb_studio";
 
@@ -69,6 +70,7 @@ static const char *TAG = "orb_studio";
 #define ST_KEY_SITENAME  "sitename"    /* str (B11): the last site name this orb applied */
 #define ST_KEY_ORDER     ORB_STUDIO_ORDER_KEY   /* str (BF13): the seed order, kept across a reset */
 #define ST_KEY_HELDSEED  "heldseed"    /* str (BF8): the firmware that last ordered a held clock replaced */
+#define ST_KEY_WAKE      "wakesite"    /* u8 (SV 2a): the site's last word on the wake channel, wait: true */
 #define ST_KEY_REPORT    "rpt_pend"    /* v192 §5: the delivery report the site is owed, one record */
 
 #if CONFIG_ORB_CLAIM_ALLOW_HTTP
@@ -122,6 +124,8 @@ static volatile bool      s_pend_sitename_clear;
 static volatile bool      s_pend_relink;   /* store s_new_link (the handover's) */
 static volatile esp_err_t s_relink_rc;
 static volatile bool      s_pend_forget;   /* erase the stored network (forgetWifi) */
+static volatile bool      s_pend_wake;     /* SV 2a: write s_wake_site */
+static volatile bool      s_wake_site;     /* SV 2a: the site's last word: wait: true */
 static SemaphoreHandle_t  s_nvs_sem;       /* the radio task finished a turn the caller waits on */
 static StaticSemaphore_t  s_nvs_sem_buf;
 static bool               s_fresh_handover;/* this link came from a handover and no call answered yet */
@@ -2026,6 +2030,24 @@ static void run_order(void)
 
 /* ---- the session (§9.2) ------------------------------------------------------------------------ */
 
+/* SV 2a: wakes this task from any other (the wake channel's holds and its switch). */
+static void kick_task(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+/* SV 2a (orb-os-net docs/specs/services-design.md §5.2): a session or check-in answer's `wait`,
+ * handed to the wake channel and kept across a restart (the radio task writes it on a change). */
+static void site_wait(bool wait)
+{
+    if (wait != s_wake_site) {
+        s_wake_site = wait;
+        s_pend_wake = true;
+        if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
+    }
+    orb_reach_site_says(wait);
+}
+
 static void session_close(void)
 {
     orb_link_badge_studio_close();      /* BF37 (v192 §7): the window's close hook. Said on every
@@ -2086,6 +2108,7 @@ static void session_open(void)
     const int a = orb_studio_core_session(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX,
                                           ORB_THEME_UPLOAD_MAX, &s_upd);
     wipe(s_resp, sizeof s_resp);
+    if (a == ORB_STUDIO_A_WORK) site_wait(s_upd.wait);   /* SV 2a */
     s_fresh_handover = false;                        /* the new token answered: the handover is over */
     lock();
     orb_studio_sm_opened(&s_sm, now_us(), esp_random());
@@ -2273,6 +2296,7 @@ static void checkin(void)
         s_fresh_handover = false;
         const int ca = orb_studio_core_checkin(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX,
                                                ORB_THEME_UPLOAD_MAX, &s_cupd);
+        if (ca == ORB_STUDIO_A_WORK) site_wait(s_cupd.wait);   /* SV 2a */
         if (s_forget_after) {
             orb_https_free(h);
             h = NULL;
@@ -2360,10 +2384,14 @@ static void studio_task(void *arg)
     bool open = false;   /* this task has seen a session open: it owns that session's one off line */
     for (;;) {
         const uint32_t w = idle_wait_ms();
-        if (w) ulTaskNotifyTake(pdTRUE, w == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(w) + 1);
+        /* SV 2a: the idle sleep is the wake channel's turn - it holds GET /wait while it may, and
+         * returns on this task's notification exactly as the sleep did */
+        if (w) orb_reach_run(w);
         if (s_order_due && !session_on() && s_hooks.leased && s_hooks.leased()) {
             s_order_due = false;                     /* BF13: once a boot (A13.4) */
+            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: one TLS connection at a time */
             run_order();
+            if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
         }
         if (s_owed && s_hooks.leased && s_hooks.leased()) {
             s_owed = false;
@@ -2371,6 +2399,7 @@ static void studio_task(void *arg)
         }
         if (session_on()) {
             open = true;                             /* a session is up: this task will say its end */
+            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: the wait closes for the session */
             session_step();
             if (session_on()) continue;              /* still in session: the next beat polls again */
         }
@@ -2384,6 +2413,7 @@ static void studio_task(void *arg)
         if (open) {
             open = false;
             session_close();
+            orb_reach_release(ORB_REACH_BY_STUDIO);    /* SV 2a: the session is over, whoever ended it */
             lock();
             const int why = s_sm.why;
             unlock();
@@ -2395,7 +2425,14 @@ static void studio_task(void *arg)
             continue;
         }
         session_close();
-        if (s_checkin_at && now_us() >= s_checkin_at) checkin();
+        /* SV 2a: a session stopped from another task (the menu's Leave Studio Mode) never passes the
+         * release above, so let the channel go here too (a release is idempotent) */
+        orb_reach_release(ORB_REACH_BY_STUDIO);
+        if (s_checkin_at && now_us() >= s_checkin_at) {
+            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in and its seed */
+            checkin();
+            if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
+        }
     }
 }
 
@@ -2522,6 +2559,10 @@ void orb_studio_nvs_on_radio(void)
         s_pend_seed = false;
         nvs_put_u8(ST_KEY_SEED, s_seed_mark);
     }
+    if (s_pend_wake) {                               /* SV 2a: the site's last word on waiting */
+        s_pend_wake = false;
+        nvs_put_u8(ST_KEY_WAKE, s_wake_site ? 1 : 0);
+    }
     if (s_pend_order) {                              /* BF13: the order's record, or its erase */
         s_pend_order = false;
         lock();
@@ -2574,6 +2615,7 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
     if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
         s_checkin_on = nvs_u8(h, ST_KEY_CHECKIN, 1) != 0;
         s_seed_mark = nvs_u8(h, ST_KEY_SEED, 0) == 1 ? 1 : 0;
+        s_wake_site = nvs_u8(h, ST_KEY_WAKE, 0) == 1;
         size_t sz = sizeof s_site_name;
         if (nvs_get_str(h, ST_KEY_SITENAME, s_site_name, &sz) != ESP_OK) s_site_name[0] = '\0';
         /* BF13: an order kept across the reset; given up (and said so) after its three boots */
@@ -2636,6 +2678,7 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
         s_forget_after = true;
         ESP_LOGW(TAG, "the new owner's forgetWifi is owed from the last boot");
     }
+    orb_reach_init(s_hooks.leased, kick_task, s_wake_site);   /* SV 2a: before this task runs it */
     if (!task_up()) ESP_LOGE(TAG, "no memory for the studio task: no Studio Mode, no check-in");
     ESP_LOGI(TAG, "check for updates: %s, usage data: %s%s%s", s_checkin_on ? "on" : "off",
              orb_studio_linked() ? "on (linked)" : "off (not linked)", s_owed ? "; a session is owed" : "",

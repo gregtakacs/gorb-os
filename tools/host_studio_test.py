@@ -1826,7 +1826,7 @@ def bf_lint_checks(files):
     ck("A13.1 a kept order is acted on at this boot's lease (no RTC needed)", "s_order_due = true;" in ini and "esp_reset_reason" not in ini.split("s_order_due = true;")[0][-400:])
     tk = fns.get("studio_task", "")
     ck("A13.4 the order runs once a boot: cleared before it runs, with no session up",
-       re.search(r"if \(s_order_due && !session_on\(\) && s_hooks\.leased && s_hooks\.leased\(\)\) \{\s*s_order_due = false;[^\n]*\n\s*run_order\(\);", tk) is not None)
+       re.search(r"if \(s_order_due && !session_on\(\) && s_hooks\.leased && s_hooks\.leased\(\)\) \{\s*s_order_due = false;[^\n]*\n(?:\s*orb_reach_hold\(ORB_REACH_BY_STUDIO\);[^\n]*\n)?\s*run_order\(\);", tk) is not None)   # SV 2a: the wake channel closes first
     ck("A13.4 s_order_due is raised only by init and the cable's SEED",
        sorted(n for n, b in fns.items() if "s_order_due = true" in b) == ["orb_studio_init", "orb_studio_seed_serial"])
     ro = fns.get("run_order", "")
@@ -2171,9 +2171,9 @@ def lint_checks(files):
 
     # The menu: no usage-data row (R1); the row toggles the session.
     act = fn_body(menu, "static void act_studio(int row)")
-    ck("R1 menu: STUDIO MODE has no usage-data row (session, check, notice, back)",
+    ck("R1 menu: STUDIO MODE has no usage-data row (session, check, reach, notice, back)",
        "telemetry" not in fn_body(menu, "static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)") + act
-       and "static int rows_studio(void) { return 4; }" in menu)
+       and "static int rows_studio(void) { return 5; }" in menu)
     ck("menu: the session row toggles", re.search(r"if \(orb_studio_on\(\)\) orb_studio_stop\(\);\s*else \(void\)orb_studio_start\(false\);", act) is not None)
     ck("menu: the notice row opens a session that asks", "(void)orb_studio_start(true);" in act)
 
@@ -2594,7 +2594,7 @@ MUTANTS = [
     ("R8 the notice ignores the setting", G, "            if (s_checkin_on) orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);",
      "            orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);"),
     ("R8 off keeps the old notice", G, "    if (!on) {\n        lock();\n        s_notice[0] = '\\0';", "    if (0) {\n        lock();\n        s_notice[0] = '\\0';"),
-    ("R1 a usage-data row is back", "main/menu/menu_view.c", "static int rows_studio(void) { return 4; }", "static int rows_studio(void) { return 5; }"),
+    ("R1 a usage-data row is back", "main/menu/menu_view.c", "static int rows_studio(void) { return 5; }", "static int rows_studio(void) { return 6; }"),
     ("a LAN door reaches the studio", "main/net/orb_net.c", "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n",
      "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n    orb_studio_stop();\n"),
     ("the radio task never erases", "main/net/orb_net.c", "            orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */", ""),

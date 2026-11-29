@@ -203,6 +203,7 @@ typedef struct {
     uint32_t             fw_size;               /* 0 unless !fw_cable                       */
     char                 fw_sha256[65];         /* "" unless !fw_cable                      */
     bool                 work;                  /* OM F1: the check-in answer said work: true */
+    bool                 wait;                  /* SV 2a: the answer said wait: true (the wake channel) */
     int                  n;
     orb_studio_app_upd_t a[ORB_STUDIO_UPD_MAX];
     orb_studio_seed_t    seed;                  /* the session answer's seed (B8)           */

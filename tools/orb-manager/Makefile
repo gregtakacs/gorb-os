@@ -62,7 +62,7 @@ MANIFEST := flasher_args.json
 ## `firmware-release` target and packaging/orb-firmware.sh wrap this for the workflow.
 firmware:
 	@test -f $(BUILD_DIR)/flasher_args.json || { echo 'no $(BUILD_DIR)/flasher_args.json — run idf.py build first'; exit 1; }
-	$(GO) run ./cmd/orbpack -flashjson -build $(BUILD_DIR) -out $(BUNDLE)$(if $(ALLOW_DIRTY), -force)
+	$(GO) run -tags orbpack ./cmd/orbpack -flashjson -build $(BUILD_DIR) -out $(BUNDLE)$(if $(ALLOW_DIRTY), -force)
 	@mkdir -p $(BIN_DIR)/firmware; version=$$(cat $(REPO)/version.txt); \
 		cp $(BUNDLE) "$(BIN_DIR)/firmware/orb-firmware-$$version.zip"; \
 		echo "orb-firmware-$$version.zip"; \

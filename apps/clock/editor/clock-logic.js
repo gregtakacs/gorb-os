@@ -71,7 +71,7 @@ class Component extends DCLogic {
     ['geartrain', '2', CW('layer.geartrain'), CW('clock.every-moving-part-inner-light')],
     ['movement', '1', CW('layer.movement'), CW('clock.static-plate-inner-light')],
   ];
-  base = null; gt = []; faces = {}; budgetStats = null; _artKey = null; _ftier = 15; _ftierKey = null; _ftierOcc = null; _rpDiag = null; _occCover = -1; _bk = null; _bp = 0; _Lk = null; _L = null; _mbc = null; _occ = null; _occKey = null; _bi = null; _biKey = null; _hbFps = 0; _rmTimer = 0; _rmAt = 0; _shLast = 0; _opLast = 0; _liveKey = null; _livePending = null; _liveTimer = 0; _liveBusy = false; _plan4 = null;
+  base = null; gt = []; faces = {}; budgetStats = null; _artKey = null; _ftier = 15; _ftierKey = null; _ftierOcc = null; _rpDiag = null; _occCover = -1; _bk = null; _bp = 0; _Lk = null; _L = null; _mbc = null; _occ = null; _occKey = null; _bi = null; _biKey = null; _hbFps = 0; _poseMs = null; _drawnMs = null; _drawnFrame = -1; _rmTimer = 0; _rmAt = 0; _shLast = 0; _opLast = 0; _liveKey = null; _livePending = null; _liveTimer = 0; _liveBusy = false; _plan4 = null;
   dialEls = {}; styleEls = {}; layerEls = {}; caseEls = {}; glassEls = {}; glassTileEls = {}; gpEls = {}; artEls = {}; cbs = {};
   mainRef = React.createRef();
   paneRef = React.createRef();
@@ -172,7 +172,17 @@ class Component extends DCLogic {
    * where _devPace sees a sweep the panel cannot sustain. One getter so the
    * timer, the restart check, and any future seat all read the same number. */
   // (the preview's timer and an export's fallback tick rate keep the model's number: only the labels quote the plan)
-  devFps() { const b = this.budget(); return Math.min(b.fps, b.dev.model != null ? b.dev.model : b.dev.pace); }
+  /* The pair the preview runs at and the readout quotes (design/preview-rates §2): hands exactly
+   * what devFps() says, gears the plan's split rate when one landed, else the same number. One
+   * function for the timer, the restart check and the slow chip. The clamp is hostile-safe: a 0,
+   * NaN, Infinity or fractional split term lands inside [1, b.fps] instead of poisoning the clock. */
+  _ratePair() {
+    const b = this.budget(), d = b.dev, lim = (v) => {
+      const n = Math.round(+v); return Number.isFinite(n) ? Math.max(1, Math.min(b.fps, n)) : Math.max(1, b.fps); };
+    const hands = lim(Math.min(b.fps, d.model != null ? d.model : d.pace));
+    return { hands, gears: d.gears != null ? lim(d.gears) : hands };
+  }
+  devFps() { return this._ratePair().hands; }
   /* The rate the glass will actually hold, as distinct from the tier the bank
    * can pay. The CAPS ladder prices the delta-bank push only: rowPrice()
    * measures the PLATE's own motion with hands hidden (baseImgs), and the
@@ -535,6 +545,11 @@ class Component extends DCLogic {
     if (!this._pausedAt || this._pausedAt.mode !== mode) this._pausedAt = { mode, t: this.now().getTime() };
     return new Date(this._pausedAt.t);
   }
+  /* design/preview-rates §3: preview motion is quantized to the rate the readout quotes, so N fps
+   * reads as N discrete steps a second and not a glide to them. The bake and export keep calling
+   * compose with their own dates; only the stage reads this pose. */
+  quantize(d) { const h = this._ratePair().hands; return Math.floor(d.getTime() * h / 1000) * 1000 / h; }
+  poseNow() { return new Date(this._poseMs != null ? this._poseMs : this._poseMs = this.quantize(this.stageNow())); }
   scr() { if (!this._scr) { this._scr = document.createElement('canvas'); this._scr.width = this._scr.height = 466; } return this._scr; }
   cb(group, id, draw) {
     const k = group + ':' + id;
@@ -1747,9 +1762,13 @@ class Component extends DCLogic {
      * is safe (not inside a budget build) and the write is monotone -- balance
      * only falls to 2, so the precondition cannot return and re-fire. */
     if (this._mk === this.mvKey() && +this.cfg().balance > 2 && this.F < 12) this.setCfg('balance', '2');
-    if (this._lastSlow !== this.state.slow || this._lastF !== this.devFps()) this.startTimer();
+    /* design/preview-rates §4: restart whenever either rate of the pair moves, so a re-price
+     * or a split landing mid-drag retargets the clocks on that same commit. _poseMs and the
+     * frame survive the restart; only the accumulators re-zero, so motion jumps to nothing. */
+    const tp = this._ratePair();
+    if (this._lastSlow !== this.state.slow || this._lastF !== tp.hands || this._lastG !== tp.gears) this.startTimer();
     const fk = this.faceKey(this.state.dial) + this.state.timeMode;
-    if (fk !== this._fk) { this._fk = fk; this.drawLayers(); this.drawHandOpts(); this.drawArtThumbs(); }
+    if (fk !== this._fk) { this._fk = fk; this._poseMs = null; this.drawLayers(); this.drawHandOpts(); this.drawArtThumbs(); }
     const ck = JSON.stringify([this.opts(), this.state.dial, !!this.gt[0]]);
     if (ck !== this._ck && this.gt[0] && !this.drag) { this._ck = ck; this.caseThumbs(); }
     // v1.9.8: the Glass picker's tiles follow the watch, the crystal, the photo and the stock
@@ -1762,15 +1781,30 @@ class Component extends DCLogic {
   }
   startTimer() {
     if (this._tick) this._tick.stop();
-    this._lastSlow = this.state.slow; this._lastF = this.devFps();
+    const p = this._ratePair(), master = Math.max(p.hands, p.gears);
+    this._lastSlow = this.state.slow; this._lastF = p.hands; this._lastG = p.gears;
+    this._hAcc = 0; this._gAcc = 0;   // Bresenham phase: zeroed on (re)start only
     /* Pace the preview at what the glass will hold, not at the tier the bank
      * can pay: a sweep over live sealed plates ships still and re-composites
      * its hands at the device pace, and a preview that floats at 15 sells a
      * motion the orb never shows. Banked and clear dials keep the tier. The
-     * frame clock is the OS's (theme@1/preview). */
-    this._tick = window.OrbTheme.ticker(this._lastF, this.state.slow, () => {
-      if (this.state.playing && !this.rendering && this.gt.length === this.B) this.setState((s) => ({ frame: (s.frame + 1) % this.B }));
-      else this.drawMain();
+     * frame clock is the OS's (theme@1/preview). design/preview-rates §3: one
+     * ticker at max(hands, gears), and integer beat accumulators say which
+     * pose moved on each beat — two clocks, one canvas, one draw per beat.
+     * gears === hands reduces to today's single clock, beat for beat. */
+    this._tick = window.OrbTheme.ticker(master, this.state.slow, () => {
+      let hStep = false, gStep = false;
+      this._hAcc += p.hands; if (this._hAcc >= master) { this._hAcc -= master; hStep = true; }
+      this._gAcc += p.gears; if (this._gAcc >= master) { this._gAcc -= master; gStep = true; }
+      if (hStep) this._poseMs = this.quantize(this.stageNow());   // E6 freeze respected: stageNow is frozen when paused
+      /* The review's Q1 (2026-11-29, binding): paused, the train still turns at its own
+       * rate, as on the orb — a bake in progress and a dial with no bank on show hold the
+       * gate today already keeps. The one stillness that stops the bank is the paused
+       * PHOTOGRAPH (§4: a still pose stops repainting). The frame advance rides
+       * componentDidUpdate's drawMain; a beat that moved no pose and no frame draws nothing. */
+      if (gStep && !this.rendering && this.gt.length === this.B && (this.state.playing || this.state.timeMode !== 'pose')) {
+        this.setState((s) => ({ frame: (s.frame + 1) % this.B }));
+      } else if (this._drawnMs == null || this.poseNow().getTime() !== this._drawnMs || this._drawnFrame !== this.state.frame) this.drawMain();
     });
   }
   /* Alpha of the layers that sit ABOVE the bg delta bank and never change during
@@ -2019,8 +2053,13 @@ class Component extends DCLogic {
     return this.SEE_TRAIN;
   }
   drawMain() {
+    /* design/preview-rates §3: the stage poses at the quantized preview time; §4's stillness
+     * keys on the pair this call pictures, so a beat that moved neither pose nor frame can
+     * skip the repaint. Bake and export compose with their own dates and never read this. */
+    const d = this.poseNow(), f = this.state.frame;
+    this._drawnMs = d.getTime(); this._drawnFrame = f;
     const c = this.mainRef.current, fc = this.viewFace(); if (!c || !fc) return;
-    const f = this.state.frame, gt = this.gt[f] || this.gt.find(Boolean), d = this.stageNow(), x = c.getContext('2d');
+    const gt = this.gt[f] || this.gt.find(Boolean), x = c.getContext('2d');
     const see = this.seeTrain();
     WatchEngine.compose(x, this.base, gt, fc, d, see ? { ...this.state.hidden, seeTrain: see } : this.state.hidden);
     if (+this.cfg().wb !== 6500) WatchEngine.wb(c, +this.cfg().wb);
@@ -2373,7 +2412,7 @@ class Component extends DCLogic {
   }
   onDown(e) {
     const fc = this.face(); if (!fc) return;
-    const d = this.stageNow(), [x, y] = this.pt(e);
+    const d = this.poseNow(), [x, y] = this.pt(e);   // a click maps to the pose on the canvas (preview-rates §3)
     if (this.state.calib) { this.calibPoint(x, y); return; }
     if (this.state.pickKey) { const [ax, ay] = this.ptArt(e); this.pickSeeColour(this.state.pickKey, ax, ay); return; }
     /* Where several things overlap, a second click on the same spot steps down the
@@ -5824,7 +5863,12 @@ class Component extends DCLogic {
       g: (() => { const lab = CW('clock.guide-guide', { guide: s.guide }), lit = s.guide !== 'off'; return { label: lab, cls: lit ? 'on' : '', bg: lit ? 'var(--prim)' : 'var(--raise)', bd: lit ? 'var(--prim)' : 'var(--line-2)', fg: lit ? 'var(--prim-fg)' : 'var(--mut)' }; })(),
       frameLabel: CW('clock.frame-pad-b-ratetxt-prc', { pad: pad(s.frame + 1), b: B, ratetxt: rateTxt, prc: PRC }),
       playLabel: (s.playing ? CW('clock.pause') : CW('clock.play')),
-      slowLabel: s.slow ? CW('clock.value-fps', { value: Math.max(1, Math.round(DEV / 5)) }) : rateTxt,
+      // preview-rates §4 / review Q3: a split plan's slow chip quotes both rates, each a
+      // fifth the way the ticker's own slow flag fifths them — the readout's existing key,
+      // no new words. Without a split the chip says what it always said.
+      slowLabel: s.slow ? (HB.dev.gears != null && HB.dev.gears !== DEV
+        ? CW('clock.dev-fps-gears-gears', { dev: Math.max(1, Math.round(DEV / 5)), gears: Math.max(1, Math.round(HB.dev.gears / 5)) })
+        : CW('clock.value-fps', { value: Math.max(1, Math.round(DEV / 5)) })) : rateTxt,
       // step the BANK: the frames on the glass are the bank's, while F only
       // paces them, so wrapping here by F would strand half of a deep bank
       prev: stop((f) => (f + B - 1) % B), next: stop((f) => (f + 1) % B),

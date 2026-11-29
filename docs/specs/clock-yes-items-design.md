@@ -455,6 +455,13 @@ Y1 and Y4's palette never reach the orb (a recoloured design bakes its new hexes
   the site's versions, answered under the same route names by orb-os-net.
 - **Q13, the preview tuned to the orb (item 23): dropped.** The existing Panel view in the orb's
   colour depth stays as it is; no sliders, no stored tuning.
+  - **Amended (owner, 2026-11-29): Panel is "As the Orb shows it".** What was dropped is the
+    sliders and any stored tuning, not the orb's look. Panel shows the orb's colour depth **and**
+    Orb Studio's fixed brighter look from the Clock Bench prototype ("Showing it the Orb's way":
+    `saturate(1.28) contrast(1.06) brightness(1.03)`), the same for everyone, applied to the
+    Panel pixels after the device blend (`OrbTheme.orbWay`, theme@1/preview.js), so Split's Panel
+    half has it too. Display only: the bake and its checks are untouched. The 2026-11-22 write-up
+    above lost the fixed look; nothing was built until this amendment.
 - **Q14, your colours (changed):** copy the hex, but **live**: a field picked from a slot
   remembers the slot, and a slot's change updates every field that follows it, editor-side, so the
   bake still sees plain hex and the engine resolves nothing. Off by default, and can be switched off

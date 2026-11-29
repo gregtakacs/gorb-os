@@ -76,13 +76,36 @@ const near = (a, b, e) => Math.abs(a - b) <= (e || 1e-9);
   const layer = (alphaZero) => { const a = new Uint8ClampedArray(466 * 466 * 4); for (let i = 0; i < a.length; i++) a[i] = (i & 3) === 3 ? (rnd() < alphaZero ? 0 : (rnd() * 256) | 0) : (rnd() * 256) | 0; return a; };
   const under = layer(0), hands = layer(0.8), still = layer(0.9), top = layer(0.85);
   const keep = new Uint8Array(466 * 466); for (let p = 0; p < keep.length; p += 7) keep[p] = 1;
-  // the clock's drawPanel as it was at 6e3f575, on the same layers
+  // As the Orb shows it (owner 2026-11-29): Panel is the device blend with Orb Studio's fixed look,
+  // the CSS filter saturate(1.28) contrast(1.06) brightness(1.03). Written here from the Filter
+  // Effects spec's own formulas, not copied from preview.js, so the two must agree.
+  const wayRef = (px) => {
+    const s = 1.28, k = 1.06, br = 1.03, cl = (x) => Math.min(1, Math.max(0, x));
+    const out = new Uint8ClampedArray(px);
+    for (let i = 0; i < out.length; i += 4) {
+      const [r, g, b] = [px[i] / 255, px[i + 1] / 255, px[i + 2] / 255];
+      const sat = [cl((0.213 + 0.787 * s) * r + (0.715 - 0.715 * s) * g + (0.072 - 0.072 * s) * b),
+        cl((0.213 - 0.213 * s) * r + (0.715 + 0.285 * s) * g + (0.072 - 0.072 * s) * b),
+        cl((0.213 - 0.213 * s) * r + (0.715 - 0.715 * s) * g + (0.072 + 0.928 * s) * b)];
+      for (let j = 0; j < 3; j++) out[i + j] = Math.round(cl(cl((sat[j] - 0.5) * k + 0.5) * br) * 255);
+    }
+    return out;
+  };
+  const near1 = (a, b) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) <= 1);
+  { const px = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 128, 128, 128, 77, 200, 60, 40, 255, 40, 90, 200, 0]);
+    const got = T.orbWay(new Uint8ClampedArray(px)), want = wayRef(px);
+    ok(near1(got, want), 'As the Orb shows it: the look is the CSS saturate 1.28, contrast 1.06, brightness 1.03, within 1 per channel', Array.from(got).join());
+    ok(got[0] === 255 && got[4] === 0 && got[11] === 77 && got[19] === 0, 'white stays white, black stays black, alpha untouched');
+    ok(got[8] === got[9] && got[9] === got[10], 'a grey stays grey (saturation leaves greys alone)');
+    ok(got[12] > 200 && got[14] < 40 && got[16] < 40 && got[18] > 200, 'colours come out more vivid, as the orb shows them');
+    ok(T.ORB_WAY.saturate === 1.28 && T.ORB_WAY.contrast === 1.06 && T.ORB_WAY.brightness === 1.03, 'one fixed look, the same for everyone'); }
+  // the clock's drawPanel as it was at 6e3f575, on the same layers, then the Orb's look
   const before = (live, keepM) => {
     const codes = G.panelPlate(under, 466, 466, true);
     if (keepM) { const tr = G.panelPlate(under, 466, 466, false); for (let p = 0; p < keepM.length; p++) if (keepM[p]) codes[p] = tr[p]; }
     live.forEach((l) => G.panelLayer(codes, 466, l.px, 466, 466, { dither: !!l.still }));
     G.panelLayer(codes, 466, top, 466, 466, { dither: true });
-    const out = new Uint8ClampedArray(466 * 466 * 4); G.panelRGBA(codes, out); return out;
+    const out = new Uint8ClampedArray(466 * 466 * 4); G.panelRGBA(codes, out); return T.orbWay(out);
   };
   const ctxOf = () => { const c = { puts: [], strokes: 0 };
     c.createImageData = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });

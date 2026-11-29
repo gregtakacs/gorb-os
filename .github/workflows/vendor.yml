@@ -95,6 +95,21 @@ jobs:
             404) echo "::error::gregtakacs/orb-apps has no release $TAG, or ORB_APPS_READ was not given that repository (HTTP 404)"; exit 1 ;;
             *) echo "::error::GitHub answered HTTP $code for orb-apps release $TAG"; exit 1 ;;
           esac
+      # The pin records the orb-apps commit the tag names (vendored.json format 2); the mirror
+      # cannot know it, so it is read here, with the token, as the commit the tag resolves to.
+      - name: The commit the tag names
+        env:
+          ORB_APPS_READ: ${{ secrets.ORB_APPS_READ }}
+        run: |
+          set -eu
+          curl -fsS -H "Authorization: Bearer $ORB_APPS_READ" \
+            -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/gregtakacs/orb-apps/commits/$TAG" -o "$RUNNER_TEMP/commit.json" \
+            || { echo "::error::could not read the commit orb-apps tag $TAG names"; exit 1; }
+          python3 -c 'import json,re,sys; s=json.load(open(sys.argv[1]))["sha"]; assert re.fullmatch("[0-9a-f]{40}", s); print(s)' \
+            "$RUNNER_TEMP/commit.json" > "$RUNNER_TEMP/commit.txt" \
+            || { echo "::error::GitHub gave no commit sha for orb-apps tag $TAG"; exit 1; }
+          echo "orb-apps $TAG is commit $(cat "$RUNNER_TEMP/commit.txt")"
       - name: Download the release
         env:
           GH_TOKEN: ${{ secrets.ORB_APPS_READ }}
@@ -132,13 +147,19 @@ jobs:
           src="$RUNNER_TEMP/release"
           out="$RUNNER_TEMP/mirror"
           mkdir -p "$out"
-          for pair in "$slug.orbapp:$slug-$ver.orbapp" "$slug-scope.orbtheme:$slug-$ver-scope.orbtheme" \
-                      "$slug-NOTICES.txt:$slug-$ver-NOTICES.txt"; do
+          for pair in "$slug.orbapp:$slug-$ver.orbapp" "$slug-NOTICES.txt:$slug-$ver-NOTICES.txt"; do
             from=${pair%%:*}; to=${pair#*:}
             [ -f "$src/$from" ] || { echo "::error::orb-apps release $TAG lacks $from"; exit 1; }
             cp "$src/$from" "$out/$to"
           done
-          python3 tools/vendor_app.py --fetch "$TAG" --mirror "$out"
+          # A shelf default theme is optional: orb-apps attaches one only for an app that has one
+          # (its build.yml: rebake_default.py --has; color_picker has none).
+          if [ -f "$src/$slug-scope.orbtheme" ]; then
+            cp "$src/$slug-scope.orbtheme" "$out/$slug-$ver-scope.orbtheme"
+          fi
+          commit=$(cat "$RUNNER_TEMP/commit.txt")
+          python3 tools/vendor_app.py --fetch "$TAG" --mirror "$out" --commit "$commit"
+          printf '%s\n' "$commit" > "$out/commit.txt"
           git diff -- tools/orb-manager/apps/vendored.json tools/orb-manager/themes/vendored.json > "$out/pin.diff"
           (cd "$out" && sha256sum -- "$slug-$ver".* "$slug-$ver"-* > sha256s.txt && cat sha256s.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -185,7 +206,10 @@ jobs:
             -q '.assets[] | "\(.name) \(.digest // "")"' > have.txt
           todo=()
           for name in "$slug-$ver.orbapp" "$slug-$ver-scope.orbtheme" "$slug-$ver-NOTICES.txt"; do
-            [ -f "mirror/$name" ] || { echo "::error::the fetch job handed on no $name"; exit 1; }
+            if [ ! -f "mirror/$name" ]; then
+              [ "$name" = "$slug-$ver-scope.orbtheme" ] && continue   # an app with no shelf default
+              echo "::error::the fetch job handed on no $name"; exit 1
+            fi
             want=$(sha256sum "mirror/$name" | cut -d' ' -f1)
             if [ -z "$(awk -v n="$name" '$1 == n' have.txt)" ]; then
               todo+=("mirror/$name")
@@ -217,7 +241,7 @@ jobs:
             cat mirror/sha256s.txt
             echo '```'
             echo
-            echo "On a branch: \`python3 tools/vendor_app.py --fetch $TAG\` writes these rows; open a PR."
+            echo "On a branch: \`python3 tools/vendor_app.py --fetch $TAG --commit $(cat mirror/commit.txt)\` writes these rows; open a PR."
             echo
             echo '```diff'
             cat mirror/pin.diff

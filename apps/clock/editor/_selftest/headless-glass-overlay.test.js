@@ -180,7 +180,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(it.design().glare.seed === 37 && byKey(it, 'clock.glass-pattern').valText === 'No. 37', 'the pattern slider writes the seed', JSON.stringify(it.design().glare));
   const shuf = rows(it).concat(it.renderVals().fields.filter((f) => f && f.isChips)).find((f) => f.isChips && f.opts && f.opts.some((o) => o.label === W('clock.glass-shuffle')));
   const seen = new Set();
-  for (let i = 0; i < 20; i++) { const was = it.design().glare.seed; shuf.opts[0].pick(); const now = it.design().glare.seed; seen.add(now); if (now === was || !(now >= 1 && now <= 999) || now !== Math.round(now)) { seen.add('bad'); break; } }
+  const seedOf = () => { const sd = it.design().glare.seed; return sd == null ? 1 : sd; };   // pattern 1 is the default: the design stores it as absent
+  for (let i = 0; i < 20; i++) { const was = seedOf(); shuf.opts[0].pick(); const now = seedOf(); seen.add(now); if (now === was || !(now >= 1 && now <= 999) || now !== Math.round(now)) { seen.add('bad'); break; } }
   ok(!!shuf && !seen.has('bad') && seen.size > 3, 'Shuffle the pattern always gives another whole pattern from 1 to 999', [...seen].join(','));
   ok(E.canonDesign(clone(it.design())).glare.seed === it.design().glare.seed, 'and the seed survives canonDesign');
   byKey(it, 'clock.overlay-rotate').on({ target: { value: '90' } });

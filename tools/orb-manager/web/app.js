@@ -4512,8 +4512,7 @@ function closeThemeEditor() {
   // The editor writes the card behind this page's back (its sends dial the hub
   // directly), so the list under the pane is whatever it was before the editor opened.
   // Closing re-reads it, so a theme sent from the editor is on the list the owner returns
-  // to (owner report, 2026-11-03). An editor opened from the home view's Theme library
-  // wrote the hub's library instead of a card, and that is the list it returns to.
+  // to (owner report, 2026-11-03).
   if (wasOpen && themeIP) loadThemes(themeIP);
   else if (wasOpen && themeIP) loadThemes(themeIP);
 }

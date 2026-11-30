@@ -346,17 +346,6 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec" id="resetSec">
-  <summary><span class="t">{{orb.settings.factory-reset}}</span></summary>
-  <div class="body">
-    <div class="row">
-      <div class="lab">{{orb.settings.reset-erase}}<div class="help">{{orb.settings.reset-help}}</div></div>
-      <button class="act" id="rs" type="button">{{orb.settings.factory-reset}}</button>
-      <div class="msg" id="rsmsg"></div>
-    </div>
-  </div>
-</details>
-
 <details class="sec" id="storage">
   <summary><span class="t">{{orb.settings.storage}}</span></summary>
   <div class="body">
@@ -374,6 +363,11 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
       <div class="lab">{{orb.settings.restart}}<div class="help">{{orb.settings.restart-help}}</div></div>
       <button class="act" id="rb" type="button">{{orb.settings.restart}}</button>
       <div class="msg" id="rbmsg"></div>
+    </div>
+    <div class="row" id="resetSec">
+      <div class="lab">{{orb.settings.reset-erase}}<div class="help">{{orb.settings.reset-help}}</div></div>
+      <button class="act" id="rs" type="button">{{orb.settings.factory-reset}}</button>
+      <div class="msg" id="rsmsg"></div>
     </div>
   </div>
 </details>
@@ -1065,8 +1059,8 @@ function loadStatus() {
 // unsigned), unpaired (only the pair card), paired (everything, plus Paired and API keys).
 function authView(mode) {
   // Since the two tabs (owner, 2026-11-21) the page's parts are the tab bar, the two panels
-  // and, outside them, the pair card; Factory reset, Paired devices and API keys are folds in
-  // the Settings panel. The tabs keep their own open/closed class; this is the hidden attribute.
+  // and, outside them, the pair card; Factory reset is a row of the Orb fold under Restart (owner
+  // 2026-11-30), Paired devices and API keys are folds in the Settings panel. The tabs keep their own open/closed class; this is the hidden attribute.
   var unp = mode === "unpaired", paired = mode === "paired";
   ["tabs", "p-themes", "p-settings", "resetSec"].forEach(function (id) { $(id).hidden = unp; });
   pairSec.hidden = !unp;

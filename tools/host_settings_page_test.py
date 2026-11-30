@@ -171,12 +171,12 @@ def main():
     check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
           "the page has its two tabs, Themes and Settings")
     secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
-    # The integration-9 merge: K2b's Factory reset is a fold right after Wi-Fi, and K2's Paired
-    # devices and API keys close the tab (shown only to a paired phone).
+    # K2's Paired devices and API keys close the tab (shown only to a paired phone). Factory reset
+    # is no fold of its own since 2026-11-30 (owner): it is a row of the Orb fold, under Restart.
     check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Orb Studio",
-                                   "Factory reset", "Storage", "Orb", "Paired devices", "API keys"],
+                                   "Storage", "Orb", "Paired devices", "API keys"],
           "the settings tab's folds are Display, Units, Sound, Locations, Apps, Wi-Fi, Orb Studio, "
-          "Factory reset, Storage, Orb, Paired devices, API keys: %r" % [t for _, t in secs])
+          "Storage, Orb, Paired devices, API keys: %r" % [t for _, t in secs])
 
     # 2026-11-21 (owner): Orb Manager's sound test, restart, theme removal and app install,
     # uninstall and delete, here; every destructive one asks first

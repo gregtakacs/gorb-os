@@ -430,19 +430,13 @@ all().then(finish, function (e) {
   finish();
 });
 """
-# The integration-9 merge: since the orb's page has two tabs (owner, 2026-11-21) every settings
-# section is a fold of the Settings tab, so §6's section is the Factory reset fold, right after
-# the Wi-Fi fold; the pair card stands outside the tabs, ahead of them.
-SEC6 = """<details class="sec" id="resetSec">
-  <summary><span class="t">Factory reset</span></summary>
-  <div class="body">
-    <div class="row">
+# Owner 2026-11-30: Factory reset is a row of the Orb fold, right under Restart (it was a fold of
+# its own after Wi-Fi). The pair card stands outside the tabs, ahead of them.
+SEC6 = """    <div class="row" id="resetSec">
       <div class="lab">Erase this orb<div class="help">Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.</div></div>
       <button class="act" id="rs" type="button">Factory reset</button>
       <div class="msg" id="rsmsg"></div>
-    </div>
-  </div>
-</details>"""
+    </div>"""
 
 
 def main():
@@ -462,14 +456,12 @@ def main():
     ids = [mo.group(1) or "" for mo in re.finditer(r'<section[^>]*\bid="([^"]*)"', PAGE)]
     blanks = len(re.findall(r"<section>", PAGE))
     pyok(SEC6 in PAGE, "the §6 section sits in the page verbatim")
-    wifi = PAGE.find('<summary><span class="t">Wi-Fi</span></summary>')
-    rsec = PAGE.find('<details class="sec" id="resetSec">')
-    # om-fw-design §2 OM-R2 puts the Check for updates now fold on this page, directly after Wi-Fi
-    # (F4): the one fold allowed between Wi-Fi and the reset. The assertion is unchanged for any
-    # other fold appearing there.
-    studio = PAGE.find('<summary><span class="t">Orb Studio</span></summary>')
-    pyok(0 <= wifi < rsec and PAGE.count("<details", wifi, rsec) == (1 if wifi < studio < rsec else 0),
-         "the fold sits right after Wi-Fi")
+    orbf = PAGE.find('<summary><span class="t">Orb</span></summary>')
+    rbtn = PAGE.find('id="rb"')
+    rsec = PAGE.find('<div class="row" id="resetSec">')
+    pyok(0 <= orbf < rbtn < rsec and PAGE.count("<details", orbf, rsec) == 0
+         and PAGE.count('id="resetSec"') == 1,
+         "the reset row sits in the Orb fold, right under Restart")
     pyok(0 <= PAGE.find('<div class="pairc" id="pairSec" hidden>') < PAGE.find('id="p-settings"') < rsec,
          "the pair card stands outside the tabs, ahead of the Settings panel that holds the fold")
     pyok("Installing apps and making themes are in Orb Manager." in PAGE, "the footer sentence stays")

@@ -234,8 +234,8 @@ def case_everywhere(s):
               "    uses: ./.github/workflows/release-seal.yml\n    secrets: inherit\n")],
             "release.yml: job seal: secrets: inherit")
     refused(s, "a job without its own permissions is refused",
-            [("ci.yml", "    name: theme editor\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n",
-              "    name: theme editor\n    runs-on: ubuntu-24.04\n")],
+            [("ci.yml", "    name: theme editor\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n",
+              "    name: theme editor\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n")],
             "ci.yml: job editor: declares no permissions of its own")
     refused(s, "write permissions at the workflow level are refused",
             [("vendor.yml", "permissions:\n  contents: read\n\n# One mirror", "permissions:\n  contents: write\n\n# One mirror")],

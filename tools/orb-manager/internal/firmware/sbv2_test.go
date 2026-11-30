@@ -87,8 +87,19 @@ func TestTrustedKeysMatchCheckout(t *testing.T) {
 
 // TestShippedBundleIsSignedWithTheReleaseKey is A19.1: the firmware the Manager carries
 // reads as signed with the release key, and names the right one.
+//
+// Only a release build embeds a release-signed bundle (the sign-embeds job's): the release
+// workflow runs the suite with ORB_RELEASE_SIGNED=1, which makes an unsigned bundle a failure
+// here; any other build embeds its own unsigned firmware, and the test says so and skips.
 func TestShippedBundleIsSignedWithTheReleaseKey(t *testing.T) {
-	app := shippedApp(t)
+	b, err := BuiltIn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := b.AppImage()
+	if os.Getenv("ORB_RELEASE_SIGNED") != "1" && SignatureOfAppImage(app).State != SigRelease {
+		t.Skip("the built-in bundle is this build's own unsigned firmware; ORB_RELEASE_SIGNED=1 (a release build) requires the release signature")
+	}
 	v := SignatureOfAppImage(app)
 	if v.State != SigRelease {
 		t.Errorf("the shipped bundle reads %q: A19.1 wants it signed with the release key", v.State)
@@ -122,7 +133,7 @@ func TestSignatureOfHostileImages(t *testing.T) {
 		{"a truncated sector", truncated, SigVerdict{State: SigDamaged}},
 		{"a zeroed sector", zeroedSector(app), SigVerdict{State: SigUnsigned}},
 		{"a sector whose digest field was edited", editedDigest(t, app),
-			SigVerdict{State: SigDamaged, Key: release2026KeyID}},
+			SigVerdict{State: SigDamaged, Key: shippedKeyID(t)}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,7 +195,26 @@ func shippedApp(t *testing.T) []byte {
 	if len(app) == 0 {
 		t.Fatal("the built-in bundle has no app image")
 	}
-	return app
+	if SignatureOfAppImage(app).State == SigRelease {
+		return app
+	}
+	// A dev or CI build embeds this run's own, unsigned firmware (the release flow commits no
+	// bundle, docs/specs/release-flow-design.md §4): the hostile cases below need a release
+	// signature to break, so the app gets one from a TEST-ONLY key that is trusted for the
+	// length of the test (release-b: TestSwappedSectorIsNotAResigning trusts release-a itself).
+	key := mustKey(t, filepath.Join(repoRoot(t), "tests", "fixtures", "keys", "private",
+		"TEST-ONLY-release-b.pem"))
+	if _, ok := trustedKeyIDs[key.id]; !ok {
+		t.Cleanup(trustKeyForTest(t, key.id))
+	}
+	return signImage(t, app, key)
+}
+
+// shippedKeyID is the key id the shipped app's release signature names: release-2026's on a
+// release build, the TEST-ONLY stand-in's otherwise (shippedApp).
+func shippedKeyID(t *testing.T) string {
+	t.Helper()
+	return SignatureOfAppImage(shippedApp(t)).Key
 }
 
 // testKey is a private key from the fixture directory, with the key id its public half
@@ -307,7 +337,7 @@ func TestSignatureOfOtherDamage(t *testing.T) {
 		{"a block whose CRC no longer covers its bytes", brokenCRC(t, shippedApp(t)),
 			SigVerdict{State: SigDamaged}},
 		{"a forged signature under the release key's name", forgedSig(t, shippedApp(t)),
-			SigVerdict{State: SigDamaged, Key: release2026KeyID}},
+			SigVerdict{State: SigDamaged, Key: shippedKeyID(t)}},
 		{"a block of another key type", foreignBlock(t, shippedApp(t)),
 			SigVerdict{State: SigOtherKey}},
 		{"a block claiming a firmware key with the wrong exponent", foreignExponent(t, shippedApp(t)),

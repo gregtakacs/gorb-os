@@ -8785,6 +8785,12 @@ library and not app specific."
   these apps).
 - **Preview:** the same preview as the Clock's: playback (play and pause of the dial's motion) and
   the vivid "as the orb shows it" view.
+- **Views are shared too** (owner, same day): some apps show more than one page or view (News: the
+  list and one opened story; Flights: the map and a flight's preview pane; Weather: Now, Places,
+  Hourly, 5 days). The kit carries the idea of an editor's views: an app declares them, the shared
+  preview switches between them, and the Clock is an editor with one view. The motion recorder
+  plays a scene as a sequence of views and holds through the same thing, so every app's motion
+  preview is recorded the same way, with no per-app rendering code.
 - **Shared, not copied:** whatever the Clock does that these need moves into the shared kit
   (`tools/orb-manager/web/runtime/studio@1`, `theme@1`) where it is not already there, and the three
   editors use it from there; the closed editors (Weather, Radar, Pomodoro) can then adopt it too.

@@ -8768,3 +8768,25 @@ Ruled and not built; target v1.9.16.
   long as the owner holds it, and Orb Manager is the only way it is updated.
 - Removing Gallery bumps no other app's version (versions move only when an app's bytes change,
   ruling 39).
+- **The six themes are accepted** (owner 2026-11-30): Clock Skeleton and Phase, Flights Scope and
+  Paper, News Scope and Paper (branch v1916-themes). Each app wears the first; the worn theme is the
+  designated default, never the first by file name.
+
+## 73. Flights and News editors work like the Clock's — 2026-11-30 (owner) — *outstanding*
+
+Owner: the Flights and News theme editors "give up the top bar and reduce to the left and right
+with 3 levels of complexity (maybe 2 if 3 is too deep) and also have the same preview capability
+that clock has with the playback and the dial vivid preview. I thought those were also part of the
+library and not app specific."
+
+- **Layout:** no part tabs in the top bar; the parts list on the left and the chosen part's
+  settings on the right, as the Clock's editor does.
+- **Complexity:** the same levels as the Clock's (three; two only if three proves too deep for
+  these apps).
+- **Preview:** the same preview as the Clock's: playback (play and pause of the dial's motion) and
+  the vivid "as the orb shows it" view.
+- **Shared, not copied:** whatever the Clock does that these need moves into the shared kit
+  (`tools/orb-manager/web/runtime/studio@1`, `theme@1`) where it is not already there, and the three
+  editors use it from there; the closed editors (Weather, Radar, Pomodoro) can then adopt it too.
+- Target v1.9.16. Visual work: designed and verified by Claude (screenshots at several widths;
+  nothing hidden, no sideways scroll).

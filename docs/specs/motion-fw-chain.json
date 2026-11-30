@@ -1,0 +1,52 @@
+{
+  "name": "motion-fw",
+  "repo": "/home/greg/docker/Projects/gorb-os",
+  "base": "design/motion-fw",
+  "retries": 2,
+  "timeout": 3600,
+  "gate": "export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH PYTHON=python3; make check-editor",
+  "design": "docs/specs/motion-design.md",
+  "acceptance": "python3 -c \"import json,os;p=json.load(open('docs/specs/motion-fw-chain.json'));assert p['steps'] and p['repo'];[open('docs/specs/'+os.path.basename(s['spec'])) for s in p['steps']];assert all(s.get('name') for s in p['steps']);assert os.path.getsize('docs/specs/motion-design.md')>4000;print('ok',len(p['steps']),'steps')\"",
+  "context": "This is the gorb-os side of the motion-design slice; its companion, docs/specs/motion-site-chain.json, builds the site side and does not depend on this chain finishing first (the doors simply see no posts until kit users refresh). The slice design (docs/specs/motion-design.md, copied in beside the step specs by the orchestrator) and the owner rulings R1-R7 (docs/specs/motion-preview-design.md, also copied in) are binding; each step spec quotes the contract parts it implements (C-1 recorder hook, C-2 save post, C-3 runner files) verbatim, and those quotes are the source of truth for names and byte shapes. Recorder policy: frames=min(48,4*hands), ms=Math.round(1000*frames/hands), poses at previewTime('pose')+k*1000/hands, gears through the startTimer Bresenham accumulators, panel path drawn at 466 and downscaled to 288; the page strip is WebP only at frames<=35 (the container's 16383 px ceiling), PNG above that. R7: session.js sends &from=<opened id> beside &saveAs=1. Nothing user-facing is added: words-literals must stay clean, the recorder is silent. bake-parity must not move: the recorder is not in the bake path. There is no step gate below check-editor on this repo, so every step ends at the full gate; make web and the live Chromium checks (check-runner) are operator release steps, not chain steps.",
+  "steps": [
+    {
+      "name": "strip-recorder",
+      "spec": "motion-fw-1-strip-recorder.md",
+      "hard": true,
+      "notes": "New runtime file theme@1/motion.js plus the host hook, the session keep post with R7, and the runner writes beside the bake. Seams quoted in the spec; bake parity must not move.",
+      "scope": [
+        "tools/orb-manager/web/runtime/theme@1/motion.js",
+        "tools/orb-manager/web/runtime/host@1/page.html",
+        "tools/orb-manager/runtime.go",
+        "tools/orb-manager/web/runtime/theme@1/session.js",
+        "apps/clock/editor/clock-host.js",
+        "apps/clock/editor/editor.json",
+        "tools/orb-manager/web/runtime/host@1/host.js",
+        "tools/orb-manager/web/runtime/_runner/migrate.js",
+        "apps/clock/editor/clock-logic.js"
+      ],
+      "verify": "set -o pipefail; test -z \"$(git diff --name-only design/motion-fw -- apps tools main | grep -vE '^(apps/clock/editor/(clock-logic\\.js|clock-host\\.js|editor\\.json)|tools/orb-manager/(runtime\\.go|web/runtime/theme@1/(motion|session)\\.js|web/runtime/host@1/(host\\.js|page\\.html))|tools/orb-manager/web/runtime/_runner/migrate\\.js)$')\" && export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH PYTHON=python3; make check-editor"
+    },
+    {
+      "name": "motion-strip-tests",
+      "spec": "motion-fw-2-motion-strip-tests.md",
+      "hard": false,
+      "notes": "headless-motion.test.js pins frame count/spacing from _ratePair rates, both sizes, caps, WebP-unsupported fallback to PNG, and encode-total-failure (no strip, bake goes on); session assertions cover the R7 &from= post. Fixes to step 1 only where an assertion exposes a defect.",
+      "scope": [
+        "apps/clock/editor/_selftest/headless-motion.test.js",
+        "apps/clock/editor/clock-logic.js",
+        "apps/clock/editor/clock-host.js",
+        "apps/clock/editor/editor.json",
+        "tools/orb-manager/web/runtime/theme@1/motion.js",
+        "tools/orb-manager/web/runtime/theme@1/session.js",
+        "tools/orb-manager/web/runtime/host@1/host.js",
+        "tools/orb-manager/web/runtime/host@1/page.html",
+        "tools/orb-manager/runtime.go",
+        "tools/orb-manager/web/runtime/_runner/migrate.js",
+        "tools/orb-manager/web/runtime/_selftest/headless-session.test.js",
+        "tools/orb-manager/web/runtime/_selftest/runner-check.js"
+      ],
+      "verify": "set -o pipefail; test -z \"$(git diff --name-only design/motion-fw -- apps tools main | grep -vE '^(apps/clock/editor/(clock-logic\\.js|clock-host\\.js|editor\\.json|_selftest/headless-motion\\.test\\.js)|tools/orb-manager/(runtime\\.go|web/runtime/theme@1/(motion|session)\\.js|web/runtime/host@1/(host\\.js|page\\.html)|web/runtime/_runner/migrate\\.js|web/runtime/_selftest/(headless-session\\.test\\.js|runner-check\\.js))$')\" && export GOFLAGS=-buildvcs=false PATH=/usr/local/go/bin:$PATH PYTHON=python3; make check-editor"
+    }
+  ]
+}

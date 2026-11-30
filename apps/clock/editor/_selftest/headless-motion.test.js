@@ -243,5 +243,325 @@ ok(global.hand3(it.design(), 'old').motion.path === 'disc' && global.hand3(it.de
   ok(r.pend && !('dist' in r.pend), 'the balance wheel still writes its angle only', JSON.stringify(r.pend));
 }
 
-console.log(fails ? fails + ' FAILED of ' + checked : 'all green (' + checked + ' checks)');
-process.exit(fails ? 1 : 0);
+/* ================= the strip recorder (theme@1/motion.js) =================
+ * motion-fw-2: the §4 policy pinned to the letter — frames and spacing from _ratePair,
+ * the Bresenham gears the preview ran on, both canvas sizes and the downscale coords,
+ * the caps and qualities, WebP→PNG, and the null that a failed encode answers. The
+ * recorder takes raw layer sets (466² RGBA arrays) and fake canvas bytes: this is the
+ * recorder's own policy under test, not the Panel blend (headless-panel owns the pixels). */
+console.log('\n== strip recorder (theme@1/motion.js) ==');
+const RT = require('path').join(__dirname, '..', '..', '..', '..', 'tools', 'orb-manager', 'web', 'runtime');
+const NFS = require('fs'), NP = require('path');
+require(RT + '/baker@1/orbtheme-baker.js');                  // GorbBake.panelPlate and kin
+require(RT + '/theme@1/preview.js');                         // OrbTheme.panel, OrbTheme.previewTime
+const MOTION_PATH = require('path').resolve(RT + '/theme@1/motion.js');
+
+const plate = () => new Uint8ClampedArray(466 * 466 * 4).fill(7);   // an opaque slate
+const LAY = { under: plate(), live: [{ px: plate(), still: false }], top: null, keep: null };
+
+/* toBlob and the WebP probe, fake: MODE says what this page's encoder answers — whether it
+ * knows WebP at all, its per-kind byte sizes, or nothing at all. A 1×1 probe canvas answers
+ * png whenever MODE.webp is unset, which is how a browser with no WebP encoder behaves. */
+let MODE = {}, BLOBS = [], SCALES = [];
+const mkBlob = (n, type) => new Blob([new Uint8Array(n)], { type });
+const SAVED_CE = global.document.createElement;   // the file's own fs/path are taken at line 57
+global.document.createElement = (t) => {
+  const c = SAVED_CE.call(global.document, t);
+  if (t !== 'canvas') return c;
+  c.toBlob = (cb, type, q) => {
+    const probe = c.width === 1 && c.height === 1;
+    const kind = c.width === 288 ? 'card' : 'page';
+    BLOBS.push({ type, q, w: c.width, h: c.height });
+    if (MODE.throwIt) throw new Error('synthetic toBlob failure');
+    const n = probe ? 64 : (MODE.sizes && MODE.sizes[kind]) || MODE.def || 96;
+    // a browser without a WebP encoder answers the probe's 1×1 with its fallback type
+    setTimeout(() => cb(MODE.fail ? null : mkBlob(n, probe && !MODE.webp ? 'image/png' : type)), 0);
+  };
+  const g = c.getContext;
+  c.getContext = () => { const cx = g.call(c); Object.defineProperty(cx, 'draws', { get: () => SCALES, configurable: true }); return cx; };
+  return c;
+};
+/* one run of the recorder: re-require resets the page's one WebP probe, then record. A third
+ * argument poses the run: the seconds hand of that face is read, at every date the recorder
+ * asks for, through E.handAngle — the same call the dial's own drawing turns its hands with —
+ * so item 9 compares the strip's frames with the engine's pose and not with a second opinion. */
+let FACE = null, ANG = [];
+const handDeg = (f, date) => { const h = fh(f, 'h1'); return ((deg(E.handAngle(h, date)) % 360) + 360) % 360; };
+const rec = async (rates, opt, posed) => {
+  MODE = opt || {}; BLOBS = []; SCALES = []; FACE = posed || null; ANG = [];
+  delete require.cache[require.resolve(MOTION_PATH)];
+  require(MOTION_PATH);
+  const r = await global.OrbTheme.stripRecorder({ rates: () => rates, layersFor: (d, s) => { DATES.push(new Date(d.getTime())); GSTEPS.push(s); if (FACE) ANG.push(handDeg(FACE, d)); return LAY; } });
+  if (r && r.meta) RUNS.push({ rates, meta: r.meta });
+  FACE = null;
+  return r;
+};
+let DATES = [], GSTEPS = [], RUNS = [];
+const POSE = () => global.OrbTheme.previewTime('pose').getTime();
+const blobCall = (w, h) => BLOBS.filter((b) => b.w === w && b.h === h);
+
+async function stripChecks() {
+// ---- the frame policy: count, spacing, ms (motion-design §4, C-4's caps) ----
+const pose0 = POSE();
+const pd = new Date(pose0);
+ok(pd.getHours() === 10 && pd.getMinutes() === 9 && pd.getSeconds() === 36,
+  'the recorder starts at the preview’s own pose, 10:09:36');
+{
+  DATES = []; GSTEPS = [];
+  const r = await rec({ hands: 1, gears: 1 }, { webp: true });
+  ok(!!r && r.meta.frames === 4 && r.meta.fps === 1 && r.meta.ms === 4000, '{1,1}: 4 frames, fps 1, ms 4000');
+  ok(DATES.length === 4 && DATES[0].getTime() === pose0
+    && DATES[1] - DATES[0] === 1000 && DATES[2] - DATES[1] === 1000 && DATES[3] - DATES[2] === 1000,
+    'the frames ride the pose time, one second apart');
+  ok(GSTEPS.every((g, k) => g === k + 1), '1:1 gears step on every hand beat');
+}
+{
+  DATES = []; GSTEPS = [];
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true });
+  ok(!!r && r.meta.frames === 12 && r.meta.ms === 4000 && r.meta.fps === 3, '{3,3}: 12 frames, ms 4000');
+  ok(DATES[11] - DATES[0] === Math.floor(11 * 1000 / 3), 'the spacing is exact to the whole millisecond a Date can hold');
+}
+{
+  DATES = []; GSTEPS = [];
+  const r = await rec({ hands: 11, gears: 4 }, { webp: true });
+  ok(!!r && r.meta.frames === 44 && r.meta.ms === 4000 && r.meta.fps === 11, '{11,4}: 44 frames, ms 4000');
+  ok(DATES.length === 44 && DATES[1] - DATES[0] === 90, 'posed at k·1000/11: frame 1 lands 90 ms out, a Date\u2019s whole ms');
+  // the Bresenham table the preview's startTimer runs: master 11, hands always step,
+  // gears add 4 per beat and subtract 11 on a pass — the strip must wear it frame for frame
+  let gacc = 0, steps = 0; const tabs = [];
+  for (let b = 0; b < 44; b++) { gacc += 4; if (gacc >= 11) { gacc -= 11; steps++; } tabs.push(steps); }
+  ok(JSON.stringify(GSTEPS) === JSON.stringify(tabs), 'gears land on the preview\u2019s own beat table', JSON.stringify(GSTEPS.slice(0, 13)));
+}
+{
+  DATES = []; GSTEPS = [];
+  const r = await rec({ hands: 15, gears: 15 }, { webp: true });
+  ok(!!r && r.meta.frames === 48 && r.meta.ms === 3200, '{15,15}: 48 frames, ms 3200 — the four-second wall');
+  ok(GSTEPS.length === 48 && GSTEPS[47] === 48, 'and every frame carries its gear step');
+}
+{
+  DATES = []; GSTEPS = [];
+  const r = await rec({ hands: 30 }, { webp: true });
+  ok(!!r && r.meta.frames === 48 && r.meta.ms === 1600, '{30}: 48 frames, ms 1600');
+  const r2 = await rec({ hands: 60 }, { webp: true });
+  ok(!!r2 && r2.meta.frames === 48 && r2.meta.fps === 60 && r2.meta.ms === 800, '{60}: 48 frames, ms 800, still inside C-4');
+  ok(blobCall(466, 48 * 466)[0].type === 'image/png' && blobCall(288, 48 * 288)[0].type === 'image/webp',
+    'a 48-frame page passes WebP\u2019s 16383-px height ceiling: PNG page, WebP card', JSON.stringify(blobCall(466, 48 * 466)[0]));
+}
+// C-4's arithmetic holds for every pair the frame-policy block above recorded: the loop is the
+// rule, not one of the cases.
+ok(RUNS.every(({ rates, meta }) => meta.ms === Math.round((1000 * meta.frames) / rates.hands)),
+  'every run’s ms is Math.round(1000·frames/hands)', JSON.stringify(RUNS.map(({ meta }) => [meta.frames, meta.fps, meta.ms])));
+// ---- both sizes from one draw ----
+{
+  DATES = []; GSTEPS = [];
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true });
+  const page = blobCall(466, 12 * 466), card = blobCall(288, 12 * 288);
+  ok(!!r && !!page[0] && !!card[0], 'the strip is written at 466·466n and 288·288n');
+  ok(SCALES.length === 24, 'one drawImage per frame into each strip');
+  let good = true;
+  for (let k = 0; k < 12; k++) {
+    const p = SCALES[2 * k].args, c = SCALES[2 * k + 1].args;   // the page first, then the card, per frame
+    if (!(p[0] === 0 && p[1] === 0 && p[2] === 466 && p[3] === 466 && p[4] === 0 && p[5] === k * 466 && p[6] === 466 && p[7] === 466
+      && c[0] === 0 && c[1] === 0 && c[2] === 466 && c[3] === 466 && c[4] === 0 && c[5] === k * 288 && c[6] === 288 && c[7] === 288)) good = false;
+  }
+  ok(good, 'page keeps the frame at home, the card downscales the same 466 source to 288');
+}
+// ---- the caps and the qualities (C-4): 1.5 MiB card, 4 MiB page, one over drops that kind ----
+{
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true, sizes: { card: 1572865 } });
+  ok(!!r && !r.meta.card, 'a 1,572,865-byte card is one over cap: that kind is dropped, the run survives');
+  ok(blobCall(288, 3456).map((b) => b.type).join() === 'image/webp,image/png', 'the card was asked for webp, then png once');
+  ok(!!r.meta.page && r.meta.page.type === 'webp', 'the page, unharmed, rides on as WebP');
+}
+{
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true, sizes: { page: 4194305 } });
+  ok(!!r && !r.meta.page && r.meta.card.type === 'webp', 'a 4,194,305-byte page is over its cap: the page kind alone drops');
+  ok(blobCall(466, 5592).map((b) => b.type).join() === 'image/webp,image/png', 'the page was asked for webp, then png once');
+}
+{
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true, def: 96 });
+  const cb = blobCall(288, 3456)[0], pb = blobCall(466, 5592)[0];
+  ok(cb.q === 0.80 && pb.q === 0.82, 'WebP quality 0.80 for the card, 0.82 for the page (R3)', JSON.stringify([cb.q, pb.q]));
+  ok(!!r && r.meta.card.type === 'webp' && r.meta.page.type === 'webp', 'a plain run hands back both strips as WebP');
+}
+// ---- a page with no WebP encoder: PNG for both, and the meta says so ----
+{
+  const r = await rec({ hands: 3, gears: 3 }, { def: 96 });
+  ok(!!r && r.meta.card.type === 'png' && r.meta.page.type === 'png', 'no WebP support: the strips come out PNG');
+  ok(!!blobCall(288, 3456)[0] && !!blobCall(466, 5592)[0], 'and the sizes asked for are the same strips', JSON.stringify(BLOBS.map((b) => [b.w, b.h])));
+  ok(BLOBS.filter((b) => !(b.w === 1 && b.h === 1)).every((b) => b.type === 'image/png'),
+    'past the probe, the encoder is never asked for webp', JSON.stringify(BLOBS.map((b) => b.type)));
+}
+// ---- when the encoder answers nothing, the recorder is a null and the save goes on ----
+{
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true, fail: true });
+  ok(r === null, 'toBlob answering null: the recorder answers null');
+}
+{
+  const r = await rec({ hands: 3, gears: 3 }, { webp: true, throwIt: true });
+  ok(r === null, 'toBlob throwing: the recorder answers null, never a rejection');
+}
+// ---- the seconds hand moves exactly as it does on the orb (review item 9) ----
+/* Every frame below is posed the way the dial's own drawing poses it: E.handAngle over the
+ * seconds hand of a face the engine built, at the instant the recorder asked layersFor for.
+ * The claims come from those angles, not from pixels: a design's cadence survives the strip,
+ * and the recorder interpolates nothing the design does not. */
+const posedFace = (mot) => {
+  const d = E.canonDesign(JSON.parse(JSON.stringify(E.PRESETS.skeleton.design)));
+  d.comps.find((c) => c.type === 'hand' && c.shows === 'second').motion = mot;
+  return E.face(Object.assign({}, OPTS, { design: d, train: 'classic', hands: E.PRESETS.skeleton.hands }));
+};
+const TICK = { path: 'rotate', cadence: 'step', steps: 1 };   // whole seconds: 6° a step
+const SWEEP = { path: 'rotate', cadence: 'sweep' };           // continuous: 6° a second
+const nearAll = (a, b, tol) => a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) <= tol);
+// what the engine poses at the instant the recorder lands on: its Date floors fractional ms, so a
+// continuous hand reads the ms-floor and a stepped hand the whole step it has reached.
+const stepDeg = (n, hands, k) => 216 + (6 * Math.floor(n * (Math.floor((k * 1000) / hands) / 1000))) / n;
+const sweepDeg = (hands, k) => 216 + (6 * Math.floor((k * 1000) / hands)) / 1000;
+{
+  const f = posedFace(TICK), n0 = DATES.length, r = await rec({ hands: 1, gears: 1 }, { webp: true }, f);
+  ok(!!r && ANG.length === 4 && nearAll(ANG, [0, 1, 2, 3].map((k) => stepDeg(1, 1, k)), 1e-9),
+    'ticking at hands 1: four frames, one whole second of advance (6°) in each', JSON.stringify(ANG));
+  const ds = DATES.slice(n0);
+  ok(ds.length === 4 && nearAll(ds.map((d) => d.getTime() - pose0), [0, 1000, 2000, 3000], 0) && ds.every((d) => d.getMilliseconds() === 0),
+    'and the instants are the whole seconds themselves, exactly 1000/hands apart', JSON.stringify(ds.map((d) => d.getTime() - pose0)));
+}
+{
+  const f = posedFace(TICK), r = await rec({ hands: 6, gears: 6 }, { webp: true }, f);
+  ok(!!r && ANG.length === 24 && nearAll(ANG, Array.from({ length: 24 }, (_, k) => stepDeg(1, 6, k)), 1e-9),
+    'ticking at hands 6: the hand holds for 5 frames and jumps on the 6th, every second', JSON.stringify(ANG));
+  ok(ANG.every((a) => Math.abs(a % 6) < 1e-9 || Math.abs((a % 6) - 6) < 1e-9),
+    'never a position between the ticks: every frame stands on a whole 6° mark', JSON.stringify(ANG.slice(0, 8)));
+  ok(ANG[5] === 216 && ANG[6] === 222 && ANG[11] === 222 && ANG[12] === 228,
+    'and the jump lands the moment the second turns over, a whole second after the last', JSON.stringify([ANG[5], ANG[6], ANG[11], ANG[12]]));
+  ok(handDeg(f, new Date(pose0 + 999)) === 216 && handDeg(f, new Date(pose0 + 1000)) === 222,
+    'and the tick is the orb\'s own: at 999 ms the preview still holds 216°, at 1000 ms it turns to frame 6\'s 222°',
+    JSON.stringify([handDeg(f, new Date(pose0 + 999)), handDeg(f, new Date(pose0 + 1000))]));
+}
+{
+  const f = posedFace(SWEEP), r = await rec({ hands: 6, gears: 6 }, { webp: true }, f);
+  ok(!!r && ANG.length === 24 && nearAll(ANG, Array.from({ length: 24 }, (_, k) => sweepDeg(6, k)), 1e-9),
+    'sweeping at hands 6: one degree of advance in every frame, exactly as the orb poses it', JSON.stringify(ANG.slice(0, 4)));
+  const dv = ANG.slice(1).map((a, i) => a - ANG[i]);
+  ok(dv.every((v) => v > 0.99 && v < 1.01) && Math.abs(ANG[6] - ANG[0] - 6) < 1e-9,
+    'no frame holds and no frame jumps: a second sweeps past in six of them, 6° over', JSON.stringify(dv.slice(0, 6).map((v) => +v.toFixed(3))));
+  ok(handDeg(f, new Date(pose0 + 500)) === ANG[3],
+    'the third frame wears the pose the dial would show at that very instant, computed on its own', String(ANG[3]));
+}
+{
+  const f = posedFace({ path: 'rotate', cadence: 'step', steps: 8 }), r = await rec({ hands: 16, gears: 16 }, { webp: true }, f);
+  ok(!!r && ANG.length === 48 && nearAll(ANG, Array.from({ length: 48 }, (_, k) => stepDeg(8, 16, k)), 1e-6),
+    'a beat of 8 steps a second, sampled at hands 16: it moves in its own 0.75° steps, two frames to the beat',
+    JSON.stringify(ANG.slice(0, 8)));
+  const dv = ANG.slice(1).map((a, i) => a - ANG[i]);
+  ok(dv.every((v) => Math.abs(v) < 1e-9 || Math.abs(v - 0.75) < 1e-6) && Math.abs(ANG[16] - ANG[0] - 6) < 1e-6,
+    'holds and quarter-degree beats only, eight to the second: 8 beats in the first 16 frames',
+    JSON.stringify(dv.slice(0, 8).map((v) => +v.toFixed(3))));
+}
+{
+  const f = posedFace(TICK), r = await rec({ hands: 2, gears: 2 }, { webp: true }, f);
+  ok(!!r && ANG.length === 8 && nearAll(ANG, Array.from({ length: 8 }, (_, k) => stepDeg(1, 2, k)), 1e-9),
+    'a heavy design brought down to hands 2 keeps its jerky truth: 2 poses a second, in held pairs', JSON.stringify(ANG));
+  const dv = ANG.slice(1).map((a, i) => a - ANG[i]);
+  ok(dv.every((v, i) => (i % 2 ? Math.abs(v - 6) < 1e-9 : Math.abs(v) < 1e-9)),
+    'nothing smoothed between the two poses of a second: a hold, then the whole tick', JSON.stringify(dv.map((v) => +v.toFixed(2))));
+}
+// ---- the runner's C-3 writes (migrate.js), Node-only: a fake Chromium replays the page half ----
+{
+  const { spawnSync } = require('child_process');
+  const os = require('os');
+  const TMP = NFS.mkdtempSync(NP.join(os.tmpdir(), 'orb-motion-runner-'));
+  const MIG = NP.join(RT, '_runner', 'migrate.js');
+  const ED = NP.join(__dirname, '..');
+  const META = JSON.stringify({ frames: 4, fps: 1, ms: 4000, card: { w: 288, type: 'webp' }, page: { w: 466, type: 'png' } });
+  const CARD = Uint8Array.from([87, 69, 66, 80, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const PAGEB = new Uint8Array(24).fill(9);
+  const FAKE = NP.join(TMP, 'fake-chromium.js');
+  // the page's protocol, from the outside: designs, a bake, the motion parts, one result a row,
+  // done. Row 0 posts a good motion; row 1 a card one byte over C-4's cap; row 2 a strip whose
+  // meta never came. The status of every motion post and every result is written to fake-log.
+  NFS.writeFileSync(FAKE, `#!/usr/bin/env node
+'use strict';
+const url = process.argv[process.argv.length - 1];
+const base = url.slice(0, url.indexOf('/studio/'));
+const meta = ${JSON.stringify(META)};
+const card = Uint8Array.from(${JSON.stringify(Array.from(CARD))});
+const page = Uint8Array.from(${JSON.stringify(Array.from(PAGEB))});
+const big = new Uint8Array(1572865);
+const log = { posts: [] };
+const post = async (p, body) => {
+  const r = await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.from(body) });
+  log.posts.push({ p, status: r.status });
+  return r.status;
+};
+const row = (i, name, motion) => post('/__runner/result', Buffer.from(JSON.stringify({
+  i, name, ok: true, stable: true, from: 1, to: 5, appVersion: 'v1.9.7 (test)', bake: 8, bakeKey: '', motion })));
+(async () => {
+  const rows = await (await fetch(base + '/__runner/designs')).json();
+  const nm = (i) => rows[i] && rows[i].name;
+  const skipBake = process.env.FAKE_NOBAKE === '1';
+  if (!skipBake) await post('/__runner/bake?i=0', Buffer.from(card));
+  await post('/__runner/motion?i=0&k=meta', Buffer.from(meta));
+  await post('/__runner/motion?i=0&k=card', Buffer.from(card));
+  await post('/__runner/motion?i=0&k=page', Buffer.from(page));
+  await row(0, nm(0), {});
+  if (!skipBake) await post('/__runner/bake?i=1', Buffer.from(card));
+  await post('/__runner/motion?i=1&k=meta', Buffer.from(meta));
+  await post('/__runner/motion?i=1&k=card', Buffer.from(big));
+  await row(1, nm(1), {});
+  if (!skipBake) await post('/__runner/bake?i=2', Buffer.from(card));
+  await post('/__runner/motion?i=2&k=card', Buffer.from(card));
+  await row(2, nm(2), {});
+  require('fs').writeFileSync(process.env.FAKE_LOG, JSON.stringify(log));
+  await post('/__runner/done', Buffer.from(JSON.stringify({ errors: [], session: true, schema: 5, version: 'v1.9.7 (test)', slug: 'clock' })));
+})().catch((e) => { console.error('fake chromium fell over: ' + e); process.exit(1); });
+`, { mode: 0o755 });
+  NFS.chmodSync(FAKE, 0o755);
+  const files = ['a', 'b', 'c'].map((n) => {
+    const f = NP.join(TMP, n + '.json');
+    NFS.writeFileSync(f, JSON.stringify({ format: 'wc-design', schema: 1, app: 'clock', appVersion: 'v1.9.7', base: 'classic', hands: { h: 'sw' }, parts: {} }));
+    return f;
+  });
+  const run = (extra, env) => spawnSync(process.execPath, [MIG, '--runtime', RT, '--editor', ED,
+    '--slug', 'clock', '--chrome', FAKE, ...extra, ...files],
+  { encoding: 'utf8', timeout: 60000, env: Object.assign({}, process.env, { FAKE_LOG: NP.join(TMP, 'fake-log.json') }, env) });
+  // run one: with --bake, in a bake dir of its own
+  const BAKE = NP.join(TMP, 'baked');
+  NFS.rmSync(NP.join(TMP, 'fake-log.json'), { force: true });
+  const r1 = run(['--bake', BAKE, '--json', NP.join(TMP, 'report.json')], {});
+  const rep = JSON.parse(NFS.readFileSync(NP.join(TMP, 'report.json'), 'utf8'));
+  const rows = rep.results;
+  const listed = NFS.readdirSync(BAKE).sort();
+  ok(r1.status === 0 && rows.every((v) => v.ok), 'the run held: three designs ok, motion sentences costing nothing', r1.stdout.trim().split('\n').slice(-1)[0]);
+  ok(listed.includes('a.orbtheme') && listed.includes('a.motion.json') && listed.includes('a.card.webp') && listed.includes('a.page.png'),
+    'a row whose meta came first writes .motion.json, .card.webp, .page.png beside the .orbtheme', listed.join(' '));
+  const mraw = NFS.readFileSync(NP.join(BAKE, 'a.motion.json'));
+  ok(mraw.toString('utf8') === META,
+    'the motion.json is the meta byte for byte, not a re-serialization');
+  ok(Buffer.compare(NFS.readFileSync(NP.join(BAKE, 'a.card.webp')), Buffer.from(CARD)) === 0, 'the card strip landed as the bytes that were posted');
+  ok(rows[0].motion === mraw.length + CARD.length + PAGEB.length, 'and the row names the whole byte-sum', String(rows[0].motion));
+  ok(!listed.some((f) => /^b\./.test(f) && !/\.orbtheme$/.test(f)) && /past the 1572864/.test(String(rows[1].motion)),
+    'a card one byte over cap: one sentence in the row, no strip file', JSON.stringify([rows[1].motion, listed.filter((f) => /^b\./.test(f))]));
+  ok(!listed.some((f) => /^c\./.test(f) && !/\.orbtheme$/.test(f)) && /no meta to speak for it/.test(String(rows[2].motion)),
+    'a strip before its meta: the same sentence-and-nothing-written deal', String(rows[2].motion));
+  ok(rows[1].ok === true && rows[2].ok === true, 'a dropped motion never fails a design that baked');
+  // run two: no --bake, so the door itself is shut (the first run's files go, to see clearly)
+  NFS.rmSync(BAKE, { recursive: true, force: true });
+  NFS.rmSync(NP.join(TMP, 'fake-log.json'), { force: true });
+  const r2 = run([], { FAKE_NOBAKE: '1' });
+  const log2 = JSON.parse(NFS.readFileSync(NP.join(TMP, 'fake-log.json'), 'utf8'));
+  const mp = log2.posts.filter((p) => /motion/.test(p.p));
+  ok(r2.status === 0 && mp.length === 6 && mp.every((p) => p.status === 400),
+    'with no --bake the motion door answers 400 to every part', JSON.stringify(mp.map((p) => p.status)));
+  const strays = [];
+  (function walk(d) { for (const e of NFS.readdirSync(d, { withFileTypes: true })) {
+    if (e.isDirectory()) walk(NP.join(d, e.name)); else if (/motion|\.card\.|\.page\./.test(e.name)) strays.push(e.name); } })(TMP);
+  ok(strays.length === 0, 'and the run left nothing motion-shaped anywhere', strays.join(' '));
+  NFS.rmSync(TMP, { recursive: true, force: true });
+}
+
+}
+stripChecks().then(() => {
+  console.log(fails ? fails + ' FAILED of ' + checked : 'all green (' + checked + ' checks)');
+  process.exit(fails ? 1 : 0);
+}, (e) => { console.log('FAIL strip recorder harness threw: ' + (e && e.stack)); process.exit(1); });

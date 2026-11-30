@@ -49,7 +49,7 @@ var runtimeCatalog = map[string]runtimeEntry{
 	"support@1":    {dir: "support@1"},
 	"baker@1":      {dir: "baker@1"},
 	"ui@1":         {dir: "ui@1"},     // the hub's look for an editor (D43 §4.2)
-	"theme@1":      {dir: "theme@1"},  // the editor services: send, session, preview, measure (theme-editor-kit-plan K1–K4)
+	"theme@1":      {dir: "theme@1"},  // the editor services: send, session, preview, motion, measure (theme-editor-kit-plan K1–K4)
 	"studio@1":     {dir: "studio@1"}, // the editor shell: frame, top bar, stage, toolbar, modals, Render (K6)
 	"maps@1":       {dir: "maps@1"},   // the OS maps' tool: tile reader, .orbmap writer, rasteriser (radar-plan §2.4)
 	"host@1":       {dir: "host@1"},   // the hosted editor: Orb Manager's page an app's module registers into (theme-editor-kit-plan §8)

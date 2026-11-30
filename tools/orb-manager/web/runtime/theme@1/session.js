@@ -459,8 +459,15 @@
       var body = Object.assign({}, doc, { saved: { extra: extra || {} } });
       var fresh = [];
       if (flags.assets) { body = JSON.parse(JSON.stringify(body)); fresh = await refify(body); }
-      var u = OrbTheme.hostUrl('/design/save') + app() + '&name=' + encodeURIComponent(name);
       var saveAs = asNew || (flags.designIds && (!api.opened || !api.opened.id));
+      /* R7 (motion-preview-design.md): a Save As from an opened design records its lineage, so the
+       * site can tell whose copy this is. The pair rides BEFORE the name: a query's order means
+       * nothing to the door, which reads `from` by name, and it means everything to the shape of a
+       * save's url, which ends as it always ended. A Save As of nothing opened — the first save of
+       * a new design — says no from at all, exactly as it did before R7. */
+      var from = flags.designIds && saveAs && api.opened && api.opened.id
+        ? '&from=' + encodeURIComponent(api.opened.id) : '';
+      var u = OrbTheme.hostUrl('/design/save') + app() + from + '&name=' + encodeURIComponent(name);
       // v1.9.7 (owner 2026-11-27, renaming renames): under a site, a save of the design this page
       // holds under another name says rename=1, and the site renames THAT design (its id, its
       // versions); a site that predates it reads no rename and answers as it always has
@@ -798,6 +805,25 @@
      * that fails costs one status line and nothing else: Send still bakes for itself. The design is
      * remembered as owed, and the next explicit save tries it again; a save that posts clears it. */
     var bakeOwed = {}, bakeGoing = null;        // owed: design id -> the newest version not yet posted
+    /* C-2 (motion-design.md §5): the motion strips beside the bake that stands kept, to the
+     * door beside the bake's, for whoever may keep this design's bake — the same session, so the
+     * same answer. The parts in the order the site reads them: the meta first as JSON, then each
+     * strip the recorder kept, typed by the meta rather than by the bytes. No Content-Type of
+     * ours: the browser sets the boundary. It never retries and it never speaks: the save and
+     * the kept bake already stand, and a motion that does not land means no motion until the
+     * next bake, which is a thing the author never sees. */
+    var postMotion = async function (m, credited, design, version) {
+      if (!m || !m.meta || typeof FormData !== 'function' || typeof Blob !== 'function') return false;
+      var fd = new FormData();
+      fd.append('meta', new Blob([JSON.stringify(m.meta)], { type: 'application/json' }));
+      ['card', 'page'].forEach(function (kind) {
+        var at = m.meta[kind], px = m[kind];
+        if (at && px && (at.type === 'webp' || at.type === 'png')) fd.append(kind, new Blob([px], { type: 'image/' + at.type }));
+      });
+      await fetch(OrbTheme.hostUrl('/theme/motion') + app() + '&design=' + encodeURIComponent(design) +
+        '&version=' + version + (credited ? '&kind=credited' : ''), { method: 'POST', body: fd });
+      return true;
+    };
     api.postBake = async function (entry, saved, quiet) {
       if (OrbTheme.hostInfo().kind !== 'web' || !host.bake || !entry || !entry.name) return false;
       var id = (saved && typeof saved.design === 'string' && saved.design) ||
@@ -811,7 +837,7 @@
       var credited = api.sharedName && api.sharedName !== own && api.sharedName.indexOf(NAME_SEP) > 0 ? api.sharedName : '';
       var was = api.sharedName;
       bakeGoing = (async function () {
-        var why = '';
+        var why = '', strips;         // strips: the motion this run recorded, once (undefined: not asked)
         for (var k = 0; k < (credited ? 2 : 1); k++) {
           var kind = credited ? (k ? 'credited' : 'own') : 'own', want = kind === 'credited' ? credited : own;
           api.sharedName = kind === 'credited' ? credited : null;   // the bake names itself off this
@@ -825,6 +851,16 @@
             var u = OrbTheme.hostUrl('/theme/bake') + app() + '&design=' + encodeURIComponent(id) +
               '&version=' + n + '&sha256=' + sha + (kind === 'credited' ? '&kind=credited' : '');
             await hubJson(u, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes });
+            /* C-2 (motion-design.md §5): beside a bake that stood, the motion strips, recorded
+             * once per run and re-posted for the credited round unchanged — the same session, so
+             * the same answer. What is said about a bake says nothing about them: this keep has no
+             * voice at all, and a motion that does not land is no motion until the next bake. */
+            if (strips === undefined) {
+              try {
+                strips = typeof host.motion === 'function' ? (await host.motion()) || null : null;
+              } catch (e) { strips = null; }
+            }
+            if (strips) { try { await postMotion(strips, kind === 'credited', id, n); } catch (e) { /* silent by ruling */ } }
             if (Number(bakeOwed[id] || 0) <= n) delete bakeOwed[id];   // only clears up to what this posted
           } catch (e) {
             why = err(e);

@@ -12,7 +12,7 @@ let fails = 0, checked = 0;
 const ok = (c, n, x) => { checked++; if (!c || process.env.VERBOSE) console.log((c ? 'PASS ' : 'FAIL ') + n + (x ? '  [' + x + ']' : '')); if (!c) fails++; };
 
 const svc = fs.readdirSync(path.join(RUNTIME, 'theme@1')).filter((f) => f.endsWith('.js')).sort();
-ok(svc.join() === 'measure.js,preview.js,send.js,session.js', 'the runtime serves the four editor services', svc.join());
+ok(svc.join() === 'measure.js,motion.js,preview.js,send.js,session.js', 'the runtime serves the five editor services', svc.join());
 const doc = fs.readFileSync(path.join(RUNTIME, 'host@1', 'page.html'), 'utf8');
 svc.forEach((f) => ok(doc.includes('<script src="/runtime/theme@1/' + f + '"></script>'), 'Orb Manager’s editor page loads ' + f));
 const dep = fs.readFileSync(path.join(__dirname, 'deploy_test_folder.py'), 'utf8');

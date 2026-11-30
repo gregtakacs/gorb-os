@@ -213,8 +213,38 @@ try{if(a&&a.version)v=a.version();}catch(e){}
 try{if(a&&a.slug)g=a.slug();}catch(e){}
 return post('/__runner/done',JSON.stringify({errors:errs,session:started,schema:s,version:v,slug:g}));
 }
+/* C-3 (motion-design §5): the motion strips beside a baked row, for the rebake backfill (R4):
+ * the same recorder an editor posts from, called once for the design that just baked, and three
+ * octet-stream posts mirroring the bake’s. Absent parts are not posted; a motion that lands
+ * nowhere is a sentence in the row and nothing else. It never fails a design that baked: the
+ * bake is the run’s business, the motion is the site’s. */
+function recordMotion(i,host,out){
+if(typeof host.motion!=='function'){out.motion='this runtime records no motion';return;}
+return Promise.resolve().then(function(){return host.motion();}).then(function(m){
+if(!m||!m.meta){out.motion='the recorder returned nothing';return;}
+var t=JSON.stringify(m.meta),parts=[],bad='';
+if(t.length>512){out.motion='the recorder’s meta was '+t.length+' B, past the 512 the door takes';return;}
+['card','page'].forEach(function(kind){
+var at=m.meta[kind],px=m[kind];
+if(at&&!px)bad='its meta names '+kind+' and there are no '+kind+' bytes';
+else if(px&&!at)bad='its '+kind+' bytes are named by no meta';
+else if(px)parts.push(kind);
+});
+if(bad){out.motion=bad;return;}
+if(!parts.length){out.motion='no motion';return;}   // meta naming no strip is not a motion: nothing is posted
+function next(list){
+if(!list.length){out.motion={meta:m.meta};return Promise.resolve();}   // the row's bytes are the runner's to count, at write time
+var kind=list[0];
+return post('/__runner/motion?i='+i+'&k='+kind,m[kind],'application/octet-stream')
+.then(function(){return next(list.slice(1));});
+}
+return post('/__runner/motion?i='+i+'&k=meta',t,'application/octet-stream')
+.then(function(){return next(parts);})
+.catch(function(e){out.motion='the runner would not take it: '+msg(e);});
+},function(e){out.motion='the recorder threw: '+msg(e);});
+}
 function one(d,i,api,host,bake){
-var out={i:i,name:d.name,ok:true,why:null,from:null,to:null,appVersion:null,stable:false,bake:null};
+var out={i:i,name:d.name,ok:true,why:null,from:null,to:null,appVersion:null,stable:false,bake:null,motion:null};
 return Promise.resolve().then(function(){
 var why=api.apply(clone(d.doc),'the migration runner');
 if(typeof why==='string')throw refuse(why);
@@ -232,7 +262,10 @@ return Promise.resolve().then(function(){return host.bake();}).then(function(b){
 if(b instanceof ArrayBuffer)b=new Uint8Array(b);
 if(!(b instanceof Uint8Array)){out.bake='the editor’s bake returned nothing';return;}
 out.bake=b.length;
-return post('/__runner/bake?i='+i,b,'application/octet-stream');
+return post('/__runner/bake?i='+i,b,'application/octet-stream').then(function(r){
+if(r&&r.ok===false)return;                    // the bytes never landed: there is nothing to ride beside
+return recordMotion(i,host,out);
+});
 },function(e){out.bake=msg(e);var ws=window.OrbStudio&&window.OrbStudio.words;out.bakeKey=(e&&e.code)||(ws&&ws.keyOf?ws.keyOf(out.bake):'')||'';});
  });
  });
@@ -271,7 +304,7 @@ const PROBE = PROBE_BASE.replace('__SAVE__', SAVE ? 'true' : 'false').replace('_
 
 // what the page posts back, and what the run saw: one object, because there is one page.
 const state = { requests: [], apis: [], results: {}, done: null, saved: null,
-  bakeErr: null, killed: '', kill: null };
+  bakeErr: null, motionNotes: [], motions: {}, killed: '', kill: null };
 
 const readTree = (root, rel) => {
   if (!rel || rel.split('/').some((s) => s === '' || s === '.' || s === '..')) return null;
@@ -306,6 +339,59 @@ function entryOf(res) {
 }
 const bakeNameOf = (d) => path.basename(d.file).replace(/\.[^.]*$/, '') + '.orbtheme';
 
+/* C-3 (motion-design §5): the motion parts a page posts for a baked row, and what the runner
+ * writes beside its .orbtheme. `<b>.motion.json` is the meta byte-for-byte as it arrived, and
+ * the strips take their extension from the type that meta names, so the site reads the meta
+ * first and never guesses. The caps are C-4's, held here as they are held at the site's door: a
+ * motion that breaks one is dropped whole, with the reason in the row's `motion` field, and a
+ * dropped motion never fails a design that baked. */
+const MOTION_META_MAX = 512;
+const MOTION_MAX = { card: 1572864, page: 4194304 };
+const motionBaseOf = (d) => bakeNameOf(d).replace(/\.orbtheme$/, '');
+// the meta member that lets a kind's bytes be written at all: it must name the kind and its type
+const motionNamed = (meta, kind) => {
+  const at = meta && typeof meta === 'object' ? meta[kind] : null;
+  return at && (at.type === 'webp' || at.type === 'png') && at.w === (kind === 'card' ? 288 : 466) ? at : null;
+};
+// every part of one row, held until that row's result arrives: motion.json plus the two strips
+function motionWrite(i, d, r) {
+  const m = state.motions[i];
+  if (!m) return;                                     // nothing posted: no motion, and no word about it
+  delete state.motions[i];
+  if (m.drop) { r.motion = m.drop; return; }          // the sentence says why, and nothing is written
+  const named = ['card', 'page'].filter((k) => !!motionNamed(m.meta, k));
+  const got = Object.keys(m.parts);
+  if (got.length !== named.length || !named.every((k) => m.parts[k])) {
+    r.motion = got.length || named.length
+      ? 'its parts and its meta do not name the same kinds'
+      : 'it named no strip at all';
+    return;
+  }
+  if (!Number.isInteger(m.meta.frames) || m.meta.frames < 2 || m.meta.frames > 48) {
+    r.motion = 'its meta names ' + m.meta.frames + ' frames, which is not 2 to 48'; return;
+  }
+  try {
+    const base = path.join(BAKE, motionBaseOf(d));
+    fs.mkdirSync(BAKE, { recursive: true });
+    fs.writeFileSync(base + '.motion.json', m.raw);
+    named.forEach((k) => fs.writeFileSync(base + '.' + k + '.' + m.meta[k].type, m.parts[k]));
+    r.motion = m.raw.length + named.reduce((t, k) => t + m.parts[k].length, 0);
+  } catch (e) {
+    r.motion = 'the strips could not be written';
+    state.motionNotes.push(d.name + ': the motion strips could not be written: ' + (e.message || e));
+    unlinkMotion(i);                                   // no half a motion left beside the bake
+  }
+}
+// a motion that could not be written whole leaves no pieces behind
+function unlinkMotion(i) {
+  const d = designs[i];
+  if (!d) return;
+  const base = path.join(BAKE, motionBaseOf(d));
+  ['.motion.json', '.card.webp', '.card.png', '.page.webp', '.page.png'].forEach((s) => {
+    try { fs.unlinkSync(base + s); } catch (e) { /* what was not written needs no unlink */ }
+  });
+}
+
 const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://127.0.0.1'), p = u.pathname;
   state.requests.push(req.method + ' ' + req.url);
@@ -313,7 +399,16 @@ const server = http.createServer((req, res) => {
   if (p.startsWith('/api/') || p.startsWith('/studio-api/')) state.apis.push(req.method + ' ' + p);
   if (req.method === 'POST' && p === '/__runner/result') {
     return withBody(req, (t) => {
-      try { const r = JSON.parse(t); if (r && Number.isInteger(r.i)) state.results[r.i] = r; } catch (e) { /* a result that cannot be read is no result */ }
+      try {
+        const r = JSON.parse(t);
+        if (r && Number.isInteger(r.i)) {
+          // C-3: fold the motion this row posted — byte-sum when the files wrote, a sentence when not
+          if (r.motion && typeof r.motion === 'object' && designs[r.i]) motionWrite(r.i, designs[r.i], r);
+          else if (r.motion && typeof r.motion === 'object') r.motion = 'motion file parts failed';
+          else { const held = state.motions[r.i]; if (held && held.drop) r.motion = held.drop; }
+          state.results[r.i] = r;
+        }
+      } catch (e) { /* a result that cannot be read is no result */ }
       json(res, 204, { ok: true });
     });
   }
@@ -326,6 +421,31 @@ const server = http.createServer((req, res) => {
         fs.writeFileSync(path.join(BAKE, bakeNameOf(d)), b);
         json(res, 200, { ok: true, bytes: b.length });
       } catch (e) { state.bakeErr = e.message || String(e); json(res, 500, { ok: false, error: state.bakeErr }); }
+    });
+  }
+  /* C-3 (motion-design §5): the motion parts a baked row rides, one octet-stream post each,
+   * mirroring the bake's. They are held until the row's result arrives, so the strip and its
+   * row stand or fall together; a part that breaks a cap drops the whole motion with a
+   * sentence, and the design stays ok exactly as it was. */
+  if (req.method === 'POST' && p === '/__runner/motion') {
+    const i = Number(u.searchParams.get('i')), k = u.searchParams.get('k'), d = designs[i];
+    return withRaw(req, (b) => {
+      if (!d || !BAKE || (k !== 'meta' && k !== 'card' && k !== 'page'))
+        return json(res, 400, { ok: false, error: 'no motion asked for' });
+      const m = state.motions[i] = state.motions[i] || { parts: {} };
+      if (m.drop) return json(res, 200, { ok: true, dropped: true });
+      if (k === 'meta') {
+        if (b.length > MOTION_META_MAX) { m.drop = 'the recorder’s meta was ' + b.length + ' B, past the 512 the door takes'; return json(res, 200, { ok: true, dropped: true }); }
+        try { m.raw = b; m.meta = JSON.parse(b.toString('utf8')); }
+        catch (e) { m.drop = 'the recorder’s meta was not JSON'; return json(res, 200, { ok: true, dropped: true }); }
+        if (!m.meta || typeof m.meta !== 'object') { m.drop = 'the recorder’s meta was not JSON'; return json(res, 200, { ok: true, dropped: true }); }
+        return json(res, 200, { ok: true });
+      }
+      // a strip before its meta, or one no meta names, or one past its cap: dropped as a whole
+      if (!m.meta || !motionNamed(m.meta, k)) { m.drop = 'the ' + k + ' strip arrived with no meta to speak for it'; return json(res, 200, { ok: true, dropped: true }); }
+      if (b.length > MOTION_MAX[k]) { m.drop = 'the ' + k + ' strip was ' + b.length + ' B, past the ' + MOTION_MAX[k] + ' the door takes'; return json(res, 200, { ok: true, dropped: true }); }
+      m.parts[k] = b;
+      json(res, 200, { ok: true, bytes: b.length });
     });
   }
   if (req.method === 'POST' && p === '/__runner/save') {
@@ -408,7 +528,7 @@ function openChrome(url) {
 const errors0 = () => (state.done && state.done.errors) || [];
 function verdict(d) {
   const v = { file: d.file, name: d.name, ok: false, why: null, from: null, to: null,
-    appVersion: null, stable: false, bake: null };
+    appVersion: null, stable: false, bake: null, motion: null };
   if (d.err) { v.why = d.err; return v; }
   const r = state.results[designs.indexOf(d)];
   if (!r) {
@@ -419,12 +539,13 @@ function verdict(d) {
     return v;
   }
   v.from = r.from; v.to = r.to; v.appVersion = r.appVersion; v.stable = !!r.stable; v.bake = r.bake; v.bakeKey = r.bakeKey || '';
+  v.motion = r.motion === undefined || r.motion === null ? null : r.motion;   // C-3: the row tells its own motion
   if (!r.ok) { v.why = r.why; return v; }
   if (!r.stable) { v.why = 'opened, but a second open and save changed it'; return v; }
   if (SCHEMA !== null && r.to !== null && r.to !== SCHEMA) {
     v.why = 'it reached schema ' + r.to + ', which is not this editor’s ' + SCHEMA; return v;
   }
-  if (BAKE && typeof r.bake !== 'number') { v.why = 'no bake: ' + r.bake; return v; }
+  if (BAKE && typeof r.bake !== 'number') { v.why = 'no bake: ' + r.bake; v.motion = null; return v; }   // R2: no bake, no motion
   v.ok = true; return v;
 }
 
@@ -453,10 +574,14 @@ async function main() {
       if (!v.ok) { console.log('FAIL ' + v.name + ': ' + v.why); exit = 1; continue; }
       k++;
       console.log('ok   ' + v.name + ': schema ' + v.from + ' -> ' + v.to + ', saved as ' + v.appVersion + ', stable'
-        + (BAKE ? ', baked ' + v.bake + ' B' : ''));
+        + (BAKE ? ', baked ' + v.bake + ' B' : '')
+        // C-3: the ok line tells the motion beside the bake — byte-sum, or the sentence why not
+        + (BAKE ? (typeof v.motion === 'number' ? ', motion ' + v.motion + ' B' : ', motion: ' + (v.motion || 'no motion')) : ''));
     }
     console.log('migrated ' + k + ' of ' + designs.length + ' designs');
     if (BAKE && state.bakeErr) { console.log('FAIL bake: the baked bytes could not be written: ' + state.bakeErr); exit = 1; }
+  // a motion that would not write is a note, not a verdict: the bake and the migration stand
+  state.motionNotes.forEach((l) => console.log('note motion: ' + l));
   }
   if (errors.length) console.log('note: the page said: ' + errors.join(' | '));
   if (REPORT) {

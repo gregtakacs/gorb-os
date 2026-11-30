@@ -573,6 +573,29 @@
       { name: CW('clock.role-lume'), hex: hands.map(function (c) { return hex(c.lume); }).filter(Boolean)[0] || dc('mint'), role: 'lume' }];
   }
 
+  /* The Panel layers of the watch the class holds, at a posed time and a gear step, as the
+   * class's own drawPanel builds them: forced to Panel, nothing hidden, and the bake's face
+   * rather than the stage's eye (D43 P5d.3d), so parts the author switched off for a look still
+   * wear their pixels. The strip recorder (theme@1/motion) draws each frame through these. */
+  function panelLayers(date, gearStep) {
+    var Ee = E(), bk = root.GorbBake;
+    if (!Ee || !Ee.composeLayers || !bk || !bk.panelPlate || !ctl || !ctl.base) return null;
+    var fc = ctl.face();
+    if (!fc) return null;
+    var n = (ctl.gt || []).length, gt = n ? ctl.gt[Math.abs(gearStep | 0) % n] : null;
+    if (!gt) gt = (ctl.gt || []).filter(Boolean)[0];
+    if (!gt) return null;
+    var L = Ee.composeLayers(ctl.base, gt, fc, date, {});
+    /* balanced on the pixels read, as the bake balances them (wbPix); the live band bottom
+     * first, hand runs as truncated sprites, lifted faces as still rows (D43 P4b) */
+    var px = function (cv) { return ctl.wbPix(cv.getContext('2d').getImageData(0, 0, 466, 466).data); };
+    return {
+      under: px(L.under), keep: ctl.plainWheelMask(fc, date),
+      live: (L.live && L.live.length ? L.live : [{ canvas: L.hands, still: false }]).map(function (l) { return { px: px(l.canvas), still: !!l.still }; }),
+      top: px(L.top),
+    };
+  }
+
   /* ---- what the host asks of the clock ---- */
   var presets = function () { return root.WatchEngine ? Object.keys(root.WatchEngine.PRESETS) : []; };
   // the host's status line (setup's say): the class's own status is not drawn by the hosted page
@@ -673,6 +696,35 @@
         if (!bytes) { var said = String(ctl._quietLast || CW('clock.the-bake-did-not-finish')).replace(/^Not baked: /, ''); throw clockRefusal('clock.bake-refused', { why: said }, said); }
         return { bytes: bytes };
       } finally { clearInterval(pump); }
+    },
+    /* C-1 (motion-design.md §5): the motion strips of the watch the host holds, recorded off the
+     * same settled movement the bake was made from. It never throws and never rejects: null is
+     * both "nothing recorded" and the answer an editor with no recorder always gives, and the
+     * save, the bake and the still picture go on exactly as they did without it. */
+    motion: async function () {
+      var recorder = root.OrbTheme && root.OrbTheme.stripRecorder;
+      try {
+        // Rebake all records at boot, before any pane has drawn and made the controller (as bake does)
+        if (!ctl) ensure(host);
+        if (typeof recorder !== 'function') return null;   // an older release: no recorder loaded
+        await ctl.__mount;
+        // the bake's own settle pump: the class rebuilds its movement only from
+        // componentDidUpdate, which the hosted editor runs when a pane draws, and a recording
+        // must not wait on the page drawing (the same reason the bake drives it itself)
+        var pump = setInterval(function () { try { ctl.componentDidUpdate(); } catch (e) { /* the recorder says nothing */ } }, 40);
+        try {
+          var moved = Date.now(), seen = -1;
+          while (!ctl.settled3() || ctl.rendering) {
+            var n = (ctl.gt || []).filter(Boolean).length;
+            if (n !== seen) { seen = n; moved = Date.now(); }
+            // the bake's patience and no more: a movement that stops drawing has nothing to
+            // record, and the bake that follows it has the words for why it stopped
+            if (Date.now() - moved > root.ClockHost.STALL_MS) return null;
+            await new Promise(function (r) { setTimeout(r, 250); });
+          }
+          return await recorder({ rates: function () { return ctl._ratePair(); }, layersFor: panelLayers });
+        } finally { clearInterval(pump); }
+      } catch (e) { return null; }
     },
     // the fit: the clock's own rows and its pace model (_devPace), not the host's sampling
     // Your colours (§5): the addresses' reads and writes, the six roles, the seed

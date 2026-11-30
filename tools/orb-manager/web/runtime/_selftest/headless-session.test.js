@@ -826,6 +826,108 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     location.pathname = ON_HUB;
   }
 
+  // ---- C-2 (motion-design.md §5): the strips beside the bake that stands kept ----
+  {
+    const WEB = { kind: 'web', api: '/studio-api', designIds: true };
+    const keepVer = window.__ORB_APP, keepFetch = global.fetch;
+    window.__ORB_APP = { slug: 'tint', version: 'v1.0.0' };
+    sstore.clear(); store.clear(); fh.drafts.clear(); fh.themes.clear(); fh.ids.clear(); fh.calls.length = 0; fh.refuse = null;
+    global.GorbHost = WEB; location.pathname = '/v1.0.0/'; location.search = '';
+    const ID = 'abcdefghijklmnopqrstuv';
+    const G3 = require(path.join(__dirname, '..', 'baker@1', 'orbtheme-baker.js'));
+    const doc2 = (c) => ({ format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v1.0.0', color: c, size: 5 });
+    const wb3 = (nm) => G3.writeBundle3({ name: nm, design: new TextEncoder().encode(JSON.stringify(doc2('teal'))),
+      sections: [{ slug: 'tint', elements: [], scalars: {}, sprites: [], art: new Uint8Array(16) }] }).bytes;
+    const STRIPS = { card: new Uint8Array([1, 2, 3, 4, 5]), page: new Uint8Array([9, 8, 7]),
+      meta: { frames: 4, fps: 1, ms: 4000, card: { w: 288, type: 'webp' }, page: { w: 466, type: 'png' } } };
+    let mot = [], asked = [], bakeAns = 0, motionAns = 0;
+    // postBake runs its round detached behind the save, like the BF9 bake does: let it land
+    const settle = async (n) => { for (let i = 0; i < (n || 8); i++) await new Promise((r) => setTimeout(r, 0)); };
+    global.fetch = async (url, o) => {
+      const u = String(url);
+      if (u.startsWith('/studio-api/theme/motion')) { asked.push({ u, o }); return { ok: !motionAns, status: motionAns || 200, json: async () => ({ ok: false, error: 'the site would not take it' }) }; }
+      if (u.startsWith('/studio-api/theme/bake')) { asked.push({ u, o }); return { ok: !bakeAns, status: bakeAns || 200, json: async () => (bakeAns ? { ok: false, error: 'the site would not take it' } : { ok: true }) }; }
+      return fh.fetch(u.replace(/^\/studio-api/, '/api'), o);
+    };
+    const parts = (o) => Promise.all(Array.from(o.body, async (p) => ({ name: p[0], type: p[1] && p[1].type, bytes: new Uint8Array(await p[1].arrayBuffer()) })));
+    const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+    const motAsked = () => asked.filter((a) => /theme\/motion/.test(a.u));
+    const app = mk({ bake: async () => { mot.push('bake'); return wb3(app.ses.bakeName('One') || 'One'); }, motion: async () => { mot.push('motion'); return STRIPS; } });
+    const p1 = await app.ses.postBake({ name: 'One' }, { design: ID, version: 7 }, true);
+    await settle();
+    const m1 = motAsked();
+    ok(p1 === true && m1.length === 1, 'the bake that stood was followed by one motion post');
+    ok(m1[0] && m1[0].u === '/studio-api/theme/motion?app=tint&design=' + ID + '&version=7', 'to the door beside the bake\u2019s, keyed by design and version', m1[0] && m1[0].u);
+    const q1 = m1[0] && m1[0].o;
+    ok(q1 && q1.method === 'POST' && q1.body instanceof FormData && !(q1.headers && Object.keys(q1.headers).some((h) => /^content-type$/i.test(h))),
+      'a POST with a FormData body and no Content-Type of ours');
+    const pr1 = q1 && await parts(q1);
+    ok(pr1 && pr1.map((p) => p.name).join() === 'meta,card,page', 'the parts ride in the order the site reads them', pr1 && pr1.map((p) => p.name).join());
+    ok(pr1 && pr1[0].type === 'application/json' && JSON.stringify(JSON.parse(String(await new Response(pr1[0].bytes).text()))) === JSON.stringify(STRIPS.meta),
+      'the meta first, as the recorder wrote it');
+    ok(pr1 && pr1[1].type === 'image/webp' && same(pr1[1].bytes, STRIPS.card) && pr1[2].type === 'image/png' && same(pr1[2].bytes, STRIPS.page),
+      'each strip typed by the meta, not by its bytes');
+    // a shared design: the credited bake is followed by the same strips, re-posted untouched
+    app.ses.apply(Object.assign(doc2('teal'), { shared: { name: 'One by @greg' } }), 'the shared design');
+    const p2 = await app.ses.postBake({ name: 'One' }, { design: ID, version: 8 }, true);
+    await settle();
+    const m2 = motAsked();
+    ok(p2 === true && m2.length === 3 && !/&kind=/.test(m2[1].u) && /&kind=credited$/.test(m2[2].u),
+      'the credited round posts its own motion, and the credited url says so', JSON.stringify(m2 && m2.map((a) => a.u.slice(-24))));
+    ok(m2[2].u === '/studio-api/theme/motion?app=tint&design=' + ID + '&version=8&kind=credited', 'keyed the same way, kind last', m2[2].u);
+    ok(mot.filter((x) => x === 'motion').length === 2, 'the recorder ran once per bake run, not once per round', String(mot.length));
+    const prA = await parts(m2[1].o), prB = await parts(m2[2].o);
+    ok(prA[1].bytes.length === 5 && prB[1].bytes.length === 5 && prA.map((p) => p.name + p.type).join() === prB.map((p) => p.name + p.type).join(),
+      'and the credited post carries the same strips, not a second recording');
+    // silent as stone: 403, 409, 500 cost nothing; no motion, no post; a dead recorder says no word
+    const sw = (n) => { motionAns = n; asked.length = 0; };
+    const w1 = mk({ bake: async () => wb3('One'), motion: async () => STRIPS });
+    const sRes = [];
+    for (const st of [403, 409, 500]) { sw(st); const r = await w1.ses.postBake({ name: 'One' }, { design: ID, version: 9 }, true); await settle(); sRes.push([r, motAsked().length, w1.state.status]); }
+    ok(sRes.every(([r, n]) => r === true && n === 1) && sRes.every(([, , line]) => line === ''),
+      'a refused motion post is silent: the bake stands, the save never hears of it', JSON.stringify(sRes.map(([r, n]) => [r, n])));
+    sw(0); bakeAns = 500; asked.length = 0;
+    const w2 = mk({ bake: async () => wb3('One'), motion: async () => STRIPS });
+    const r2 = await w2.ses.postBake({ name: 'One' }, { design: ID, version: 9 }); await settle();
+    ok(r2 && motAsked().length === 0 && said(w2.state.status) === 'session.couldn-t-prepare-the-quick',
+      'a bake the site refused posts no motion beside it');
+    bakeAns = 0; asked.length = 0;
+    const w3 = mk({ bake: async () => wb3('One') });
+    const r3 = await w3.ses.postBake({ name: 'One' }, { design: ID, version: 9 }); await settle();
+    ok(r3 && motAsked().length === 0,
+      'an app with no recorder posts nothing motion-shaped and the bake is unharmed');
+    const w4 = mk({ bake: async () => wb3('One'), motion: async () => { throw new Error('the recorder fell over'); } });
+    const r4 = await w4.ses.postBake({ name: 'One' }, { design: ID, version: 9 }); await settle();
+    ok(r4 && motAsked().length === 0,
+      'and a recorder that throws costs nothing either');
+    const w5 = mk({ bake: async () => wb3('One'), motion: async () => null });
+    const r5 = await w5.ses.postBake({ name: 'One' }, { design: ID, version: 9 }); await settle();
+    ok(r5 && motAsked().length === 0 && said(w5.state.status) === '',
+      'a recorder that answers null (an encode that failed) posts nothing, and the bake stands');
+    global.fetch = keepFetch; window.__ORB_APP = keepVer; delete global.GorbHost; location.pathname = ON_HUB;
+  }
+
+  // ---- R7 (motion-preview-design.md): a Save As from an opened design names its source ----
+  {
+    const WEB = { kind: 'web', api: '/studio-api', designIds: true };
+    sstore.clear(); store.clear(); fh.drafts.clear(); fh.themes.clear(); fh.ids.clear(); fh.calls.length = 0;
+    global.GorbHost = WEB; location.pathname = '/v1.0.0/'; location.search = '';
+    const keepVer = window.__ORB_APP; window.__ORB_APP = { slug: 'tint', version: 'v1.0.0' };
+    global.fetch = (url, o) => fh.fetch(String(url).replace(/^\/studio-api/, '/api'), o);
+    const ID2 = 'zyxwvutsrqponmlkjihgfe';
+    const dsg = (c) => ({ format: 'wc-design', schema: 1, app: 'tint', appVersion: 'v1.0.0', color: c, size: 5 });
+    const a = mk(); a.ses.opened = { id: ID2, name: 'One' };
+    ok(await a.ses.saveAs({ name: 'Copy', doc: dsg('teal') }), 'a Save As from an opened design saves');
+    const su = fh.calls.filter((u) => /design\/save/.test(u)).slice(-1)[0];
+    ok(su.includes('&saveAs=1') && su.includes('&from=' + ID2), 'and the url carries the lineage pair: saveAs and from, beside the name', su);
+    ok(/&name=Copy&saveAs=1$/.test(su), 'the url still ends exactly the way every save url ended', su.slice(-30));
+    const b = mk();
+    ok(await b.ses.saveDraft({ name: 'Fresh', doc: dsg('teal') }), 'the first save of a new design saves');
+    const su2 = fh.calls.filter((u) => /design\/save/.test(u)).slice(-1)[0];
+    ok(su2 === '/api/design/save?app=tint&name=Fresh&saveAs=1', 'nothing opened: the old url, exactly, with no from at all', su2);
+    window.__ORB_APP = keepVer; delete global.GorbHost; location.pathname = ON_HUB;
+  }
+
   console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.log('FAIL threw: ' + (e && e.stack || e)); process.exit(1); });

@@ -641,6 +641,10 @@
       },
       // a failed bake throws its own reason, so Rebake all names it rather than a stale status line
       bake: async function () { var r = await bakeNow(); if (!r) throw new Error(bakeWhy || W('host.the-bake-did-not-finish')); return r.bytes; },
+      // C-1 (motion-design.md §5): the app's recorder, relayed the way bake is and left off
+      // altogether for an app that has none — an editor release without it never posts. Unlike
+      // a bake, it is never a failure: what it does not record, it answers null for.
+      motion: typeof A.motion === 'function' ? async function () { try { return await A.motion(); } catch (e) { return null; } } : null,
     };
     var ses = R.useMemo(function () { return T.session(CFG); }, []);
     // the migration seam (design §6.5 point 4): check-migrations injects window.GorbRunner before

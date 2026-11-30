@@ -46,10 +46,11 @@ const ok = (c, n, x) => {
 };
 
 // PART 2
-/* the scratch editor. One page, five holes: @MIGRATE@ the steps, @CONTENT@ and @APPLY@ the
- * host's own two halves of a design, @READY@ the start check, @BAKE@ the bake, and @STAMP@
- * the schema written into orb-app.js. The host keeps {color, size} in a plain object; step 1
- * adds size, step 2 renames colour. Variants fill the holes; the page never changes. */
+/* the scratch editor. One page, six holes: @MIGRATE@ the steps, @CONTENT@ and @APPLY@ the
+ * host's own two halves of a design, @READY@ the start check, @BAKE@ the bake, @MOTION@ the
+ * host's motion recorder (nothing by default, so only the C-3 check gives the editor one), and
+ * @STAMP@ the schema written into orb-app.js. The host keeps {color, size} in a plain object;
+ * step 1 adds size, step 2 renames colour. Variants fill the holes; the page never changes. */
 const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><title>tint</title></head><body>
 <div id="out"></div>
@@ -70,7 +71,8 @@ var api = OrbTheme.session({
   migrate: function () { return @MIGRATE@; },
   content: async function () { return @CONTENT@; },
   apply: function (doc) { return @APPLY@; },
-  bake: async function () { return @BAKE@; }
+  bake: async function () { return @BAKE@; },
+  motion: @MOTION@
 });
 api.boot().catch(function () {});
 window.__status = function () { return status; };
@@ -80,10 +82,18 @@ const STEPS = "{ 1: function (o) { o.size = 10; return o; }, 2: function (o) { o
 const CONTENT = "{color: design.color, size: design.size}";
 const APPLY = "typeof doc.color === 'string' ? (design = {color: doc.color, size: doc.size}, null) : 'that design names no color'";
 const BAKE = "new TextEncoder().encode('BAKED:' + design.color)";
+/* C-2's shape, worn by the scratch editor's host: a recorder that answers the strip bytes the
+ * runner's door is meant to take, so check 12 sees them land beside the .orbtheme. The small
+ * fake here is the editor's own answer, not the real recorder (headless-motion owns that). */
+const MOTION = `(function () {
+  var meta = {frames: 4, fps: 1, ms: 4000, card: {w: 288, type: 'webp'}, page: {w: 466, type: 'png'}};
+  var bytes = function (n, v) { var a = new Uint8Array(n); for (var i = 0; i < n; i++) a[i] = (i * 7 + v) % 251; return a; };
+  return { meta: meta, card: bytes(40, 1), page: bytes(64, 2) };
+})`;
 function editorDir(name, holes) {
   const dir = path.join(TMP, name);
   fs.mkdirSync(dir, { recursive: true });
-  const h = Object.assign({ MIGRATE: STEPS, CONTENT, APPLY, READY: 'true', BAKE, STAMP: '3' }, holes);
+  const h = Object.assign({ MIGRATE: STEPS, CONTENT, APPLY, READY: 'true', BAKE, MOTION: 'null', STAMP: '3' }, holes);
   fs.writeFileSync(path.join(dir, 'index.html'), PAGE.replace(/@([A-Z]+)@/g, (m, k) => h[k]));
   fs.writeFileSync(path.join(dir, 'editor.json'),
     JSON.stringify({ editor: 1, entry: 'index.html', runtime: ['theme@1'], schema: +h.STAMP }));
@@ -248,6 +258,32 @@ const why = (r) => (r && r.why) || '';
     const r = await run(ed, [a], 'c10');
     ok(r.code === 1 && /never became ready/.test(r.out), '10 never became ready', r.out.slice(0, 200));
     ok(r.secs < 60, '10 in under 60 s wall', r.secs.toFixed(1) + ' s');
+  });
+
+  // 12. C-3: an editor that records motion lands its parts beside the bake it baked with
+  await check('12', async () => {
+    const ed = editorDir('c12', { MOTION });
+    const a = design(ed, 'moving.orbdesign', D(3, 'v1.3.0', { color: 'red', size: 10 }));
+    const out = path.join(TMP, 'c12-bake');
+    const r = await run(ed, ['--bake', out, a], 'c12');
+    const row = named(r.report, 'moving.orbdesign');
+    const listed = (() => { try { return fs.readdirSync(out).sort(); } catch (e) { return []; } })();
+    ok(r.code === 0 && row && row.ok === true && listed.join(' ') === 'moving.card.webp moving.motion.json moving.orbtheme moving.page.png',
+      '12 the strips ride beside the .orbtheme, named for their kinds', listed.join(' ') + ' ' + r.out.slice(0, 200));
+    let meta = null;
+    try { meta = JSON.parse(fs.readFileSync(path.join(out, 'moving.motion.json'), 'utf8')); } catch (e) { /* none */ }
+    ok(meta && meta.frames === 4 && meta.card.w === 288 && meta.card.type === 'webp' && meta.page.w === 466 && meta.page.type === 'png',
+      '12 the motion.json is the meta the recorder wrote', JSON.stringify(meta));
+    const sum = (() => { try { return fs.statSync(path.join(out, 'moving.motion.json')).size + fs.statSync(path.join(out, 'moving.card.webp')).size + fs.statSync(path.join(out, 'moving.page.png')).size; } catch (e) { return -1; } })();
+    ok(row && row.motion === sum && sum === 40 + 64 + JSON.stringify(meta).length,
+      '12 and the row names the whole byte-sum', JSON.stringify([row && row.motion, sum]));
+    const ed2 = editorDir('c12b', { MOTION: MOTION.replace('bytes(40, 1)', 'new Uint8Array(1572865)') });
+    const b = design(ed2, 'big.orbdesign', D(3, 'v1.3.0', { color: 'red', size: 10 }));
+    const r2 = await run(ed2, ['--bake', path.join(TMP, 'c12bb'), b], 'c12b');
+    const row2 = named(r2.report, 'big.orbdesign');
+    const listed2 = (() => { try { return fs.readdirSync(path.join(TMP, 'c12bb')).sort(); } catch (e) { return []; } })();
+    ok(r2.code === 0 && row2 && row2.ok === true && listed2.join(' ') === 'big.orbtheme' && /past the 1572864/.test(String(row2.motion)),
+      '12 a strip over C-4’s cap is one sentence and no file, and the design still bakes', JSON.stringify([row2 && row2.motion, listed2]));
   });
 
   // 11. and nothing in any of it asked a hub: the report's requests name every API call seen

@@ -318,7 +318,8 @@ def main():
         return out
     fns = bodies(js)
     gated = ["authView", "homeTip", "loadStatus", "pageBox", "pairedDraw"]
-    users = sorted(n for n, b in fns.items() if re.search(r"\bHOSTED\b", b))
+    # editor reads it only to pick the map's tile URL (checked below); it gates no feature
+    users = sorted(n for n, b in fns.items() if n != "editor" and re.search(r"\bHOSTED\b", b))
     check(all(n in fns for n in gated + ["orbFetch", "orbSign"]),
           "om-settings §7: the gated functions and the signing path are all found as top-level functions")
     check(users == gated, "om-settings §7: HOSTED gates exactly %s; it is read in %s" % (gated, users))
@@ -347,6 +348,13 @@ def main():
               "orb.settings.removed-manager", "orb.settings.page-in-manager"):
         check('W("%s"' % k in src and k in words and "\u2014" not in words[k]["text"],
               "om-settings §7: the word %s is named in the page and in words.en.json, with no em dash" % k)
+
+    # hosted, the map's tiles come through Orb Manager (the settings origin sends no Referer,
+    # which OpenStreetMap's tile policy blocks); on a phone the page asks OpenStreetMap itself
+    check('L.tileLayer(HOSTED ? "/orb-tiles/{z}/{x}/{y}.png" : '
+          '"https://tile.openstreetmap.org/{z}/{x}/{y}.png",' in src
+          and src.count("tile.openstreetmap.org") == 1 and src.count("/orb-tiles/") == 1,
+          "om-settings: hosted, the map's tiles come from the same-origin /orb-tiles relay; unhosted, from OpenStreetMap")
 
     if fails:
         for f in fails:

@@ -155,6 +155,8 @@ type Server struct {
 	held heldState
 	// maps is the map tool's tile forwarder and its source (maps.go, radar-plan §2.4).
 	maps mapsFwd
+	// tiles is the hosted settings page's OpenStreetMap relay (tiles.go).
+	tiles tileRelay
 	// fetchEditor is D37's seam onto one app's editor region. nil means "dial the
 	// device", which is what every hub built by main does; a test sets it to stand a
 	// board in for the network. See fetchEditor and editorFetchFn in editor.go.
@@ -647,6 +649,7 @@ func main() {
 		dir := filepath.Join(filepath.Dir(sp), "cache")
 		s.planeCache = diskCache{dir: filepath.Join(dir, "planes"), max: 400}
 		s.editorCache = diskCache{dir: filepath.Join(dir, "editors"), max: 16}
+		s.tiles.dir = filepath.Join(dir, "tiles")
 	}
 	// One dial scheduler for the whole hub. The four clients below share it, so an
 	// orb is dialed by at most one of them at a time however many want it — which

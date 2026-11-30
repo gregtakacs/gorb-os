@@ -113,13 +113,13 @@ func (s *Server) settingsScoped(tok, mac string) bool {
 }
 
 // settingsCSP is the policy every response from a settings Host wears (design §4.4): what the
-// page needs on a phone (Leaflet from unpkg, OSM raster tiles, any https map source for Make
-// maps) and nothing that lets it frame, embed, post a form or move its base. The framing
+// page needs (Leaflet from unpkg, its map tiles from the hub's own /orb-tiles relay, any
+// https map source for Make maps) and nothing that lets it frame, embed, post a form or move its base. The framing
 // clause is the editor listener's: only the hub page may show it.
 func settingsCSP(controlPort int) string {
 	return "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; " +
 		"style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: " +
-		"https://tile.openstreetmap.org https://unpkg.com; font-src 'self' data:; connect-src 'self' https:; " +
+		"https://unpkg.com; font-src 'self' data:; connect-src 'self' https:; " +
 		"worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; " +
 		editorFrameAncestors(controlPort)
 }
@@ -235,6 +235,8 @@ func (s *Server) serveSettings(w http.ResponseWriter, r *http.Request, mac strin
 		s.settingsStatic(w, r, mac, p)
 	case strings.HasPrefix(p, "/api/v1/"):
 		s.settingsRelay(w, r, mac)
+	case strings.HasPrefix(p, tilesPrefix):
+		s.settingsTile(w, r, mac)
 	default:
 		// A path this Host does not serve. 404, not 403: there is no route here to disclose,
 		// and nothing dials.

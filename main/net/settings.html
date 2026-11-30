@@ -1412,7 +1412,7 @@ function editor(row, title, cur, isPlace, store) {
     map.textContent = "";
     var at = cur && cur.set ? [cur.lat, cur.lon] : [20, 0];
     lmap = L.map(map, { attributionControl: true }).setView(at, cur && cur.set ? 9 : 2);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    L.tileLayer(HOSTED ? "/orb-tiles/{z}/{x}/{y}.png" : "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
                 { maxZoom: 18, attribution: W("orb.settings.map-credit") }).addTo(lmap);
     if (cur && cur.set) pin = L.marker(at).addTo(lmap);
     lmap.on("click", function (e) { propose(e.latlng.lat, e.latlng.lng); });

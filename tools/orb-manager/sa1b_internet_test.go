@@ -117,6 +117,7 @@ func TestTheHomeMapLivesOnTheOrbSettingsPage(t *testing.T) {
 	for _, want := range []string{
 		`var LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.";`,
 		`"https://tile.openstreetmap.org/{z}/{x}/{y}.png"`,
+		`HOSTED ? "/orb-tiles/{z}/{x}/{y}.png"`,
 		`lmap.on("click", function (e) { propose(e.latlng.lat, e.latlng.lng); });`, // a click on the map is still a way to name a place
 	} {
 		if !strings.Contains(page, want) {
@@ -134,7 +135,7 @@ func TestTheHomeMapLivesOnTheOrbSettingsPage(t *testing.T) {
 	for _, clause := range []string{
 		"script-src 'self' 'unsafe-inline' https://unpkg.com;",
 		"style-src 'self' 'unsafe-inline' https://unpkg.com;",
-		"img-src 'self' data: blob: https://tile.openstreetmap.org https://unpkg.com;",
+		"img-src 'self' data: blob: https://unpkg.com;",
 	} {
 		if !strings.Contains(csp, clause) {
 			t.Errorf("the settings document's CSP does not carry %q — the page's home map cannot load under it: %s", clause, csp)

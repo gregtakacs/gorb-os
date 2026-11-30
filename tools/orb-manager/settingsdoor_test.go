@@ -498,7 +498,7 @@ func TestSettingsDocument(t *testing.T) {
 		}
 		want := "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; " +
 			"style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: " +
-			"https://tile.openstreetmap.org https://unpkg.com; font-src 'self' data:; connect-src 'self' https:; " +
+			"https://unpkg.com; font-src 'self' data:; connect-src 'self' https:; " +
 			"worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; " +
 			"frame-ancestors 'self' http://127.0.0.1:" + strconv.Itoa(h.s.controlPort) + " http://localhost:" + strconv.Itoa(h.s.controlPort)
 		if got := rec.Header().Get("Content-Security-Policy"); got != want {

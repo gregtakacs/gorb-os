@@ -59,7 +59,7 @@ button.danger{background:none;border-color:var(--danger);color:var(--danger)}
 button.danger:hover{background:var(--bad-bg)}
 button.danger:disabled{opacity:.45;cursor:not-allowed}
 .row{display:flex;gap:10px;align-items:center;margin:12px 0}
-.log{background:var(--well);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;min-height:64px;max-height:260px;overflow:auto;font:12px/1.45 var(--mono);white-space:pre-wrap;color:var(--fg)}
+.log{background:var(--well);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;min-height:64px;max-height:260px;overflow:auto;font:12px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
 .buildlist{color:var(--mut);font-size:12px;font-family:var(--mono);margin:6px 0}
 .bar{height:6px;background:var(--well);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;margin:6px 0}
 .bar>div{height:100%;width:0;background:var(--acc);transition:width .2s}
@@ -276,7 +276,7 @@ body:has(.mask:not([hidden])){overflow:hidden}
 /* The reset dialog's boxes keep their size: a long label beside one must not
    squeeze it to a dot (input's min-width:0 lets a flex row do exactly that). */
 #rt-mask label.check>input{flex:none}
-.dialog{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;width:min(430px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto}
+.dialog{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px 22px;width:min(430px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto;overflow-wrap:anywhere}
 .dialog.wide{width:min(640px,calc(100vw - 40px))}
 @media (max-width:640px){.grid{grid-template-columns:minmax(0,1fr)}}
 .dialog h3{margin:0 0 6px;font-size:16px}

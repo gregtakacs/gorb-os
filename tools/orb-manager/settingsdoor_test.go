@@ -840,7 +840,6 @@ func TestSettingsShimLook(t *testing.T) {
 	for _, want := range []string{
 		`window.orbHosted=Object.freeze({v:1,by:"orb-manager"})`,
 		`document.documentElement.setAttribute("data-theme",L)`,
-		`localStorage.setItem("orblook",L)`,
 		`new Request(i,o)`, `q.headers.set(H,T)`, `H='X-Orb-Settings'`,
 		`X.prototype.open=`, `X.prototype.send=`, `setRequestHeader(H,T)`,
 		`p.headers.get("X-Orb-Settings-Pair")==="needed"`,
@@ -849,6 +848,10 @@ func TestSettingsShimLook(t *testing.T) {
 		if !strings.Contains(shim, want) {
 			t.Errorf("the shim lacks %s", want)
 		}
+	}
+	// Orb Manager's look is worn, never stored in the orb page's origin (owner 2026-11-30)
+	if strings.Contains(shim, "localStorage") {
+		t.Errorf("the shim writes the page's storage: %s", shim)
 	}
 	// On the door: ?look= hostile values are dropped, good ones kept.
 	h := settingsHubWith(t, newSettingsFake(), true)

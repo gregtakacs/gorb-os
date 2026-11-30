@@ -1603,6 +1603,19 @@ function settingsViewShown(on) {
   frame.addEventListener("load", () => { $("#mn-settings-veil").hidden = true; });
 })();
 
+// Orb Manager's look reaches the orb's page while it is open: the page has no switch of its own
+// inside Orb Manager (owner 2026-11-30), so a flip of the hub's switch is sent to the one window
+// this page framed, on the origin it opened.
+(function settingsLook() {
+  const T = window.OrbUI && window.OrbUI.theme;
+  if (!T) return;
+  T.on((look) => {
+    const frame = $("#mn-settings-frame");
+    if (!frame || !settingsOrigin || !frame.contentWindow) return;
+    frame.contentWindow.postMessage({ orbSettings: "look", look: look === "dark" ? "dark" : "light" }, settingsOrigin);
+  });
+})();
+
 // The one message the framed page may send the hub page: its relay said this hub is
 // no longer paired. Only the window this page framed, on the origin this page opened,
 // is heard, and only that one exact value; nothing else in the message is read.

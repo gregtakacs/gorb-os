@@ -389,8 +389,7 @@ func settingsShim(tok, look string) []byte {
 		",H='" + settingsTokenHeader + "',O=location.origin,F=window.fetch,X=window.XMLHttpRequest" +
 		",XO=X.prototype.open,XS=X.prototype.send;" +
 		"window.orbHosted=Object.freeze({v:1,by:\"orb-manager\"});" +
-		"if(L){document.documentElement.setAttribute(\"data-theme\",L);" +
-		"try{localStorage.setItem(\"orblook\",L)}catch(e){}}" +
+		"if(L){document.documentElement.setAttribute(\"data-theme\",L);}" +
 		"window.fetch=function(i,o){var q=new Request(i,o);" +
 		"try{if(new URL(q.url,location.href).origin===O)q.headers.set(H,T);}catch(e){}" +
 		"return F.call(this,q).then(function(p){try{if(p.headers.get(\"X-Orb-Settings-Pair\")===\"needed\")" +

@@ -274,6 +274,14 @@ def main():
           "the Apps fold arranges the order, and the theme panes follow it")
     check('seg([W("System"), W("Light"), W("Dark")]' in js and 'localStorage.removeItem("orblook")' in js,
           "the switch is System, Light, Dark, and System stores nothing")
+    lk = js[js.index("var LOOKS"):js.index("function showTab")] if "var LOOKS" in js and "function showTab" in js else ""
+    check("if (HOSTED) {" in lk and "box.hidden = true;" in lk and 'm.orbSettings !== "look"' in lk
+          and "ev.source !== window.parent" in lk and "lookSet(m.look, true)" in lk,
+          "inside Orb Manager the page has no look switch and wears the hub's look, from the parent only (owner 2026-11-30)")
+    check("if (!worn) try {" in lk, "a worn look is never stored in the page's origin")
+    do = js[js.index("function drawOrder"):js.index("function dragRow")] if "function drawOrder" in js and "function dragRow" in js else ""
+    check('id="ordrow"' in page and '$("ordrow").hidden = one;' in do and "o.length < 2" in do,
+          "the Order row stays away while the orb holds fewer than two apps (owner 2026-11-30)")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in orb_page_words.built("setup"),

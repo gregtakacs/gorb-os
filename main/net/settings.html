@@ -313,7 +313,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
 <details class="sec">
   <summary><span class="t">{{orb.settings.apps}}</span></summary>
   <div class="body">
-    <div class="row">
+    <div class="row" id="ordrow">
       <div class="lab">{{orb.settings.order}}<div class="help">{{orb.settings.order-help}}</div></div>
       <button class="act" id="arr" type="button" aria-expanded="false">{{orb.settings.arrange}}</button>
       <div class="msg" id="ordmsg"></div>
@@ -2048,10 +2048,11 @@ function pageBox(p, url) {
 // ---- the page's colours: System (the default: nothing stored), Light or Dark, this browser's ----
 var LOOKS = ["system", "light", "dark"];
 function lookNow() { var t = document.documentElement.getAttribute("data-theme"); return t === "light" || t === "dark" ? t : "system"; }
-function lookSet(v) {
+function lookSet(v, worn) {
   if (v === "system") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", v);
-  try { if (v === "system") localStorage.removeItem("orblook"); else localStorage.setItem("orblook", v); } catch (e) { }
+  // worn: Orb Manager's look, followed and never remembered by this page (owner 2026-11-30)
+  if (!worn) try { if (v === "system") localStorage.removeItem("orblook"); else localStorage.setItem("orblook", v); } catch (e) { }
   var dark = v === "dark" || (v === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
   Array.prototype.forEach.call(document.querySelectorAll('meta[name="theme-color"]'), function (m) {
     if (v === "system") m.content = /dark/.test(m.media) ? "#141210" : "#f5f5f4";
@@ -2065,7 +2066,18 @@ function lookSet(v) {
   $("look").replaceWith(box);
   box.id = "look";
   box.className = "seg sm";
-  lookSet(lookNow());
+  // Inside Orb Manager the page wears Orb Manager's look and has no switch of its own, so the two
+  // can never disagree (owner 2026-11-30); the hub sends its look when it changes. Only the
+  // parent window is heard, and only "light" or "dark".
+  if (HOSTED) {
+    box.hidden = true;
+    window.addEventListener("message", function (ev) {
+      var m = ev && ev.data;
+      if (ev.source !== window.parent || !m || m.orbSettings !== "look" || (m.look !== "light" && m.look !== "dark")) return;
+      lookSet(m.look, true);
+    });
+    lookSet(lookNow(), true);
+  } else lookSet(lookNow());
 })();
 
 // ---- tabs: Themes and Settings; the open one rides the address (#settings), nothing stored ----
@@ -2393,6 +2405,10 @@ function byDial(x, y) {
 function drawOrder() {
   var ol = $("order"), o = dialOrder();
   ol.innerHTML = "";
+  // One app has no order to arrange (owner 2026-11-30): the row and its list stay away until a second app is installed.
+  var one = o.length < 2;
+  $("ordrow").hidden = one;
+  if (one) { ol.classList.add("hidden"); $("arr").setAttribute("aria-expanded", "false"); }
   o.forEach(function (slug, i) {
     var li = el("li"), t = TITLES[slug] || slug;
     var grip = el("span", "grip", "\u283f");

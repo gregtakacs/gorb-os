@@ -831,9 +831,19 @@ func TestGateOrder(t *testing.T) {
 		t.Errorf("an absolute target: %+v, want bad_request", d.Err)
 	}
 	// Step 3: the open doors need nothing, and set-up's Wi-Fi doors are open only on the hotspot.
-	for _, target := range []string{"/", "/api/v1/status", "/api/v1/sd/preview", "/manifest.webmanifest"} {
+	for _, target := range []string{"/", "/api/v1/status", "/manifest.webmanifest"} {
 		if d := v.Gate(at(http.MethodGet, target, testHost)); d.Err != nil {
 			t.Errorf("the open door %s: %v", target, d.Err)
+		}
+	}
+	// v1.9.15 (owner 2026-11-30): the SD preview is READ, not OPEN. Unsigned, a theme's picture is
+	// refused like any read; signed by a paired phone or by the manager, it answers.
+	if d := v.Gate(at(http.MethodGet, "/api/v1/sd/preview?id=t1", testHost)); d.Err == nil || d.Err.Code != "unpaired" {
+		t.Errorf("an unsigned SD preview: %+v, want unpaired", d.Err)
+	}
+	for _, c := range []*Caller{phone, mgr} {
+		if d := v.Gate(signed(v, c, http.MethodGet, "/api/v1/sd/preview?thumb=4&id=t1", nil)); d.Err != nil {
+			t.Errorf("a signed SD preview from %s: %v", c.Kind, d.Err)
 		}
 	}
 	for _, tc := range []struct{ method, target string }{

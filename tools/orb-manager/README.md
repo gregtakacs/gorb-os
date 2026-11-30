@@ -194,6 +194,23 @@ and a `page_closed` answer costs one re-open and one resend. An unpaired hub sho
 orb that answers the open `403 forbidden` or `404` runs an OS from before the change, and the
 pane says the orb's OS must be updated (the hub and the OS ship together).
 
+### The orb view's faces
+
+An orb opens on **Orb settings**, then Firmware, Apps and Themes. Each
+face is dormant until its tab is pressed. Orb settings is the orb's own settings page,
+served by the orb and framed on an origin of its own (`<mac>.orb-settings.localhost`,
+docs/specs/om-settings-design.md §6.2). `GET /api/orb/settings-frame?mac=` answers the
+origin and the page's token. The page's calls go through the hub's relay, which signs
+them, so the hub's pairing secret never reaches the frame. The frame's sandbox allows
+scripts, its own origin, forms and modals, and nothing that navigates or opens windows over
+Orb Manager. The frame is blanked when the orb view is left or another orb opens. The hub
+page hears one message from it: `{orbSettings: "pair-needed"}`, accepted only from that
+frame's window on the origin the hub answered. That message closes the face and raises the
+pair bar. Pairing lives on that bar: **Pair now** runs the LAN handshake and shows its six
+digits there, and **Pair over the cable** appears for a board on this hub's lead. After a
+pairing lands, the face reopens paired. The orb's list of paired callers and its API keys
+are on the orb's own page, under Orb settings.
+
 ## Run it
 
 ```
@@ -320,11 +337,11 @@ apps that ship with Orb Manager are already on its shelf. An Orb Manager that on
 the site may still hold `site-link.json` and a `site-inbox` folder in its config directory;
 nothing reads them now, and you may delete them.
 
-Everything else is an ordinary program's network. The **Maps** tab fetches OpenMapTiles tiles
-from the source its row names — OpenFreeMap's planet until you point it somewhere else — and
-the home card's map draws OpenStreetMap tiles in your own browser. The hub forwards the tile
-bytes a page asks for, as `gorb-os/<version>`, to the one source the row names and the hosts
-that source's TileJSON lists; it is not an open proxy.
+Everything else is an ordinary program's network. Building a place's maps (the New Orb
+flow does it on the journey to Connect) fetches OpenMapTiles tiles from the source the
+hub's state file names — OpenFreeMap's planet by default — through your own browser. The
+hub forwards the tile bytes a page asks for, as `gorb-os/<version>`, to the one source the
+row names and the hosts that source's TileJSON lists; it is not an open proxy.
 
 ### Flashing firmware that is not gorb-os
 

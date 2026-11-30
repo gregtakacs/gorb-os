@@ -1416,18 +1416,17 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// Generic serial command door (name/scan/mode/reset/ping) on a configured orb:
 	// the wired twin of the fleet card's write, for a board with no reachable address.
 	mux.Handle("/api/orb/cmd", s.requireControl(http.HandlerFunc(s.handleOrbCmd)))
-	// The pairing doors (pairing.go, §3 and §5): who this hub is paired with, how a
-	// pairing starts over the LAN or down a held cable, how a code in flight is
-	// followed, how a caller gets forgotten, and how a bearer key gets minted. All
-	// of them are this hub's own calls to the device, signed with its own pair — not
-	// part of the page's proxy, and so not in the proxy's allowlist either: the
+	// The pairing doors (pairing.go, §3): who this hub is paired with, how a pairing
+	// starts over the LAN or down a held cable, and how a code in flight is followed.
+	// All of them are this hub's own calls to the device, signed with its own pair —
+	// not part of the page's proxy, and so not in the proxy's allowlist either: the
 	// proxy answers /pair/* and /keys with not_over_proxy precisely because the
-	// answer to those is the hub's identity, not the page's.
+	// answer to those is the hub's identity, not the page's. Forgetting a caller and
+	// minting a key are the orb's own settings page's (POST /api/orb/paired/remove
+	// and /api/orb/keys were removed in v1.9.15; both now answer 404).
 	mux.Handle("/api/orb/paired", s.requireControl(http.HandlerFunc(s.h_orbPaired)))
 	mux.Handle("/api/orb/pair", s.requireControl(http.HandlerFunc(s.h_orbPair)))
 	mux.Handle("/api/orb/pair/status", s.requireControl(http.HandlerFunc(s.h_orbPairStatus)))
-	mux.Handle("/api/orb/paired/remove", s.requireControl(http.HandlerFunc(s.h_orbPairedRemove)))
-	mux.Handle("/api/orb/keys", s.requireControl(http.HandlerFunc(s.h_orbKeys)))
 	// Which way the Reset dialog's settings reset travels: the LAN K2b ask when the
 	// orb is paired and answers, the cable otherwise (resetpath.go, F15).
 	mux.Handle("/api/orb/reset/path", s.requireControl(http.HandlerFunc(s.h_orbResetPath)))

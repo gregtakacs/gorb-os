@@ -275,7 +275,7 @@ static const orb_route_t ROUTES[] = {
     { "/icon.png",                 ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
     { "/maps.js",                  ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
     { "/api/v1/status",            ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
-    { "/api/v1/sd/preview",        ORB_AUTH_M_GET,  ORB_AUTH_OPEN },
+    { "/api/v1/sd/preview",        ORB_AUTH_M_GET,  ORB_AUTH_READ },   /* v1.9.15 (owner 2026-11-30): was OPEN */
     { "/generate_204",             ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
     { "/hotspot-detect.html",      ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },
     { "/favicon.ico",              ORB_AUTH_M_GET,  ORB_AUTH_CAPTIVE },

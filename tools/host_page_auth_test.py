@@ -190,7 +190,7 @@ function pairBack() { }
 function homeTip() { }
 function clockSync() { }
 function pairRecall() { return PAIRED; }
-var pairMsg = el("div"), pairFlow = 0, CUR = null, ORB_NEEDS = false, STATUS_MAC = "aa", NAME = "";
+var pairMsg = el("div"), pairFlow = 0, CUR = null, ORB_NEEDS = false, HOSTED = false, STATUS_MAC = "aa", NAME = "";   // a phone: om-settings §7
 function $(id) { return el("div"); }
 var OPEN_ASK = null;
 __FNS__
@@ -431,8 +431,11 @@ def page_checks():
     ok(not re.search(r"console\.\w+\([^\n]*[Ss]ecret", JS), "no console line carries the secret")
     ok("function orbFetch" in JS and "function orbSign" in JS,
        "orbFetch and orbSign exist as the page's one door")
-    ok("/api/v1/status" in JS and "/api/v1/sd/preview" in JS and "OPEN" in JS.upper(),
-       "status and the SD preview stay on the unsigned lane")
+    # v1.9.15 (owner 2026-11-30): the SD preview moved OPEN -> READ, so the page signs it
+    opens = re.search(r"var OPEN_URLS = \{([^}]*)\};", JS)
+    ok(opens is not None and '"/api/v1/status"' in opens.group(1) and "/api/v1/sd/preview" not in opens.group(1)
+       and 'orbFetch("/api/v1/sd/preview' in JS and 'orbRaw("/api/v1/sd/preview' not in JS,
+       "status stays on the unsigned lane, the preview is signed")
     ok(bool(re.findall(r"leaflet|tile", JS, re.I)), "the map lane is present")
     b = VECTORS["bearer"]
     ok(re.fullmatch(r"Bearer orbk_[0-9a-f]{16}_[0-9a-f]{64}", b["header"]) is not None

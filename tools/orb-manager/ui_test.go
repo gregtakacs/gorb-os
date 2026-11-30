@@ -99,59 +99,6 @@ func TestManageViewHasThemeAndConsoleControls(t *testing.T) {
 	}
 }
 
-// The Wi-Fi join card is a face of its own, not a guest on the Orb face. It was
-// originally placed there because the card looked small; the reason it moves is
-// the request underneath it. The scan/join pair is the only part of the page
-// that drives a radio, and dormancy means the operator's press, not the page's
-// load, is what asks for it — so the card needs a boundary the page can be read
-// against. Pinned in both directions: the card carries the wifi tab, and nothing
-// on the orb tab still looks like a join form.
-func TestWifiIsItsOwnFace(t *testing.T) {
-	page := readWebFile(t, "index.html")
-	tabs := readWebFile(t, "tabs.js")
-	// The join controls belong to THIS card, and to exactly one card: a second
-	// copy of the button somewhere else is the bug this face split could leave
-	// behind, and two doors writing one join is a real hazard.
-	card := cardMarkup(page, "mn-wificard")
-	if section(card, "data-tab") != "wifi" {
-		t.Errorf(`the Wi-Fi card is on face %q, not its own: it drives the radio and must open on a press`, section(card, "data-tab"))
-	}
-	for _, id := range []string{"j-go", "j-ssid", "j-rescan"} {
-		if !strings.Contains(card, `id="`+id+`"`) {
-			t.Errorf("the join control #%s is no longer on the Wi-Fi card", id)
-		}
-		if n := strings.Count(page, `id="`+id+`"`); n != 1 {
-			t.Errorf("join control #%s appears %d times on the page; the join form must exist once", id, n)
-		}
-	}
-	if !strings.Contains(page, `data-tab="wifi" role="tab"`) {
-		t.Error("index.html lost the Wi-Fi tab button")
-	}
-	// The write-in is the face's standing answer, same sentinel the New Orb
-	// flow uses, and the join reads it: an empty scan must never dead-end.
-	if !strings.Contains(card, `id="j-manual"`) {
-		t.Error("the Wi-Fi card lost its write-in input; a hidden network has no other door")
-	}
-	if !strings.Contains(readAppJS(t), `"__manual__"`) {
-		t.Error(`app.js no longer handles the "__manual__" sentinel on this card's picker`)
-	}
-	// The zone field is gone and stays gone: the Orb face's picker is the only
-	// door that sets it, and a second one is how drift starts.
-	for _, gone := range []string{"j-tz"} {
-		if strings.Contains(page, gone) || strings.Contains(readAppJS(t), gone) {
-			t.Errorf("%s is back — the time zone has one door (the Orb face's picker)", gone)
-		}
-	}
-	// The face is withdrawn, not left standing, for a board with no address.
-	if !strings.Contains(tabs, `name === "wifi"`) || !strings.Contains(tabs, "current.ip") {
-		t.Error("tabs.js no longer gates the Wi-Fi face on the board having an address")
-	}
-	// And opening it asks for the cached table, not a fresh sweep of the air.
-	if !strings.Contains(tabs, "loadNetworks(false)") {
-		t.Error("tabs.js opens the Wi-Fi face with a forced rescan; the first read must take the board's cache")
-	}
-}
-
 // Two owner-visible bugs this test keeps out of the code, both found on the
 // live board 2026-10-26.
 //
@@ -341,42 +288,18 @@ func TestThemeEditorIsAppOwnedNotAGlobalLink(t *testing.T) {
 
 // A board rebooting mid-afternoon is the hub's own doing most of the time, and
 // the page has to survive it in the open. Live on 2026-10-26: the operator ran
-// a firmware update, the Orb face's zone fetch died against a dial that was
-// busy booting, and the card sat reading "reading the board's zone table..."
-// forever (the zone table left the face on 2026-11-01; the home read
-// inherited its ladder) — the exact frozen-page costume the update overlay used to wear. Two
-// sentences keep that class out of the code:
+// a firmware update, the face under the operator's hand died against a dial
+// that was busy booting, and the card sat on its loading line forever — the
+// exact frozen-page costume the update overlay used to wear. The faces that
+// once carried their own reload ladders (the home card, retired by
+// om-settings §9) left one mechanism that still stands:
 //
-//   - loadHome names its failure in the card's own line instead of
-//     leaving the fetch's silence painted as progress, re-throws so the
-//     lazy ledger drops the key and a later press reloads, and re-dials the
-//     read itself on a bounded boot-clock ladder: a board that answers
-//     status and starves config has no other mechanism that owns the
-//     reload (owner, 2026-10-28, onto an orb mid-boot after a theme store).
 //   - The page's return-from-silence path — a wake retry that answers, an
 //     update's boot wait, an mDNS frame saying the board is back — calls
 //     tabRearm, so the faces the board was showing reload on their own.
 func TestZoneFaceTellsTheTruthAndFacesRearmOnReturn(t *testing.T) {
 	tabs := readWebFile(t, "tabs.js")
 	app := readAppJS(t)
-	if !strings.Contains(tabs, "the location did not load: ") {
-		t.Error("loadHome is back to leaving the card parked on its loading line when the fetch dies")
-	}
-	if !strings.Contains(tabs, "throw e;") {
-		t.Error("loadHome swallows its failure; lazyTab can no longer re-arm the key for a retry")
-	}
-	// The old line promised "it reloads when the board answers again" while no
-	// mechanism owned that reload; the sentence may only return with a ladder
-	// behind it, and this pair is the ladder.
-	if !strings.Contains(tabs, "homeWakeTmr = setTimeout(") || !strings.Contains(tabs, "HOME_WAKE_MAX") {
-		t.Error("loadHome's failure line is back to promising a reload it never schedules")
-	}
-	if !strings.Contains(tabs, "stopHomeWake()") {
-		t.Error("the home wake ladder is no longer retired when a different board opens")
-	}
-	if strings.Contains(tabs, "it reloads when the board answers again") {
-		t.Error("the false reload promise is back in the zone card's failure line")
-	}
 	if !strings.Contains(tabs, "function tabRearm()") {
 		t.Error("tabs.js lost tabRearm, so a board that rebooted could not have its faces re-armed")
 	}
@@ -1985,18 +1908,17 @@ func TestPairingRefusalIsOneSentenceAndEveryLadderStopsAtIt(t *testing.T) {
 	}
 	// Every surface renders through the mapper, not around it.
 	for _, want := range []string{
-		"state.textContent = pairRefusalText(say);", // the Pairing face's state line
-		"cur.textContent = pairRefusalText(say);",   // the home card's line
-		"st.textContent = pairRefusalText(say);",    // the Apps face's re-read line
-		"what.textContent = pairRefusalText(say);",  // the switch-over bar's hint line
+		"st.textContent = pairRefusalText(say);",   // the Apps face's re-read line
+		"what.textContent = pairRefusalText(say);", // the switch-over bar's hint line
 	} {
 		if !strings.Contains(tabs, want) {
 			t.Errorf("tabs.js lost %q — a refusal surface is composing its own words again", want)
 		}
 	}
-	// The ladders stop. Each stop is the pair: the question asked, and the timer retired.
-	if !strings.Contains(tabs, "if (pairRefused(say)) {") || !strings.Contains(tabs, "stopHomeWake();") {
-		t.Error("loadHome is back to re-dialling a board that has already refused this hub")
+	// The ladders stop. Each stop is the pair: the question asked, and the beat not taken.
+	// (The home card's wake ladder stopped pinning here: om-settings §9 retired the face.)
+	if !strings.Contains(tabs, "if (pairRefused(say)) {") {
+		t.Error("a tabs.js ladder is back to re-dialling a board that has already refused this hub")
 	}
 	// The Apps face's twenty-second second beat is the second ladder, and the refusal branch
 	// is what skips it.
@@ -2040,16 +1962,135 @@ func TestPairingRefusalIsOneSentenceAndEveryLadderStopsAtIt(t *testing.T) {
 			t.Errorf("app.js lost %q — a refusal surface is spelling its own excuse", want)
 		}
 	}
-	// And the excuses §9 retires stay behind the question: the mid-boot sentence may only be
-	// reached after pairRefused said no, so a refusal never wears it. (index.html's static
+	// And the excuses §9 retires stay behind the question. (index.html's static
 	// pairbar tag is markup the next answer overwrites, and pairNoticed writes the real
-	// sentence into the bar's hint line beside it.)
-	refusal := strings.Index(tabs, "if (pairRefused(say))")
-	midboot := strings.Index(tabs, "hub.loc.the-location-did-not-load-message")
-	if refusal < 0 {
-		t.Error("loadHome no longer asks the refusal question on its way to the mid-boot excuse")
+	// sentence into the bar's hint line beside it. The home card's mid-boot excuse went
+	// with the face: om-settings §9 retired it, so no ladder there names an excuse at all.)
+	if !strings.Contains(tabs, "if (pairRefused(say))") {
+		t.Error("tabs.js no longer asks the refusal question before scheduling a beat")
 	}
-	if refusal >= 0 && midboot >= 0 && refusal > midboot {
-		t.Error("loadHome names the mid-boot excuse before it asks whether the board refused")
+}
+
+// om-settings §6.2/§6.3: the Orb settings face is the orb view's first face and frames the
+// orb's own page, and the Pairing card is gone — its handshake rides the switch-over bar.
+// Pinned both ways: the new face and the bar's controls are in the markup and wired, and
+// nothing of the old card (its tab, its card, its #pr-*/#pk-* ids, its list and key code)
+// survives to be wired by mistake.
+func TestSettingsFaceFramesTheOrbsPageAndThePairBarCarriesPairing(t *testing.T) {
+	page := readWebFileRaw(t, "index.html")
+	tabs := readWebFileRaw(t, "tabs.js")
+	app := readWebFileRaw(t, "app.js")
+
+	nav := page[strings.Index(page, `<nav class="tabs" id="orb-tabs"`):]
+	nav = nav[:strings.Index(nav, "</nav>")]
+	first := nav[strings.Index(nav, "<button"):]
+	first = first[:strings.Index(first, "</button>")]
+	if !strings.Contains(first, `class="tab on" data-tab="settings" role="tab" data-w="hub.page.orb-settings"`) {
+		t.Errorf("the orb view's first tab is %q; Orb settings is the face an orb opens on", first)
+	}
+	if strings.Count(nav, `class="tab on"`) != 1 {
+		t.Error("more than one orb tab ships marked on")
+	}
+	for _, gone := range []string{`data-tab="pair"`, `id="mn-paircard"`, `id="pr-`, `id="pk-`} {
+		if strings.Contains(page, gone) {
+			t.Errorf("index.html still carries %s; the Pairing card is the bar's now", gone)
+		}
+	}
+
+	card := cardMarkup(page, "mn-settingscard")
+	if section(card, "data-tab") != "settings" {
+		t.Fatalf("the settings card is on face %q", section(card, "data-tab"))
+	}
+	for _, want := range []string{`<p class="hint" id="mn-settings-state"></p>`, `class="edveil" id="mn-settings-veil"`} {
+		if !strings.Contains(card, want) {
+			t.Errorf("the settings card lacks %s", want)
+		}
+	}
+	frame := blockOfLine(t, card, `id="mn-settings-frame"`)
+	if section(frame, "sandbox") != "allow-scripts allow-same-origin allow-forms allow-modals" {
+		t.Errorf("the settings frame's sandbox is %q", section(frame, "sandbox"))
+	}
+	if section(frame, "referrerpolicy") != "no-referrer" || section(frame, "data-w-title") != "hub.page.orb-settings-title" {
+		t.Errorf("the settings frame lost its referrer policy or its title: %s", frame)
+	}
+	for _, never := range []string{"allow-top-navigation", "allow-popups", "allow-downloads", " src="} {
+		if strings.Contains(frame, never) {
+			t.Errorf("the settings frame carries %q; it must not navigate, open or download over Orb Manager, nor load before the face opens", never)
+		}
+	}
+
+	bar := page[strings.Index(page, `id="mn-pairbar"`):]
+	bar = bar[:strings.Index(bar, "\n  </div>")]
+	for _, id := range []string{"mn-pairbar-go", "mn-pairbar-cable", "mn-pairbar-code", "mn-pairbar-code-what",
+		"mn-pairbar-code-state", "mn-pairbar-msg"} {
+		if !strings.Contains(bar, `id="`+id+`"`) {
+			t.Errorf("the pair bar has no #%s", id)
+		}
+		if !strings.Contains(tabs, `$("#`+id+`")`) {
+			t.Errorf("tabs.js never touches #%s", id)
+		}
+	}
+	if !regexp.MustCompile(`<button id="mn-pairbar-cable"[^>]*\shidden[\s>]`).MatchString(bar) {
+		t.Error("the cable press must ship hidden: only a board on this hub's lead offers it")
+	}
+
+	for _, want := range []string{
+		`if (name === "settings") return !!current.ip;`,
+		`if (!tabOffered(name)) name = tabOffered("settings") ? "settings" : "fw";`,
+		`else if (name === "settings") lazyTab("settings", settingsOpen);`,
+		`$("#mn-pairbar-go").onclick = pairStart;`,
+		`$("#mn-pairbar-cable").onclick = pairCablePress;`,
+		`$("#mn-pairbar-cable").hidden = !current.port;`,
+	} {
+		if !strings.Contains(tabs, want) {
+			t.Errorf("tabs.js lost %q", want)
+		}
+	}
+	if !strings.HasSuffix(strings.TrimRight(tabs, "\n"), `showTab("settings");`) {
+		t.Error(`tabs.js no longer ends by showing the Orb settings face`)
+	}
+	for _, gone := range []string{"function pairOpen", "function pairReadList", "function pairRenderList",
+		"function pairAgo", "function pairKeysSeen", "function pairForm", "function pairTypeGate",
+		"function pairMint", `showTab("pair")`, `"#pr-`, `"#pk-`} {
+		if strings.Contains(tabs, gone) || strings.Contains(app, gone) {
+			t.Errorf("%q is back; the Pairing card and its list are gone", gone)
+		}
+	}
+
+	// The open: numbered, retired when stale, nothing framed for an unpaired hub, and the
+	// src built from the hub's answer and the page's look.
+	open := jsFuncBody(t, tabs, "async function settingsOpen()")
+	gen, stale := strings.Index(open, "const gen = ++settingsGen;"), strings.Index(open, "if (gen !== settingsGen) return;")
+	unpaired, src := strings.Index(open, "if (j.data.paired === false) {"), strings.Index(open, `$("#mn-settings-frame").src = `)
+	if gen < 0 || stale < 0 || unpaired < 0 || src < 0 || !(gen < stale && stale < unpaired && unpaired < src) {
+		t.Errorf("settingsOpen must number the open (%d), drop a stale answer (%d), stop for an unpaired hub (%d), then frame (%d)",
+			gen, stale, unpaired, src)
+	}
+	if !strings.Contains(open[unpaired:src], "pairBar(true);") || !strings.Contains(open[unpaired:src], `W("hub.settings.pair-first")`) {
+		t.Error("an unpaired hub's open no longer raises the pair bar and says why")
+	}
+	if !strings.Contains(open, `"/api/orb/settings-frame?mac=" + encodeURIComponent(current.mac)`) ||
+		!strings.Contains(open, `"/?st=" + encodeURIComponent(j.data.token) +`) ||
+		!strings.Contains(open, `"&look=" + (look === "dark" ? "dark" : "light") + "#settings"`) {
+		t.Error("settingsOpen no longer builds the frame's src from the hub's answer and the page's look")
+	}
+	if !strings.Contains(open, `veil.textContent = W("hub.page.settings-opening");`) {
+		t.Error("settingsOpen no longer names what the veil is waiting for")
+	}
+	closeFn := jsFuncBody(t, tabs, "function settingsClose()")
+	for _, want := range []string{`frame.src = "about:blank"`, `settingsOrigin = "";`, "settingsGen++;", `tabLoaded.delete("settings");`} {
+		if !strings.Contains(closeFn, want) {
+			t.Errorf("settingsClose lacks %q", want)
+		}
+	}
+	if !strings.Contains(jsFuncBody(t, tabs, "function orbTabsReset()"), "settingsClose();") {
+		t.Error("another orb opening leaves the last orb's settings page live in the frame")
+	}
+	if !strings.Contains(jsFuncBody(t, app, "function show(view)"), `settingsViewShown(view === "orb")`) {
+		t.Error("leaving the orb view leaves the settings page live in the frame")
+	}
+	landed := jsFuncBody(t, tabs, "async function pairLanded()")
+	if !strings.Contains(landed, "settingsClose();\n    showTab(\"settings\");") || strings.Contains(landed, "pairReadList") {
+		t.Error("a pairing that lands no longer reopens the settings face paired")
 	}
 }

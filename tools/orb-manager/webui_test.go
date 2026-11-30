@@ -55,7 +55,6 @@ func TestJoinDialogBootPhaseIsWired(t *testing.T) {
 		`command: "scan"`,
 		`async function serialRescan(`,
 		`#sp-pass-show`,
-		`#j-pass-show`,
 		// The join asks where the orb is, and the hub sets that home on the LAN before
 		// the seed; Connect refuses without one (owner ruling 2026-11-01: the location
 		// drives the zone).
@@ -326,71 +325,11 @@ func TestTheEditorPaneHoldsASendAndRereadsTheCardOnClose(t *testing.T) {
 	}
 }
 
-// The Places card (radar-plan §2.1) is the Orb tab's: the OS's three places, posted to
-// /api/v1/places with the searcher the App settings page built, never as an app setting.
-func TestPlacesCardIsTheOrbs(t *testing.T) {
-	js, err := readPage("web/tabs.js")
-	if err != nil {
-		t.Fatalf("tabs.js: %v", err)
-	}
-	page, err := readPage("web/index.html")
-	if err != nil {
-		t.Fatalf("index.html: %v", err)
-	}
-	for _, want := range []string{`async function loadPlaces(`, `"/api/v1/places"`, `loadPlaces().catch(`,
-		`function placeSearch(app, id, help, write, msg, encode)`} {
-		if !strings.Contains(string(js), want) {
-			t.Errorf("tabs.js lost %q", want)
-		}
-	}
-	if !strings.Contains(string(page), `id="places"`) {
-		t.Error(`index.html lost the Places card's id="places"`)
-	}
-	if _, ok := deviceRoutes["/api/v1/places"]; !ok {
-		t.Error("the allowlist does not let the hub reach /api/v1/places")
-	}
-}
-
-// The Pairing face (K2, ruling 55) is driven from tabs.js, which the id scraper
-// above does not read, so its ids get their own pin: every `$("#…")` the pairing
-// code touches must exist in the markup, the router must load the face, and the
-// switch-over bar must ship hidden — the status read decides whether it is true.
-// v1.9.8 (owner, 2026-11-28): API keys are off in the orb's firmware by default, so the Pairing
-// face offers New API key only to an orb whose status says "keys": true. The button starts hidden
-// in the markup, every board change hides it again, and the status hook is the one place that
-// shows it, on keys === true and nothing looser (an older orb says nothing: no button).
-func TestNewAPIKeyIsOfferedOnlyWhenTheOrbSaysKeysAreOn(t *testing.T) {
-	js, err := readPage("web/tabs.js")
-	if err != nil {
-		t.Fatalf("tabs.js: %v", err)
-	}
-	page, err := readPage("web/index.html")
-	if err != nil {
-		t.Fatalf("index.html: %v", err)
-	}
-	if !regexp.MustCompile(`<button id="pr-newkey"[^>]*\shidden[\s>]`).Match(page) {
-		t.Error(`index.html's #pr-newkey is not hidden until the orb says its keys are on`)
-	}
-	src := string(js)
-	for _, want := range []string{
-		"function pairKeysSeen(on) {\n  $(\"#pr-newkey\").hidden = !on;\n  if (!on) $(\"#pr-form\").hidden = true;\n}",
-		`pairKeysSeen(!!(st && st.keys === true));`,
-	} {
-		if !strings.Contains(src, want) {
-			t.Errorf("tabs.js lost %q: New API key would show for an orb that does not answer to keys", want)
-		}
-	}
-	reset := src[strings.Index(src, "function orbTabsReset()"):]
-	reset = reset[:strings.Index(reset, "\n}\n")]
-	if !strings.Contains(reset, `$("#pr-newkey").hidden = true;`) {
-		t.Error("orbTabsReset leaves New API key showing for the next board")
-	}
-	if n := strings.Count(src, `$("#pr-newkey").hidden =`); n != 2 {
-		t.Errorf("#pr-newkey's hidden is set in %d places; pairKeysSeen and orbTabsReset are the two", n)
-	}
-}
-
-func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
+// Pairing (K2, ruling 55) rides the switch-over bar since om-settings §6.3, driven from
+// tabs.js, which the id scraper above does not read, so its ids get their own pin: every
+// `$("#…")` the pairing code touches must exist in the markup, no Pairing tab comes back,
+// and the bar must ship hidden — the status read decides whether it is true.
+func TestPairBarIdsAreAllInTheMarkupAndWired(t *testing.T) {
 	js, err := readPage("web/tabs.js")
 	if err != nil {
 		t.Fatalf("tabs.js: %v", err)
@@ -405,46 +344,33 @@ func TestPairingFaceIdsAreAllInTheMarkupAndTheRouterLoadsThem(t *testing.T) {
 	}
 	src := string(js)
 	for _, want := range []string{
-		`else if (name === "pair") lazyTab("pair", pairOpen);`,
-		`async function pairReadList(`,
+		`$("#mn-pairbar-go").onclick = pairStart;`,
 		`async function pairStart(`,
 		`function pairWatch()`,
-		`async function pairMint(`,
 		`function pairAuthSeen(on)`,
 		`function pairNoticed(say)`,
 	} {
 		if !strings.Contains(src, want) {
-			t.Errorf("tabs.js lost %q — the Pairing face is wired through it", want)
+			t.Errorf("tabs.js lost %q — the pair bar is wired through it", want)
 		}
 	}
-	for _, id := range []string{"pr-state", "pr-pair", "pr-cable", "pr-newkey", "pr-code", "pr-code-what",
-		"pr-code-state", "pr-msg", "pr-list", "pr-key", "pr-key-name", "pr-key-kind", "pr-key-value",
-		"pr-key-done", "pr-form", "pk-name", "pk-type", "pk-go", "pk-cancel", "pk-msg",
-		"mn-pairbar", "mn-pairbar-go"} {
+	for _, id := range []string{"mn-pairbar", "mn-pairbar-go", "mn-pairbar-cable", "mn-pairbar-code",
+		"mn-pairbar-code-what", "mn-pairbar-code-state", "mn-pairbar-msg"} {
 		if !strings.Contains(src, `$("#`+id+`")`) {
-			t.Errorf("tabs.js no longer touches #%s, which the Pairing face draws", id)
+			t.Errorf("tabs.js no longer touches #%s, which the pair bar draws", id)
 		}
 		if !strings.Contains(string(page), `id="`+id+`"`) {
-			t.Errorf(`index.html has no id="%s" for the Pairing face`, id)
+			t.Errorf(`index.html has no id="%s" for the pair bar`, id)
 		}
 	}
-	// The three the face reads by class or never rewires: present in markup, and
-	// touched (if at all) through a selector the pin cannot spell as one id.
-	for _, id := range []string{"pk-scopes", "pk-note", "mn-pairbar-what"} {
-		if !strings.Contains(string(page), `id="`+id+`"`) {
-			t.Errorf(`index.html has no id="%s" for the Pairing face`, id)
-		}
-	}
-	for _, id := range []string{"pk-scopes"} {
-		if !strings.Contains(src, `"#`+id+` input"`) {
-			t.Errorf("tabs.js no longer reads the scope boxes through #%s", id)
-		}
+	if !strings.Contains(string(page), `id="mn-pairbar-what"`) {
+		t.Error(`index.html has no id="mn-pairbar-what" for the pair bar`)
 	}
 	if !strings.Contains(string(page), `id="mn-pairbar" hidden`) {
 		t.Error("the switch-over bar must ship hidden; only a status read or a refusal shows it")
 	}
-	if !strings.Contains(string(page), `data-tab="pair"`) {
-		t.Error("index.html lost the Pairing tab button or its card")
+	if strings.Contains(string(page), `data-tab="pair"`) {
+		t.Error("index.html carries a Pairing tab again; pairing is the pair bar's (om-settings §6.3)")
 	}
 	// app.js carries the two halves of the switch-over: the status line read
 	// into `current.auth`, and the sentence hook on every proxied refusal.

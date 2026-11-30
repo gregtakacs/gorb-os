@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="orb-hosted" content="1">
 <title>{{orb.settings.title}}</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.png">
@@ -631,12 +632,15 @@ function cat(parts) {
 // is opened at the orb's IP, and this phone's pairing belongs to that address — a new IP
 // means pairing again here. The secret never enters the DOM and nothing logs it.
 var STORE = "orbpair:v1";
+// om-settings-design §7: Orb Manager shows this page on its own origin and its relay signs;
+// it says so once, before the page runs. Read once, here: nothing writes it later.
+var HOSTED = !!(window.orbHosted && window.orbHosted.v === 1);
 var pairSec = null, pairName = null, pairBtn = null, pairMsg = null, locHint = null;
 var CUR = null;                  // {id, secret(64 hex), mac} while paired to this orb
 var ORB_NEEDS = false;           // status said auth:1: this firmware signs everything
 var ORB_CLOCK = { offset: 0, boot: "" };
 var PAIR_URLS = { "/api/v1/pair/begin": 1, "/api/v1/pair/reveal": 1, "/api/v1/pair/wait": 1 };
-var OPEN_URLS = { "/api/v1/status": 1, "/api/v1/sd/preview": 1 };
+var OPEN_URLS = { "/api/v1/status": 1 };   /* v1.9.15 (owner 2026-11-30): the SD preview is signed */
 var pairFlow = 0;                // generations: Cancel or a new flow stops the old wait loop
 
 function pairStore(p) {
@@ -906,17 +910,22 @@ function pairedDraw(d) {
   (d.callers || []).forEach(function (c) {
     var row = el("div", "row"), lab = el("div", "lab"), ctl = el("div", "ctl"), msg = el("div", "msg");
     var nm = el("div", "", c.name);
-    if (d.you && c.id === d.you) nm.appendChild(el("span", "", devW(W("orb.settings.paired-you"), W("orb.settings.paired-you-computer"), W("orb.settings.paired-you-device"))));
+    // om-settings-design §7: hosted, "you" is Orb Manager's own pairing, the one its relay signs with
+    if (d.you && c.id === d.you) nm.appendChild(el("span", "", HOSTED ? W("orb.settings.paired-you-manager")
+      : devW(W("orb.settings.paired-you"), W("orb.settings.paired-you-computer"), W("orb.settings.paired-you-device"))));
     lab.appendChild(nm);
     lab.appendChild(el("div", "help", W("orb.settings.paired-line", { kind: kindText(c), use: useText(c) })));
     var rm = el("button", "act", W("orb.settings.remove"));
     rm.type = "button";
     rm.onclick = function () {
-      if (!confirm(W("orb.settings.paired-remove-ask", { name: c.name }))) return;
+      if (!confirm(HOSTED && d.you && c.id === d.you ? W("orb.settings.paired-remove-manager-ask")   // om-settings-design §7
+                                                     : W("orb.settings.paired-remove-ask", { name: c.name }))) return;
       rm.disabled = true;
       call("/api/v1/paired/remove", { method: "POST", headers: { "Content-Type": "application/json" },
                                        body: JSON.stringify({ id: c.id }) })
         .then(function () {
+          // om-settings-design §7: hosted, no pair card here; Orb Manager's own bar takes over
+          if (HOSTED && d.you && c.id === d.you) { say(msg, W("orb.settings.removed-manager")); loadPaired(); return; }
           if (d.you && c.id === d.you) { pairForget(); authView("unpaired"); return; }
           say(msg, W("orb.settings.removed"));
           loadPaired();
@@ -1040,7 +1049,7 @@ function loadStatus() {
     STATUS_MAC = s.mac || "";
     KEYS_ON = s.keys === true;              /* v1.9.8: the firmware's API-key switch, off by default */
     clockSync(s);
-    ORB_NEEDS = s.auth === 1;
+    ORB_NEEDS = s.auth === 1 && !HOSTED;           // om-settings-design §7: hosted, the relay signs; no orbpair:v1
     if (!ORB_NEEDS) return pairedRun();           // older firmware: no pairing, unsigned as before
     CUR = pairRecall(STATUS_MAC);
     if (CUR) return OPEN_ASK ? openAsked() : pairedRun();
@@ -1062,7 +1071,7 @@ function authView(mode) {
   ["tabs", "p-themes", "p-settings", "resetSec"].forEach(function (id) { $(id).hidden = unp; });
   pairSec.hidden = !unp;
   $("pairedSec").hidden = !paired;
-  $("keysSec").hidden = !paired || !KEYS_ON;   // keys off: no API keys section at all
+  $("keysSec").hidden = !paired || !KEYS_ON || HOSTED;   // keys off: no API keys section at all; om-settings-design §7: none hosted
   if (mode === "unpaired") {
     pairBack();
     // K2b §5: the pairing belongs to the address this page was opened at, so no mDNS name is
@@ -1096,6 +1105,7 @@ function pairedRun() {
 // phones cannot resolve one, an opaque no-cors probe said nothing useful either way, and the
 // pairing would not follow the name even when the probe arrived.
 function homeTip(s) {
+  if (HOSTED) return;                 // om-settings-design §7: no home-screen tip inside Orb Manager
   var standalone = window.navigator.standalone ||
                    (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
   if (standalone || !s.mac) return;
@@ -1986,8 +1996,15 @@ function withLook(u) { var lk = lookNow(); return lk === "system" ? u : u + "#lo
 // and is sent to the session once the signed open answers; a refusal closes it and says why.
 function pageBox(p, url) {
   var box = el("div", "pagebox"), title = TITLES[p.slug] || p.slug, ph = holdsPhotos(p.slug);
-  box.appendChild(el("div", "help", ph ? W("orb.settings.page-photos-help", { app: title })
-                                       : W("orb.settings.page-own-help", { app: title })));
+  // om-settings-design §7: inside Orb Manager the page opens from its own Themes tab, not from here
+  box.appendChild(el("div", "help", HOSTED ? W("orb.settings.page-in-manager", { app: title })
+                                    : ph ? W("orb.settings.page-photos-help", { app: title })
+                                         : W("orb.settings.page-own-help", { app: title })));
+  if (HOSTED) {
+    p.pane.insertBefore(box, p.pane.firstChild);
+    if (PANES[PANE] === p) fit();
+    return;
+  }
   var ob = el("button", "pri", ph ? W("orb.settings.page-photos") : W("orb.settings.page-open", { app: title }));
   ob.type = "button";
   var om = el("div", "msg");

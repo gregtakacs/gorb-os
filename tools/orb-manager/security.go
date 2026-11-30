@@ -84,6 +84,12 @@ func (s *Server) requireControl(h http.HandlerFunc) http.Handler {
 			reject(w, r, http.StatusForbidden, refuse("hub.refuse.editor-token-is-not-control"))
 			return
 		}
+		// om-settings: the orb settings credential is the same kind of thing, scoped to one
+		// board's settings page, and gets the same answer.
+		if r.Header.Get(settingsTokenHeader) != "" || r.URL.Query().Get(settingsTokenQuery) != "" {
+			reject(w, r, http.StatusForbidden, refuse("hub.refuse.settings-token-is-not-control"))
+			return
+		}
 		if !s.originOK(r) {
 			reject(w, r, http.StatusForbidden, refuse("hub.refuse.cross-origin-control"))
 			return

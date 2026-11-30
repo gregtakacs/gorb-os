@@ -1401,3 +1401,45 @@ func TestSetupDoneStepHasNoFoot(t *testing.T) {
 		t.Error("the Done step shows the Start over / I'm done foot again")
 	}
 }
+// om-settings §5 / H3: the hub page now frames a page on another origin, and that page can
+// post messages here as easily as the theme editor can. The settings face hears exactly one
+// window on exactly one origin, checks both before it reads anything of the message, and
+// reads one exact value; the editor bridge still refuses any window but the editor's.
+func TestJSCheckerSettingsMessageListenerChecksSourceAndOriginFirst(t *testing.T) {
+	tabs := readWebFileRaw(t, "tabs.js")
+	if n := strings.Count(tabs, `addEventListener("message"`); n != 1 {
+		t.Fatalf("tabs.js has %d message listeners; the settings face's is the one", n)
+	}
+	body := jsFuncBody(t, tabs, `window.addEventListener("message", (ev) => {`)
+	src, origin := strings.Index(body, "ev.source !== frame.contentWindow"), strings.Index(body, "ev.origin !== settingsOrigin")
+	data := strings.Index(body, "ev.data")
+	if src < 0 || origin < 0 || data < 0 || src > data || origin > data {
+		t.Errorf("the listener reads ev.data (%d) before checking its source (%d) and origin (%d)", data, src, origin)
+	}
+	if !strings.Contains(body, `if (!frame || !settingsOrigin) return;`) {
+		t.Error("the listener answers while no settings page is framed")
+	}
+	if !strings.Contains(body, `if (!ev.data || ev.data.orbSettings !== "pair-needed") return;`) {
+		t.Error("the listener no longer acts on one exact value")
+	}
+	if n := strings.Count(body, "ev.data"); n != 2 {
+		t.Errorf("the listener reads ev.data %d times; it reads the one value and nothing else", n)
+	}
+	for _, never := range []string{"innerHTML", "eval(", "Function(", "textContent = ev", "postMessage"} {
+		if strings.Contains(body, never) {
+			t.Errorf("the listener uses %q; a framed page's message is never evaluated or written into the page", never)
+		}
+	}
+	app := readWebFileRaw(t, "app.js")
+	if n := strings.Count(app, `addEventListener("message"`); n != 1 {
+		t.Errorf("app.js has %d message listeners; themeBridge is the one", n)
+	}
+	bridge := jsFuncBody(t, app, "async function themeBridge(ev)")
+	for _, want := range []string{`const frame = $("#mn-theme-editor-frame");`,
+		"if (!frame || ev.source !== frame.contentWindow) return;",
+		"if (!themeEditorOrigin || ev.origin !== themeEditorOrigin) return;"} {
+		if !strings.Contains(bridge, want) {
+			t.Errorf("themeBridge lost %q; the settings frame could reach the editor bridge", want)
+		}
+	}
+}

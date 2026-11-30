@@ -18,10 +18,15 @@
             setup boot, and the build embeds it
   gone      no route or link to the pages §67 retired (/timezone, /themes, /apps),
             and no plus-code entry anywhere on it
+  hosted    om-settings §7: the orb-hosted marker; HOSTED read once from window.orbHosted; it
+            gates exactly ORB_NEEDS, keysSec, homeTip, the paired-you row and pageBox's Open,
+            and the phone's signing path does not mention it
 """
-import os, re, sys
+import json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "main", "net", "settings.html")
+WORDS = os.path.join(ROOT, "main", "net", "words.en.json")
 NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
@@ -273,6 +278,67 @@ def main():
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in orb_page_words.built("setup"),
           "the provisioning page still links the retired clock page")
+
+    # om-settings-design §7: hosted mode. Orb Manager embeds this page on its own origin and its
+    # relay signs as Orb Manager's pairing; the page learns it from window.orbHosted and then
+    # stops signing, keeps no orbpair:v1 and hides what only a phone can use. A HOSTED anywhere
+    # else is a phone-path change, and a phone that stops signing is refused by the orb.
+    head = page[page.find("<head>"):page.find("</head>")]
+    marker = '<meta name="orb-hosted" content="1">'
+    check(page.count(marker) == 1 and marker in head,
+          "om-settings §7: the built page carries the orb-hosted marker exactly once, inside <head>")
+    decl = "var HOSTED = !!(window.orbHosted && window.orbHosted.v === 1);"
+    check(js.count(decl) == 1, "om-settings §7: HOSTED is declared once, from window.orbHosted.v === 1")
+    check("ORB_NEEDS = s.auth === 1 && !HOSTED;" in js and "ORB_NEEDS = s.auth === 1;" not in js,
+          "om-settings §7: hosted, status's auth:1 no longer makes the page sign")
+
+    def bodies(src):
+        """Every top-level function's text, brace-matched on a same-length copy whose strings,
+        regex literals and comments are blanked, so a brace inside one never counts."""
+        blank = lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1]
+        mask = re.sub(r'"(?:[^"\\\n]|\\.)*"', blank, src)
+        mask = re.sub(r"/(?:[^/\\\n]|\\.)+/[gimsuy]*(?=\.)", blank, mask)
+        mask = re.sub(r"(?m)//.*$", lambda m: " " * len(m.group(0)), mask)
+        out = {}
+        for fm in re.finditer(r"(?m)^function ([A-Za-z_$][\w$]*)\s*\(", mask):
+            k, depth = mask.find("{", fm.end()), 0
+            for j in range(k, len(mask)):
+                depth += {"{": 1, "}": -1}.get(mask[j], 0)
+                if depth == 0:
+                    out[fm.group(1)] = src[fm.start():j + 1]
+                    break
+        return out
+    fns = bodies(js)
+    gated = ["authView", "homeTip", "loadStatus", "pageBox", "pairedDraw"]
+    users = sorted(n for n, b in fns.items() if re.search(r"\bHOSTED\b", b))
+    check(all(n in fns for n in gated + ["orbFetch", "orbSign"]),
+          "om-settings §7: the gated functions and the signing path are all found as top-level functions")
+    check(users == gated, "om-settings §7: HOSTED gates exactly %s; it is read in %s" % (gated, users))
+    check(all("HOSTED" not in fns.get(n, "") and "orbHosted" not in fns.get(n, "") for n in ("orbSign", "orbFetch")),
+          "om-settings §7: the phone's signing path (orbSign, orbFetch) never mentions hosted mode")
+    check(js.count("orbHosted") == 2 and js.count("orbHosted") == decl.count("orbHosted"),
+          "om-settings §7: window.orbHosted is read only in HOSTED's declaration")
+    pd = fns.get("pairedDraw", "")
+    hb = re.search(r"if \(HOSTED && d\.you && c\.id === d\.you\) \{([^}]*)\}", pd)
+    check(hb is not None and "loadPaired()" in hb.group(1)
+          and "pairForget" not in hb.group(1) and "authView(" not in hb.group(1),
+          "om-settings §7: removing Orb Manager's own row reloads the list, never the pair card")
+    check(pd.find("if (HOSTED && d.you") < pd.find("pairForget(); authView(\"unpaired\")"),
+          "om-settings §7: the hosted branch is taken before the phone's forget-and-pair branch")
+    pbh = fns.get("pageBox", "")
+    check(re.search(r"if \(HOSTED\) \{[^}]*return;\s*\}", pbh) is not None
+          and pbh.find("if (HOSTED)") < pbh.find('el("button"'),
+          "om-settings §7: hosted, the page box returns before it makes the Open button")
+    check(re.search(r"^function homeTip\(s\) \{\s*if \(HOSTED\) return;", fns.get("homeTip", "")) is not None,
+          "om-settings §7: hosted, homeTip returns at once")
+    check('$("keysSec").hidden = !paired || !KEYS_ON || HOSTED;' in fns.get("authView", ""),
+          "om-settings §7: hosted, no API keys fold")
+    src = open(SRC, encoding="utf-8").read()
+    words = json.load(open(WORDS, encoding="utf-8"))
+    for k in ("orb.settings.paired-you-manager", "orb.settings.paired-remove-manager-ask",
+              "orb.settings.removed-manager", "orb.settings.page-in-manager"):
+        check('W("%s"' % k in src and k in words and "\u2014" not in words[k]["text"],
+              "om-settings §7: the word %s is named in the page and in words.en.json, with no em dash" % k)
 
     if fails:
         for f in fails:

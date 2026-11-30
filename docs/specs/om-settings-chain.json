@@ -1,0 +1,93 @@
+{
+  "name": "om-settings",
+  "repo": "../..",
+  "base": "design/om-settings",
+  "gate": "make check-hub && make check-host",
+  "step_gate": "make check-hub",
+  "retries": 2,
+  "timeout": 5400,
+  "notes": "docs/specs/om-settings-design.md. Orb Manager embeds the orb's own settings page on a per-MAC origin of the editor listener; the hub relay signs as Orb Manager's pairing and the page runs in hosted mode. Steps 1-4 are hard (signing gate, origin and credential, relay, message boundary + pairing UI); step 5 is plain UI removal. No push, no PR.",
+  "steps": [
+    {
+      "name": "om-settings-1-hosted-page",
+      "spec": "docs/specs/om-settings-1-hosted-page.md",
+      "hard": true,
+      "worker": "opus",
+      "why": "security: changes the orb page's signing gate (ORB_NEEDS / orbFetch); a slip makes a phone send unsigned requests or breaks every signed call",
+      "scope": [
+        "main/net/settings.html",
+        "main/net/words.en.json",
+        "tools/host_settings_page_test.py"
+      ],
+      "verify": "set -o pipefail; python3 tools/host_settings_page_test.py 2>&1 | tail -3 && python3 tools/host_page_auth_test.py 2>&1 | tail -2 && python3 tools/host_orb_page_words_test.py 2>&1 | tail -2 && test \"$(grep -c '<meta name=\"orb-hosted\" content=\"1\">' main/net/settings.html)\" = 1 && ! grep -q 'ORB_NEEDS = s.auth === 1;' main/net/settings.html && python3 -c 'import json,sys; w=json.load(open(\"main/net/words.en.json\")); ks=[\"orb.settings.paired-you-manager\",\"orb.settings.paired-remove-manager-ask\",\"orb.settings.removed-manager\",\"orb.settings.page-in-manager\"]; sys.exit(0 if all(k in w and \"\\u2014\" not in w[k][\"text\"] for k in ks) else 1)' && make check-hub && make check-host"
+    },
+    {
+      "name": "om-settings-2-settings-origin",
+      "spec": "docs/specs/om-settings-2-settings-origin.md",
+      "hard": true,
+      "worker": "opus",
+      "why": "security: a new origin family and credential on the editor listener, the CSP the hub serves on orb bytes, the injected shim, and a new control route",
+      "scope": [
+        "tools/orb-manager/settingsdoor.go",
+        "tools/orb-manager/settingsdoor_test.go",
+        "tools/orb-manager/settingslive_test.go",
+        "tools/orb-manager/editororigin.go",
+        "tools/orb-manager/editor.go",
+        "tools/orb-manager/security.go",
+        "tools/orb-manager/editor_gate_test.go",
+        "tools/orb-manager/web/words.en.js"
+      ],
+      "verify": "set -o pipefail; cd tools/orb-manager && go test -run 'TestSettings|TestHostedPageLive|TestEditor|TestControlHostGuard|TestPageProxy' -count=1 . 2>&1 | tail -5 && go vet . && cd ../.. && make check-hub && make check-host"
+    },
+    {
+      "name": "om-settings-3-relay",
+      "spec": "docs/specs/om-settings-3-relay.md",
+      "hard": true,
+      "worker": "opus",
+      "why": "security: the relay through which a LAN-served page drives a signed manager; the allow list pinned to orb_auth.c classes, the pairing folds and the CSRF guard",
+      "scope": [
+        "tools/orb-manager/settingsdoor.go",
+        "tools/orb-manager/settingsdoor_test.go",
+        "tools/orb-manager/pairing.go",
+        "tools/orb-manager/security.go",
+        "tools/orb-manager/web/words.en.js"
+      ],
+      "verify": "set -o pipefail; cd tools/orb-manager && go test -run 'TestSettings|TestPageProxy|TestEditor|TestOrbPaired|TestProxy' -count=1 -v . > /tmp/om-settings-3.log 2>&1; tail -3 /tmp/om-settings-3.log && grep -q '^ok' /tmp/om-settings-3.log && for t in TestSettingsRoutesMatchOrbAuth TestSettingsRoutesSubsetOfDeviceRoutes TestSettingsRoutesCoverThePage TestSettingsH1RouteNotRelayed TestSettingsH2RelayHoldsNoSecret TestSettingsH3CrossOrigin TestSettingsH4ResetAndUnpair TestSettingsH5SizeTimeShape TestSettingsH6IPChange TestSettingsH7TwoOrbs TestSettingsH8Unpaired; do grep -q -- \"--- PASS: $t\" /tmp/om-settings-3.log || { echo \"missing $t\"; exit 1; }; done && go vet . && cd ../.. && make check-hub && make check-host"
+    },
+    {
+      "name": "om-settings-4-settings-face",
+      "spec": "docs/specs/om-settings-4-settings-face.md",
+      "hard": true,
+      "worker": "opus",
+      "why": "security: a cross-origin message listener on the hub page and the move of Orb Manager's own pairing flow into the pair bar",
+      "scope": [
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/app.css",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/jscheck_test.go",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/README.md"
+      ],
+      "verify": "set -o pipefail; cd tools/orb-manager && go test -run 'TestAppJS|TestIndexHTML|TestJSChecker|TestClient|TestScope|TestUI|TestSettings' -count=1 . 2>&1 | tail -3 && cd ../.. && test \"$(grep -c 'data-tab=\"pair\"' tools/orb-manager/web/index.html)\" = 0 && test \"$(grep -c 'data-tab=\"settings\"' tools/orb-manager/web/index.html)\" = 2 && test \"$(grep -c 'addEventListener(\"message\"' tools/orb-manager/web/tabs.js)\" = 1 && test \"$(grep -c 'addEventListener(\"message\"' tools/orb-manager/web/app.js)\" = 1 && make check-hub && make check-host"
+    },
+    {
+      "name": "om-settings-5-remove-faces",
+      "spec": "docs/specs/om-settings-5-remove-faces.md",
+      "hard": false,
+      "worker": "auto",
+      "scope": [
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/app.css",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/jscheck_test.go",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/README.md"
+      ],
+      "verify": "set -o pipefail; cd tools/orb-manager && go test -count=1 . 2>&1 | tail -3 && cd ../.. && test \"$(grep -c 'data-tab=\"orb\"\\|data-tab=\"wifi\"\\|mn-apps-rot' tools/orb-manager/web/index.html)\" = 0 && test \"$(grep -c 'function homeCityList\\|function homeFind\\|function buildPlaceMaps' tools/orb-manager/web/tabs.js)\" = 3 && make check-hub && make check-host"
+    }
+  ]
+}

@@ -63,22 +63,6 @@
      orb's word. Flashing happens inside this same dialog, with the bar live,
      so progress is something you watch and not something you discover
      afterwards. -->
-<!-- The maps modal (owner, 2026-11-21: "make it modal so they can't click away before it's
-     done"): a location set, moved or added makes its maps here by itself, with the steps and a
-     bar, and nothing behind it can be reached until it ends: DONE and OK, or the reason with
-     Try again and Close. -->
-<div id="maps-mask" class="mask" hidden>
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mm-title">
-    <h3 id="mm-title" data-w="hub.page.making-maps"></h3>
-    <p class="hint" data-w="hub.page.radar-flights-and-weather-need-a-map"></p>
-    <div id="mm-bar" class="bar"><div></div></div>
-    <p id="mm-step"></p>
-    <div class="row" id="mm-btns" hidden>
-      <button id="mm-retry" type="button" hidden data-w="hub.page.try-again"></button>
-      <button id="mm-ok" type="button" data-w="hub.page.ok"></button>
-    </div>
-  </div>
-</div>
 <div id="no-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="no-title">
     <h3 id="no-title" data-w="hub.page.new-orb-2"></h3>
@@ -119,21 +103,19 @@
   <h2 id="mn-orbname" data-w="hub.page.orb"></h2>
   <div class="row"><span class="hint" id="mn-orbident"></span></div>
 
-  <!-- The tabs are the orb's five faces, and they are DORMANT until opened: a
+  <!-- The tabs are the orb's faces, and they are DORMANT until opened: a
        tab makes its first request the first time it is shown, never before.
        The fleet stream and the status read keep the header honest; nothing
        else on this view speaks to the board until a tab asks. Each card below
        carries the data-tab of the face it belongs to, and the router in
-       tabs.js shows exactly one face's panes. The Wi-Fi face is offered only
-       to a board with an address: a cable-only board is provisioned from the
-       New Orb flow over the lead, and a dead picker is not a face. -->
+       tabs.js shows exactly one face's panes. The Orb settings face is
+       offered only to a board with an address: a cable-only board has no
+       page to frame, and it stays provisioned from the New Orb flow. -->
   <nav class="tabs" id="orb-tabs" role="tablist">
-    <button class="tab on" data-tab="orb" role="tab" data-w-title="hub.page.the-orb-s-location-and-places-its" data-w="hub.page.location"></button>
-    <button class="tab" data-tab="wifi" role="tab" data-w="hub.page.wi-fi"></button>
+    <button class="tab on" data-tab="settings" role="tab" data-w="hub.page.orb-settings"></button>
     <button class="tab" data-tab="fw" role="tab" data-w="hub.page.firmware"></button>
     <button class="tab" data-tab="apps" role="tab" data-w="hub.page.apps"></button>
     <button class="tab" data-tab="themes" role="tab" data-w="hub.page.themes"></button>
-    <button class="tab" data-tab="pair" role="tab" data-w="hub.page.pairing"></button>
   </nav>
 
   <!-- K2 (ruling 55): the switch-over bar. It says one thing — this orb now refuses an
@@ -145,7 +127,24 @@
     <span class="tag" data-w="hub.page.pairing-needed"></span>
     <span class="hint" id="mn-pairbar-what" data-w="hub.page.this-orb-now-asks-orb-manager-to"></span>
     <button id="mn-pairbar-go" type="button" data-w="hub.page.pair-now"></button>
+    <button id="mn-pairbar-cable" type="button" hidden data-w="hub.page.pair-over-the-cable"></button>
+    <!-- The handshake's one visible moment: six digits the orb prints too, and the
+         instruction that makes the press mean yes. -->
+    <div class="row paircode" id="mn-pairbar-code" hidden><span id="mn-pairbar-code-what"></span> <span class="hint" id="mn-pairbar-code-state"></span></div>
+    <span class="hint" id="mn-pairbar-msg"></span>
   </div>
+
+  <!-- The Orb settings face: the orb's own settings page, served by the orb and framed on an
+       origin of its own (om-settings-design §6.2). The hub relays its calls signed; the page
+       never sees the hub's pairing secret. The frame stays about:blank until the face opens,
+       and again whenever the orb view is left or another orb opens. The sandbox grants what
+       the page needs (its scripts, its own storage, its forms and confirm()) and nothing that
+       could move or open windows over Orb Manager. -->
+  <article class="card tabpane" data-tab="settings" id="mn-settingscard">
+    <p class="hint" id="mn-settings-state"></p>
+    <div class="edveil" id="mn-settings-veil" aria-live="polite" hidden></div>
+    <iframe id="mn-settings-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-modals" referrerpolicy="no-referrer" data-w-title="hub.page.orb-settings-title"></iframe>
+  </article>
 
   <article class="card tabpane" data-tab="fw" id="mn-fwcard">
     <h3 data-w="hub.page.firmware"></h3>
@@ -180,175 +179,13 @@
     <span id="ob-fwstate" class="hint" hidden></span>
   </article>
 
-  <article class="card tabpane" data-tab="pair" id="mn-paircard">
-    <h3 data-w="hub.page.pairing"></h3>
-    <!-- K2 (ruling 55): this hub's standing with this one orb. Every write the page or
-         an Orb Manager operation sends is signed with the secret below, so this card is
-         the answer to "who is allowed to change this orb" — the orb's own list, read
-         from the orb, plus the two presses that change it. The secret itself never
-         comes here: the list carries names, kinds and last use, and nothing else. -->
-    <div class="row"><span class="hint" id="pr-state" data-w="hub.page.pairing-loads-with-this-tab"></span></div>
-    <div class="row">
-      <button id="pr-pair" class="ghost" type="button" data-w-title="hub.page.pair-over-the-lan-the-orb-shows-a" data-w="hub.page.pair"></button>
-      <button id="pr-cable" class="ghost" type="button" hidden data-w-title="hub.page.pair-over-the-usb-cable-this-hub" data-w="hub.page.pair-over-the-cable"></button>
-      <!-- v1.9.8: shown only for an orb whose status says "keys": true (its firmware's API-key
-           switch on; off by default since v1.9.8, and older orbs do not say). -->
-      <button id="pr-newkey" class="ghost" type="button" hidden data-w-title="hub.page.mint-an-api-key-this-orb-will-accept" data-w="hub.page.new-api-key"></button>
-    </div>
-    <!-- The handshake's one visible moment: six digits the orb prints too, and the
-         instruction that makes the press mean yes. -->
-    <div class="row paircode" id="pr-code" hidden>
-      <span id="pr-code-what"></span>
-      <span class="hint" id="pr-code-state"></span>
-    </div>
-    <div class="row"><span class="hint" id="pr-msg"></span></div>
-    <!-- The orb's paired callers, and the row that is this hub. -->
-    <ul class="pairlist" id="pr-list" aria-live="polite"></ul>
-    <!-- A key's secret is on this page exactly once: the orb answers it wrapped, this
-         hub unwraps it, and nothing writes it down anywhere. -->
-    <div class="pairkey" id="pr-key" hidden>
-      <div class="row"><b id="pr-key-name"></b> <span class="hint" id="pr-key-kind"></span></div>
-      <pre id="pr-key-value" class="log" aria-live="polite"></pre>
-      <div class="row"><span class="hint" data-w="hub.page.copy-it-now-the-orb-never-shows-it"></span>
-        <button id="pr-key-done" class="ghost" type="button" data-w="hub.page.done"></button></div>
-    </div>
-    <!-- The mint form, opened by New API key and closed by Done or by a refusal that
-         names what it did not like. -->
-    <div class="pairform" id="pr-form" hidden>
-      <div class="row">
-        <label class="inline" data-w="hub.page.name-field"><input data-w-slot="field" id="pk-name" size="18" maxlength="32" autocomplete="off"></label>
-        <label class="inline" data-w="hub.page.type-field"><select data-w-slot="field" id="pk-type">
-          <option value="signed" data-w="hub.page.signed"></option>
-          <option value="bearer" data-w="hub.page.bearer"></option></select></label>
-      </div>
-      <div class="row" id="pk-scopes">
-        <label class="check inline" data-w="hub.scope.read"><input data-w-slot="box" type="checkbox" value="read"></label>
-        <label class="check inline" data-w="hub.scope.settings"><input data-w-slot="box" type="checkbox" value="settings"></label>
-        <label class="check inline" data-w="hub.scope.themes"><input data-w-slot="box" type="checkbox" value="themes"></label>
-        <label class="check inline" data-w="hub.scope.apps"><input data-w-slot="box" type="checkbox" value="apps"></label>
-        <label class="check inline" data-w="hub.scope.control"><input data-w-slot="box" type="checkbox" value="control"></label>
-      </div>
-      <div class="row"><span class="hint" id="pk-note" data-w="hub.page.a-bearer-key-is-fixed-to-control"><code data-w-slot="scope" data-w="hub.page.control"></code></span></div>
-      <div class="row">
-        <button id="pk-go" class="primary" type="button" data-w="hub.page.create-key"></button>
-        <button id="pk-cancel" class="ghost" type="button" data-w="hub.page.cancel"></button>
-        <span class="hint" id="pk-msg"></span>
-      </div>
-    </div>
-  </article>
-
-        <article class="card tabpane" data-tab="wifi" id="mn-wificard">
-    <h3 data-w="hub.page.wi-fi"></h3>
-    <!-- Its first read lands when this face is first opened, and it is the
-         board's cached scan rather than a fresh one: the radio already swept
-         the air at boot and holds the table until someone re-arms it. The
-         Rescan button is the only thing here that pays for a new sweep.
-         The picker carries the same standing answer the New Orb flow's does —
-         "Other — type the network name" — because the device's own scan asks
-         the radio NOT to return hidden SSIDs: a write-in is the only door a
-         hidden network has. The time zone lives on the Orb face's picker;
-         this form sends ssid and pass only, and the board keeps its zone. -->
-    <div class="grid">
-      <label data-w="hub.page.network-ssid">
-        <span data-w-slot="field" class="ssidline">
-          <select id="j-ssid"></select>
-          <input id="j-manual" hidden data-w-placeholder="hub.page.network-name" autocomplete="off">
-          <button id="j-rescan" class="ghost" data-w="hub.page.rescan"></button>
-        </span>
-      </label>
-      <label class="passrow" data-w="hub.page.password">
-        <span data-w-slot="field" class="passfield">
-          <input id="j-pass" type="password" autocomplete="off">
-          <button id="j-pass-show" class="ghost pw-toggle" type="button" data-w-aria-label="hub.page.show-the-password" data-w="hub.page.show"></button>
-        </span>
-      </label>
-    </div>
-    <div class="row"><button id="j-go" class="primary" data-w="hub.page.join-network"></button></div>
-    <pre id="j-log" class="log" aria-live="polite"></pre>
-    <p class="hint" data-w="hub.page.scans-come-from-the-orb-s-own-radio"></p>
-  </article>
-
-  <article class="card tabpane" data-tab="orb">
-    <h3 data-w="hub.page.location"></h3>
-    <!-- The OS home location (flight-tracker-design §6.4): where the orb is. It
-         sets the time zone and every app that needs a position reads it. Two
-         steps (owner ruling 2026-11-01): any source — a city from the orb's own
-         list, this browser's location, a map pin or coordinates —
-         only proposes a point, which the orb previews (place, zone) and the map
-         shows; Set location stores it, and the zone comes with it. There is no
-         separate zone picker: the location drives the zone. The controls sit
-         beside the map, not over a page-wide one (owner, 2026-11-04). -->
-    <div class="locgrid">
-      <div class="locside">
-        <div class="hint" id="home-cur" data-w="hub.page.the-location-loads-with-this-tab"></div>
-        <input id="home-q" data-w-placeholder="hub.page.a-city-or-33-4484-112-074" autocomplete="off"
-               data-w-aria-label="hub.page.find-a-city-or-type-coordinates" aria-controls="home-hits">
-        <div id="home-hits" class="tzlist" role="listbox" hidden></div>
-        <div class="locbtns">
-          <button id="home-loc" class="ghost" type="button" data-w-title="hub.page.ask-this-browser-where-it-is" data-w="hub.page.use-this-browser-s-location"></button>
-          <button id="home-clear" class="ghost" type="button" data-w-title="hub.page.forget-the-location-the-clock-keeps" data-w="hub.page.forget-location"></button>
-        </div>
-        <div class="locnext" id="home-next" hidden>
-          <span id="home-pend"></span>
-          <button id="home-set" class="primary" type="button" data-w="hub.page.set-location"></button>
-        </div>
-        <div class="hint" id="home-msg"></div>
-        <p class="hint" data-w="hub.page.search-use-this-browser-or-click-the"></p>
-      </div>
-      <div id="home-map" class="homemap"></div>
-    </div>
-  </article>
-
-  <article class="card tabpane" data-tab="orb">
-    <h3 data-w="hub.page.places"></h3>
-    <!-- radar-plan §2.1 (owner, 2026-11-07): up to three places beside home, one OS
-         setting every app reads (Weather steps through them, the radar maps them). Each
-         row is the Location card's searcher without its map: a city, coordinates, a plus
-         code or this browser's location proposes a point, its name stays editable, and
-         Save stores it on the orb. A slot keeps its number when another is cleared. -->
-    <div id="places" class="placesgrid"><div class="hint" data-w="hub.page.the-places-load-with-this-tab"></div></div>
-    <!-- radar-plan §2.4 (R4): the OS maps. Home and each place get six levels of map on
-         the orb's card (/System/Maps), made here from OpenMapTiles vector tiles the hub
-         fetches as gorb-os (the Map tiles row). No map data ships with anything: this is
-         the tool, and it runs in this page. Apps draw the maps on the orb (the radar now,
-         flights later). Out of date — a place with no maps, or moved since — is amber,
-         with a badge on this tab. -->
-    <h4 class="sub" data-w="hub.page.maps"></h4>
-    <div class="mapsrows" id="maps-rows"><div class="hint" data-w="hub.page.the-maps-load-with-this-tab"></div></div>
-    <div class="mapsbar">
-      <button id="maps-make" type="button" hidden data-w="hub.page.try-again"></button>
-      <span class="hint" id="maps-msg"></span>
-    </div>
-    <div class="mapsprev">
-      <canvas id="maps-canvas" width="466" height="466" data-w-aria-label="hub.page.map-preview"></canvas>
-      <div class="mapsprevctl">
-        <label data-w="hub.page.place-field"><select data-w-slot="field" id="maps-place"></select></label>
-        <label data-w="hub.page.zoom-field"><select data-w-slot="field" id="maps-radius">
-          <option value="0" data-w="hub.zoom.wide"></option><option value="1" data-w="hub.zoom.region"></option><option value="2" data-w="hub.zoom.local"></option>
-          <option value="3" selected data-w="hub.zoom.area"></option><option value="4" data-w="hub.zoom.city"></option><option value="5" data-w="hub.zoom.close"></option></select></label>
-        <button id="maps-preview" type="button" data-w="hub.page.preview"></button>
-        <p class="hint" id="maps-prevmsg" data-w="hub.page.what-the-orb-draws-at-that-radius-in"></p>
-      </div>
-    </div>
-    <div class="row mapsrc">
-      <label for="maps-src" data-w="hub.page.map-tiles"></label>
-      <input id="maps-src" type="url" spellcheck="false" autocomplete="off">
-      <button id="maps-src-save" type="button" data-w="hub.page.save"></button>
-      <span class="hint" id="maps-srcmsg"></span>
-    </div>
-    <p class="hint" data-w="hub.page.map-data-openstreetmap-contributors"></p>
-  </article>
 
     <article class="card tabpane" data-tab="apps" id="mn-appscard">
     <h3 data-w="hub.page.apps-on-this-orb"></h3>
     <p class="hint" id="mn-appstate" data-w="hub.page.the-app-list-loads-when-this-tab"></p>
     <nav class="subtabs" id="mn-apps-tabs"></nav>
-    <!-- §59: the list below IS the carousel (owner, 2026-11-08): the dial's apps in the
-         order the knob walks them, dragged by their grips. Rotation is this one switch and
-         its interval; while it is on, each app on the dial has a checkbox for whether the
-         rotation stops on it. The rotation is also on the dial (APPS > Rotate apps). -->
-    <div id="mn-apps-rot"></div>
     <div id="mn-apps-body"></div>
+    <p class="hint" data-w="hub.apps.order-is-on-the-orb"></p>
     <!-- D38: there is no "Hub library" section on this face. The shelf's files are rows
          in the list above, wearing their "in the hub library" chip and their row's own
          verbs — a separate section said "these files, too", which was the same fact

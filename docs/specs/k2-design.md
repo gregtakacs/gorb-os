@@ -192,7 +192,7 @@ before anything is committed. `Content-Length: 0` with a non-empty-string hash â
 
 | Class | Routes |
 |---|---|
-| `OPEN` | GET `/`, `/manifest.webmanifest`, `/icon.png`, `/maps.js`, `/api/v1/status`, `/api/v1/sd/preview` |
+| `OPEN` | GET `/`, `/manifest.webmanifest`, `/icon.png`, `/maps.js`, `/api/v1/status` (the SD preview was OPEN until v1.9.15; READ since, owner 2026-11-30) |
 | `CAPTIVE` | GET `/generate_204`, `/hotspot-detect.html`, `/favicon.ico`, `/gen_204`, `/connect/test.php`, `/connecttest.txt`, `/redirect` (Windows' NCSI pair, bench integration-9b note) |
 | `PAIRING` | POST `/api/v1/pair/begin`, `/api/v1/pair/reveal`, `/api/v1/pair/wait` |
 | `WIFI_SETUP` | GET `/api/v1/wifi/scan`, POST `/api/v1/wifi/join`, POST `/api/v1/wifi/ap` |
@@ -206,7 +206,7 @@ before anything is committed. `Content-Length: 0` with a non-empty-string hash â
 | `THEMES` | POST `/api/v1/sd/theme`, `/api/v1/sd/bundle`, `/api/v1/sd/delete`, `/api/v1/sd/rescan` |
 | `APPS` | POST `/api/v1/apps/install`, `/api/v1/apps/face`, `/api/v1/apps/uninstall`, `/api/v1/apps/clear`, `/api/v1/sd/app` |
 | `SETTINGS` | every other POST in the table (config, name, home, places, places/maps, sound, sound/test, units, display, carousel, apps/cfg, reboot) |
-| `READ` | every other GET in the table (config, home, places, sound, units, display, apps, apps/editor, apps/cfg, apps/settings, carousel, sd, sd/ls, sd/design, theme_cache) |
+| `READ` | every other GET in the table (config, home, places, sound, units, display, apps, apps/editor, apps/cfg, apps/settings, carousel, sd, sd/ls, sd/preview since v1.9.15, sd/design, theme_cache) |
 
 Rights (`orb_auth_may(caller, class)`):
 - `manager`, `sdk`: every class but `NEVER`.

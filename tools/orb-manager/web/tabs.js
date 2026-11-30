@@ -1,36 +1,38 @@
-// tabs.js — the orb view's six faces, dormant until opened.
+// tabs.js — the orb view's faces, dormant until opened.
 //
 // app.js owns the page's bones; this file owns the tab SHAPE: the router, the
-// one-request-per-tab-per-board discipline, the /timezone picker ported to the
-// manager, the apps ledger with its sub-tabs, the card file manager, and the
-// LAN arm of the reset dialog. It loads after app.js and rebinds the few
-// handlers whose old single-tab behavior it replaces (the reset button, the
-// Wi-Fi face's availability). Every request this file makes answers to a tab the
+// one-request-per-tab-per-board discipline, the apps ledger with its sub-tabs,
+// the card file manager, and the LAN arm of the reset dialog. It loads after
+// app.js and rebinds the few handlers whose old single-tab behavior it replaces
+// (the reset button). Every request this file makes answers to a tab the
 // operator opened for THIS board — no face prefetches another's data.
 "use strict";
 
-let tabNow = "orb";
+let tabNow = "settings";
 const tabLoaded = new Set();
 let badgesFor = "";   // the board warmBadges last counted for
 let fwStamp = "";              // status's fw line, for the doors that gate on it
 
 // tabOffered is the smaller question tabPaneVisible never answers: does this
-// board have the means to serve this face at all? Wi-Fi is the only face with
-// an outward requirement — with no address there is nothing to point a scan or
-// a join at, and the button is withdrawn rather than opened onto a dead picker.
-// A cable-only board is provisioned from the New Orb flow over the lead, which
-// is a different door on a different face, and it stays reachable there.
+// board have the means to serve this face at all? Orb settings is the only face
+// with an outward requirement — with no address there is no page to frame — and
+// the button is withdrawn rather than opened onto a dead relay. A cable-only
+// board is provisioned from the New Orb flow over the lead, which is a different
+// door on a different face, and it stays reachable there.
 function tabOffered(name) {
-  if (name === "wifi") return !!current.ip;
+  // The Orb settings face is the orb's own page, reached over the LAN through the hub's
+  // relay: a board with no address has no page to frame.
+  if (name === "settings") return !!current.ip;
   return true;
 }
 
 // showTab is the whole router: it withdraws unofferable buttons, keeps the
-// operator's choice when it can be honored, and falls back to the Orb face when
-// it cannot (the common arrival is a board losing its lease under an open Wi-Fi
-// face, which orbTabsStatus reports here on the next status read).
+// operator's choice when it can be honored, and falls back to the Orb settings face
+// when it cannot, or to Firmware for a board with no address (the common arrival is
+// a board losing its lease under an open settings face, which orbTabsStatus reports
+// here on the next status read).
 function showTab(name) {
-  if (!tabOffered(name)) name = "orb";
+  if (!tabOffered(name)) name = tabOffered("settings") ? "settings" : "fw";
   // Leaving the Themes face retires its preview queue. A queued plane is a page
   // dial the hub may not cut, so a queue left streaming under the Wi-Fi face
   // holds the lane against the scan the operator just asked for, and the scan
@@ -59,21 +61,7 @@ function showTab(name) {
   }
   if (name === "apps") lazyTab("apps", loadApps);
   else if (name === "themes") lazyTab("themes", themeOpen);
-  else if (name === "wifi") lazyTab("wifi", wifiOpen);
-  else if (name === "orb") lazyTab("home", () => {
-    loadPlaces().catch(() => {});
-    loadMaps().catch(() => {});
-    return loadHome();
-  });
-  else if (name === "pair") lazyTab("pair", pairOpen);
-}
-
-// wifiOpen is the Wi-Fi face's first request, and it asks for the cached table
-// rather than fresh: the board runs a scan at boot and holds the result until
-// someone re-arms it, so opening the face costs one cheap read, and the Rescan
-// button is what pays for a new sweep of the air.
-function wifiOpen() {
-  return loadNetworks(false);
+  else if (name === "settings") lazyTab("settings", settingsOpen);
 }
 
 // themeOpen is the Themes face's first request. The listing is the device's own
@@ -125,37 +113,33 @@ function tabRearm() {
 function orbTabsReset() {
   tabLoaded.clear();
   badgesFor = "";
-  stopHomeWake();                 // last orb's home wait is not this orb's promise
-  homeClearPend();                // nor is a point proposed to it
   stopPairPoll();                 // nor is a handshake watched across a board change
+  settingsClose();                // nor is the last orb's settings page, still live in the frame
+  settingsLeftFor = "";
+  $("#mn-settings-state").textContent = "";
   pairKnownFor = "";
   pairBar(false);
-  $("#pr-code").hidden = true;
-  $("#pr-form").hidden = true;
-  $("#pr-newkey").hidden = true;  // until this board's status says its keys are on
-  $("#pr-key").hidden = true;
-  $("#pr-key-value").textContent = "";
+  $("#mn-pairbar-code").hidden = true;
+  $("#mn-pairbar-msg").textContent = "";
   themeFaceReset();
   appList = null; appsSub = "clock"; cardApps = []; appData = null;
   fwStamp = "";
-  tabNow = "orb";
-  // A typed SSID from the last board is that board's intent, not this one's.
-  $("#j-manual").value = "";
+  tabNow = tabOffered("settings") ? "settings" : "fw";
   document.querySelectorAll("#orb .tabpane").forEach((p) => { p.hidden = true; });
   document.querySelectorAll("#orb-tabs .tab").forEach((b) => {
     b.hidden = !tabOffered(b.dataset.tab);
-    b.classList.toggle("on", b.dataset.tab === "orb");
+    b.classList.toggle("on", b.dataset.tab === tabNow);
   });
 }
 
 // orbTabsStatus is loadOrb's hook: the stamp gates the LAN reset door, the
 // open faces refresh themselves against the truth this read carries, and the
-// shape re-asserts — a board that lost its address loses the Wi-Fi face out
-// from under whoever was standing on it, and lands back on Orb.
+// shape re-asserts — a board that lost its address loses the settings face out
+// from under whoever was standing on it, and lands back on the face that is
+// offered (on Firmware, for a board with no address).
 function orbTabsStatus(st) {
   fwStamp = (st && st.fw) || "";
   pairAuthSeen(!!(st && st.auth === 1));   // the switch-over bar reads the same line
-  pairKeysSeen(!!(st && st.keys === true));
   showTab(tabNow);   // re-assert the shape; the faces themselves refresh on press
   warmBadges();
 }
@@ -175,425 +159,6 @@ document.querySelectorAll("#orb-tabs .tab").forEach((b) => {
   b.onclick = () => showTab(b.dataset.tab);
 });
 
-// ---- face: Orb — the home location (flight-tracker-design §6.4) --------------
-// One OS setting: where the orb is. It sets the zone, and every app that needs a
-// position reads it (the flight tracker through its location cap). There is no
-// zone picker here any more (owner ruling 2026-11-01): the location drives the
-// zone.
-//
-// Two steps. Every source only PROPOSES a point:
-//   * a city from the orb's own list (web/cities.json, baked by
-//     tools/make_cities.py from the rows orb_cities.c is baked from),
-//   * this browser's location,
-//   * a click on the map,
-//   * typed coordinates.
-// The orb previews it (GET /api/v1/home?lat=&lon=): the place and zone it would
-// store, and the point itself, which is what the map pins. Set home then posts that
-// point, and the orb takes the zone with it. (Plus codes were accepted until v1.8.2;
-// the owner dropped them, app-platform-plan §67.1: nobody will type one.)
-const homeURL = (q) => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/home" + (q || "");
-let homeMap = null;
-let homeMark = null;
-let homePend = null;          // the orb's preview of the proposed point, or null
-let homeAsk = 0;              // the newest preview asked for; older answers are dropped
-let homeCities = null;
-
-// The zone's offset now, from this browser's IANA data: the orb's newlib has
-// none, and every desktop browser has all of it.
-const _tzoc = {};
-function tzOffAt(zn, ms) {
-  const k = zn + "|" + Math.floor(ms / 864e5), c = _tzoc[k];
-  if (c !== undefined) return c;
-  let o = null;
-  try {
-    const a = new Intl.DateTimeFormat("en-US", { timeZone: zn, hourCycle: "h23", year: "numeric",
-      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit"
-    }).formatToParts(new Date(ms));
-    const p = {};
-    for (const x of a) p[x.type] = x.value;
-    let h = parseInt(p.hour, 10); if (h === 24) h = 0;
-    o = Math.round((Date.UTC(+p.year, p.month - 1, +p.day, h, +p.minute, +p.second) - ms) / 60000);
-  } catch (e) { o = null; }
-  _tzoc[k] = o;
-  return o;
-}
-function tzHm(m) {
-  if (m == null || isNaN(m)) return "GMT?";
-  const s = m < 0 ? "-" : "+";
-  m = Math.abs(m);
-  return "GMT" + s + String("0" + Math.floor(m / 60)).slice(-2) + ":" + String("0" + (m % 60)).slice(-2);
-}
-const homeZone = (zone, off) => W("hub.loc.zone-tzhm-now", { zone: zone, tzhm: tzHm(off) });
-const homeAt = (lat, lon) => (+lat).toFixed(6) + ", " + (+lon).toFixed(6);
-
-function homeLine(d) {
-  const h = d && d.home;
-  if (!h || !h.set) return W("hub.loc.no-location-set-the-clock-shows", { homezone: homeZone(d && d.zone_label || "UTC", d && d.tz_offset) });
-  return (h.follows ? W("hub.loc.place-homeat-homezone", { place: h.place, homeat: homeAt(h.lat, h.lon), homezone: homeZone(d.zone_label || d.tz, d.tz_offset) }) : W("hub.loc.place-homeat-homezone-set-apart-from", { place: h.place, homeat: homeAt(h.lat, h.lon), homezone: homeZone(d.zone_label || d.tz, d.tz_offset) }));
-}
-
-// The home read can die the way every slow read of a booting board dies: the
-// dial mid-boot or mid-theme-draw, its httpd accepting and answering nothing
-// until the 8 s device budget gives up (owner, 2026-10-28: connected onto an orb
-// that had just rebooted onto a stored theme; status answered, this read timed
-// out). app.js's orbWake only re-dials when the STATUS read fails, so a board
-// that answers status and starves this read would leave the card parked on a
-// promise no mechanism owned. This ladder is that mechanism — 5 s a beat,
-// retired the moment the card opens another orb or the read lands.
-let homeWakeTmr = 0;
-let homeWakeTok = "";
-let homeWakeN = 0;
-const HOME_WAKE_MAX = 24;   // ≈ a boot, SNTP and a big theme draw, at 5 s a beat
-
-function stopHomeWake() {
-  if (homeWakeTmr) { clearTimeout(homeWakeTmr); homeWakeTmr = 0; }
-}
-
-async function loadHome(retry) {
-  if (!current.ip) return;
-  if (!retry) { stopHomeWake(); homeWakeN = 0; }   // a fresh read starts a new wait
-  const cur = $("#home-cur");
-  try {
-    const d = await readDeviceJSON(await hubFetch(homeURL()));
-    cur.textContent = homeLine(d);
-    tabLoaded.add("home");   // a wake re-dial that lands restores the mark lazyTab dropped
-    stopHomeWake();
-    homeShow(d);
-    return d;
-  } catch (e) {
-    // Name the failure, re-dial on the boot's clock, and re-throw so lazyTab
-    // drops its mark and a press works even mid-ladder.
-    const say = e && e.message ? e.message : String(e);
-    if (pairRefused(say)) {
-      // v1.9.2 §9 (ruling 10): the board answered, and what it answered was a refusal. A refusal
-      // is not the mid-boot this ladder was built to wait out, and every beat of it holds one of
-      // the orb's five httpd sessions — the engine behind the `5 of 5 sessions open` flood. So
-      // the ladder retires here and the card says the orb's own sentence; opening this card again,
-      // or reloading the page, is what starts a fresh read.
-      stopHomeWake();
-      cur.textContent = pairRefusalText(say);
-      throw e;
-    }
-    cur.textContent = W("hub.loc.the-location-did-not-load-message", { message: say });
-    const tok = current.mac || current.ip;
-    if (tok !== homeWakeTok) { homeWakeTok = tok; homeWakeN = 0; }   // a different card resets the wait
-    if (homeWakeN < HOME_WAKE_MAX && !homeWakeTmr) {
-      homeWakeTmr = setTimeout(() => {
-        homeWakeTmr = 0;
-        if ((current.mac || current.ip) !== homeWakeTok) return;     // a different card is open now
-        if (++homeWakeN > HOME_WAKE_MAX) {
-          cur.textContent = W("hub.loc.the-location-stopped-re-reading");
-          return;
-        }
-        loadHome(true).catch(() => {});
-      }, 5000);
-    }
-    throw e;
-  }
-}
-
-// Leaflet (BSD-2, vendored under web/vendor/leaflet) loads with the face, so a
-// hub that never opens it never parses it. Tiles are OpenStreetMap's, fetched by
-// this browser; the attribution is theirs to require.
-function homeLeaflet() {
-  if (window.L) return Promise.resolve(window.L);
-  return new Promise((ok, bad) => {
-    const css = document.createElement("link");
-    css.rel = "stylesheet"; css.href = "/web/vendor/leaflet/leaflet.css";
-    document.head.appendChild(css);
-    const js = document.createElement("script");
-    js.src = "/web/vendor/leaflet/leaflet.js";
-    js.onload = () => ok(window.L);
-    js.onerror = () => bad(new Error(W("hub.loc.the-map-library-did-not-load")));
-    document.head.appendChild(js);
-  });
-}
-
-async function homeMapReady() {
-  if (homeMap) { homeMap.invalidateSize(); return homeMap; }
-  const L = await homeLeaflet();
-  if (homeMap) return homeMap;     // two callers raced the first load
-  L.Icon.Default.imagePath = "/web/vendor/leaflet/images/";
-  homeMap = L.map($("#home-map")).setView([20, 0], 2);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 18,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  }).addTo(homeMap);
-  homeMap.on("click", (ev) => homePropose("?lat=" + (+ev.latlng.lat.toFixed(6)) +
-    "&lon=" + (+(((ev.latlng.lng + 540) % 360) - 180).toFixed(6)), W("hub.loc.the-pin"), false));
-  return homeMap;
-}
-
-// One marker, always the point in question: the proposal while there is one,
-// else the stored home. A map that shows anything else is lying about what Set
-// home would do.
-async function homePin(lat, lon, recentre) {
-  let map;
-  try { map = await homeMapReady(); } catch (e) { $("#home-msg").textContent = e.message; return; }
-  if (lat == null) {
-    if (homeMark) { homeMark.remove(); homeMark = null; }
-    return;
-  }
-  if (homeMark) homeMark.setLatLng([lat, lon]); else homeMark = window.L.marker([lat, lon]).addTo(map);
-  if (recentre) map.setView([lat, lon], Math.max(map.getZoom(), 9));
-}
-
-function homeShow(d) {
-  if (homePend) return;            // the proposal owns the map until it is set or replaced
-  const h = d && d.home;
-  homePin(h && h.set ? h.lat : null, h && h.set ? h.lon : null, true);
-}
-
-function homeClearPend() {
-  homePend = null;
-  homeAsk++;
-  $("#home-next").hidden = true;
-}
-
-// Step one, for every source: ask the orb what this point would become, pin
-// that point, and show it beside the Set button with its zone and the zone's
-// offset today.
-// name: a city picked from the hub's list keeps its own name; the orb's table only knows
-// the big ones and would call a town "200 km N of Grand Rapids"
-async function homePropose(query, what, recentre, name) {
-  const ask = ++homeAsk;
-  const msg = $("#home-msg");
-  msg.textContent = W("hub.loc.asking-the-orb-about-what", { what: what });
-  try {
-    const d = await readDeviceJSON(await hubFetch(homeURL(query)));
-    if (ask !== homeAsk) return;   // a newer proposal won
-    const p = d && d.proposal;
-    if (!p) throw new Error(W("hub.loc.the-orb-sent-no-preview"));
-    if (name) { p.place = fitUtf8(String(name).replace(/["\\]/g, ""), 39); p.named = true; }
-    homePend = p;
-    await homePin(p.lat, p.lon, recentre);
-    $("#home-pend").textContent = (p.exact ? W("hub.loc.place-homeat-zone-homezone", { place: p.place, homeat: homeAt(p.lat, p.lon), homezone: homeZone(p.zone, tzOffAt(p.zone, Date.now())) }) : W("hub.loc.place-homeat-zone-homezone-the-orb", { place: p.place, homeat: homeAt(p.lat, p.lon), homezone: homeZone(p.zone, tzOffAt(p.zone, Date.now())) }));
-    $("#home-next").hidden = false;
-    msg.textContent = "";
-  } catch (e) {
-    if (ask === homeAsk) msg.textContent = W("hub.loc.the-orb-could-not-place-what-message", { what: what, message: e.message });
-  }
-}
-
-// Step two: store the previewed point. The zone comes with it.
-$("#home-set").onclick = async () => {
-  const p = homePend;
-  if (!p) return;
-  const msg = $("#home-msg");
-  msg.textContent = W("hub.loc.setting-place", { place: p.place });
-  try {
-    const d = await readDeviceJSON(await hubFetch(homeURL(), {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(p.named ? { lat: p.lat, lon: p.lon, place: p.place } : { lat: p.lat, lon: p.lon }),
-    }));
-    homeClearPend();
-    $("#home-cur").textContent = homeLine(d);
-    homeShow(d);
-    msg.textContent = W("hub.loc.location-set-place-clock-on-homezone", { place: d.home.place, homezone: homeZone(d.zone_label || d.tz, d.tz_offset) });
-    pullFound();
-    mapsFailed = "";
-    autoMaps();                                   /* its new maps are made now, the old ones go */
-  } catch (e) {
-    msg.textContent = W("hub.apps.the-orb-refused-it-message", { message: e.message });
-  }
-};
-
-$("#home-clear").onclick = async () => {
-  const msg = $("#home-msg");
-  try {
-    const d = await readDeviceJSON(await hubFetch(homeURL(), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clear: true }),
-    }));
-    homeClearPend();
-    $("#home-cur").textContent = homeLine(d);
-    homeShow(d);
-    msg.textContent = W("hub.loc.location-forgotten-the-clock-keeps");
-    autoMaps();
-  } catch (e) {
-    msg.textContent = W("hub.apps.the-orb-refused-it-message", { message: e.message });
-  }
-};
-
-$("#home-loc").onclick = () => {
-  const msg = $("#home-msg");
-  if (!navigator.geolocation || !window.isSecureContext) {
-    msg.textContent = W("hub.loc.this-browser-will-only-share-its");
-    return;
-  }
-  msg.textContent = W("hub.loc.asking-this-browser-where-it-is");
-  navigator.geolocation.getCurrentPosition(
-    (p) => homePropose("?lat=" + (+p.coords.latitude.toFixed(6)) + "&lon=" + (+p.coords.longitude.toFixed(6)),
-      W("hub.loc.this-browser-s-location"), true),
-    (e) => { msg.textContent = W("hub.loc.the-browser-did-not-say-message-2", { message: e.message || "denied" }); },
-    { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
-};
-
-function fitUtf8(s, max) {
-  const enc = new TextEncoder();
-  let out = "";
-  for (const ch of String(s)) {
-    if (enc.encode(out + ch).length > max) break;
-    out += ch;
-  }
-  return out;
-}
-// a place setting's stored form: "Name|lat,lon", the name giving way to the coordinates
-const PLACE_MAX = 31;
-function placeValue(name, lat, lon) {
-  const c = "|" + (+lat).toFixed(2) + "," + (+lon).toFixed(2);
-  const nm = String(name || "").replace(/[|"\\]/g, "").trim() || W("hub.loc.place");
-  return fitUtf8(nm, Math.max(1, PLACE_MAX - c.length)) + c;
-}
-// Typing lists the matching cities at once; Enter takes the first, or reads coordinates,
-// which the orb names the way it names a home (GET /api/v1/home's
-// proposal, which stores nothing); this browser's location works the same. A pick waits
-// beside its Save with its name editable, as Home's waits beside Set location.
-function placeSearch(app, id, help, write, msg, encode) {
-  encode = encode || placeValue;
-  const side = document.createElement("div");
-  side.className = "locside";
-  const q = document.createElement("input");
-  q.placeholder = W("hub.page.a-city-or-33-4484-112-074");
-  q.autocomplete = "off";
-  q.setAttribute("aria-label", W("hub.loc.app-field-find-a-city-or-type", { app: app.title || app.slug, field: help.label || id }));
-  const hits = document.createElement("div");
-  hits.className = "tzlist"; hits.setAttribute("role", "listbox"); hits.hidden = true;
-  const btns = document.createElement("div");
-  btns.className = "locbtns";
-  const here = document.createElement("button"), clr = document.createElement("button");
-  here.type = clr.type = "button";
-  here.className = clr.className = "ghost";
-  here.textContent = W("hub.page.use-this-browser-s-location"); here.title = W("hub.page.ask-this-browser-where-it-is");
-  clr.textContent = W("hub.loc.clear"); clr.title = W("hub.loc.forget-this-place");
-  btns.append(here, clr);
-  const next = document.createElement("div");
-  next.className = "locnext"; next.hidden = true;
-  const pendAt = document.createElement("span"), nm = document.createElement("input"), save = document.createElement("button");
-  nm.size = 16; nm.autocomplete = "off"; nm.style.width = "12em";
-  nm.setAttribute("aria-label", W("hub.loc.the-name-the-orb-shows-for-this-place"));
-  nm.title = W("hub.loc.the-name-the-orb-shows-the-orb-keeps", { placemax: PLACE_MAX });
-  save.type = "button"; save.className = "primary"; save.textContent = W("hub.page.save");
-  next.append(nm, pendAt, save);
-  side.append(q, hits, btns, next, msg);
-  let pend = null, ask = 0;
-  const show = (list) => {
-    hits.innerHTML = "";
-    hits.hidden = !list.length;
-    for (const c of list) {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "tzrow"; b.setAttribute("role", "option");
-      b.textContent = cityLabel(c);
-      b.onclick = () => { q.value = cityLabel(c); show([]); propose(c[2], c[3], c[0]); };
-      hits.appendChild(b);
-    }
-  };
-  const propose = (lat, lon, name) => {
-    pend = { lat: +lat, lon: +lon };
-    nm.value = name;
-    pendAt.textContent = pend.lat.toFixed(2) + ", " + pend.lon.toFixed(2);   /* what the orb keeps */
-    next.hidden = false;
-    msg.textContent = "";
-    nm.focus();
-  };
-  // coordinates: the orb's proposal names the point ("near Lansing")
-  const ask_orb = async (query, what) => {
-    const my = ++ask;
-    msg.textContent = W("hub.loc.asking-the-orb-about-what", { what: what });
-    try {
-      const d = await readDeviceJSON(await hubFetch(homeURL(query)));
-      if (my !== ask) return;
-      const p = d && d.proposal;
-      if (!p) throw new Error(W("hub.loc.the-orb-sent-no-preview"));
-      propose(p.lat, p.lon, p.place);
-    } catch (e) {
-      if (my === ask) msg.textContent = W("hub.loc.the-orb-could-not-place-what-message", { what: what, message: e.message });
-    }
-  };
-  q.addEventListener("input", async function () {
-    const v = this.value.trim();
-    if (v.length < 2 || v.includes("+") || HOME_COORDS.test(v) || /^[-+\d.,\s]+$/.test(v)) { show([]); return; }
-    try { await homeCityList(); } catch (e) { msg.textContent = e.message; return; }
-    if (this.value.trim() === v) show(homeFind(v));
-  });
-  q.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape") { show([]); return; }
-    if (ev.key !== "Enter") return;
-    ev.preventDefault();
-    const v = this.value.trim();
-    if (!v) return;
-    const m = v.match(HOME_COORDS);
-    if (m) { show([]); ask_orb("?lat=" + encodeURIComponent(m[1]) + "&lon=" + encodeURIComponent(m[2]), v); return; }
-    const first = hits.firstChild;
-    if (first) first.click();
-    else msg.textContent = W("hub.loc.no-city-by-that-name-in-the-orb-s-2");
-  });
-  here.onclick = () => {
-    if (!navigator.geolocation) { msg.textContent = W("hub.loc.this-browser-cannot-say-where-it-is"); return; }
-    msg.textContent = W("hub.loc.asking-this-browser-where-it-is");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => ask_orb("?lat=" + pos.coords.latitude.toFixed(5) + "&lon=" + pos.coords.longitude.toFixed(5), W("hub.loc.this-browser-s-location")),
-      (e) => { msg.textContent = W("hub.loc.the-browser-did-not-say-message", { message: e.message }); },
-      { timeout: 15000 });
-  };
-  save.onclick = () => {
-    if (!pend) return;
-    write(encode(nm.value.trim() || W("hub.loc.place"), pend.lat, pend.lon), "saving").then((ok) => {
-      if (ok) { pend = null; next.hidden = true; q.value = ""; }
-    });
-  };
-  nm.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save.click(); } });
-  clr.onclick = () => { pend = null; next.hidden = true; show([]); write("", "clearing"); };
-  return side;
-}
-// The OS's three places beside home (radar-plan §2.1): POST /api/v1/places with
-// {"i", "lat", "lon", "name"} or {"i", "clear": 1}. The orb keeps 39 bytes of name (UTF-8)
-// on its own, so the row passes the searcher an encoder that keeps the name whole.
-const placesURL = () => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/places";
-// a set place, its position and its zone (OS v1.2.38 answers each place's zone: the one
-// named, else its nearest city's), the zone marked when the orb's rule only approximates it
-function placesLine(p) {
-  if (!p || !p.set) return W("hub.loc.not-set");
-  const zone = (p.zone ? (p.exact === false ? (" · " + W("hub.loc.zone-approximate", { zone: p.zone })) : (" · " + W("hub.loc.zone", { zone: p.zone }))) : "");
-  return p.name + " (" + (+p.lat).toFixed(2) + ", " + (+p.lon).toFixed(2) + ")" + zone;
-}
-async function loadPlaces() {
-  if (!current.ip) return;
-  const box = $("#places");
-  const d = await readDeviceJSON(await hubFetch(placesURL()));
-  box.innerHTML = "";
-  for (const p of d.places || []) {
-    const row = document.createElement("div");
-    row.className = "apsset";
-    const head = document.createElement("div"), name = document.createElement("strong"), cur = document.createElement("span"), msg = document.createElement("span");
-    head.className = "apshead";
-    cur.className = msg.className = "hint";
-    name.textContent = W("hub.maps.place-i", { i: p.i + 1 });
-    cur.textContent = placesLine(p);
-    head.append(name, cur);
-    row.appendChild(head);
-    const write = async (v, what) => {
-      msg.textContent = what + "\u2026";
-      const body = v ? { i: p.i, lat: v.lat, lon: v.lon, name: v.name } : { i: p.i, clear: 1 };
-      try {
-        const r = await readDeviceJSON(await hubFetch(placesURL(), {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
-        cur.textContent = placesLine((r.places || [])[p.i]);
-        msg.textContent = (v ? W("hub.loc.saved-every-app-reads-it-at-once") : W("hub.loc.cleared"));
-        mapsFailed = "";
-        autoMaps();                                 /* a moved place gets its maps now */
-        return true;
-      } catch (e) {
-        msg.textContent = W("hub.apps.the-orb-refused-it-message", { message: e.message });
-        return false;
-      }
-    };
-    const encode = (nm, lat, lon) => ({ name: fitUtf8(String(nm).replace(/["\\]/g, "").trim(), 39) || W("hub.loc.place"),
-                                        lat: +(+lat).toFixed(4), lon: +(+lon).toFixed(4) });
-    row.appendChild(placeSearch({ title: W("hub.maps.place-i", { i: p.i + 1 }), slug: "orb" }, "place" + p.i, { label: W("hub.maps.place-i", { i: p.i + 1 }) },
-                                write, msg, encode));
-    box.appendChild(row);
-  }
-}
 // ---- radar-plan §2.4 (R4): the OS maps -------------------------------------------------
 //
 // Home (place 0) and each place (1-3) get six levels, z6-z11, as /System/Maps/<place>-
@@ -662,69 +227,6 @@ async function mapsCompute(ip) {
   }
   const stale = Object.keys(files).filter((n) => /\.orbmap$/.test(n) && !want[n]);
   return { places, stale, need: places.filter((pl) => pl.have < pl.names.length) };
-}
-async function loadMaps() {
-  if (!current.ip) return;
-  const rows = $("#maps-rows"), msg = $("#maps-msg"), make = $("#maps-make");
-  try {
-    mapsState = await mapsCompute();
-  } catch (e) {
-    rows.innerHTML = "";
-    msg.textContent = W("hub.maps.the-maps-could-not-be-read-message", { message: e.message });
-    return;
-  }
-  const st = mapsState;
-  /* Maps no place uses go as soon as they are seen (owner, 2026-11-08: a moved or cleared
-   * place kept its old maps on the card until the next Make maps). */
-  if (st.stale.length && !mapsBusy) {
-    try {
-      for (const name of st.stale)
-        await readDeviceJSON(await hubFetch(orbURL("/api/v1/sd/rm?path=" + encodeURIComponent(MAPS_DIR + "/" + name)), { method: "POST" }));
-      await readDeviceJSON(await hubFetch(orbURL("/api/v1/places/maps"), { method: "POST" }));
-      msg.textContent = mapsRemovedSaid = W("hub.maps.n-old-map-files-removed", { n: st.stale.length });
-      st.stale = [];
-    } catch (e) {
-      msg.textContent = W("hub.maps.old-maps-could-not-be-removed", { message: e.message });
-    }
-  }
-  rows.innerHTML = "";
-  for (const pl of st.places) {
-    const row = document.createElement("div");
-    const name = document.createElement("strong");
-    const where = document.createElement("span");
-    const tag = document.createElement("span");
-    row.className = "maprow";
-    where.className = "hint";
-    name.textContent = pl.label;
-    where.textContent = (pl.have ? W("hub.maps.value-valuex-bytes-kb-on-the-card", { value: (pl.latE6 / 1e6).toFixed(4), valuex: (pl.lonE6 / 1e6).toFixed(4), bytes: Math.round(pl.bytes / 1024) }) : W("hub.maps.value-valuex", { value: (pl.latE6 / 1e6).toFixed(4), valuex: (pl.lonE6 / 1e6).toFixed(4) }));
-    const done = pl.have === pl.names.length;
-    tag.className = "tag " + (done ? "on" : "upd");
-    tag.textContent = (done ? W("hub.maps.maps-made-2") : (pl.have ? W("hub.maps.maps-out-of-date") : W("hub.maps.no-maps-yet")));
-    row.append(name, where, tag);
-    rows.appendChild(row);
-  }
-  if (!st.places.length) { rows.innerHTML = '<div class="hint"></div>'; rows.firstChild.textContent = W("hub.maps.set-home-to-make-maps"); }
-  const out = st.need.length > 0;
-  make.className = out ? "upd" : "";
-  make.disabled = mapsBusy || !st.places.length;
-  if (out && !mapsBusy && mapsFailed !== current.ip) setTimeout(autoMaps, 0);   /* missing: made now */
-  tabBadge("orb", st.need.length, W("hub.maps.n-places-without-maps", { n: st.need.length }));
-  if (!mapsBusy && !st.stale.length && (!mapsRemovedSaid || msg.textContent !== mapsRemovedSaid))
-    msg.textContent = (st.need.length ? "" : W("hub.maps.every-place-has-its-maps"));
-  const sel = $("#maps-place"), keep = sel.value;
-  sel.innerHTML = "";
-  for (const pl of st.places) {
-    const o = document.createElement("option");
-    o.value = String(pl.place); o.textContent = pl.label;
-    sel.appendChild(o);
-  }
-  if (keep && st.places.some((pl) => String(pl.place) === keep)) sel.value = keep;
-  await mapsZooms().catch(() => {});
-  try {
-    const src = await hubData("/api/maps/source");
-    if (document.activeElement !== $("#maps-src")) $("#maps-src").value = src.tilejson;
-    $("#maps-src").placeholder = src.default;
-  } catch (e) { $("#maps-srcmsg").textContent = e.message; }
 }
 // A tile, from this browser's cache or through the hub; null for a tile the host has not
 // got (open ocean at some sources is a 204 or 404). Gzipped bodies are unwrapped.
@@ -801,132 +303,10 @@ async function buildPlaceMaps(ip, say, all, auto) {
   await readDeviceJSON(await hubFetch(orbURL("/api/v1/places/maps", ip), { method: "POST" }));
   return { places: todo.length, levels: n, tiles, removed: st.stale.length };
 }
-// The preview draws the level the orb would use at the chosen radius, built from the
-// tiles (this browser's cache first), so it never reads the card.
-// by role (FORMAT 2): primary road 5, motorway 6, secondary 13, tertiary 14
-const MAPS_PREVIEW_PAL = [0xff0b2a3c, 0xff1b2228, 0xff2c3138, 0xff123a52, 0xff2f6f99, 0xff8a929c, 0xffc9ced6,
-  0xff8a7fb0, 0xffd0d0d0, 0xff3d7fa8, 0xffffffff, 0xffffc040, 0xffe0e0e0, 0xff5f6771, 0xff4a5059, 0];
-// The radar app's six zooms (its rd_radius_m and rd_scale), named as on the dial and
-// each with the scale bar's round length in the orb's own unit, so the preview and the orb
-// agree (owner, 2026-11-08: the list was always km, and its radii were not the app's).
-const MAPS_ZOOMS = [W("hub.zoom.wide"), W("hub.zoom.region"), W("hub.zoom.local"), W("hub.zoom.area"), W("hub.zoom.city"), W("hub.zoom.close")];
-const MAPS_UNIT_M = { km: 1000, mi: 1609.344, nm: 1852 };
-const mapsRadius = (step, latE6) => Math.floor(156543.03392 * Math.cos(latE6 / 1e6 * Math.PI / 180) / Math.pow(2, 6 + step) * 233 + 0.5);
-function mapsScale(radiusM, unit, maxPx) {
-  const u = MAPS_UNIT_M[unit] || 1000, mpp = radiusM / 233;
-  let best = 1;
-  for (const n of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000]) if (n * u / mpp <= maxPx) best = n;
-  return { len: best, px: Math.floor(best * u / mpp + 0.5) };
-}
-// the orb's distance unit, for the preview's scale (the Units card is the orb page's now)
-const unitsURL = () => "/orb/" + encodeURIComponent(current.ip) + "/api/v1/units";
-let mapsDist = "km";
-async function mapsZooms() {
-  try { mapsDist = (await readDeviceJSON(await hubFetch(unitsURL()))).dist || "km"; } catch (e) { /* km */ }
-  const sel = $("#maps-radius"), keep = sel.value || "3";
-  const pl = mapsState && mapsState.places.find((q) => String(q.place) === $("#maps-place").value);
-  const lat = pl ? pl.latE6 : 0;
-  sel.innerHTML = "";
-  MAPS_ZOOMS.forEach((nm, i) => {
-    const o = document.createElement("option"), sc = mapsScale(mapsRadius(i, lat), mapsDist, 150);
-    o.value = String(i); o.textContent = nm + "  " + sc.len + " " + mapsDist;
-    sel.appendChild(o);
-  });
-  sel.value = keep;
-}
-$("#maps-place").addEventListener("change", () => { mapsZooms().catch(() => {}); });
-async function mapsPreview() {
-  const pm = $("#maps-prevmsg");
-  const pl = mapsState && mapsState.places.find((q) => String(q.place) === $("#maps-place").value);
-  if (!pl) { pm.textContent = W("hub.maps.set-home-or-a-place-first"); return; }
-  try {
-    const G = await loadMapsKit();
-    const step = +$("#maps-radius").value || 0, radius = mapsRadius(step, pl.latE6), lv = G.pickLevel(pl.latE6, radius);
-    pm.textContent = W("hub.maps.fetching-level-z-z", { z: lv.z });
-    const tmpl = await mapsTemplate();
-    const bytes = await mapsLevel(G, tmpl, pl, lv.z, () => {});
-    const st = { scale: lv.scale, rot_rad: 0, role_on: 0xffff, mark_on: 0x0b,
-                 width: [0, 0, 0, 0, 1, 1, 2, 1, 2, 1, 0, 0, 2, 1, 1, 0], dash: new Array(16).fill(0) };
-    const r = G.render(bytes, st);
-    const cv = $("#maps-canvas"), ctx = cv.getContext("2d"), img = ctx.createImageData(G.W, G.W);
-    G.paint(r.raster, MAPS_PREVIEW_PAL, img.data);
-    ctx.putImageData(img, 0, 0);
-    const sc = mapsScale(radius, mapsDist, 150);              /* the orb's scale bar, as it draws it */
-    const x0 = Math.round(233 - sc.px / 2);
-    ctx.fillStyle = "#05090d"; ctx.fillRect(x0 - 2, 439, sc.px + 4, 4); ctx.fillRect(x0 - 2, 430, 4, 13); ctx.fillRect(x0 + sc.px - 2, 430, 4, 13);
-    ctx.fillStyle = "#d8f4ee"; ctx.fillRect(x0, 440, sc.px, 2); ctx.fillRect(x0, 431, 2, 11); ctx.fillRect(x0 + sc.px - 2, 431, 2, 11);
-    ctx.font = "26px 'IBM Plex Sans', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.lineWidth = 4; ctx.strokeStyle = "#05090d"; ctx.strokeText(sc.len + " " + mapsDist, 233, 414);
-    ctx.fillText(sc.len + " " + mapsDist, 233, 414);
-    pm.textContent = W("hub.maps.label-at-mapszooms-scale-bar-len", { label: pl.label, mapszooms: MAPS_ZOOMS[step], len: sc.len, mapsdist: mapsDist, z: lv.z, value: lv.scale.toFixed(2), bytes: Math.round(bytes.length / 1024), marks: r.marks.length });
-  } catch (e) {
-    pm.textContent = W("hub.maps.no-preview-message", { message: e.message });
-  }
-}
-$("#maps-make").onclick = () => { mapsFailed = ""; autoMaps(); };
-
-// The maps follow the locations (owner, 2026-11-21: "there is no reason to ask the user to do it
-// ever, it's a requirement ... make it modal"): every location save, and the Orb tab finding a
-// place without maps, runs this. It shows the maps modal while it works; a change made meanwhile
-// queues one more run; a failure stops the automatic runs for that orb until Try again.
-let autoMapsAgain = false;
-let mapsFailed = "";
-async function autoMaps() {
-  if (!current || !current.ip) return;
-  if (mapsBusy) { autoMapsAgain = true; return; }
-  const ip = current.ip;
-  let st = null;
-  try { st = await mapsCompute(ip); } catch (e) { return; }
-  if (!st.need.length && !st.stale.length) return;
-  mapsBusy = true;
-  const bar = $("#mm-bar").firstElementChild, step = $("#mm-step");
-  $("#mm-title").textContent = W("hub.page.making-maps");
-  $("#mm-btns").hidden = true;
-  bar.style.width = "0%";
-  step.textContent = "";
-  $("#maps-mask").hidden = false;
-  window.onbeforeunload = () => W("hub.maps.the-maps-are-still-being-made");
-  let ok = false;
-  try {
-    const r = await buildPlaceMaps(ip, (t, at) => {
-      step.textContent = t;
-      if (at) bar.style.width = Math.round(100 * (at.step - (at.writing ? 0.5 : 1)) / at.n) + "%";
-    }, false, true);
-    bar.style.width = "100%";
-    step.textContent = (r && r.levels ? W(r.removed ? "hub.maps.done-removed" : "hub.maps.done", { places: W("hub.maps.n-places", { n: r.places }), levels: r.levels, tiles: r.tiles, removed: W("hub.maps.n-old-files", { n: r.removed }) }) : W("hub.maps.done-the-old-maps-are-removed"));
-    ok = true;
-    mapsFailed = "";
-  } catch (e) {
-    step.textContent = W("hub.maps.the-maps-were-not-made-message", { message: e.message });
-    mapsFailed = ip;
-  } finally {
-    window.onbeforeunload = null;
-    mapsBusy = false;
-    $("#mm-title").textContent = (ok ? W("hub.maps.maps-made") : W("hub.maps.maps-not-made"));
-    $("#mm-retry").hidden = ok;
-    $("#mm-ok").textContent = (ok ? W("hub.page.ok") : W("hub.page.close"));
-    $("#mm-btns").hidden = false;
-    $("#maps-make").hidden = ok;
-    (ok ? $("#mm-ok") : $("#mm-retry")).focus();
-  }
-}
-$("#mm-ok").onclick = async () => {
-  $("#maps-mask").hidden = true;
-  if (autoMapsAgain) { autoMapsAgain = false; await autoMaps(); }
-  await loadMaps().catch(() => {});
-};
-$("#mm-retry").onclick = async () => { $("#maps-mask").hidden = true; mapsFailed = ""; await autoMaps(); };
-$("#maps-preview").onclick = () => { mapsPreview(); };
-$("#maps-src-save").onclick = async () => {
-  const m = $("#maps-srcmsg");
-  try {
-    const d = await hubData("/api/maps/source", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tilejson: $("#maps-src").value.trim() }) });
-    $("#maps-src").value = d.tilejson;
-    m.textContent = (d.tilejson === d.default ? W("hub.maps.openfreemap-s-planet-the-default") : W("hub.maps.saved-make-maps-uses-it"));
-  } catch (e) { m.textContent = e.message; }
-};
 // ---- the search box: a city or coordinates ----
+// The join dialog's "Where is this orb?" reads this list (app.js); the city
+// search that once fed the Orb face's home card is gone, the dialog stays.
+let homeCities = null;
 const HOME_COORDS = /^\s*([-+]?\d*\.?\d+)\s*[, ]\s*([-+]?\d*\.?\d+)\s*$/;
 
 async function homeCityList() {
@@ -956,47 +336,6 @@ function homeFind(q) {
   }
   return head.concat(rest).slice(0, 8);
 }
-
-function homeHits(list) {
-  const box = $("#home-hits");
-  box.innerHTML = "";
-  box.hidden = !list.length;
-  for (const c of list) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "tzrow";
-    b.setAttribute("role", "option");
-    b.textContent = cityLabel(c);
-    b.onclick = () => homeCity(c);
-    box.appendChild(b);
-  }
-}
-
-function homeCity(c) {
-  $("#home-q").value = cityLabel(c);
-  homeHits([]);
-  homePropose("?lat=" + c[2] + "&lon=" + c[3], c[0], true, c[0]);
-}
-
-$("#home-q").addEventListener("input", async function () {
-  const v = this.value.trim();
-  if (v.length < 2 || v.includes("+") || HOME_COORDS.test(v) || /^[-+\d.,\s]+$/.test(v)) { homeHits([]); return; }
-  try { await homeCityList(); } catch (e) { $("#home-msg").textContent = e.message; return; }
-  if (this.value.trim() === v) homeHits(homeFind(v));
-});
-
-$("#home-q").addEventListener("keydown", function (ev) {
-  if (ev.key === "Escape") { homeHits([]); return; }
-  if (ev.key !== "Enter") return;
-  ev.preventDefault();
-  const v = this.value.trim();
-  if (!v) return;
-  const m = v.match(HOME_COORDS);
-  if (m) { homeHits([]); homePropose("?lat=" + encodeURIComponent(m[1]) + "&lon=" + encodeURIComponent(m[2]), v, true); return; }
-  const first = $("#home-hits").firstChild;
-  if (first) first.click();
-  else $("#home-msg").textContent = W("hub.loc.no-city-by-that-name-in-the-orb-s");
-});
 
 // ---- face: Apps — one sub-tab per app the LEDGER carries --------------------
 // GET /api/v1/apps answers with two arrays, and the first cut of this face read
@@ -1101,19 +440,13 @@ async function appPost(path) {
   return d;
 }
 
-// ---- §59: the carousel is the app list -------------------------------------------------
-// The list IS the carousel (owner, 2026-11-08: "the app list itself draggable, then select
-// the ones with a checkbox that we want in the auto rotation"): the apps on the dial come
-// first, in the order the knob walks them, each moved by dragging its grip; the apps only
-// on the card or in the hub library follow. Rotation is one switch and an interval above
-// the list, and while it is on every app on the dial carries a checkbox for whether the
-// rotation stops on it. The order is set only here (owner, 2026-11-07); the rotation is
-// also on the dial. Every change posts and redraws from the orb's answer, so the face
-// never shows an order the orb did not take.
-const ROT_CHOICES = [[15, W("hub.apps.15-seconds")], [30, W("hub.apps.30-seconds")], [60, W("hub.apps.1-minute")], [120, W("hub.apps.2-minutes")],
-  [300, W("hub.apps.5-minutes")], [600, W("hub.apps.10-minutes")], [900, W("hub.apps.15-minutes")], [1800, W("hub.apps.30-minutes")], [3600, W("hub.apps.1-hour")]];
+// ---- the dial's order: read, not edited ------------------------------------------------
+// The apps on the dial come first in the list below, in the order the knob walks them —
+// that order, and the rotation, are set in Orb settings (owner, 2026-11-30). This face
+// only READS the carousel so its rows can honor the dial's order; carApps() is the
+// honest view of the answer, and a board that will not answer says so and the list
+// falls back to name order.
 let carData = null;
-let carFocus = "";          // the slug whose grip keeps the keyboard's focus across a redraw
 
 async function loadCarousel() {
   carData = null;
@@ -1123,162 +456,8 @@ async function loadCarousel() {
   } catch (e) { carData = { error: String(e && e.message || e) }; }
 }
 
-async function carouselPost(form, say) {
-  const state = $("#mn-rot-state");
-  if (state) state.textContent = W("hub.apps.saving");
-  let msg;
-  try {
-    const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + "/api/v1/carousel", {
-      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      // Spelled by hand, not URLSearchParams: that encodes the commas as %2C, and the
-      // device's form reader decodes nothing, so "a%2Cb" was one unknown slug and every
-      // reorder and every second rotation box was silently ignored (Gold, 2026-11-08).
-      // Slugs are [a-z0-9_] and the numbers are digits: nothing here needs escaping.
-      body: Object.entries(form).map(([k, v]) => k + "=" + v).join("&"),
-    });
-    const d = await readDeviceJSON(r);
-    if (!d || d.error) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
-    carData = d;
-    msg = say || "saved";
-  } catch (e) {
-    msg = W("hub.apps.the-orb-refused-e", { e: e && e.message || e });
-  }
-  // A refusal redraws too: the rows go back to the order the orb still holds.
-  renderAppsTab();
-  const st = $("#mn-rot-state");
-  if (st) st.textContent = msg;
-}
-
 function carApps() {
   return carData && !carData.error && Array.isArray(carData.apps) ? carData.apps : null;
-}
-
-function renderRotation() {
-  const box = $("#mn-apps-rot");
-  if (!box) return;
-  box.innerHTML = "";
-  if (!appList) return;
-  const hint = (t) => { const p = document.createElement("p"); p.className = "hint"; p.textContent = t; box.appendChild(p); };
-  if (fwBelow("v1.2.20")) {
-    hint(W("hub.apps.putting-the-apps-in-your-own-order"));
-    return;
-  }
-  if (!carApps()) {
-    hint((carData && carData.error ? W("hub.apps.the-orb-did-not-answer-its-app-order", { error: carData.error }) : W("hub.apps.the-orb-did-not-answer-its-app-order-2")));
-    return;
-  }
-  const rot = carData.rotate || { on: false, every_s: 60 };
-  const bar = document.createElement("div");
-  bar.className = "row toolbar";
-  const on = document.createElement("label");
-  on.className = "check inline";
-  const cb = document.createElement("input");
-  cb.type = "checkbox"; cb.id = "mn-rot-on"; cb.checked = !!rot.on;
-  on.append(cb, document.createTextNode(W("hub.apps.rotate-apps")));
-  const every = document.createElement("label");
-  every.className = "inline";
-  const sel = document.createElement("select");
-  sel.id = "mn-rot-every";
-  sel.disabled = !rot.on;
-  const choices = ROT_CHOICES.slice();
-  if (!choices.some(([s]) => s === rot.every_s)) choices.push([rot.every_s, W("hub.apps.everys-seconds", { everys: rot.every_s })]);
-  for (const [s, t] of choices) {
-    const o = document.createElement("option");
-    o.value = String(s); o.textContent = t; o.selected = s === rot.every_s;
-    sel.appendChild(o);
-  }
-  every.append(...W.rich("hub.apps.every-interval", { interval: sel }));
-  cb.onchange = () => carouselPost(cb.checked ? { rotate: "1", every_s: sel.value } : { rotate: "0" },
-    (cb.checked ? W("hub.apps.rotation-on-tick-the-apps-it-stops") : W("hub.apps.rotation-off")));
-  sel.onchange = () => carouselPost({ rotate: "1", every_s: sel.value },
-    W("hub.apps.the-dial-moves-on-after-textcontent", { textcontent: sel.options[sel.selectedIndex].textContent }));
-  const state = document.createElement("span");
-  state.className = "hint"; state.id = "mn-rot-state";
-  state.textContent = (rot.on ? W("hub.apps.drag-to-order-the-apps-rotation") : W("hub.apps.drag-to-set-the-order-the-knob-and"));
-  bar.append(on, every, state);
-  box.appendChild(bar);
-}
-
-// sortable lets a row be dragged by its grip. It is pointer events, not HTML5 drag and
-// drop, so a mouse, a pen and a finger behave alike: the row follows the pointer into its
-// slot as it crosses the others' midlines (the others slide aside), and a drop that moved
-// it posts the whole order once. The grip is a button, so the arrow keys move a row too.
-function sortable(list, commit) {
-  const rows = () => Array.from(list.querySelectorAll(".arow[data-sort]"));
-  const order = () => rows().map((r) => r.dataset.slug).join(",");
-  // FLIP: the rows that moved slide from where they were instead of jumping.
-  const glide = (fn, skip) => {
-    const before = new Map(rows().map((r) => [r, r.getBoundingClientRect().top]));
-    fn();
-    for (const r of rows()) {
-      if (r === skip) continue;
-      const dy = before.get(r) - r.getBoundingClientRect().top;
-      if (!dy) continue;
-      r.style.transition = "none";
-      r.style.transform = "translateY(" + dy + "px)";
-      requestAnimationFrame(() => { r.style.transition = "transform .15s ease"; r.style.transform = ""; });
-    }
-  };
-  for (const row of rows()) {
-    const grip = row.querySelector(".grip");
-    grip.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      // The window hears the drag, not the grip: moving the row in the document releases
-      // the grip's pointer capture, and a grip that stopped hearing never saw the drop.
-      const pid = ev.pointerId;
-      const from = order();
-      const grab = ev.clientY - row.getBoundingClientRect().top;
-      row.classList.add("dragging");
-      list.classList.add("sorting");
-      // The lifted row follows the pointer, held inside the span of the rows it sorts among.
-      const follow = (y) => {
-        row.style.transform = "";
-        const rs = rows(), h = row.getBoundingClientRect().height;
-        const lo = rs[0].getBoundingClientRect().top, hi = rs[rs.length - 1].getBoundingClientRect().bottom - h;
-        const top = row.getBoundingClientRect().top;
-        row.style.transform = "translateY(" + (Math.min(Math.max(y - grab, lo), hi) - top) + "px)";
-      };
-      const move = (e) => {
-        if (e.pointerId !== pid) return;
-        const others = rows().filter((r) => r !== row);
-        let before = null;
-        for (const o of others) {
-          const b = o.getBoundingClientRect();
-          if (e.clientY < b.top + b.height / 2) { before = o; break; }
-        }
-        const last = others[others.length - 1];
-        const want = before ? row.nextElementSibling !== before : last && last.nextElementSibling !== row;
-        if (want) glide(() => { if (before) list.insertBefore(row, before); else last.after(row); }, row);
-        follow(e.clientY);
-      };
-      const end = (e) => {
-        if (e.pointerId !== pid) return;
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", end);
-        window.removeEventListener("pointercancel", end);
-        row.classList.remove("dragging");
-        list.classList.remove("sorting");
-        row.style.transition = "transform .12s ease";
-        row.style.transform = "";
-        const to = order();
-        if (to !== from) commit(to, row.dataset.slug);
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", end);
-      window.addEventListener("pointercancel", end);
-    });
-    grip.addEventListener("keydown", (ev) => {
-      const d = ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0;
-      if (!d) return;
-      ev.preventDefault();
-      const rs = rows(), i = rs.indexOf(row), j = i + d;
-      if (j < 0 || j >= rs.length) return;
-      glide(() => { if (d < 0) list.insertBefore(row, rs[j]); else rs[j].after(row); });
-      carFocus = row.dataset.slug;
-      commit(order(), row.dataset.slug);
-    });
-  }
 }
 
 // appRows is D38's one list: every app the hub can see in any of its three homes — the
@@ -1308,7 +487,6 @@ function renderAppsTab() {
   const body = $("#mn-apps-body");
   $("#mn-apps-tabs").innerHTML = "";
   body.innerHTML = "";
-  renderRotation();
   if (!appList) return;
   const rows = appRows();
   if (!rows.length) {
@@ -1326,33 +504,21 @@ function renderAppsTab() {
     const inCar = new Set(car.map((c) => c.slug));
     rest = rows.filter((e) => !inCar.has(e.slug));
   }
-  const rotOn = !!(car && carData.rotate && carData.rotate.on);
   const list = document.createElement("div");
   list.className = "applist";
-  for (const e of onDial) list.appendChild(appRow(e, { sort: onDial.length > 1, rotOn }));
+  for (const e of onDial) list.appendChild(appRow(e));
   if (onDial.length && rest.length) {
     const sep = document.createElement("p");
     sep.className = "hint sep";
     sep.textContent = W("hub.apps.not-on-this-orb");
     list.appendChild(sep);
   }
-  for (const e of rest) list.appendChild(appRow(e, { sort: false, rotOn }));
+  for (const e of rest) list.appendChild(appRow(e));
   body.appendChild(list);
-  if (onDial.length > 1) {
-    sortable(list, (order, slug) => {
-      const t = (onDial.find((e) => e.slug === slug) || {}).title || slug;
-      carouselPost({ order }, W("hub.apps.t-is-now-number-indexof-in-the", { t: t, indexof: order.split(",").indexOf(slug) + 1 }));
-    });
-  }
-  if (carFocus) {
-    const g = list.querySelector('.arow[data-slug="' + carFocus + '"] .grip');
-    if (g) g.focus();
-    carFocus = "";
-  }
   const ups = rows.filter((e) => updateGate(e)).length;
   tabBadge("apps", ups, W("hub.apps.n-app-updates-in-the-hub-library", { n: ups }));
   const st = $("#mn-appstate");
-  // The list redraws on every carousel change: one chip, replaced, never one per redraw.
+  // The list redraws on every change: one chip, replaced, never one per redraw.
   if (st) st.querySelectorAll(".tag.upd").forEach((t) => t.remove());
   if (st && ups) {
     const u = document.createElement("span");
@@ -1430,9 +596,8 @@ function appStateSentence(e) {
   return t;
 }
 
-function appRow(e, opt) {
+function appRow(e) {
   const a = e.installed, c = e.card, f = e.lib;
-  opt = opt || {};
   // The row is the face's table (owner, 2026-11-04): the name over its chips, then the
   // presses in fixed columns, the same verb in the same column on every row. An update is
   // a filled chip and a filled button, not a clause inside a sentence; the whole sentence
@@ -1440,31 +605,6 @@ function appRow(e, opt) {
   const row = document.createElement("div");
   row.className = "arow";
   row.dataset.slug = e.slug;
-  // §59: the grip that orders the carousel, and while rotation is on, whether it stops here.
-  // A row off the dial keeps both cells empty so the columns still line up.
-  const grip = document.createElement(opt.sort ? "button" : "span");
-  grip.className = "grip" + (opt.sort ? "" : " none");
-  grip.textContent = "\u283f";
-  if (opt.sort) {
-    row.dataset.sort = "1";
-    grip.type = "button";
-    grip.title = W("hub.apps.drag-to-move-title-in-the-carousel", { title: e.title || e.slug });
-    grip.setAttribute("aria-label", W("hub.apps.move-title", { title: e.title || e.slug }));
-  }
-  const rc = document.createElement("span");
-  rc.className = "rotcell";
-  if (opt.rotOn && e.car) {
-    const cb = document.createElement("input");
-    cb.type = "checkbox"; cb.checked = !!e.car.rotate;
-    cb.title = W("hub.apps.rotation-stops-on-title", { title: e.title || e.slug });
-    cb.setAttribute("aria-label", cb.title);
-    cb.onchange = () => {
-      const inn = carApps().filter((x) => (x.slug === e.slug ? cb.checked : x.rotate)).map((x) => x.slug);
-      carouselPost({ apps: inn.join(",") }, (cb.checked ? W("hub.apps.title-is-in-the-rotation", { title: e.title || e.slug }) : W("hub.apps.title-is-out-of-the-rotation", { title: e.title || e.slug })));
-    };
-    rc.appendChild(cb);
-  }
-  row.append(grip, rc);
   const info = document.createElement("div");
   info.className = "tinfo";
   info.title = appStateSentence(e);
@@ -2379,24 +1519,114 @@ function rtOpenAskFlow() {
 function orbThemeListShown() { $("#mn-themecard").hidden = false; }
 function orbThemeListHidden() { $("#mn-themecard").hidden = true; }
 
-// ---- face: Pairing ------------------------------------------------------------
-// This hub's standing with this one orb. The card reads the orb's own §9 list
-// through the hub (the orb is the authority on who may knock), offers the LAN
-// handshake with its six digits and one knob press, the cable verb when this hub
-// holds the lead, and the key door for callers that can do a handshake at all.
-// A key's secret is on this page exactly once: the answer panel, then Done, then
-// nowhere. The hub's doors answer raw JSON — no ok/data envelope — so every
-// fetch here parses the reply itself and reads the sentence out of a refusal.
+// ---- face: Orb settings -------------------------------------------------------
+// The orb's own settings page, served by the orb and framed on an origin of its own
+// (om-settings-design §6.2). The hub answers the origin and the page's token; the page
+// asks the hub's relay, which signs for it, so the hub's pairing secret never comes
+// near the frame. An unpaired hub frames nothing: the pair bar is the way forward, and
+// the face reopens on its own once a pairing lands.
+
+let settingsGen = 0;        // which open an answer belongs to; a close or a newer open retires it
+let settingsOrigin = "";    // the origin this page framed, the only one the listener hears
+let settingsLeftFor = "";   // the board whose face was showing when the orb view was left
+
+// settingsOpen is the face's first request: the hub's answer for this board, then the
+// frame's src. A refusal says why on the state line and leaves the frame blank; the
+// next press of the tab asks again.
+async function settingsOpen() {
+  const gen = ++settingsGen;
+  const state = $("#mn-settings-state"), veil = $("#mn-settings-veil");
+  state.textContent = "";
+  veil.textContent = W("hub.page.settings-opening");
+  veil.hidden = false;
+  let r = null, j = null;
+  try {
+    r = await hubFetch("/api/orb/settings-frame?mac=" + encodeURIComponent(current.mac));
+    j = await r.json().catch(() => null);
+  } catch (e) {
+    j = { error: String(e.message || e) };
+  }
+  if (gen !== settingsGen) return;
+  if (!r || !r.ok || !j || j.ok !== true || !j.data || !j.data.origin || !j.data.token) {
+    state.textContent = W("hub.settings.unreachable",
+      { why: said(j) || W("hub.pair.http-status", { status: r ? r.status : 0 }) });
+    veil.hidden = true;
+    tabLoaded.delete("settings");
+    return;
+  }
+  if (j.data.paired === false) {
+    pairBar(true);
+    state.textContent = W("hub.settings.pair-first");
+    veil.hidden = true;
+    return;
+  }
+  settingsOrigin = j.data.origin;
+  const T = window.OrbUI && window.OrbUI.theme;
+  const look = T ? T.get() : "light";
+  $("#mn-settings-frame").src = settingsOrigin + "/?st=" + encodeURIComponent(j.data.token) +
+    "&look=" + (look === "dark" ? "dark" : "light") + "#settings";
+}
+
+// settingsClose blanks the frame: the orb's page stops, its calls stop, and an answer
+// still on its way to an earlier open is retired. The next showing of the face asks
+// the hub again.
+function settingsClose() {
+  const frame = $("#mn-settings-frame");
+  if (frame && frame.getAttribute("src") && frame.getAttribute("src") !== "about:blank") frame.src = "about:blank";
+  settingsOrigin = "";
+  settingsGen++;
+  tabLoaded.delete("settings");
+  const veil = $("#mn-settings-veil");
+  if (veil) veil.hidden = true;
+}
+
+// settingsViewShown is app.js's show() telling this face whether the orb view is on
+// screen. Leaving the view closes the frame; coming back to the same board with the
+// face still chosen opens it again.
+function settingsViewShown(on) {
+  if (!on) {
+    if (tabNow === "settings" && tabLoaded.has("settings")) settingsLeftFor = current.mac;
+    settingsClose();
+    return;
+  }
+  const back = settingsLeftFor;
+  settingsLeftFor = "";
+  if (back && back === current.mac && tabNow === "settings") lazyTab("settings", settingsOpen);
+}
+
+// The frame's load lifts the veil. A cross-origin document reads as null here (as
+// edVeil reasons in app.js), so any load is the answer; the about:blank a close
+// leaves behind lifts a veil that is already down.
+(function settingsVeil() {
+  const frame = $("#mn-settings-frame");
+  if (!frame) return;
+  frame.addEventListener("load", () => { $("#mn-settings-veil").hidden = true; });
+})();
+
+// The one message the framed page may send the hub page: its relay said this hub is
+// no longer paired. Only the window this page framed, on the origin this page opened,
+// is heard, and only that one exact value; nothing else in the message is read.
+window.addEventListener("message", (ev) => {
+  const frame = $("#mn-settings-frame");
+  if (!frame || !settingsOrigin) return;
+  if (ev.source !== frame.contentWindow || ev.origin !== settingsOrigin) return;
+  if (!ev.data || ev.data.orbSettings !== "pair-needed") return;
+  settingsClose();
+  pairKnownFor = "";
+  pairBar(true);
+  $("#mn-settings-state").textContent = W("hub.settings.pair-first");
+});
+
+// ---- pairing: the switch-over bar carries it --------------------------------------
+// This hub's standing with this one orb. The bar offers the LAN handshake with its six
+// digits and one knob press, and the cable verb when this hub holds the lead. The orb's
+// list of callers and its keys are the orb's own page's (the Orb settings face), not
+// this hub's. The hub's doors answer raw JSON — no ok/data envelope — so every fetch
+// here parses the reply itself and reads the sentence out of a refusal.
 
 let pairPoll = 0;                    // the code watch's timer, if one is running
 let pairBarOn = false;               // what the switch-over bar is showing
 let pairKnownFor = "";               // ip whose unpaired verdict we last read
-
-// pairOpen is the face's first read: the state line, the caller list, and the
-// cable press if this hub holds a lead on this board.
-function pairOpen() {
-  return pairReadList();
-}
 
 // pairDoor is every pairing fetch: token attached, JSON both ways, the refusal's
 // sentence surfaced as the Error's message so one shape covers state and press.
@@ -2413,123 +1643,32 @@ async function pairDoor(method, path, payload) {
   return d || {};
 }
 
-async function pairReadList() {
-  const state = $("#pr-state"), msg = $("#pr-msg");
-  $("#pr-cable").hidden = !current.port;
-  let d;
+// pairRecheck is pairAuthSeen's question asked again after a handshake moved: the hub
+// reads whether it holds a pairing the orb answers to, and a yes takes the bar down.
+async function pairRecheck() {
   try {
-    d = await pairDoor("GET", "/api/orb/paired?ip=" + encodeURIComponent(current.ip));
+    await pairDoor("GET", "/api/orb/paired?ip=" + encodeURIComponent(current.ip));
   } catch (e) {
-    const say = String(e.message || e);
-    pairNoticed(say);
-    // BF §12: an orb that changed owner signed this hub out with everything else paired before.
-    // v1.9.2 §9: the sentence is pairRefusalText's, so this face says the same honest word the
-    // fleet card, the location card and the console say for the same answer.
-    state.textContent = pairRefusalText(say);
-    pairRenderList(null, "");
-    return;
+    return;   // no yes: the bar stays as it is, and the press is still there
   }
-  const own = d.hub || d.you || "";
-  const mine = (d.callers || []).find((c) => c.id === own);
-  state.textContent = (mine ? W("hub.pair.paired-as-name", { name: mine.name }) : (own ? W("hub.pair.this-hub-has-a-caller-id-here-but") : W("hub.pair.orb-manager-is-not-paired-with-this")));
-  pairKnownFor = own ? current.ip : "";
-  pairRenderList(d.callers || [], own);
-  stopPairPoll();
+  pairKnownFor = current.ip;
+  pairBar(false);
 }
 
-// pairRenderList draws the orb's callers: kind word, last use, this hub's own
-// row marked, and a Remove on every row — the orb is the one that enforces it.
-function pairRenderList(rows, own) {
-  const ul = $("#pr-list");
-  ul.textContent = "";
-  if (rows === null) return;
-  if (!rows.length) {
-    const li = document.createElement("li");
-    li.className = "hint";
-    li.textContent = W("hub.pair.the-orb-lists-no-callers");
-    ul.appendChild(li);
-    return;
-  }
-  // Bench integration-9b note: re-pairing from a fresh config left the old caller listed
-  // beside the new one (two "Orb Manager on Legion7Pro", two "bench-laptop"). The rule: the orb
-  // keeps every pairing — a fresh config's pairing is a new caller with its own secret, and
-  // neither the orb nor this hub can prove the old row's secret is gone (a backup, a second
-  // checkout, another machine with the same name). The same device re-pairing from the config
-  // that holds its old row has it retired by the hub on the spot (retireCaller); from a fresh
-  // config the hub cannot know the old row, so this face names the pair of rows and the owner
-  // removes the stale one, which its last use tells apart.
-  const sameName = new Map();
-  for (const c of rows) {
-    const k = (c.kind || "") + "\u0000" + (c.name || "");
-    sameName.set(k, (sameName.get(k) || 0) + 1);
-  }
-  for (const c of rows) {
-    const li = document.createElement("li");
-    const what = c.kind === "key" ? ((c.type === "bearer" ? W("hub.pair.bearer-key") : W("hub.pair.signed-key"))) : c.kind;
-    const label = document.createElement("b");
-    label.textContent = c.name || c.id;
-    li.appendChild(label);
-    const bits = [what];
-    if (c.kind === "key" && Array.isArray(c.scopes) && c.scopes.length) bits.push(c.scopes.join(" "));
-    bits.push((c.last_use ? W("hub.pair.used-pairago", { pairago: pairAgo(c.last_use) }) : W("hub.pair.never-used")));
-    const span = document.createElement("span");
-    span.className = "hint";
-    span.textContent = " \u00b7 " + bits.join(" \u00b7 ");
-    li.appendChild(span);
-    if (own && c.id === own) {
-      const tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = W("hub.pair.this-hub");
-      li.appendChild(tag);
-    } else if (c.name && sameName.get((c.kind || "") + "\u0000" + c.name) > 1) {
-      const dup = document.createElement("span");
-      dup.className = "hint";
-      dup.textContent = " \u00b7 " + W("hub.pair.another-caller-has-this-name-if-this");
-      li.appendChild(dup);
-    }
-    const off = document.createElement("button");
-    off.type = "button";
-    off.className = "ghost";
-    off.textContent = W("hub.pair.remove");
-    off.onclick = async () => {
-      const who = (own && c.id === own ? W("hub.pair.this-hub-s-own-pair") : W("hub.pair.name", { name: c.name || c.id }));
-      const gone = await askConfirm({
-        title: W("hub.pair.remove-this-caller"),
-        body: W("hub.pair.remove-who-from-this-orb", { who: who }),
-        detail: W("hub.pair.writes-made-with-it-stop-working-at"),
-        yes: W("hub.pair.remove"),
-      });
-      if (!gone) return;
-      try {
-        await pairDoor("POST", "/api/orb/paired/remove", { ip: current.ip, id: c.id });
-      } catch (e) {
-        $("#pr-msg").textContent = String(e.message || e);
-        return;
-      }
-      if (own && c.id === own) pairBar(true);
-      pairKnownFor = "";
-      await pairReadList();
-    };
-    li.appendChild(off);
-    ul.appendChild(li);
-  }
+// pairSay is the bar's message line. A sentence can outlive the ask (paired over the
+// cable, the clock going back on a wiped card), so the bar re-reads whether to stand.
+function pairSay(text) {
+  $("#mn-pairbar-msg").textContent = text;
+  pairBar(pairBarOn);
 }
 
-function pairAgo(sec) {
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - Number(sec || 0));
-  if (s < 45) return W("hub.pair.just-now");
-  if (s < 5400) return W("hub.pair.s-m-ago", { s: Math.round(s / 60) });
-  if (s < 172800) return W("hub.pair.s-h-ago", { s: Math.round(s / 3600) });
-  return W("hub.pair.s-d-ago", { s: Math.round(s / 86400) });
-}
-
-// pairStart is the LAN handshake: Pair on the face, Pair now on the bar. The
-// press answers as soon as the hub has the code, and the face then watches for
-// the knob: paired lands the list, none says the glass went dark under us.
+// pairStart is the LAN handshake: Pair now on the bar. The press answers as soon as
+// the hub has the code, and the bar then watches for the knob: paired lands, none says
+// the glass went dark under us.
 async function pairStart() {
-  const btn = $("#pr-pair"), msg = $("#pr-msg");
+  const btn = $("#mn-pairbar-go");
   btn.disabled = true;
-  msg.textContent = "";
+  pairSay("");
   try {
     const d = await pairDoor("POST", "/api/orb/pair", { ip: current.ip });
     if (d.state === "confirm") pairShowCode(d.code);
@@ -2537,7 +1676,7 @@ async function pairStart() {
     pairWatch();
   } catch (e) {
     const say = String(e.message || e);
-    msg.textContent = say;
+    pairSay(say);
     // An already-running session answers 409: the code is on the glass and on
     // the watch below, not a failure to leave the operator standing at.
     if (/already pairing/.test(say)) pairWatch();
@@ -2553,13 +1692,13 @@ function pairShowCode(code) {
   const digits = esc(six.slice(0, half)) + " " + esc(six.slice(half));
   const bold = document.createElement("b");
   bold.textContent = digits;
-  $("#pr-code-what").replaceChildren(...W.rich("hub.pair.check-the-orb-shows-code", { code: bold }));
-  $("#pr-code").hidden = false;
-  $("#pr-code-state").textContent = W("hub.pair.waiting-for-the-press");
+  $("#mn-pairbar-code-what").replaceChildren(...W.rich("hub.pair.check-the-orb-shows-code", { code: bold }));
+  $("#mn-pairbar-code").hidden = false;
+  $("#mn-pairbar-code-state").textContent = W("hub.pair.waiting-for-the-press");
 }
 
-// pairWatch follows a handshake already in flight — a face opened mid-pair, or
-// a 409 that says one is running, finds the session here and reads the code.
+// pairWatch follows a handshake already in flight — a 409 that says one is running
+// finds the session here and reads the code.
 function pairWatch() {
   stopPairPoll();
   pairPoll = setInterval(() => {
@@ -2573,18 +1712,18 @@ async function pairPollTick() {
     d = await pairDoor("GET", "/api/orb/pair/status?ip=" + encodeURIComponent(current.ip));
   } catch (e) {
     stopPairPoll();
-    $("#pr-code").hidden = true;
-    $("#pr-msg").textContent = String(e.message || e);
+    $("#mn-pairbar-code").hidden = true;
+    pairSay(String(e.message || e));
     return;
   }
   if (d.state === "starting") return;
   if (d.state === "confirm") {
-    if ($("#pr-code").hidden) pairShowCode(d.code);
+    if ($("#mn-pairbar-code").hidden) pairShowCode(d.code);
     return;
   }
   stopPairPoll();
   if (d.state === "paired") await pairLanded();
-  else { $("#pr-code").hidden = true; pairReadList(); }   // none: the glass moved on
+  else { $("#mn-pairbar-code").hidden = true; pairRecheck(); }   // none: the glass moved on
 }
 
 function stopPairPoll() {
@@ -2592,11 +1731,17 @@ function stopPairPoll() {
 }
 
 async function pairLanded() {
-  $("#pr-code").hidden = true;
-  $("#pr-msg").textContent = "";
+  $("#mn-pairbar-code").hidden = true;
+  pairSay("");
   pairKnownFor = current.ip;
   pairBar(false);
-  await pairReadList();
+  await pairRecheck();
+  // The Orb settings face asked while this hub was unpaired and framed nothing; now
+  // that the orb answers to it, the face opens paired.
+  if (tabNow === "settings" && !$("#orb").hidden) {
+    settingsClose();
+    showTab("settings");
+  }
   await pairSeedWiped(current.ip);
 }
 
@@ -2614,98 +1759,45 @@ async function pairSeedWiped(ip) {
   catch (e) { return; }   // no answer is no verdict: the owner can still press Install on Clock
   if (!st || !st.sd || st.sd.wipe !== "erased") return;
   pairSeeded.add(ip);
-  const msg = $("#pr-msg");
-  msg.textContent = W("hub.pair.the-sd-card-was-just-erased-putting");
+  pairSay(W("hub.pair.the-sd-card-was-just-erased-putting"));
   let ok = false, why = "";
   try { ok = await streamInstall(ip, "clock", true, null, false, false); why = gLastRefusal; }
   catch (e) { ok = false; why = String(e.message || e); }
   // Bench integration-9b F29: the run's own sentence, not a guess. The hub checks the clock
   // will install before the Skeleton goes on, and takes a refused copy back off the card, so
   // the sentence says what is (and is not) on the orb.
-  msg.textContent = ok ? W("hub.pair.the-clock-and-its-skeleton-face-are")
+  pairSay(ok ? W("hub.pair.the-clock-and-its-skeleton-face-are")
     : why ? W("hub.pair.the-clock-didn-t-go-back-on-why", { why })
-    : W("hub.pair.the-clock-didn-t-go-back-on-press");
+    : W("hub.pair.the-clock-didn-t-go-back-on-press"));
 }
 
 async function pairCablePress() {
-  const msg = $("#pr-msg");
-  msg.textContent = "";
+  pairSay("");
   try {
     const d = await pairDoor("POST", "/api/orb/pair",
       { ip: current.ip, cable: true, port: current.port });
     await pairLanded();
-    msg.textContent = W("hub.pair.paired-over-the-cable-as-name", { name: d.name || W("hub.page.orb-manager") });
+    pairSay(W("hub.pair.paired-over-the-cable-as-name", { name: d.name || W("hub.page.orb-manager") }));
   } catch (e) {
-    msg.textContent = String(e.message || e);
-    pairNoticed(msg.textContent);
+    const say = String(e.message || e);
+    pairSay(say);
+    pairNoticed(say);
   }
-}
-
-// v1.9.8 (owner, 2026-11-28): API keys are a feature an orb's firmware turns on, off by default.
-// New API key is offered only to an orb whose status says "keys": true; any other orb (v1.9.8's
-// default, and every older orb, which does not say) has no mint form here, and one left open
-// from another orb closes.
-function pairKeysSeen(on) {
-  $("#pr-newkey").hidden = !on;
-  if (!on) $("#pr-form").hidden = true;
-}
-
-// --- the key door: mint once, show once, forget on Done -------------------------
-
-function pairForm(open) {
-  $("#pr-form").hidden = !open;
-  $("#pk-msg").textContent = "";
-  if (!open) return;
-  $("#pk-name").value = "";
-  $("#pk-type").value = "signed";
-  for (const box of $$("#pk-scopes input")) box.checked = false;
-  pairTypeGate();
-  $("#pk-name").focus();
-}
-
-// pairTypeGate is the form saying what the door will do anyway: a bearer key is
-// replayable on the LAN, so the device answers it on the control doors and
-// nowhere else, whatever the boxes say.
-function pairTypeGate() {
-  const bearer = $("#pk-type").value === "bearer";
-  for (const box of $$("#pk-scopes input")) {
-    box.disabled = bearer && box.value !== "control";
-    if (bearer) box.checked = box.value === "control";
-  }
-}
-
-async function pairMint() {
-  const msg = $("#pk-msg");
-  msg.textContent = "";
-  const name = $("#pk-name").value.trim();
-  if (!name) { msg.textContent = W("hub.pair.the-key-needs-a-name"); return; }
-  const type = $("#pk-type").value;
-  const scopes = $$("#pk-scopes input").filter((b) => b.checked).map((b) => b.value);
-  if (!scopes.length) { msg.textContent = W("hub.pair.pick-at-least-one-scope"); return; }
-  let d;
-  try {
-    d = await pairDoor("POST", "/api/orb/keys", { ip: current.ip, name, type, scopes });
-  } catch (e) {
-    msg.textContent = String(e.message || e);
-    return;
-  }
-  $("#pr-form").hidden = true;
-  $("#pr-key").hidden = false;
-  $("#pr-key-name").textContent = d.name || name;
-  $("#pr-key-kind").textContent = (d.type === "bearer" ? W("hub.pair.bearer-key-scopes-sent-as-the", { scopes: (d.scopes || []).join(" ") }) : W("hub.pair.signed-key-scopes-id-and-secret-for", { scopes: (d.scopes || []).join(" ") }));
-  $("#pr-key-value").textContent = d.type === "bearer"
-    ? (d.bearer || "")
-    : W("hub.pair.id-id-secret-secret", { id: d.id, secret: d.secret || "" });
-  pairReadList().catch(() => {});
 }
 
 // --- the switch-over bar ---------------------------------------------------------
 // The one sentence that means the rules changed under this hub's feet: the orb
 // went from open to K2-enforcing, or a pair was removed from the orb itself.
 
+// The bar stands while the ask is true, or while its message line still has something
+// to say after the ask came down; the "done" shape shows that line alone. The cable
+// press is offered to a board on this hub's lead.
 function pairBar(on) {
   pairBarOn = !!on;
-  $("#mn-pairbar").hidden = !pairBarOn;
+  const bar = $("#mn-pairbar");
+  bar.hidden = !pairBarOn && !$("#mn-pairbar-msg").textContent;
+  bar.classList.toggle("done", !pairBarOn);
+  $("#mn-pairbar-cable").hidden = !current.port;
 }
 
 // pairAuthSeen is every status read's line about enforcement: off means the bar
@@ -2723,7 +1815,7 @@ function pairAuthSeen(on) {
 // (v1.9.2 §9, ruling 10). The two sentences a pairing refusal is made of are mapped here and
 // nowhere else: the owner change says what it says, the never-paired answer says the hub is not
 // paired, and anything that is not one of these two comes back exactly as it arrived. Every
-// surface that renders a refusal calls this — the Pairing face's state line, the fleet card's
+// surface that renders a refusal calls this — the pair bar's line, the fleet card's
 // reason, the location card, the console's error tail — so no surface composes its own excuse
 // around a sentence the orb already said. Nothing is remembered and nothing is cached: the word
 // is read off the answer each time, and a hub refused again shows the sentence again.
@@ -2758,25 +1850,15 @@ function pairNoticed(say) {
   }
 }
 
-$("#pr-pair").onclick = pairStart;
-$("#pr-cable").onclick = pairCablePress;
-$("#pr-newkey").onclick = () => pairForm($("#pr-form").hidden);
-$("#pk-type").onchange = pairTypeGate;
-$("#pk-go").onclick = pairMint;
-$("#pk-cancel").onclick = () => pairForm(false);
-$("#pr-key-done").onclick = () => {
-  $("#pr-key").hidden = true;
-  $("#pr-key-value").textContent = "";
-  pairReadList().catch(() => {});
-};
-$("#mn-pairbar-go").onclick = () => { showTab("pair"); pairStart(); };
+$("#mn-pairbar-go").onclick = pairStart;
+$("#mn-pairbar-cable").onclick = pairCablePress;
 
 // The library import lives on the Apps card, whose markup is static, so it binds once
 // at load rather than per render — a rebind on every render would stack handlers on the one
 // file input and install a picked file twice.
 wireLibraryImport();
 wireLibraryRestore();
-showTab("orb");
+showTab("settings");
 
 
 

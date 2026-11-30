@@ -342,6 +342,12 @@ func (s *Server) editorHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.routesEditorListener(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// om-settings: a settings Host (<mac>.orb-settings.localhost) is a family of its own,
+		// answered by its own door before the editor's policy, guard or mux see the request.
+		if mac, ok := settingsHostOf(r.Host, s.editorPort); ok {
+			s.serveSettings(w, r, mac)
+			return
+		}
 		// The headers go on before the route runs, so a refusal is a response under the
 		// same policy as an answer: a hostile page cannot read a 421 differently from a
 		// document, and nothing served here can be framed into another origin's page.

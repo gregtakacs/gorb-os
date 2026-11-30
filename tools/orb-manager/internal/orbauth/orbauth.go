@@ -727,7 +727,7 @@ var Routes = []Route{
 	{"/icon.png", http.MethodGet, ClassOpen},
 	{"/maps.js", http.MethodGet, ClassOpen},
 	{"/api/v1/status", http.MethodGet, ClassOpen},
-	{"/api/v1/sd/preview", http.MethodGet, ClassOpen},
+	{"/api/v1/sd/preview", http.MethodGet, ClassRead}, // v1.9.15 (owner 2026-11-30): was OPEN
 	{"/generate_204", http.MethodGet, ClassCaptive},
 	{"/hotspot-detect.html", http.MethodGet, ClassCaptive},
 	{"/favicon.ico", http.MethodGet, ClassCaptive},

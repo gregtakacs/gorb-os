@@ -157,6 +157,17 @@ body.editing{overflow:hidden}
 #mn-theme-editor .edveil::before{content:"";width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--focus);animation:edspin .9s linear infinite}
 @keyframes edspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){#mn-theme-editor .edveil::before{animation:none}}
+/* The Orb settings face: the orb's own page fills its card, at least most of a window tall,
+   and the editor's veil (the same spinner) stands over it until the frame's load. */
+#mn-settingscard{position:relative}
+#mn-settings-frame{display:block;width:100%;min-height:70vh;border:0;border-radius:var(--r);background:var(--bg)}
+#mn-settings-veil{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:var(--bg);color:var(--mut);font-size:13px;text-align:center;padding:20px;border-radius:var(--r)}
+#mn-settings-veil[hidden]{display:none}
+#mn-settings-veil::before{content:"";width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--focus);animation:edspin .9s linear infinite}
+@media (prefers-reduced-motion: reduce){#mn-settings-veil::before{animation:none}}
+#mn-settings-state:empty{display:none}
+/* A state line is said instead of a page (pair first, cannot open): no empty frame under it. */
+#mn-settings-state:not(:empty)~#mn-settings-frame{display:none}
 /* The hub's half of the conversation (stored, updating, refused) floats over the stage,
    above the editor's toolbar, rather than taking a bar, and is gone when there is nothing to say. */
 #mn-theme-editor-state{position:absolute;left:50%;transform:translateX(-50%);bottom:64px;max-width:min(560px,50vw);margin:0;padding:6px 12px;font-size:12px;color:var(--mut);background:var(--card);border:1px solid var(--line);border-radius:var(--r);pointer-events:none}
@@ -300,8 +311,6 @@ body:has(.mask:not([hidden])){overflow:hidden}
    a wrong address returns to the same box, Cancel returns to the fleet. */
 .mask{position:fixed;inset:0;background:var(--scrim);display:flex;align-items:center;justify-content:center;z-index:50}
 .mask[hidden]{display:none}
-/* the maps dialog: its buttons wait for the end (.row would show them while it works) */
-#maps-mask [hidden]{display:none}
 /* The reset dialog's boxes keep their size: a long label beside one must not
    squeeze it to a dot (input's min-width:0 lets a flex row do exactly that). */
 #rt-mask label.check>input{flex:none}
@@ -371,16 +380,6 @@ body:has(.mask:not([hidden])){overflow:hidden}
   padding:6px 10px;border-radius:var(--r);cursor:pointer;font:inherit}
 .tzrow:hover{border-color:var(--acc)}
 .tzrow.cur{border-color:var(--acc);font-weight:600}
-/* Location (owner, 2026-11-04): the controls beside a map sized to what it shows, not a
-   page-wide strip under them. Below 820 px the map drops under the controls. */
-.locgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);gap:16px;align-items:start;margin-top:8px}
-.locside{display:flex;flex-direction:column;gap:10px;min-width:0}
-.locside input{width:100%}
-.locbtns{display:flex;gap:8px;flex-wrap:wrap}
-.locnext{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--focus);border-radius:var(--r)}
-.locnext[hidden]{display:none}
-.homemap{height:300px;border:1px solid var(--line);border-radius:var(--r)}
-@media (max-width:820px){.locgrid{grid-template-columns:minmax(0,1fr)}}
 /* App settings: one page per app, each setting a block with its own help and links */
 .apsset{border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin:10px 0}
 .apsset p{margin:6px 0;max-width:72ch}
@@ -441,47 +440,14 @@ button.upd:hover{border-color:var(--fg)}
    column would make the implicit second one and draw every name flush right. */
 #mn-lib-list li.trow{grid-template-columns:minmax(0,1fr)}
 #mn-lib-list li.trow>.tinfo{grid-column:1}
-/* §59: the app list is the carousel (owner, 2026-11-08): a grip to drag by, the rotation's
-   checkbox while rotation is on, then the row as before. Rows off the dial keep both cells,
-   empty, so the columns line up down the list. */
-.applist .arow{grid-template-columns:auto auto minmax(0,1fr) auto}
-.grip{width:24px;height:34px;padding:0;margin:0 -4px 0 -6px;border:0;background:none;color:var(--mut);
-  font-size:20px;line-height:1;cursor:grab;touch-action:none;user-select:none}
-.grip:hover,.grip:focus-visible{color:var(--fg);background:none}
-.grip.none{visibility:hidden;cursor:default}
-.rotcell{display:flex;align-items:center}
-.rotcell input{width:18px;height:18px;margin:0;cursor:pointer;accent-color:var(--acc)}
-.arow.dragging{border-color:var(--focus);background:var(--card);box-shadow:var(--shadow);
-  position:relative;z-index:2;transition:none!important}
-.arow.dragging .grip{cursor:grabbing;color:var(--focus)}
-.applist.sorting{user-select:none;cursor:grabbing}
 .applist .sep{margin:16px 0 2px}
-#mn-apps-rot .toolbar{gap:14px;align-items:center}
-@media (max-width:1100px){
-  .applist .arow{grid-template-columns:auto auto minmax(0,1fr)}
-  .applist .arow>.acts{grid-column:1/-1}
-}
 .filelist{list-style:none;padding:0;margin:6px 0;display:flex;flex-direction:column;gap:2px}
 .filerow{display:flex;gap:10px;align-items:baseline;border:1px solid var(--line);border-radius:var(--r);padding:5px 10px}
 .filerow.dir{background:var(--well)}
 .filerow .hint{flex:1}
 button.small{padding:2px 8px;font-size:.85em}
 label.check.inline{display:inline-flex;gap:6px;align-items:center}
-.placesgrid{display:grid;gap:14px}
-/* radar-plan §2.4: the Maps rows on the Places card, one a place, the status in a fixed column */
-h4.sub{margin:16px 0 6px;font-size:.95em;color:var(--mut)}
-.mapsrows{display:flex;flex-direction:column;gap:4px}
-.maprow{display:grid;grid-template-columns:9em minmax(0,1fr) 10em;gap:10px;align-items:center;
-  border:1px solid var(--line);border-radius:var(--r);padding:6px 10px}
-.maprow .tag{justify-self:end;font-size:11px;padding:2px 7px;border-radius:var(--r);border:1px solid var(--line)}
-.maprow .tag.on{border-color:var(--good);color:var(--good)}
-.mapsbar{display:flex;gap:10px;align-items:center;margin:8px 0}
-.mapsprev{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin:8px 0}
-.mapsprev canvas{width:233px;height:233px;border-radius:50%;background:#000}
-.mapsprevctl{display:flex;flex-direction:column;gap:8px;max-width:22em}
-.mapsrc{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.mapsrc input{flex:1;min-width:16em}
-/* K2 (ruling 55): the Pairing face and its switch-over bar. The bar is the one
+/* K2 (ruling 55): the switch-over bar, which carries pairing. The bar is the one
    warning the manage view raises by itself, so it wears the amber the fleet
    already reserves for "an update is waiting" — attention, not danger. */
 .pairbar{flex-wrap:wrap;border:1px solid var(--warn);border-radius:var(--r);background:var(--warn-bg);padding:9px 12px;margin:10px 0}
@@ -491,19 +457,15 @@ h4.sub{margin:16px 0 6px;font-size:.95em;color:var(--mut)}
 .pairbar[hidden],.paircode[hidden]{display:none}
 .pairbar .tag{font-size:11px;padding:2px 7px;border-radius:var(--r);border:1px solid var(--warn);color:var(--warn);white-space:nowrap}
 .pairbar .hint{flex:1;min-width:14em}
-.pairlist{list-style:none;margin:10px 0;padding:0;border-top:1px solid var(--line)}
-.pairlist li{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:8px 2px;border-bottom:1px solid var(--line)}
-.pairlist li b{font-weight:600}
-.pairlist li .hint{flex:1;min-width:0}
-.pairlist li .tag{font-size:11px;padding:2px 7px;border-radius:var(--r);border:1px solid var(--line);color:var(--mut);white-space:nowrap}
-.pairlist li button{margin-left:auto;flex:0 0 auto;font-size:12px;padding:4px 10px}
-.pairlist li.empty,.pairlist li.hint{color:var(--mut);font-size:13px}
+/* The handshake's six digits and the bar's message take rows of their own under the ask. */
+.pairbar .paircode{flex-basis:100%;margin:4px 0 0;gap:10px;flex-wrap:wrap}
+.pairbar .paircode .hint{flex:0 1 auto;min-width:0}
+#mn-pairbar-msg{flex-basis:100%}
+#mn-pairbar-msg:empty{display:none}
+/* After a pairing lands the ask comes down and only the message line stays, quietly. */
+.pairbar.done{border-color:var(--line);background:transparent}
+.pairbar.done>:not(#mn-pairbar-msg){display:none}
 .paircode b{font:18px/1.3 var(--mono);letter-spacing:.06em}
-.pairkey{border:1px solid var(--focus);border-radius:var(--r);padding:10px 12px;margin:10px 0;background:var(--hi)}
-.pairkey .log{margin:8px 0}
-.pairform{border:1px solid var(--line);border-radius:var(--r);padding:4px 12px 10px;margin:10px 0}
-.pairform .row{flex-wrap:wrap}
-.pairform input[type=checkbox]{width:auto}
 
 /* ---- the switch and a phone (Clock Bench phase 1, P1-10) ----
    The header's Dark mode / Light mode press is ui@1/theme.js's, the same switch the editors carry.
@@ -518,12 +480,8 @@ h4.sub{margin:16px 0 6px;font-size:.95em;color:var(--mut)}
   .tabs{overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
   .tabs::-webkit-scrollbar{display:none}
   .orbgrid{grid-template-columns:minmax(0,1fr)}
-  .maprow{grid-template-columns:minmax(0,1fr) auto}
-  .maprow>:nth-child(2){grid-column:1/-1;grid-row:2}
   .acts{grid-template-columns:repeat(auto-fill,minmax(8.5em,1fr))}
   .row{flex-wrap:wrap}
   .kv{grid-template-columns:minmax(0,1fr)}
-  .mapsprev canvas{width:min(233px,100%);height:auto;aspect-ratio:1}
-  .mapsrc input{min-width:0}
   .view{padding:16px}
 }

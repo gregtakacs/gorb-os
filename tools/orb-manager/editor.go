@@ -94,6 +94,8 @@ func (s *Server) routesEditor(mux *http.ServeMux) {
 	// the hub's own state.
 	mux.Handle("/api/editor/source", s.requireControl(http.HandlerFunc(s.handleEditorSource)))
 	mux.Handle("/api/editor/origin", s.requireControl(http.HandlerFunc(s.handleEditorOrigin)))
+	// om-settings: where the Orb settings face points its frame, and with what credential.
+	mux.Handle("/api/orb/settings-frame", s.requireControl(http.HandlerFunc(s.handleSettingsFrame)))
 }
 
 // editorKey is one board's one app. The ip is part of it because two orbs can carry

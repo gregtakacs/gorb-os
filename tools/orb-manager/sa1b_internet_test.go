@@ -5,7 +5,9 @@ package main
 // talks to the internet" was never the rule, and SA1 step 4 read it that way anyway. What
 // that step cut is undone — every client dials the way
 // it dialled before, the map tool has its OpenFreeMap planet back as the default and takes a
-// source on any host, the home card draws its OpenStreetMap map again, typed orb addresses
+// source on any host, the home map draws its OpenStreetMap tiles again (under
+// om-settings §6.1 the card left Orb Manager's own page and the map lives on the embedded
+// orb settings page, pinned here at its new address), typed orb addresses
 // are not checked for being on the LAN, and the app window's Chromium runs with its own
 // background networking as it always did.
 //
@@ -17,6 +19,8 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -96,54 +100,44 @@ func TestMapTilesSourceHasItsInternetDefault(t *testing.T) {
 	}
 }
 
-// The home card's map, pinned where it lives: the div in the page, the loader and the tiles
-// in the tab's JS, the box's size in the CSS, and the vendored library the hub serves. The
-// library is BSD-2 and byte-identical to the copy this repo has always carried — see
-// `git diff integration -- tools/orb-manager/web/vendor/leaflet`.
-func TestTheHomeCardStillDrawsAMap(t *testing.T) {
-	page := readFile(t, "web/index.html")
-	if !strings.Contains(page, `id="home-map" class="homemap"`) {
-		t.Error("the home card lost its map div")
+// The home map, pinned where it lives since om-settings §6.1 (step 5): the orb's own
+// settings page, framed inside Orb Manager by the settings Host. Ruling 58 kept the map in
+// Orb Manager's hands; it did not say which document draws it, and the face that framed it
+// is now the one that carries it. Pinned at the new address three ways: the page's Leaflet
+// loader and its OpenStreetMap tiles are the integration ones (unpkg 1.9.4, OSM raster —
+// the same library and tile host the hub's card carried, now fetched by the page on the
+// device), a click on the map still names a place, and the CSP the settings Host serves the
+// document with admits both hosts, or the map is a dead box inside the frame.
+func TestTheHomeMapLivesOnTheOrbSettingsPage(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "main", "net", "settings.html"))
+	if err != nil {
+		t.Fatalf("main/net/settings.html: %v", err)
 	}
-	tabs := readFile(t, "web/tabs.js")
+	page := string(raw)
 	for _, want := range []string{
-		"/web/vendor/leaflet/leaflet.js",
-		"/web/vendor/leaflet/leaflet.css",
-		"/web/vendor/leaflet/images/",
-		"tile.openstreetmap.org/{z}/{x}/{y}.png",
-		"homeMap.on(\"click\"", // a click on the map is still a way to name a place
+		`var LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.";`,
+		`"https://tile.openstreetmap.org/{z}/{x}/{y}.png"`,
+		`lmap.on("click", function (e) { propose(e.latlng.lat, e.latlng.lng); });`, // a click on the map is still a way to name a place
 	} {
-		if !strings.Contains(tabs, want) {
-			t.Errorf("the home map is not the integration one, missing %q", want)
+		if !strings.Contains(page, want) {
+			t.Errorf("the orb settings page's home map is not the integration one, missing %q", want)
 		}
-	}
-	if css := readFile(t, "web/app.css"); !strings.Contains(css, ".homemap{") {
-		t.Error("the map box lost its size")
 	}
 
-	// And it is served: the page loads Leaflet from the hub, so the file has to come back
-	// through the same /web/ door app.js does.
-	_, srv := securedHub(t)
-	for _, p := range []string{"/web/vendor/leaflet/leaflet.js", "/web/vendor/leaflet/leaflet.css",
-		"/web/vendor/leaflet/images/marker-icon.png"} {
-		resp, err := http.Get(srv.URL + p)
-		if err != nil {
-			t.Fatalf("GET %s: %v", p, err)
-		}
-		body := readAll(t, resp)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || len(body) < 600 {
-			t.Errorf("GET %s = %d, %d bytes: the vendored map library is not being served",
-				p, resp.StatusCode, len(body))
-			continue
-		}
-		// Bytes that merely arrived are not the library: the JS and the CSS name
-		// themselves, so a stub or an error page drawn with 200 cannot pass.
-		if strings.HasSuffix(p, ".js") && !strings.Contains(body, "Leaflet") {
-			t.Errorf("GET %s is not Leaflet (%d bytes)", p, len(body))
-		}
-		if strings.HasSuffix(p, ".css") && !strings.Contains(body, ".leaflet-pane") {
-			t.Errorf("GET %s is not Leaflet's stylesheet (%d bytes)", p, len(body))
+	// And the frame admits it: the document as the settings Host serves it must carry a
+	// CSP whose script and style sources include unpkg (the loader's two files) and whose
+	// img sources include the tile host, or the pin above is markup a browser refuses.
+	h := settingsHubWith(t, newSettingsFake(), true)
+	rec := h.doc("")
+	settingsWantHeaders(t, h.s, rec, "the document")
+	csp := rec.Header().Get("Content-Security-Policy")
+	for _, clause := range []string{
+		"script-src 'self' 'unsafe-inline' https://unpkg.com;",
+		"style-src 'self' 'unsafe-inline' https://unpkg.com;",
+		"img-src 'self' data: blob: https://tile.openstreetmap.org https://unpkg.com;",
+	} {
+		if !strings.Contains(csp, clause) {
+			t.Errorf("the settings document's CSP does not carry %q — the page's home map cannot load under it: %s", clause, csp)
 		}
 	}
 }

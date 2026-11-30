@@ -307,7 +307,7 @@ func TestHubWordsEveryKeyThePageNamesIsInTheWordsFile(t *testing.T) {
 // a plain page's sentence, a streamed run's line. The page draws them through said(), and
 // TestHubRefusalCodesAreWords holds each to a Go file that says it.
 func hubSaidEntry(k string) bool {
-	for _, p := range []string{"hub.refuse.", "hub.http.", "hub.line.", "hub.shared."} {
+	for _, p := range []string{"hub.refuse.", "hub.http.", "hub.line.", "hub.shared.", "hub.settings."} {
 		if strings.HasPrefix(k, p) {
 			return true
 		}

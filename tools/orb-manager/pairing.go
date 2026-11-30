@@ -14,7 +14,6 @@ package main
 // secret exactly once, at the moment its creator unwrapped it.
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -672,164 +671,26 @@ func (s *Server) pairFoldStatus(base string) {
 	_, _ = s.orb.Status(base)
 }
 
-// h_orbKeys answers POST /api/orb/keys — §5 through the hub, and the one call in
-// the hub that signs for itself: the wrap that carries the new key's secret is
-// keyed by the NONCE of the request that asked for it, so whoever unwraps must
-// be whoever signed. orbnet.SignRequest does exactly that, and the bearer form
-// goes back as the wire sends it. The secret is in this answer and nowhere else:
-// not the store, not the log, not a later read of the list.
-func (s *Server) h_orbKeys(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		pairRefuse(w, http.StatusMethodNotAllowed, refuse("hub.http.post-only"))
-		return
-	}
-	ip, body, err := pairIP(r)
-	if err != nil {
-		pairErr(w, http.StatusBadRequest, err)
-		return
-	}
-	name, _ := body["name"].(string)
-	if !orbauth.NameOK(name) {
-		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-caller-name"))
-		return
-	}
-	kind, _ := body["type"].(string)
-	if kind != "signed" && kind != "bearer" {
-		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-key-kind"))
-		return
-	}
-	scopes, _ := body["scopes"].([]any)
-	have := map[string]bool{}
-	var list []string
-	for _, v := range scopes {
-		sc, ok := v.(string)
-		if !ok || orbauth.ScopeOf[sc] == 0 || have[sc] {
-			pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-key-scopes"))
-			return
-		}
-		have[sc] = true
-		list = append(list, sc)
-	}
-	if kind == "bearer" {
-		list = []string{"control"} // §5: a bearer token watches the LAN and reaches CONTROL only
-	}
-	if len(list) == 0 {
-		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-no-scope"))
-		return
-	}
-	host, _, _ := strings.Cut(ip, ":")
-	if _, _, ok := s.pairEntry(host); !ok {
-		pairSay(w, http.StatusUnauthorized, orbauth.Refusals[1].Sentence) // pair with this orb first
-		return
-	}
-
-	payload := map[string]any{"name": name, "type": kind, "scopes": list}
-	raw, err := json.Marshal(payload)
-	if err != nil || len(raw) > orbauth.BodyMax {
-		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-key-request-over-gate"))
-		return
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
-		"http://"+s.pairAddr(ip)+"/api/v1/keys", strings.NewReader(string(raw)))
-	if err != nil {
-		pairSay(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	// One status read first, through the same signed path: it folds the orb's epoch
-	// and boot id into the clock §4 signs with, and the nonce this request is signed
-	// with is the one the wrap underneath is keyed by.
-	if _, err := s.orb.Status(host); err != nil {
-		relayOrbError(w, err)
-		return
-	}
-	nonce, err := orbnet.SignRequest(req, raw)
-	if err != nil {
-		pairSay(w, http.StatusUnauthorized, orbauth.Refusals[1].Sentence)
-		return
-	}
-	resp, err := s.orb.HTTP().Do(req)
-	if err != nil {
-		relayOrbError(w, err)
-		return
-	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
-	if resp.StatusCode != http.StatusOK {
-		relayBodyError(w, resp.StatusCode, out)
-		return
-	}
-	var m struct {
-		ID      string   `json:"id"`
-		Type    string   `json:"type"`
-		Scopes  []string `json:"scopes"`
-		Wrapped string   `json:"wrapped"`
-	}
-	if json.Unmarshal(out, &m) != nil || hexLen(m.ID, orbauth.IDHex) != nil ||
-		hexLen(m.Wrapped, orbauth.SigHex) != nil {
-		pairRefuse(w, http.StatusBadGateway, refuse("hub.refuse.pair-key-answer"))
-		return
-	}
+// forgetOwnPairing drops this hub's row for mac after the orb removed caller id, which was
+// this hub's own: the orb no longer knows the secret, so keeping it would sign every next
+// call with a caller the orb refuses. The settings relay (settingsdoor.go) calls this when the
+// orb's own page removes the hub's own caller. A row that no longer
+// holds id (re-paired meanwhile) is not this removal's to drop, and is kept.
+func (s *Server) forgetOwnPairing(mac, id string) error {
 	s.pairMu.Lock()
 	s.loadPairings()
-	creator := s.pairOrbs[macBare(s.grants.bound(host))].Secret
-	s.pairMu.Unlock()
-	creatorSecret, err := hex.DecodeString(creator)
-	if err != nil {
-		pairRefuse(w, http.StatusInternalServerError, refuse("hub.refuse.pair-secret-unreadable"))
-		return
-	}
-	wrapped, _ := hex.DecodeString(m.Wrapped)
-	idRaw, _ := hex.DecodeString(m.ID)
-	secret := orbauth.Unwrap(wrapped, creatorSecret, idRaw, []byte(nonce))
-	secretHex := hex.EncodeToString(secret)
-	answer := `{"id":` + jsonString(m.ID) + `,"name":` + jsonString(name) +
-		`,"type":` + jsonString(m.Type) +
-		`,"scopes":` + string(mustJSON([]string(m.Scopes))) + `,"secret":` + jsonString(secretHex) +
-		`,"bearer":` + jsonString(orbauth.BearerHeader(m.ID, secret)) + `}`
-	writePairJSON(w, http.StatusOK, answer)
-}
-
-// h_orbPairedRemove answers POST /api/orb/paired/remove {"ip","id"}: the orb's
-// own door, signed like every other write, with one hub-side follow-through —
-// removing this hub's own id from an orb's list also burns this hub's secret for
-// that orb, because keeping a key the orb has already forgotten would let the
-// page go on pretending the pair still stands.
-func (s *Server) h_orbPairedRemove(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		pairRefuse(w, http.StatusMethodNotAllowed, refuse("hub.http.post-only"))
-		return
-	}
-	ip, body, err := pairIP(r)
-	if err != nil {
-		pairErr(w, http.StatusBadRequest, err)
-		return
-	}
-	id, _ := body["id"].(string)
-	if !orbCallerIDOK(id) {
-		pairRefuse(w, http.StatusBadRequest, refuse("hub.refuse.pair-caller-id"))
-		return
-	}
-	out, err := s.orbPostJSON(r, s.pairAddr(ip), "/api/v1/paired/remove",
-		[]byte(`{"id":`+jsonString(id)+`}`))
-	if err != nil {
-		relayOrbError(w, err)
-		return
-	}
-	if own, e, ok := s.pairEntry(ip); ok && e.ID == id {
-		s.pairMu.Lock()
-		s.loadPairings()
-		delete(s.pairOrbs, own)
-		serr := s.savePairings()
+	if e, ok := s.pairOrbs[mac]; !ok || e.ID != id {
 		s.pairMu.Unlock()
-		if serr != nil {
-			pairRefuse(w, http.StatusInternalServerError,
-				refuse("hub.refuse.pair-forget-not-written", "why", sayable(serr)))
-			return
-		}
-		log.Printf("orb-manager: unpaired from orb %s at its own request", own)
+		return nil
 	}
-	writePairJSON(w, http.StatusOK, string(out))
+	delete(s.pairOrbs, mac)
+	serr := s.savePairings()
+	s.pairMu.Unlock()
+	if serr != nil {
+		return serr
+	}
+	log.Printf("orb-manager: unpaired from orb %s at its own request", mac)
+	return nil
 }
 
 // orbCallerIDOK is the id shape the device answers with: 16 lowercase hex.
@@ -1009,37 +870,6 @@ func relayOrbError(w http.ResponseWriter, err error) {
 		return
 	}
 	pairRefuse(w, http.StatusBadGateway, refuse("hub.refuse.pair-unreachable", "why", err.Error()))
-}
-
-// relayBodyError forwards what the orb answered on a door call: the same status
-// and the same sentence, which is §8's rule for every refusal the page shows.
-func relayBodyError(w http.ResponseWriter, status int, body []byte) {
-	sent := bodySentence(body)
-	pairSay(w, status, sent)
-}
-
-// orbPostJSON POSTs a small JSON body to one device door and hands back the bytes.
-// The signing happens on the transport, like every other dial.
-func (s *Server) orbPostJSON(r *http.Request, addr, path string, body []byte) ([]byte, error) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://"+addr+path,
-		bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.orb.HTTP().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &orbauth.Err{Status: resp.StatusCode, Say: bodySentence(b)}
-	}
-	return b, nil
 }
 
 // bodySentence pulls the one sentence out of a device error body, and falls back

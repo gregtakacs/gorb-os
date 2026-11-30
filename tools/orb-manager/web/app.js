@@ -202,6 +202,9 @@ function show(view) {
   // or a keep from a Themes tab can both have changed the shelf since the last
   // look, so the view that shows it re-reads it on the way in.
   if (view === "manage") loadLibThemes();
+  // The Orb settings face frames a live page on the orb, so it goes blank whenever the orb
+  // view is not on screen, and comes back for the same board when the view does (tabs.js).
+  if (typeof settingsViewShown === "function") settingsViewShown(view === "orb");
   return true;
 }
 
@@ -997,10 +1000,6 @@ function openOrbByIP(ip, mac, row) {
   show("orb");
   // Dormancy: opening a board resets the faces (nothing carries over from the
   // last orb) and loads none of them beyond the status read loadOrb makes.
-  // The wifi picker starts empty; Rescan is what fills it, on this board, now.
-  // The pending scan retry goes with it: a timer armed for the last board would
-  // paint THIS board's picker without the operator having opened the face.
-  clearTimeout(scanTimer);
   orbTabsReset();
   loadOrb();
 }
@@ -2927,10 +2926,9 @@ $("#sp-go").onclick = async () => {
 };
 
 // ---- passphrase reveal ---------------------------------------------------------
-// Every password field on this page gets a show/hide: the join form's whole
-// failure mode is one mistyped character, and the one that costs a re-provision
-// is the one nobody can see. Shared wiring, identical behaviour on both fields.
-for (const pair of [["#sp-pass", "#sp-pass-show"], ["#j-pass", "#j-pass-show"]]) {
+// The join form's whole failure mode is one mistyped character, and the one that
+// costs a re-provision is the one nobody can see.
+for (const pair of [["#sp-pass", "#sp-pass-show"]]) {
   const inp = $(pair[0]), btn = $(pair[1]);
   if (!inp || !btn) continue;
   btn.onclick = () => {
@@ -2941,134 +2939,6 @@ for (const pair of [["#sp-pass", "#sp-pass-show"], ["#j-pass", "#j-pass-show"]])
     inp.focus();
   };
 }
-
-$("#j-rescan").onclick = () => loadNetworks(true);
-
-// The picker's standing answer, identical to the New Orb flow's: the scan shows
-// what the radio could hear, and "Other — type the network name" is the way to a
-// network that hides its SSID — the device's scan asks the driver not to return
-// hidden ones, so no sweep will ever list it.
-function applyWifiChoice() {
-  $("#j-manual").hidden = $("#j-ssid").value !== "__manual__";
-}
-$("#j-ssid").onchange = applyWifiChoice;
-
-let scanTimer = null;
-// busyTries counts the waits this scan has already sat out. "orb busy" is the hub's
-// bus saying a page transfer holds the lane for a second or two — a wait with a
-// name, not a failed scan — so the picker takes the hint quietly, the way
-// themeListWithRetry does. polling marks the follow-up reads after the orb said
-// "scanning": its radio is off-channel sweeping, so a dial that cannot connect or
-// a read that times out is the scan in progress, not a missing orb (bench,
-// 2026-10-31: the first poll after a fresh scan printed "check the IP" against a
-// healthy board). Those get eight waits; anything else still prints at once.
-async function loadNetworks(fresh, busyTries, polling) {
-  const jlog = $("#j-log");
-  if (!orbIP) { jlog.textContent = W("hub.wifi.no-orb-selected-yet"); return; }
-  const sel = $("#j-ssid");
-  jlog.textContent = W("hub.wifi.scanning-orbip", { orbip: orbIP });
-  clearTimeout(scanTimer);
-  try {
-    const r = await hubFetch(`/orb/${orbIP}/api/v1/wifi/scan` + (fresh ? "?fresh=1" : ""));
-    const d = await readDeviceJSON(r);
-    if (d.status === "scanning") {
-      scanTimer = setTimeout(() => loadNetworks(false, 0, true), 1200);
-      return;
-    }
-    const list = d.networks || [];
-    const prev = sel.value;
-    sel.innerHTML = "";
-    for (const n of list) {
-      const o = document.createElement("option");
-      o.value = n.ssid;
-      o.textContent = (n.open ? W("hub.wifi.ssid-rssi-dbm-open", { ssid: n.ssid, rssi: n.rssi }) : W("hub.wifi.ssid-rssi-dbm", { ssid: n.ssid, rssi: n.rssi }));
-      sel.appendChild(o);
-    }
-    const manual = document.createElement("option");
-    manual.value = "__manual__";
-    manual.textContent = W("hub.wifi.other-type-the-network-name");
-    sel.appendChild(manual);
-    // A scan that saw nothing still leaves the typed name as a way out, so the
-    // picker is never the dead end it once was (same doctrine as the dialog's).
-    if (list.some((n) => n.ssid === prev)) sel.value = prev;
-    else if (list.length) sel.selectedIndex = 0;
-    else sel.value = "__manual__";
-    applyWifiChoice();
-    jlog.textContent = (list.length ? W("hub.wifi.lists-network-s-pick-one-enter-the", { lists: list.length }) : W("hub.wifi.no-networks-found-a-hidden-network"));
-  } catch (e) {
-    const tries = busyTries || 0;
-    const m = String((e && e.message) || e);
-    const busy = m.indexOf("orb busy") >= 0;
-    const sweeping = polling && (m.indexOf("unreachable") >= 0 || m.indexOf("timeout") >= 0
-      || m.indexOf("timed out") >= 0);
-    if ((busy && tries < 4) || (sweeping && tries < 8)) {
-      jlog.textContent = (sweeping ? W("hub.wifi.still-scanning-the-orb-s-radio-is") : W("hub.wifi.waiting-for-the-orb-a-transfer-is"));
-      scanTimer = setTimeout(() => loadNetworks(fresh, tries + 1, polling), 1500);
-      return;
-    }
-    let msg = W("hub.wifi.scan-failed-message-check-the-ip", { message: e.message });
-    // 192.168.4.1 is the orb's own AP; a hub wired to the LAN has no route to
-    // it, so the honest instruction is to reach the orb's config page from a
-    // machine that joined the AP — not to keep hammering an unreachable IP.
-    if (orbIP === "192.168.4.1") {
-      msg += ("\n" + W("hub.wifi.this-hub-is-wired-to-the-lan-and"));
-    }
-    jlog.textContent = msg;
-  }
-}
-
-
-$("#j-go").onclick = async () => {
-  const log = $("#j-log");
-  const ip = orbIP;   // the Wi-Fi card belongs to the orb under management; there is no other target
-  const picked = $("#j-ssid").value;
-  // The sentinel is never the answer sent: under "Other" the name is what the
-  // operator typed, exactly as the New Orb flow reads its own write-in.
-  const ssid = (picked === "__manual__" ? $("#j-manual").value.trim() : picked).trim();
-  if (!ip) { log.textContent = W("hub.wifi.enter-the-orb-s-lan-ip"); return; }
-  if (!ssid) { log.textContent = W("hub.wifi.pick-or-type-a-network-first-rescan"); return; }
-  orbIP = ip;
-  // No tz key at all: the zone is the Orb face's picker's door, and the
-  // firmware reads an absent key as "keep the stored one".
-  const body = { ssid, pass: $("#j-pass").value };
-  log.textContent = W("hub.wifi.joining-ssid", { ssid: ssid });
-  try {
-    const r = await hubFetch(`/orb/${ip}/api/v1/wifi/join`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-    log.textContent += "\n← " + (await r.text());
-  } catch (e) { log.textContent += "\n\u2717 " + e.message; }
-  // The reply is {"state":"joining"} sent before the radio moves: joining
-  // drops the very TCP connection it arrives on, so confirmation is a status
-  // poll, exactly like the orb's own page does it.
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    await new Promise((res) => setTimeout(res, 1500));
-    try {
-      const r = await hubFetch(`/orb/${ip}/api/v1/status`);
-      const s = await r.json();
-      if (s.state === "connected") {
-        log.textContent += ("\n" + W("hub.wifi.connected-the-orb-is-on-ssid-at-ip", { ssid: ssid, ip: ip }));
-        // This door serves the join dialog when it is the one that knocked, and
-        // the orb view's own card otherwise; the branch reads the open frame,
-        // not the caller, so both roads land on the same sentence. The wizard
-        // is walked, not skipped: this press wrote the radio, so its answer
-        // belongs to the run the wizard starts (owner 2026-11-30).
-        joinWritten = true;
-        if (!$("#wj-mask").hidden) joinLanded(ip, s);
-        orbIP = ip;
-        pullFound();
-        return;
-      }
-      log.textContent += "\n" + s.state + (s.wifi_reason_name ? " (" + s.wifi_reason_name + ")" : "");
-      if (s.wifi_reason_name && /auth|wrong/.test(s.wifi_reason_name) && s.assoc_fails > 2) {
-        log.textContent += ("\n" + W("hub.wifi.the-network-refused-the-credentials"));
-        return;
-      }
-    } catch (e) { /* the join drops requests mid-flight; the next tick recovers */ }
-  }
-  log.textContent += ("\n" + W("hub.wifi.still-not-connected-after-30-s-check"));
-};
 
 async function postOrb(ip, path, body, out) {
   out.hidden = false; out.textContent = W("hub.wifi.post-path", { path: path });

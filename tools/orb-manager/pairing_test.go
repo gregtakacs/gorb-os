@@ -166,15 +166,13 @@ func pairCall(t *testing.T, s *Server, method, path string, body any) (int, map[
 	return rec.Code, m, raw
 }
 
-// pairRoutes is the pairing half of the hub's table — the same five doors the real
+// pairRoutes is the pairing half of the hub's table — the same three doors the real
 // mux serves, minus the token gate every page call passes through first.
 func (s *Server) pairRoutes() http.Handler {
 	m := http.NewServeMux()
 	m.Handle("/api/orb/paired", s.requireControl(http.HandlerFunc(s.h_orbPaired)))
 	m.Handle("/api/orb/pair", s.requireControl(http.HandlerFunc(s.h_orbPair)))
 	m.Handle("/api/orb/pair/status", s.requireControl(http.HandlerFunc(s.h_orbPairStatus)))
-	m.Handle("/api/orb/paired/remove", s.requireControl(http.HandlerFunc(s.h_orbPairedRemove)))
-	m.Handle("/api/orb/keys", s.requireControl(http.HandlerFunc(s.h_orbKeys)))
 	return m
 }
 
@@ -707,22 +705,23 @@ func TestSignSpoolsBigBody(t *testing.T) {
 	}
 }
 
-// --- 7. the list, and forgetting a row ------------------------------------------
+// --- 7. the list ---------------------------------------------------------------
 
-// TestPairedRemoveForgetsTheRow reads §2's list through the hub's door with two
-// callers on the orb and this hub paired to one of them, then removes the other and
-// this hub in turn: a caller that is not us disappears from the orb's list and stays
-// in this hub's store, and our own id disappears from both.
-func TestPairedRemoveForgetsTheRow(t *testing.T) {
+// TestPairedListNamesThisHub reads §2's list through the hub's door with two callers
+// on the orb and this hub paired to one of them: both rows come back, and the answer
+// names which of them is this hub. Forgetting a row is the orb's own settings page's
+// (the relay, settingsdoor.go); the hub's own remove door is gone, see
+// TestRemovedRoutesAnswer404.
+func TestPairedListNamesThisHub(t *testing.T) {
 	f := orbfake.New()
 	ts, _ := pairFakeRecord(t, f)
 	hubSecret, _ := pairSeed(t, f)
 	s := pairHub(t, ts)
 	pairStore(t, s, pairHubID, hubSecret)
 
-	_, m, raw := pairCall(t, s, http.MethodGet, "/api/orb/paired?ip=127.0.0.1", nil)
-	if m == nil {
-		t.Fatalf("the paired door answered non-JSON: %d %s", 0, raw)
+	code, m, raw := pairCall(t, s, http.MethodGet, "/api/orb/paired?ip=127.0.0.1", nil)
+	if code != http.StatusOK {
+		t.Fatalf("the paired door answered %d %s, want 200", code, raw)
 	}
 	list, _ := m["callers"].([]any)
 	if len(list) != 2 {
@@ -731,141 +730,58 @@ func TestPairedRemoveForgetsTheRow(t *testing.T) {
 	if fmt.Sprint(m["hub"]) != pairHubID {
 		t.Errorf("the list says this hub is %v, want %s", m["hub"], pairHubID)
 	}
-
-	// Someone else's row: the orb forgets it, this hub's secret is nobody's business.
-	code, _, raw := pairCall(t, s, http.MethodPost, "/api/orb/paired/remove",
-		map[string]any{"ip": "127.0.0.1", "id": pairPhone})
-	if code != http.StatusOK {
-		t.Fatalf("removing another caller answered %d %s", code, raw)
-	}
-	if len(f.Paired()) != 1 {
-		t.Errorf("the orb still holds %v after removing the phone", f.Paired())
-	}
-	if _, _, ok := s.pairEntry("127.0.0.1"); !ok {
-		t.Error("removing another caller forgot this hub's own row")
-	}
-
-	// This hub's own row: the orb's door, and the store's row with it, because a
-	// secret the orb has forgotten is not a pairing.
-	code, _, raw = pairCall(t, s, http.MethodPost, "/api/orb/paired/remove",
-		map[string]any{"ip": "127.0.0.1", "id": pairHubID})
-	if code != http.StatusOK {
-		t.Fatalf("removing this hub answered %d %s", code, raw)
-	}
-	if len(f.Paired()) != 0 {
-		t.Errorf("the orb still holds %v after this hub removed itself", f.Paired())
-	}
-	if _, _, ok := s.pairEntry("127.0.0.1"); ok {
-		t.Error("the hub kept a secret the orb has already forgotten")
-	}
-	file, err := os.ReadFile(s.pairPath)
-	if err != nil {
-		t.Fatalf("the store is unreadable after removing ourselves: %v", err)
-	}
-	if strings.Contains(string(file), pairMAC) || strings.Contains(string(file), pairHubID) {
-		t.Errorf("the store still holds the row we removed: %s", file)
-	}
-	// And the very next dial is an unpaired dial: the orb says so in its own words.
-	if _, err := s.orb.PostName("127.0.0.1", "Alone"); err == nil {
-		t.Error("the hub wrote to the orb after forgetting its own pair")
-	}
 }
 
-// --- 8. a bearer key, minted through the hub and good on the LAN ----------------
+// --- 8. the two doors removed in v1.9.15 ----------------------------------------
 
-// TestKeysBearerMintsAWorkingToken runs §5 through the hub's door: the form, the
-// wrap that only this hub can unwrap because only this hub signed the request that
-// asked, the token that comes back once, and a call made with nothing but the
-// Authorization header, from the address the grant covers — which is what "a signed
-// caller on a different machine cannot use it" is a statement about.
-func TestKeysBearerMintsAWorkingToken(t *testing.T) {
+// TestRemovedRoutesAnswer404 drives the hub's real route table, with a valid control
+// token, at the two doors only the removed Pairing face called: POST /api/orb/keys
+// and POST /api/orb/paired/remove. Both must be plain 404s, so a stale script learns
+// they are gone instead of reaching a half-removed handler — and neither may touch
+// the orb: its list keeps both rows and this hub keeps its pair.
+func TestRemovedRoutesAnswer404(t *testing.T) {
 	f := orbfake.New()
-	ts, _ := pairFakeRecord(t, f)
+	ts, rec := pairFakeRecord(t, f)
 	hubSecret, _ := pairSeed(t, f)
 	s := pairHub(t, ts)
 	pairStore(t, s, pairHubID, hubSecret)
+	mux := http.NewServeMux()
+	s.routes(mux)
+	before := rec.count()
 
-	// The hub's own address is 127.0.0.1 for the suite, and so is the orb's; the
-	// grant is what §8 step 2 reads, and it is already learned by pairStore.
-	code, m, raw := pairCall(t, s, http.MethodPost, "/api/orb/keys", map[string]any{
-		"ip": "127.0.0.1", "name": "Front desk display", "type": "bearer",
-		"scopes": []string{"read"}, // §5: a bearer key reaches control and nothing else
-		"note":   "kiosk",
-	})
-	if code != http.StatusOK {
-		t.Fatalf("POST /api/orb/keys answered %d %s", code, raw)
-	}
-	token, _ := m["bearer"].(string)
-	token = strings.TrimPrefix(token, "Bearer ")
-	if token == "" || !strings.HasPrefix(token, orbauth.BearerPrefix) ||
-		strings.Count(token, "_") != 2 || len(token) != 86 {
-		t.Fatalf("the key door answered %s, want a bearer token in the header form", raw)
-	}
-	for _, k := range []string{"id", "secret", "name", "type", "scopes"} {
-		if _, ok := m[k]; !ok {
-			t.Errorf("the key answer carries no %q: %s", k, raw)
+	for _, c := range []struct{ path, body string }{
+		{"/api/orb/keys", `{"ip":"127.0.0.1","name":"Front desk display","type":"bearer","scopes":["control"]}`},
+		{"/api/orb/paired/remove", `{"ip":"127.0.0.1","id":"` + pairHubID + `"}`},
+	} {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			req := httptest.NewRequest(method, c.path, strings.NewReader(c.body))
+			req.Header.Set(tokenHeader, s.token)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s answered %d %s, want 404: the route was removed in v1.9.15",
+					method, c.path, w.Code, w.Body)
+			}
 		}
 	}
-	if fmt.Sprint(m["type"]) != "bearer" || fmt.Sprint(m["name"]) != "Front desk display" {
-		t.Errorf("the key answer is %s, want the name and type the form gave", raw)
+	if n := rec.count(); n != before {
+		t.Errorf("the removed routes made %d signed calls to the orb, want none", n-before)
 	}
-	id := fmt.Sprint(m["id"])
-	secret, _ := m["secret"].(string)
-	if len(id) != orbauth.IDHex || len(secret) != orbauth.SigHex {
-		t.Errorf("the minted key is id %q secret %q, want 16 and 64 hex", id, secret)
+	if len(f.Paired()) != 2 {
+		t.Errorf("the orb holds %v after the removed routes were called, want both rows", f.Paired())
 	}
-	// The list now holds it: a key row with the name the form gave, the type the
-	// form gave, and §5's fixed scope list — and no secret, because the list never
-	// carries one and the page is not owed one twice.
-	_, lm, _ := pairCall(t, s, http.MethodGet, "/api/orb/paired?ip=127.0.0.1", nil)
-	listTxt := fmt.Sprint(lm)
-	if !strings.Contains(listTxt, "Front desk display") || !strings.Contains(listTxt, "bearer") ||
-		strings.Contains(listTxt, secret) {
-		t.Errorf("the paired list is %v, want the minted row by name and type and no secret", lm)
+	if _, _, ok := s.pairEntry("127.0.0.1"); !ok {
+		t.Error("calling the removed remove route forgot this hub's own row")
 	}
-
-	// The token works on a control door from the granted address, with no signature
-	// at all: that is what a caller that cannot sign was given. §11's pomodoro row
-	// means the app starts, not that the door nodded, so the card app is on the
-	// shelf first and the glass is the witness.
-	f.WithCardApps(orbfake.CardApp{Stem: "pomodoro", Slug: "pomodoro", Title: "Pomodoro", Installed: true})
-	body := []byte(`{"slug":"pomodoro"}`)
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/control/show", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawBody, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("the bearer token answered %d %s on a control route, want 200", resp.StatusCode, rawBody)
-	}
-	if got := f.Shown(); len(got) != 1 || got[0] != "pomodoro" {
-		t.Errorf("the glass reads %v after the bearer show, want pomodoro", got)
-	}
-	// And it does not work on one scope deeper: config is not control.
-	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/config", bytes.NewReader([]byte(`{"tz":"Europe/Berlin"}`)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawBody, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("the bearer token answered %d %s on the config route, want 403", resp.StatusCode, rawBody)
-	}
-	// Nothing the hub keeps says the token ever existed: the store row for the orb is
-	// the pair, not the keys it minted.
-	file, err := os.ReadFile(s.pairPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(file), token) || strings.Contains(string(file), secret) {
-		t.Errorf("the pairing store kept a minted key: %s", file)
+	// The doors that stay still answer on the same table: the 404s above are the two
+	// removed paths, not a mux that serves no pairing at all.
+	req := httptest.NewRequest(http.MethodGet, "/api/orb/paired?ip=127.0.0.1", nil)
+	req.Header.Set(tokenHeader, s.token)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("GET /api/orb/paired answered %d %s on the real table, want 200", w.Code, w.Body)
 	}
 }
 

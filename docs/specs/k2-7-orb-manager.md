@@ -80,11 +80,16 @@ func SetSigner(f Signer)
     the ack line, store → `{"state":"paired"}`; `PAIR-NAK <word>` → 409 with the word's sentence;
     no port → 409 `{"error":"this orb is not on a cable Orb Manager holds"}`. The ack line is not
     echoed into the console view or any log.
-- `POST /api/orb/paired/remove` `{"ip","id"}` → the orb's answer; removing Orb Manager's own id
-  also forgets the stored pairing.
-- `POST /api/orb/keys` `{"ip","name","type","scopes"}` → `{"id","type","scopes","bearer":"Bearer orbk_…"}`
-  or `{"id","type","scopes","secret":"<hex>"}`, unwrapped with Orb Manager's secret and the nonce
-  it signed with. Orb Manager does not keep key secrets.
+- ~~`POST /api/orb/paired/remove`~~ and ~~`POST /api/orb/keys`~~: **removed in v1.9.15** (owner,
+  2026-11-30; om-settings step 6). Both now answer 404. Pairing management — the paired-devices
+  list, removing a caller, and API keys (an Orb Pro feature) — lives on the orb's own settings
+  page, which Orb Manager embeds; removing Orb Manager's own id there still forgets the stored
+  pairing (the settings relay, `settingsdoor.go`). What follows was the original contract:
+  - `POST /api/orb/paired/remove` `{"ip","id"}` → the orb's answer; removing Orb Manager's own id
+    also forgets the stored pairing.
+  - `POST /api/orb/keys` `{"ip","name","type","scopes"}` → `{"id","type","scopes","bearer":"Bearer orbk_…"}`
+    or `{"id","type","scopes","secret":"<hex>"}`, unwrapped with Orb Manager's secret and the nonce
+    it signed with. Orb Manager does not keep key secrets.
 
 ### The page
 

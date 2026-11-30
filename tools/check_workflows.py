@@ -11,7 +11,8 @@ per finding, naming the file, the job and the step:
   * a job container or service image not pinned by @sha256 digest;
   * ORB_RELEASE_SIGNING_KEY named anywhere but release.yml's `sign-embeds` and
     release-seal.yml's `seal`, or in their job-level env (the key lives in one step's env);
-  * in those two signing jobs: an environment other than release-signing, a container not
+  * in those two signing jobs: an environment other than their own (sign-embeds: release-embeds,
+    seal: release-signing), a container not
     pinned by digest, a services block, permissions other than contents: read, a step that
     is neither actions/checkout, actions/download-artifact, actions/upload-artifact nor a
     bash `run:`, a checkout that keeps its credentials, a `run:` command that is not a shell
@@ -604,11 +605,18 @@ def check_doc(name, doc, out):
             check_signing(where, job, steps, out)
 
 
+# Each signing job's environment (owner 2026-11-29: one click per release, the seal). sign-embeds
+# signs in `release-embeds`, which holds the key with no reviewer and admits v*/test-v* tags only;
+# seal publishes, so it keeps `release-signing` and its reviewer.
+SIGNING_ENVS = {"sign-embeds": "release-embeds", "seal": "release-signing"}
+
+
 def check_signing(where, job, steps, out):
     env = job.get("environment")
     env_name = env.get("name") if isinstance(env, dict) else env
-    if env_name != "release-signing":
-        out.append("%s: a signing job runs in the release-signing environment, not %r" % (where, env_name))
+    want = SIGNING_ENVS.get(where.rsplit("job ", 1)[-1], "release-signing")
+    if env_name != want:
+        out.append("%s: a signing job runs in the %s environment, not %r" % (where, want, env_name))
     if job.get("container") is None:
         out.append("%s: a signing job runs in the IDF container pinned by digest" % where)
     if job.get("services"):

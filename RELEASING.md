@@ -55,13 +55,13 @@ What a tag release runs, job by job:
   pin from the public mirror (sha256 held to the pin), the in-tree themes baked in the pinned
   baker; an in-tree theme whose bake equals the reference release's stamps aside ships the
   released bytes (so hubs do not re-seed an untouched theme).
-- **`sign-embeds`** (environment `release-signing`, you approve): only `tools/orbsign.py`,
+- **`sign-embeds`** (environment `release-embeds`: the key, no reviewer, `v*`/`test-v*` tags only): only `tools/orbsign.py`,
   in the IDF container, no install. `sign-bundle` on the firmware (unless reused), `sign-app` on
   every `.orbapp`, both verified against `keys/`.
 - **`build`**: re-verifies the signed embeds, embeds them (the bundle's digest held to the
   release file's), runs the hub's suite, cross-compiles, packs Linux, the SDK, the runtimes and
   `orb-shelf-<tag>.zip`.
-- **`windows` / `macos`** (environment `release`, you approve): Azure and Apple signing.
+- **`windows` / `macos`** (environment `release`: no reviewer, `v*`/`test-v*` tags only): Azure and Apple signing.
 - **`draft`**: every file onto a **draft** release. No `sha256sums.txt` yet.
 - **`seal`** → `release-seal.yml`: `collect` downloads the draft's files; **`seal`**
   (environment `release-signing`, you approve — **this approval publishes**) re-verifies the
@@ -98,16 +98,16 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    ```
    For a hub-only rebuild of an OS version already published, tag `vX.Y.Z-2` (it reuses that
    release's signed firmware).
-4. **Approve, in this order, under Actions → release → the run → Review deployments:**
-   1. `release-signing` for **sign-embeds** — once preflight, firmware and shelf are green.
-   2. `release` for **windows** and **macos**.
-   3. When the draft exists: read it under Releases (files, notes). Then approve
+4. **Approve, under Actions → release → the run → Review deployments** (owner 2026-11-29: the
+   seal is the one signing click; sign-embeds, windows and macos run on their own):
+   1. When the draft exists: read it under Releases (files, notes). Then approve
       `release-signing` for **seal**. **This approval is the publish decision**: `go-live`
       publishes the release seconds later, with no further click. To stop, reject the
       deployment instead; the draft stays, unsealed and unpublished.
-   4. `site` for **apps**.
-   Nothing can sign as you without those presses: the environments admit `v*` and `test-v*`
-   tags only, never a branch, and no administrator bypass.
+   2. `site` for **apps**.
+   Nothing can sign as you from a branch: the environments admit `v*` and `test-v*` tags only,
+   only the owner can push those (the tag ruleset), nothing publishes without the seal, and no
+   administrator bypasses the seal's reviewer.
 5. **A late Mac.** When Apple has not answered within the run's ~5 hours, the run says so,
    drafts without the dmg and does **not** seal. When Apple answers: Actions → notarize → Run
    workflow, **Use workflow from: Tags → vX.Y.Z**, with the release run's id and the tag; approve
@@ -241,8 +241,9 @@ not use:
 
 | Environment | Who deploys | Holds | Read by |
 |---|---|---|---|
-| `release-signing` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | `ORB_RELEASE_SIGNING_KEY` | `release.yml` `sign-embeds`, `release-seal.yml` `seal` — the two jobs that run nothing but `tools/orbsign.py` (`tools/check_workflows.py` refuses the name in any other job) |
-| `release` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | the Apple and Azure secrets below | `windows`, `macos`, `notarize` |
+| `release-signing` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | `ORB_RELEASE_SIGNING_KEY` | `release-seal.yml` `seal` — like `sign-embeds`, a job that runs nothing but `tools/orbsign.py` (`tools/check_workflows.py` refuses the name in any other job) |
+| `release-embeds` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | `ORB_RELEASE_SIGNING_KEY` (the same key) | `release.yml` `sign-embeds` |
+| `release` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | the Apple and Azure secrets below | `windows`, `macos`, `notarize` |
 | `site` | tags `v*`; reviewer the owner | `ORB_SITE_TOKEN` | `release.yml` `apps` |
 | `vendor` | branch `main`; reviewer the owner | `ORB_APPS_READ` | `vendor.yml` `fetch` |
 

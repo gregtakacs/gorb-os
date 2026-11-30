@@ -158,6 +158,9 @@ def case_key(s):
             [("release.yml", "      MODE: ${{ needs.preflight.outputs.mode }}\n      REUSED",
               "      MODE: ${{ needs.preflight.outputs.mode }}\n      KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}\n      REUSED")],
             "release.yml: job sign-embeds: names ORB_RELEASE_SIGNING_KEY in the job's env")
+    refused(s, "sign-embeds outside release-embeds is refused (it is not the reviewed seal's environment)",
+            [("release.yml", "    environment: release-embeds\n", "    environment: release-signing\n")],
+            "release.yml: job sign-embeds: a signing job runs in the release-embeds environment, not 'release-signing'")
     refused(s, "a signing job outside release-signing is refused",
             [("release-seal.yml", "    environment: release-signing\n", "    environment: release\n")],
             "release-seal.yml: job seal: a signing job runs in the release-signing environment, not 'release'")
@@ -174,7 +177,7 @@ def case_key(s):
 
 # ---- what a signing job may run ---------------------------------------------------------------
 
-SIGN_STEP = "      - name: The key is in the environment\n        env:\n          HAVE: ${{ secrets.ORB_RELEASE_SIGNING_KEY != '' }}\n        run: |\n          if [ \"$HAVE\" != true ]; then\n            echo \"::error::ORB_RELEASE_SIGNING_KEY is not set in the release-signing environment\"\n            exit 1\n          fi\n"
+SIGN_STEP = "      - name: The key is in the environment\n        env:\n          HAVE: ${{ secrets.ORB_RELEASE_SIGNING_KEY != '' }}\n        run: |\n          if [ \"$HAVE\" != true ]; then\n            echo \"::error::ORB_RELEASE_SIGNING_KEY is not set in the release-embeds environment\"\n            exit 1\n          fi\n"
 
 
 def planted(run):

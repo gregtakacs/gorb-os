@@ -16,7 +16,7 @@
 #   preflight     every rule that costs seconds: mode, tag, notes, keys, pins, guards, workflows
 #   firmware      one IDF build, no secrets (or, on -N, the base release's signed file)
 #   shelf         the in-tree apps, the vendored apps by pin, the themes in the pinned baker
-#   sign-embeds   [release-signing] the bundle and every .orbapp, then verified
+#   sign-embeds   [release-embeds, no reviewer] the bundle and every .orbapp, then verified
 #   build         the hub around the signed embeds; Linux, SDK, runtimes, orb-shelf
 #   windows/macos [release] Azure / Apple signing, unchanged
 #   draft         every file onto a DRAFT release, no sums yet
@@ -427,7 +427,7 @@ jobs:
     needs: [preflight, firmware, shelf]
     if: needs.preflight.outputs.mode != 'dry'
     runs-on: ubuntu-24.04
-    environment: release-signing
+    environment: release-embeds
     permissions:
       contents: read
     container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84 # v5.5.6
@@ -462,7 +462,7 @@ jobs:
           HAVE: ${{ secrets.ORB_RELEASE_SIGNING_KEY != '' }}
         run: |
           if [ "$HAVE" != true ]; then
-            echo "::error::ORB_RELEASE_SIGNING_KEY is not set in the release-signing environment"
+            echo "::error::ORB_RELEASE_SIGNING_KEY is not set in the release-embeds environment"
             exit 1
           fi
       # The secret is this step's env alone, decoded into RUNNER_TEMP under umask 077 and
@@ -783,9 +783,9 @@ jobs:
     needs: [preflight, build]
     if: needs.preflight.outputs.mode != 'dry'
     runs-on: windows-latest
-    # The Azure secrets live in the `release` environment, whose required reviewer is the
-    # owner: the run waits for an Approve before this job sees them (RELEASING.md). It never
-    # sees the release key, which lives in release-signing.
+    # The Azure secrets live in the `release` environment, which admits v*/test-v* tags only (and
+    # only the owner can push those). It never sees the release key, which lives in
+    # release-embeds and release-signing.
     environment: release
     permissions:
       contents: read
@@ -857,8 +857,8 @@ jobs:
     if: needs.preflight.outputs.mode != 'dry'
     runs-on: macos-latest
     timeout-minutes: 345
-    # The signing secrets live in the `release` environment, whose required reviewer is the
-    # owner: the run waits for an Approve before this job sees them (RELEASING.md).
+    # The signing secrets live in the `release` environment, which admits v*/test-v* tags only
+    # (and only the owner can push those); no reviewer (owner 2026-11-29: the seal is the one click).
     environment: release
     permissions:
       contents: read

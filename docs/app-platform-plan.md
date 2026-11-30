@@ -8757,11 +8757,13 @@ Ruled and not built; target v1.9.16.
   D18). Each app wears the first of its pair; the second waits on the card. This widens D36's
   automatic arm from the clock alone to these three. The reason it was narrowed still holds: the arm
   runs only on a fresh orb, so it never refills an orb its owner emptied.
-- **The six themes:** the Clock keeps Skeleton (D37) and gains one; News and Flights get two each.
-  Claude designs and bakes the five new themes. Themes live on the SD card and the flash pool caches
+- **The six themes:** each app already ships one on the shelf (Clock: Skeleton, D37; News:
+  `news-scope`; Flights: `flights-scope`, as in `orb-shelf-v1.9.15.zip`), and each gains one more.
+  Claude designs and bakes the three new themes. Themes live on the SD card and the flash pool caches
   only the worn one per app, so six fit.
 - **Orb Manager's shelf** is Clock, News, Flights, Pomodoro, Radar, Weather and HSB, all free.
-  **Gallery leaves Orb Manager** (it is sold on the site, D15).
+  **Gallery leaves Orb Manager** (it is sold on the site, D15); it is already absent from the
+  v1.9.15 shelf, so this only makes sure it stays out.
 - **Free copies stay free** (D17): an app installed free through Orb Manager keeps running for as
   long as the owner holds it, and Orb Manager is the only way it is updated.
 - Removing Gallery bumps no other app's version (versions move only when an app's bytes change,

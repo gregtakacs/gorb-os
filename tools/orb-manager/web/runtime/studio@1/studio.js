@@ -400,6 +400,33 @@
       p.children,
       p.screen ? h('button', { className: cx('ui-ghost', p.screen.open ? 'on' : ''), onClick: p.screen.on, title: W('studio.this-screen-the-true-size-ruler-and') }, '⚙') : null);
   };
+  /* The preview's own controls (v1916-editors K1, §73): the same for every editor, in the clock's
+   * order. play {icon, label, on}: the frame clock · pages {label, opts}: which page is on the
+   * glass, drawn only with two pages or more (an editor of one page, the clock, has no switcher)
+   * · time: an app's own time segment (the clock's Live / 10:09 / Dates) · render: Design / Panel /
+   * Split, under renderLabel (the clock passes its own words, so its row reads as it always did)
+   * · wipe {value, on, title}: where the split sits. A fragment, so it rides in any tool row. */
+  S.PreviewControls = function (p) {
+    var pg = p.pages && list(p.pages.opts).length > 1 ? p.pages : null;
+    return h(root.React.Fragment, null,
+      p.play ? h('button', { className: 'st-play', onClick: p.play.on, title: p.play.label }, p.play.icon) : null,
+      pg ? h('span', { className: 'ui-mut st-lab' }, pg.label || W('studio.page')) : null,
+      pg ? h('div', { className: 'ui-seg st-pages', role: 'group', 'aria-label': pg.label || W('studio.page') }, pg.opts.map(function (o, i) {
+        return h('button', { key: i, className: o.cls || '', onClick: o.pick, title: o.tip || '', 'aria-pressed': /\bon\b/.test(o.cls || '') ? 'true' : 'false' }, o.label);
+      })) : null,
+      p.time ? h(Seg, { opts: p.time }) : null,
+      p.render ? h('span', { className: 'ui-mut st-lab' }, p.renderLabel || W('host.render')) : null,
+      p.render ? h(Seg, { opts: p.render }) : null,
+      p.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: p.wipe.value, onChange: p.wipe.on, title: p.wipe.title || W('studio.where-the-split-sits-panel-on-the'), style: { width: '120px' } }) : null);
+  };
+  /* The head over a pane's settings (K5): a caption and the part's name, as the clock's inspector
+   * opens. It wraps a long name rather than cutting it (owner rule: nothing hidden). */
+  S.PaneHead = function (p) {
+    if (!p.title) return null;
+    return h('div', { className: 'st-phead' },
+      p.kicker ? h('div', { className: 'ui-label' }, p.kicker) : null,
+      h('div', { className: 'st-phead-t', role: 'heading', 'aria-level': 2 }, p.title));
+  };
 
   /* True size's two instruments (OrbTheme.screen): the ruler, its factor and what a real ruler
    * reads against it; the bank card outline and how wide it really measures. text: the view's

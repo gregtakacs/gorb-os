@@ -361,12 +361,10 @@
   }
   function Tool(c) {
     var Rv = useCtl(c), T = ctl.studioVals(Rv).studioTool || {}, g = Rv.g || {};
-    var seg = function (o) { return o ? h(S.Seg, { opts: o }) : null; };
+    // the preview's controls are the kit's (v1916-editors K1): one page, so no page switcher
     return h(R.Fragment, null,
-      T.play ? h('button', { className: 'st-play', onClick: T.play.on, title: T.play.label }, T.play.icon) : null,
-      seg(T.time),
-      T.render ? h('span', { className: 'ui-mut st-lab' }, CW('clock.render')) : null, seg(T.render),
-      T.wipe ? h('input', { type: 'range', min: 0, max: 466, step: 1, value: T.wipe.value, onChange: T.wipe.on, title: CW('clock.where-the-split-sits'), style: { width: '120px' } }) : null,
+      h(S.PreviewControls, { play: T.play || null, time: T.time || null, render: T.render || null, renderLabel: CW('clock.render'),
+        wipe: T.wipe ? { value: T.wipe.value, on: T.wipe.on, title: CW('clock.where-the-split-sits') } : null }),
       h('button', { className: cx('ui-ghost', g.cls), onClick: Rv.pickGuide, title: CW('clock.label-the-alignment-guide-auto-shows', { label: g.label || CW('clock.guide') }) }, '⌖'),
       h('button', { className: cx('ui-ghost', Rv.diagCls), onClick: Rv.toggleDiag, 'aria-pressed': Rv.diagOpen ? 'true' : 'false',
         'aria-label': Rv.diagLabel, title: CW('clock.diagnostics-frame-stepping-the-seam') }, '⌗'));

@@ -375,7 +375,8 @@ const last = () => draws[draws.length - 1];
     ok(rows.length === 2, 'two rows under the glass', rows.length);
     const caps = by(rows[0], 'span', 'st-lab').map(text);
     ok(caps.join() === 'Size,Mood,Place', 'the upper row: the app’s views under their captions (Extra hidden: the design is not blue)', caps.join());
-    ok(by(rows[0], 'button', 'st-play').length === 1 && !by(rows[1], 'button', 'st-play').length, 'the play button leads the upper row');
+    // v1916-editors K1: play is the shared preview row's, beside the view and Render, as the clock's
+    ok(!by(rows[0], 'button', 'st-play').length && by(rows[1], 'button', 'st-play').length === 1, 'the play button is in the preview row, the lower');
     ok(/View/.test(text(rows[1])) && /Render/.test(text(rows[1])) && !/Size/.test(text(rows[1])), 'the lower: how the glass is shown, and the render');
     const sel = by(rows[0], 'select')[0];
     ok(sel && sel.props.disabled && sel.props.title === 'Large only', 'a view that does not act here is off, its idle tip said', sel && sel.props.title);

@@ -61,6 +61,9 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-toast{position:absolute;top:10px;left:50%;transform:translateX(-50%);max-width:min(80%,640px);background:var(--card);border:1px solid var(--line-2);box-shadow:var(--shadow);padding:5px 12px;border-radius:var(--r);color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .st-tool{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 10px 10px;flex-wrap:wrap}
 .st-play{width:30px;height:30px;padding:0;border-radius:50%;font-size:11px}
+/* the head over a pane's settings (v1916-editors K5): the clock's inspector head, wrapping a long name */
+.st-phead{display:flex;flex-direction:column;gap:6px;padding:10px 0 8px;margin-bottom:4px;border-bottom:1px solid var(--line)}
+.st-phead-t{font:600 17px/1.25 var(--display);letter-spacing:-.01em;min-width:0;overflow-wrap:anywhere}
 .st-tool .on.ui-ghost{border-color:var(--prim);color:var(--prim-fg);background:var(--prim)}
 /* true size's instruments */
 .st-cal{display:flex;flex-direction:column;gap:7px;align-items:center;width:100%}

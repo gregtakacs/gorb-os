@@ -195,6 +195,50 @@
     return v;
   };
 
+  /* ---- the preview every editor shares (v1916-editors-design §2, app-platform-plan §73) ----
+   * Pages (K3): an app names the view that is its page, pages: {key, hold}; that view's options
+   * are its pages. The kit draws it as the Page switcher beside play and Render, not on the
+   * scenario row. An app with no pages, or one, is an app of one page (the clock): no switcher.
+   * H.previewOf(A, d) is the plan the stage draws from, and what a test reads:
+   *   {pageKey, pages: [[value, label, tip]], turn (two pages or more: In turn is offered),
+   *    render (Design / Panel / Split: every app that draws on the host's canvas), play} */
+  H.HOLD_MS = 3000;
+  H.previewOf = function (A, d, env, geo) {
+    var pk = A && A.pages && typeof A.pages.key === 'string' ? A.pages.key : null;
+    var w = pk ? list(A.views).filter(function (x) { return x.key === pk; })[0] : null;
+    var pages = w ? optsOf(w, d, env || {}, geo) : [];
+    var own = A && A.panes && A.panes.stage;
+    return { pageKey: w ? pk : null, pages: pages, turn: pages.length > 1, play: !!(A && A.play),
+      render: !!(A && A.draw && !own) };
+  };
+  // how long In turn (and a recorded scene) holds a page: pages.hold, a number or {page: ms}
+  H.holdOf = function (A, page) {
+    var hd = A && A.pages ? A.pages.hold : null;
+    var ms = typeof hd === 'number' ? hd : hd && typeof hd === 'object' ? hd[page] : null;
+    return +ms >= 250 ? +ms : H.HOLD_MS;
+  };
+  /* The scene (K4): In turn as steps, [{page, t, hold}], every page once from t = 0 with the
+   * frame clock running across them. The recorder reads a scene through OrbHost.scene (below),
+   * never through an app: an app of one page is a scene of one step. */
+  H.sceneOf = function (A, d) {
+    var P = H.previewOf(A, d), t = 0;
+    if (!P.pageKey || !P.pages.length) return [{ page: null, t: 0, hold: H.HOLD_MS }];
+    return P.pages.map(function (o) { var s = { page: o[0], t: t, hold: H.holdOf(A, o[0]) }; t += s.hold; return s; });
+  };
+  /* Panel and Split over a frame already drawn on x (K2): a layered app's still layers as the
+   * bake stores them with its moving ones blended over them the way the orb blends them; an app
+   * without layers is a still, the whole frame through the panel path. drawerOf(layer) answers a
+   * function drawing that layer on a context. */
+  H.panelOver = function (A, x, drawerOf, o) {
+    var off = function (layer) {
+      var oc = document.createElement('canvas'); oc.width = oc.height = G;
+      var ox = oc.getContext('2d'); drawerOf(layer)(ox);
+      return ox.getImageData(0, 0, G, G).data;
+    };
+    if (A.layers) return T.panel(x, { under: off('under'), live: [{ px: off('live'), still: false }] }, o);
+    return T.panel(x, { under: x.getImageData(0, 0, G, G).data, live: [] }, o);
+  };
+
   /* ---- Your colours (clock-yes-items-design §5, item 24): up to five named colours a design may
    * carry, off by default. Every colour field still holds a plain hex: a field picked from a slot
    * is linked to it, and a slot's change writes its new hex into every linked field, editor-side,
@@ -525,7 +569,11 @@
     var geoS = u({ places: [], unit: 'km', read: false }), geo = geoS[0], setGeo = geoS[1];
     var uiS = u(function () { return Object.assign({}, A.ui || {}); }), ui = uiS[0], setUiS = uiS[1];
     var playS = u(true), playing = playS[0], setPlaying = playS[1];
-    var rendS = u(function () { var r = q('render'); return A.layers && T.RENDERS.some(function (x) { return x[0] === r; }) ? r : 'design'; }), rend = rendS[0], setRend = rendS[1];
+    // the preview's plan (H.previewOf): Render for every app on the host's canvas, layered or not
+    var PV0 = H.previewOf(A);
+    var rendS = u(function () { var r = q('render'); return PV0.render && T.RENDERS.some(function (x) { return x[0] === r; }) ? r : 'design'; }), rend = rendS[0], setRend = rendS[1];
+    // In turn (K3): the pages one after another while the preview plays; off until it is chosen
+    var turnS = u(false), turn = turnS[0], setTurn = turnS[1];
     var wipeS = u(233), wipe = wipeS[0], setWipe = wipeS[1];
     // Start over… (§3.3): the step the sheet was opened from, or null when the sheet is the start's
     var overS = u(null), overAt = overS[0], setOverAt = overS[1];
@@ -553,7 +601,7 @@
     var depthFold = { fine: !!depthFoldS[0].fine, wm: !!depthFoldS[0].wm,
       toggle: function (which) { var n = Object.assign({}, depthFoldS[0]); n[which] = !n[which]; depthFoldS[1](n); } };
     var drafts = R.useRef({}).current, memo = R.useRef({}).current, thumbs = R.useRef({}).current, parts = R.useRef({}).current;
-    var clock = R.useRef({ t: 0, dt: 0 }).current;
+    var clock = R.useRef({ t: 0, dt: 0 }).current, inFlight = R.useRef([]).current;
     var canvasRef = R.useRef(null), stateRef = R.useRef({}), live = R.useRef({});
     // a prompt or an acknowledgement fades (S.noteKind); an error and work in progress stay until
     // the next note. The send dialog shows the same line as its verdict, so a note does not fade
@@ -726,7 +774,9 @@
       var v;
       try { v = make(); } catch (x) { say(W('host.the-preview-could-not-draw-why', { why: err(x) })); return e.value; }
       if (v && typeof v.then === 'function') {
-        v.then(function (r) { if (parts[name] === e) { e.value = r; redraw(); } }, function (x) { say(W('host.the-preview-could-not-draw-why', { why: err(x) })); });
+        // a scene (OrbHost.scene) waits for the parts in flight before it keeps a frame
+        var w8 = v.then(function (r) { if (parts[name] === e) { e.value = r; redraw(); } }, function (x) { say(W('host.the-preview-could-not-draw-why', { why: err(x) })); });
+        inFlight.push(w8); w8.then(function () { var i = inFlight.indexOf(w8); if (i >= 0) inFlight.splice(i, 1); });
         return e.value;               // the last one stands until the new one lands
       }
       e.value = v;
@@ -742,15 +792,8 @@
       try {
         if (!A.draw) return;                 // an app with its own stage draws it itself
         A.draw(x, L.d, ctxOf(L, 'all'));
-        if (!A.layers || L.rend === 'design') return;
-        // Panel and Split: the still layers as the bake stores them, the moving ones blended
-        // over them the way the orb blends them (theme@1/preview's panel mirror)
-        var off = function (layer) {
-          var oc = document.createElement('canvas'); oc.width = oc.height = G;
-          var ox = oc.getContext('2d'); A.draw(ox, L.d, ctxOf(L, layer));
-          return ox.getImageData(0, 0, G, G).data;
-        };
-        T.panel(x, { under: off('under'), live: [{ px: off('live'), still: false }] }, { mode: L.rend, wipe: L.wipe });
+        if (L.rend === 'design') return;
+        H.panelOver(A, x, function (layer) { var c2 = ctxOf(L, layer); return function (ox) { A.draw(ox, L.d, c2); }; }, { mode: L.rend, wipe: L.wipe });
       } catch (e) { say(W('host.the-preview-could-not-be-drawn-why', { why: err(e) })); }
     }
     R.useEffect(function () { drawNow(); });
@@ -762,6 +805,51 @@
       var tk = T.ticker(fps, false, function () { clock.dt = 1000 / fps; clock.t += clock.dt; drawNow(); clock.dt = 0; });
       return function () { tk.stop(); clock.dt = 0; };
     }, [playOn, playing, fps]);
+    /* In turn (K3): while it is chosen and the preview plays, each page holds for its hold and
+     * the next one follows, the frame clock running as on any page that moves. Pause keeps the
+     * page on the glass. */
+    var PV = H.previewOf(A, d, env, geo), pageNow = PV.pageKey ? view[PV.pageKey] : null;
+    var turnOn = !!(chosen && turn && playing && PV.turn);
+    R.useEffect(function () {
+      if (!turnOn) return undefined;
+      var id = setTimeout(function () {
+        var ps = PV.pages, i = -1;
+        ps.forEach(function (o, j) { if (o[0] === pageNow) i = j; });
+        var nx = ps[(i + 1) % ps.length][0];
+        setView(function (o) { var n = Object.assign({}, o); n[PV.pageKey] = nx; return n; });
+      }, H.holdOf(A, pageNow));
+      return function () { clearTimeout(id); };
+    }, [turnOn, pageNow]);
+    /* The scene (K4): OrbHost.scene(steps, {render}) draws each step [{page, t, hold}] with the
+     * app's own draw at that page and that time, through Panel unless render says 'design', waits
+     * for the parts the app draws asynchronously, and answers [{page, t, hold, px}] (466 x 466
+     * RGBA). A recorder reads frames through it, never through an app (H.sceneOf: In turn). */
+    H.scene = !PV.render ? null : function (steps, o) {
+      var rd = o && o.render === 'design' ? 'design' : 'panel', pk = PV.pageKey;
+      return (async function () {
+        var out = [];
+        for (var si = 0; si < list(steps).length; si++) {
+          var st = steps[si] || {}, L0 = live.current, v = Object.assign({}, L0.view);
+          if (pk && st.page != null) v[pk] = st.page;
+          var L = Object.assign({}, L0, { view: v }), oc = document.createElement('canvas');
+          oc.width = oc.height = G;
+          var x = oc.getContext('2d');
+          var once = function () {
+            var keep = { t: clock.t, dt: clock.dt };
+            clock.t = +st.t || 0; clock.dt = 0;
+            try {
+              x.clearRect(0, 0, G, G); A.draw(x, L.d, ctxOf(L, 'all'));
+              if (rd !== 'design') H.panelOver(A, x, function (layer) { var c2 = ctxOf(L, layer); return function (ox) { A.draw(ox, L.d, c2); }; }, { mode: 'panel' });
+            } finally { clock.t = keep.t; clock.dt = keep.dt; }
+          };
+          once();
+          for (var k = 0; k < 20 && inFlight.length; k++) { await Promise.all(inFlight.slice()); once(); }
+          out.push({ page: st.page == null ? null : st.page, t: +st.t || 0, hold: +st.hold || H.HOLD_MS, px: x.getImageData(0, 0, G, G).data });
+        }
+        return out;
+      })();
+    };
+    R.useEffect(function () { return function () { H.scene = null; }; }, []);
 
     // the glass's pointer, in glass px
     var ptOf = function (e) { var c = canvasRef.current, b = c.getBoundingClientRect(); return [(e.clientX - b.left) * G / b.width, (e.clientY - b.top) * G / b.height]; };
@@ -1113,7 +1201,9 @@
       // FE1 (v192-ed): an app that declares `depth(step)` gets its pane folded into the three
       // depths with its own titles; with none, today's flat list (host.js's own line for the clock
       // never lands here — it owns PN.right).
-      if (!PN.right) right = h('div', { className: 'hs-list' }, h(S.Fields, { fields: fields,
+      // K5 (v1916-editors): the pane says what it edits, as the clock's inspector opens
+      var stepName = (STEPS.filter(function (x) { return x[0] === step; })[0] || [0, ''])[1];
+      if (!PN.right) right = h('div', { className: 'hs-list' }, h(S.PaneHead, { kicker: W('host.part'), title: stepName }), h(S.Fields, { fields: fields,
         depth: A.depth ? A.depth(step) : null, depthTitles: A.depthTitles || null, fold: depthFold }));
     }
 
@@ -1265,6 +1355,7 @@
     var pickView = function (k, v) { setView(function (o) { var n = Object.assign({}, o); n[k] = v; return n; }); };
     var viewCtl = list(A.views).map(function (w) {
       if (w.show && !w.show(d, env)) return null;
+      if (w.key === PV.pageKey) return null;           // the page is the preview row's (K3)
       var opts = optsOf(w, d, env, geo), on = !w.active || w.active(view);
       if (!opts.length) return null;
       var cur = opts.some(function (o) { return o[0] === view[w.key]; }) ? view[w.key] : opts.length ? opts[0][0] : null;
@@ -1279,6 +1370,14 @@
       return h('span', { key: w.key, className: 'hs-view' }, w.label ? h('span', { className: 'ui-mut st-lab' }, w.label) : null, ctl);
     });
     var what = (A.play && A.play.what) || W('host.the-preview');
+    /* play (K1): the frame clock of an app that moves, and In turn's slide show of the pages; an
+     * app that neither moves nor has pages has no button. With nothing to play now, the button
+     * says why (the app's idle line, or that this page does not move). */
+    var canPlay = playOn || turnOn || (chosen && turn && PV.turn);
+    var playBtn = A.play || PV.turn ? { icon: playing && (playOn || turnOn) ? '\u275a\u275a' : '\u25b6',
+      label: canPlay ? (playing ? W('host.pause-what', { what: what }) : W('host.play-what', { what: what }))
+        : (A.play && A.play.idle) || (PV.turn && !A.play ? W('host.page-still-pick-in-turn') : W('host.what-does-not-move-in-this-view', { what: what })),
+      on: function () { if (canPlay) setPlaying(!playing); } } : null;
     var cursor = P && P.cursor ? P.cursor(pc()) : undefined;
 
     /* the save flow's top bar (editor-save §2.1): the chip, Save and its menu, Versions; a locked
@@ -1354,16 +1453,20 @@
         h(S.ScreenPanel, vw.panel()),
         // the upper row is what the preview shows: the frame clock and the app's views; it is
         // always there once an app plays, so the controls never move under the pointer
-        A.play || viewCtl.some(Boolean) ? h(S.Toolbar, {
-          play: A.play ? { icon: playing && playOn ? '❚❚' : '▶', label: playOn ? (playing ? W('host.pause-what', { what: what }) : W('host.play-what', { what: what })) : (A.play.idle || W('host.what-does-not-move-in-this-view', { what: what })),
-            on: function () { if (playOn) setPlaying(!playing); } } : null,
-        }, viewCtl) : null,
-        // the lower is how it is shown: the view of the glass, the render, this screen
-        h(S.Toolbar, {
-          view: tool.view, zoom: tool.zoom, screen: vw.toolScreen(),
-          render: A.layers ? T.RENDERS.map(function (r) { return { label: r[1], tip: r[2], cls: r[0] === rend ? 'on' : '', pick: function () { setRend(r[0]); } }; }) : null,
-          wipe: A.layers && rend === 'compare' ? { value: wipe, on: function (e) { setWipe(+e.target.value); } } : null,
-        }, PN.tool ? PN.tool(paneCtx()) : null)),
+        // (v1916-editors) the upper row is the scenario the preview is set up for: the app's own
+        // views but its page; the lower is the preview every editor shares, in the clock's order:
+        // the view of the glass, play, the page, Render, the split, the app's tools, this screen
+        viewCtl.some(Boolean) ? h(S.Toolbar, null, viewCtl) : null,
+        h(S.Toolbar, { view: tool.view, zoom: tool.zoom, screen: vw.toolScreen() },
+          h(S.PreviewControls, {
+            play: playBtn,
+            pages: PV.pageKey && PV.turn ? { label: W('studio.page'), opts: PV.pages.map(function (o) {
+              return { label: o[1], tip: o[2] || W('host.page-tip', { page: o[1] }), cls: !turn && pageNow === o[0] ? 'on' : '', pick: function () { setTurn(false); pickView(PV.pageKey, o[0]); } };
+            }).concat([{ label: W('host.page-in-turn'), tip: W('host.page-in-turn-tip'), cls: turn ? 'on' : '', pick: function () { setTurn(true); setPlaying(true); } }]) } : null,
+            render: PV.render ? T.RENDERS.map(function (r) { return { label: r[1], tip: r[2], cls: r[0] === rend ? 'on' : '', pick: function () { setRend(r[0]); } }; }) : null,
+            wipe: PV.render && rend === 'compare' ? { value: wipe, on: function (e) { setWipe(+e.target.value); } } : null,
+          }),
+          PN.tool ? PN.tool(paneCtx()) : null)),
       h(S.Pane, { side: 'right' }, right),
       h(S.OpeningModal, { line: ses.opening }),
       chosen && sp ? h(S.SendPanel, { open: true, loading: sp.loading, error: sp.error, busy: sp.busy,

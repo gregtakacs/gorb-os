@@ -786,5 +786,23 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(/Why it is red/.test(text(opened)) && /the moving parts need/.test(text(opened)) && /about 4 of 4 frames a second/.test(text(opened)), 'the open panel shows the reason and the rate together', text(opened));
 }
 
+// ---- the preview every editor shares (v1916-editors K1, K5): one component in the clock's order
+{
+  const play = fn, wipe = fn;
+  const two = render(S.PreviewControls, { play: { icon: '▶', label: 'Play', on: play }, pages: { label: 'Page', opts: [{ label: 'List', cls: 'on' }, { label: 'Story' }] },
+    time: [{ label: 'Live', cls: 'on' }], render: T.RENDERS.map(([id, label]) => ({ label })), wipe: { value: 100, on: wipe } });
+  const flat = all(two, (x) => x.type === 'button' || x.type === 'input' || (x.type === 'span' && /st-lab/.test(x.props.className || '')))
+    .map((x) => x.props.className === 'st-play' ? 'play' : x.type === 'input' ? 'wipe' : text(x));
+  ok(flat.join() === 'play,Page,List,Story,Live,Render,Design,Panel,Split,wipe', 'play, the page, the time, Render, the split: the clock\u2019s order', flat.join());
+  const pg = by(two, 'div', 'st-pages')[0];
+  ok(pg && pg.props.role === 'group' && pg.props['aria-label'] === 'Page' && by(pg, 'button')[0].props['aria-pressed'] === 'true', 'the page switcher is a named group that says which page is on');
+  ok(by(two, 'input')[0].props.onChange === wipe && /Panel on the left/.test(by(two, 'input')[0].props.title), 'the wipe keeps the kit\u2019s words unless the app names its own');
+  const one = render(S.PreviewControls, { pages: { opts: [{ label: 'Dial' }] }, render: [{ label: 'Design' }], renderLabel: 'Rendered' });
+  ok(!by(one, 'div', 'st-pages').length && /Rendered/.test(text(one)), 'one page: no switcher; an app may caption Render in its own words');
+  const head = render(S.PaneHead, { kicker: 'Part', title: 'A long part name that wraps' });
+  ok(head.props.className === 'st-phead' && text(head) === 'PartA long part name that wraps', 'the pane head: its caption and the part');
+  ok(render(S.PaneHead, { kicker: 'Part' }) === null, 'and nothing with no part');
+}
+
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');
 process.exit(fails ? 1 : 0);

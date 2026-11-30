@@ -107,8 +107,11 @@ def firmware(out, tag, key, keys_dir, scratch):
     """The firmware zip under out/firmware/, or a SKIP line."""
     build = os.path.join(ROOT, "build")
     if idf_ready():
-        print("firmware: idf.py build")
-        r = subprocess.run(["idf.py", "build"], cwd=ROOT, stdout=subprocess.DEVNULL)
+        # reconfigure first: CMake caches the version stamp (version.txt, the commit, -dirty) at
+        # configure time, so a build/ configured before a commit or a version bump would pack a
+        # stale stamp, and orbpack refuses a -dirty one even once the tree is clean
+        print("firmware: idf.py reconfigure build")
+        r = subprocess.run(["idf.py", "reconfigure", "build"], cwd=ROOT, stdout=subprocess.DEVNULL)
         if r.returncode:
             raise DevError("idf.py build failed (run it yourself to see why)")
     elif os.path.isfile(os.path.join(build, "flasher_args.json")):

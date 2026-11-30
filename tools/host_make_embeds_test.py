@@ -22,11 +22,14 @@ nothing is written into this checkout:
 No key is created and none but the TEST-ONLY fixtures is read.
 """
 import hashlib
+import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -89,8 +92,16 @@ def main():
     return 0
 
 
+def bundle_zip(version):
+    """A firmware bundle carrying only what make_embeds reads: flash.json's version."""
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        z.writestr("flash.json", json.dumps({"format": 1, "version": version, "chip": "esp32s3"}))
+    return b.getvalue()
+
+
 def cases(work):
-    zipb = b"PK\x05\x06" + b"\x00" * 18          # an empty zip: the bytes only have to be held
+    zipb = bundle_zip(TAG + "+abc1234")         # the reference release's bundle, stamped as CI stamps it
     name = "orb-firmware-%s.zip" % TAG
 
     # 1. the reference release's file, held to its signed sums
@@ -119,6 +130,9 @@ def cases(work):
     root = os.path.join(work, "root")
     os.makedirs(root)
     me.ROOT = root
+    with open(os.path.join(root, "version.txt"), "w") as f:
+        f.write(TAG + "\n")
+    me.idf_ready = lambda: False                 # this host's ESP-IDF must not decide the cases
     bundle = os.path.join(root, me.BUNDLE_REL)
     real_ref = me.reference_tag
     me.reference_tag = lambda: TAG
@@ -126,6 +140,28 @@ def cases(work):
     ok("no --from, no build/, no bundle: the reference release's file, verified",
        open(bundle, "rb").read() == zipb and "signed sums verified" in line, line)
     ok("a bundle already there is kept", "kept" in me.firmware(None, TRUSTED))
+    # the release branch after its bump: version.txt moved past every release
+    with open(os.path.join(root, "version.txt"), "w") as f:
+        f.write("v9.9.10\n")
+    refused("a kept bundle older than version.txt is not kept, and no release has this version",
+            lambda: me.firmware(None, TRUSTED), "version.txt says v9.9.10 and the newest release is v9.9.9")
+    ok("…and the refusal left the old bundle as it was", open(bundle, "rb").read() == zipb)
+    with open(os.path.join(root, "version.txt"), "w") as f:
+        f.write("v9.9.9-2\n")
+    ok("a hub-only rebuild (-2) takes its release's firmware", "kept" in me.firmware(None, TRUSTED))
+    calls = []
+    real_run = me.subprocess.run
+    me.idf_ready = lambda: True
+    me.subprocess.run = lambda cmd, *a, **k: (calls.append(cmd), subprocess.CompletedProcess(cmd, 1, "", ""))[1]
+    try:
+        refused("with ESP-IDF exported it rebuilds the tree's own firmware, reconfigured first",
+                lambda: me.firmware(None, TRUSTED), "idf.py reconfigure build failed")
+        ok("…as one idf.py reconfigure build", calls and calls[0][:3] == ["idf.py", "reconfigure", "build"], calls)
+    finally:
+        me.subprocess.run = real_run
+        me.idf_ready = lambda: False
+    with open(os.path.join(root, "version.txt"), "w") as f:
+        f.write(TAG + "\n")
     src = os.path.join(work, "from")
     os.makedirs(os.path.join(src, "firmware"))
     with open(os.path.join(src, "firmware", "orb-firmware-v1.9.14-dev-v1.9.13-5-gabc.zip"), "wb") as f:

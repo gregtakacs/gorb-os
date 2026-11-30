@@ -38,6 +38,7 @@ import argparse
 import glob
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -63,6 +64,34 @@ def reference_tag():
     """Ruling 39's reference: the newest vX.Y.Z tag reachable from HEAD, or None."""
     import check_app_versions          # noqa: E402  (loads the SDK; only when a release is needed)
     return check_app_versions.newest_release_tag()
+
+
+def idf_ready():
+    """ESP-IDF exported in this shell (make_dev.py's own test)."""
+    return bool(os.environ.get("IDF_PATH")) and shutil.which("idf.py") is not None
+
+
+def tree_release():
+    """version.txt's release: vX.Y.Z, with a hub-only rebuild's -N dropped (it ships vX.Y.Z's firmware)."""
+    with open(os.path.join(ROOT, "version.txt")) as f:
+        return release_of_tag(f.read().strip())
+
+
+def release_of_tag(tag):
+    """vX.Y.Z-N -> vX.Y.Z; anything else unchanged."""
+    head, sep, n = tag.rpartition("-")
+    return head if sep and n.isdigit() and head.startswith("v") else tag
+
+
+def bundle_release(path):
+    """The release a firmware bundle carries (flash.json's version, its +commit stamp dropped, as the
+    hub's own TestBuiltInBundleCarriesTheTreesRelease compares it), or None when there is none."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            v = json.loads(z.read("flash.json")).get("version")
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+    return v.split("+", 1)[0] if isinstance(v, str) else None
 
 
 def release_file(tag, name, keys_dir, src=None):
@@ -129,6 +158,13 @@ def firmware(src, keys_dir):
         with open(got[0], "rb") as f:
             _write(BUNDLE_REL, f.read())
         return "firmware: %s (from %s)" % (BUNDLE_REL, got[0])
+    tree = tree_release()
+    if idf_ready():
+        # The tree's own firmware, always: a build/ configured before a commit or a version bump
+        # caches its stamp, so reconfigure first (incremental, so a current build/ costs seconds)
+        r = subprocess.run(["idf.py", "reconfigure", "build"], cwd=ROOT, stdout=subprocess.DEVNULL)
+        if r.returncode:
+            raise EmbedError("idf.py reconfigure build failed (run it yourself to see why)")
     if os.path.isfile(os.path.join(ROOT, "build", "flasher_args.json")):
         # A local gate runs over uncommitted work as often as not, and this bundle is a gitignored
         # dev embed that no release ever ships (a release embeds its own CI build): so a -dirty
@@ -143,16 +179,29 @@ def firmware(src, keys_dir):
         if r.returncode:
             raise EmbedError("make -C tools/orb-manager firmware failed on this clone's build/ (rerun idf.py build, "
                              "or remove build/ to take the reference release's bundle)")
+        got_rel = bundle_release(os.path.join(ROOT, BUNDLE_REL))
+        if got_rel != tree:
+            raise EmbedError("build/ packed firmware %s, and version.txt says %s: build/ was configured before the "
+                             "version moved. Export ESP-IDF (. $IDF_PATH/export.sh) and rerun, so make embeds "
+                             "rebuilds it, or run idf.py reconfigure build" % (got_rel, tree))
         if dirty:
             return ("firmware: %s (packed from build/ over uncommitted edits: a -dirty DEV bundle, never a "
                     "release's)" % BUNDLE_REL)
         return "firmware: %s (packed from build/)" % BUNDLE_REL
-    if os.path.isfile(os.path.join(ROOT, BUNDLE_REL)):
-        return "firmware: %s kept (no build/ and no --from; delete it to take the reference release's)" % BUNDLE_REL
+    kept = bundle_release(os.path.join(ROOT, BUNDLE_REL))
+    if kept is not None and kept == tree:
+        return "firmware: %s kept (no build/ and no --from; it is %s, the tree's version)" % (BUNDLE_REL, kept)
     tag = reference_tag()
     if tag is None:
         raise EmbedError("no firmware: no --from DIR/firmware, no idf.py build in build/, and no vX.Y.Z release "
                          "tag reachable from HEAD to fetch one from (git fetch --tags)")
+    if release_of_tag(tag) != tree:
+        # the newest release is not this tree's version (a release branch after its bump): its
+        # firmware would put the hub's built-in firmware behind the floor the hub ships
+        raise EmbedError("version.txt says %s and the newest release is %s, so there is no released firmware "
+                         "for this tree%s. Export ESP-IDF (. $IDF_PATH/export.sh) and rerun, so make embeds "
+                         "builds it, or EMBED_FROM=dist/dev after make dev"
+                         % (tree, tag, "" if kept is None else " (the bundle there is %s)" % kept))
     _write(BUNDLE_REL, release_file(tag, "orb-firmware-%s.zip" % tag, keys_dir))
     return "firmware: %s (the released orb-firmware-%s.zip, its signed sums verified)" % (BUNDLE_REL, tag)
 

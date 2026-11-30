@@ -2087,6 +2087,11 @@ func TestSettingsFaceFramesTheOrbsPageAndThePairBarCarriesPairing(t *testing.T) 
 	if !strings.Contains(jsFuncBody(t, tabs, "function orbTabsReset()"), "settingsClose();") {
 		t.Error("another orb opening leaves the last orb's settings page live in the frame")
 	}
+	// owner 2026-11-30: an app installed under the Apps face left the page listing no apps
+	if !strings.Contains(jsFuncBody(t, tabs, "function showTab(name)"),
+		"if (tabNow === \"settings\" && name !== \"settings\") {\n    settingsClose();\n    cardChanged();\n  }") {
+		t.Error("leaving the settings face keeps the orb's page, so the way back shows what the orb held before an install")
+	}
 	if !strings.Contains(jsFuncBody(t, app, "function show(view)"), `settingsViewShown(view === "orb")`) {
 		t.Error("leaving the orb view leaves the settings page live in the frame")
 	}

@@ -43,6 +43,14 @@ function showTab(name) {
     clearPreviewQueue();
     tabLoaded.delete("themes");
   }
+  // Leaving the orb's own page closes it, so the way back is a fresh load (owner 2026-11-30: an
+  // app installed under the Apps face left the page listing no apps and no themes). Whatever the
+  // page itself changed (an app uninstalled, a theme deleted there) the Apps and Themes faces read
+  // fresh too.
+  if (tabNow === "settings" && name !== "settings") {
+    settingsClose();
+    cardChanged();
+  }
   tabNow = name;
   document.querySelectorAll("#orb .tabpane").forEach((p) => {
     p.hidden = !tabPaneVisible(p, name);

@@ -49,7 +49,11 @@ BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shel
 
 .PHONY: embeds dev check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
-check: check-host check-apps check-hub check-editor
+## check fills the embeds first (build outputs since the release flow: make embeds), then runs
+## every gate over them; CI's jobs call the same gates on the shelf/firmware jobs' artifacts.
+check:
+	@$(MAKE) --no-print-directory embeds || { echo 'check: the embeds could not be filled (the refusals above say why); fix that and rerun, or run make embeds alone'; exit 1; }
+	@$(MAKE) --no-print-directory check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
 
 ## check-sandbox: the gate a delegate worker runs, in .delegate/Dockerfile's image.
@@ -70,6 +74,8 @@ check-sandbox:
 	  else grep -E 'error:|undefined reference|ninja: build stopped' $(SANDBOX_LOG) | head -30; exit 1; fi; \
 	  $(PYTHON) tools/stack_budget.py build || exit 1; \
 	else echo "SKIP firmware build: no ESP-IDF (IDF_PATH unset)"; fi
+	@# the hub's embeds are build outputs (release-flow-design §4): fill them before a suite reads one
+	@$(MAKE) --no-print-directory embeds || { echo 'check-sandbox: the embeds could not be filled (the refusals above say why); fix that and rerun, or run make embeds alone'; exit 1; }
 	@fail=0; for t in tools/host_*_test.py; do b=$${t#tools/}; \
 	  case " $(SANDBOX_SKIP) " in *" $$b "*) echo "SKIP $$t: $$($(MAKE) -s --no-print-directory sandbox-why-$$b)"; continue;; esac; \
 	  if $(PYTHON) $$t >$(SANDBOX_LOG) 2>&1; then echo "ok   $$t"; \
@@ -79,7 +85,7 @@ check-sandbox:
 	tools/orb_version.sh --self-test
 	@# the hub's bundle guard compares the embedded firmware bundle with build/; a slice that
 	@# changes main/ always differs until the ship step repacks it, so the guard is off here only
-	@echo "SKIP hub bundle guard: a slice that changes main/ differs from the committed bundle until its ship step runs make -C tools/orb-manager firmware; make check arms it"
+	@echo "SKIP hub bundle guard: a slice that changes main/ differs from the embedded bundle until its ship step runs make -C tools/orb-manager firmware; make check arms it"
 	$(MAKE) --no-print-directory check-apps check-editor
 	$(MAKE) --no-print-directory -C tools/orb-manager check BUILD_DIR=/nonexistent
 	@echo 'check-sandbox: green apart from the named skips; the host runs `make check` in full'

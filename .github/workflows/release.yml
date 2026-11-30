@@ -795,6 +795,9 @@ jobs:
       HAS_AZURE: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
     defaults:
       run:
+        # the Windows runner's default shell is PowerShell, which does not run packaging/dist.sh:
+        # Stage and Package "succeeded" without staging anything (v1.9.14's first run)
+        shell: bash
         working-directory: tools/orb-manager
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

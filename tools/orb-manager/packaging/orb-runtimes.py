@@ -70,8 +70,8 @@ HUB_MAX = 64
 FIXED_DATE = (1980, 1, 1, 0, 0, 0)
 FILE_MODE = 0o100644 << 16
 
-TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
-NAME_RE = re.compile(r"^orb-runtimes-(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)\.zip$")
+TAG_RE = re.compile(r"^(?:test-)?v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$")
+NAME_RE = re.compile(r"^orb-runtimes-((?:test-)?v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)\.zip$")
 RUNTIME_ID_RE = re.compile(r"^[a-z][a-z0-9_-]*@[0-9][0-9A-Za-z.-]*$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -763,7 +763,7 @@ def build(tag, out_dir, binary):
     """The release's runtimes file, from one built orb-manager. Nothing outside the out dir and the
     one temporary directory is written, and the temporary directory goes on every path."""
     if not TAG_RE.match(tag) or len(tag) > 64:
-        die("%s is not a release tag (vX.Y.Z or vX.Y.Z-N)" % repr(tag))
+        die("%s is not a release tag (vX.Y.Z, vX.Y.Z-N or test-vX.Y.Z-N)" % repr(tag))
     target = os.path.join(out_dir, "orb-runtimes-%s.zip" % tag)
     if os.path.exists(target):
         die("%s already exists: remove it to rebuild it" % target)

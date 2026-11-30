@@ -228,6 +228,23 @@ def case_check(suite):
     assert "v9.9.8" in done.stderr and "v9.9.9" in done.stderr, repr(done.stderr)
 
 
+def case_test_tag(suite):
+    # a test-v* release run packs the same file under its own tag (test-v1.9.15-2's build stopped
+    # here, 2026-11-30: the packager knew no test tag), and --check reads it back by that name
+    folder, binary = make_manager(suite, "testtag")
+    out = os.path.join(folder, "out")
+    done = call(["test-v9.9.9-2", out, binary])
+    assert done.returncode == 0, "test tag exited %d: %s" % (done.returncode, done.stderr)
+    built = os.path.join(out, "orb-runtimes-test-v9.9.9-2.zip")
+    assert os.path.isfile(built), os.listdir(out)
+    done = call(["--check", built])
+    assert done.returncode == 0, "--check of the test file exited %d: %s" % (done.returncode, done.stderr)
+    for tag in ["test-", "test-latest", "test-v1.8", "testv1.8.4", "test-test-v1.8.4"]:
+        done = call([tag, os.path.join(folder, "no-" + re.sub(r"\W", "_", tag)), binary])
+        assert done.returncode == 1 and "not a release tag" in done.stderr, "tag %r: %d %r" % (
+            tag, done.returncode, done.stderr)
+
+
 def case_refusals_leave_nothing(suite):
     folder, binary = make_manager(suite, "refuse")
     for tag in ["", "1.8.4", "latest", "v1.8", "../x", "v1.8.4/x"]:
@@ -298,6 +315,7 @@ def main():
     suite.run("one fake hub, two out dirs, one sha256", build_both)
     suite.run("the zip's members, dates, modes and manifest", case_members)
     suite.run("--check accepts the build and refuses a rename", case_check)
+    suite.run("a test-v* tag packs and checks under its own name", case_test_tag)
     suite.run("refusals exit 1 and leave the out dir as they found it", case_refusals_leave_nothing)
     suite.run("usage errors exit 2 with the usage", case_usage)
     return suite.close()

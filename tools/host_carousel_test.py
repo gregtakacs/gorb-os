@@ -511,6 +511,26 @@ def main():
                 check("harness compiled and ran", False, out[:2000])
             else:
                 check("every case reported", rc == 0 and "ALL PASS" in out)
+
+    # CONFIG_ORB_LINK_UI (v1.9.15, owner 2026-11-30): the STRIP's Link card,
+    # pinned on the shipped source. This harness lifts orb_carousel.c — the
+    # knob's text carousel — and owns no strip rig, so the strip's behaviour
+    # cannot be run here; what it can pin is the exact guard, which is the
+    # whole of the claim: the IT_LINK append is reached only through link_card,
+    # and link_card is true when the switch is on and is the link itself when
+    # it is off. Mutate either half and this goes red; a linked orb keeps the
+    # card (it is its Studio Mode door), an unlinked one in a switch-off build
+    # has no card to press.
+    STRIP_C = P("main", "display", "orb_strip.c")
+    if not os.path.exists(STRIP_C):
+        sys.exit("missing " + STRIP_C + " — the strip pin below has no fallback")
+    strip_src = open(STRIP_C).read()
+    check("the IT_LINK card is appended only when link_card says so: switch on, or the orb linked",
+          re.search(r"#ifdef CONFIG_ORB_LINK_UI\s*\n\s*const bool link_card = true;\s*\n\s*#else\s*\n"
+                    r"\s*const bool link_card = linked;\s*\n\s*#endif\s*\n"
+                    r"\s*if \(s_link && link_card\) s_it\[s_n\+\+\] = \(item_t\)\{[^}]*\.kind = IT_LINK",
+                    strip_src) is not None)
+
     print("all host checks pass" if not FAILS else "%d FAILED" % len(FAILS))
     return 1 if FAILS else 0
 

@@ -1186,6 +1186,76 @@ int main(void)
     g_desc.version = "abc1234"; g_sd_mounted = 1; g_sd_id = "SDSC"; g_current = NULL;
     g_fault_why = ""; g_en_why = ""; g_un_why = "";
 
+#ifndef CONFIG_ORB_LINK_UI
+    /* ---- CONFIG_ORB_LINK_UI off (the shipped default since v1.9.15): the
+     * hidden state. This block is ALL the OFF build runs: the Link-flow walk
+     * above the service pages belongs to the switch, and a build that ships
+     * without it has no Link flow to walk. What it does have is the promise
+     * the switch made: an unlinked orb shows no door into the link at all, a
+     * linked orb keeps its one-press Studio Mode exactly as before, and a
+     * link that drops while the menu is open leaves the cursor inside the
+     * table rather than past the end of it. */
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_phys = true;
+    g_opt_app_count = 0; g_opt_n = 0; g_menu_n = 0;
+    g_st_linked = false; g_st_on = false; g_st_starts = g_st_stops = 0;
+    const int H = top_os_rows();
+    ck("link off: unlinked, the top page carries seven OS rows, then exit",
+       H == 7 && page_rows() == 8);
+    ck("link off: the run is PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER, STUDIO MODE, then exit",
+       H == 7 &&
+       !strcmp(rowline(0),"PAIRED") && !strcmp(rowline(1),"ABOUT") &&
+       !strcmp(rowline(2),"DISPLAY") && !strcmp(rowline(3),"UNITS") &&
+       !strcmp(rowline(4),"APPS") && !strcmp(rowline(5),"DEVELOPER") &&
+       !strcmp(rowline(6),"STUDIO MODE") && !strcmp(rowline(7),"exit"));
+    {   /* Every drawn row, read the way the painter reads it: neither of the
+         * link's two words — the row's own label or the page's — may reach the
+         * glass at all when the switch is off and the link is not there. */
+        int r, leak = 0;
+        char t[96]; bool hi;
+        for (r = 0; r < page_rows(); r++) {
+            row_text(r, t, sizeof t, &hi);
+            if (!strcmp(t, ORB_MENU_W_LINK_ACCOUNT) || !strcmp(t, ORB_LINK_W_PAGE))
+                leak = r + 1;
+        }
+        ck("link off: no row reads 'Link to account' or the LINK page's label", !leak);
+    }
+    /* A linked orb is unchanged (the Kconfig's own words): the table's last
+     * row counts again, and it wears the studio's face — door, leave, door. */
+    g_st_linked = true; g_st_on = false; g_st_starts = g_st_stops = 0; g_menu_exits = 0;
+    ck("link off: linked, the same page carries eight OS rows, then exit",
+       top_os_rows() == 8 && page_rows() == 9);
+    ck("link off: linked, row 7 is the Studio Mode door", !strcmp(rowline(7), "Studio Mode"));
+    s_cur = 7;
+    menu_view_apply_input(0, true);
+    ck("link off: one press opens the studio's window with the update ask",
+       g_st_on && g_st_ask && g_st_starts == 1);
+    ck("link off: and the same press leaves the menu the way the exit row leaves it",
+       !s_armed && g_menu_exits == 1);
+    s_pg = &s_pages[PG_TOP]; s_armed = true; s_cur = 7;   /* re-entered, window still open */
+    ck("link off: with the window open the row reads 'Leave Studio Mode'",
+       !strcmp(rowline(7), "Leave Studio Mode"));
+    menu_view_apply_input(0, true);
+    ck("link off: one press closes the window and starts no second session",
+       !g_st_on && g_st_starts == 1 && g_st_stops == 1 && g_menu_exits == 2);
+    /* The count can move under an open menu: the session idles out, the owner
+     * unlinks from the hub. With the cursor on the run's last row the next
+     * draw answers where exit now stands (label_top bounds the run by the same
+     * top_os_n() that shrank it, so nothing reaches past s_top), and the press
+     * takes that exit rather than a row that is no longer on the glass. */
+    s_pg = &s_pages[PG_TOP]; s_armed = true; s_cur = 7; g_st_linked = true; g_st_on = false;
+    ck("link off: the cursor sits on the last OS row while it exists",
+       s_cur == top_os_rows() - 1 && !strcmp(rowline(7), "Studio Mode"));
+    g_st_linked = false;                                 /* the drop, menu still open */
+    ck("link off: the draw puts the row under the old cursor where exit now stands",
+       page_rows() == 8 && s_cur == top_os_rows() && !strcmp(rowline(s_cur), "exit"));
+    g_st_starts = g_st_stops = 0; g_menu_exits = 0;
+    menu_view_apply_input(0, true);
+    ck("link off: the press takes the exit row, not a link row past the table",
+       !s_armed && g_menu_exits == 1 && g_st_starts == 0 && g_st_stops == 0);
+    printf(fails ? "HARNESS FAILURES %d\n" : "HARNESS OK\n", fails);
+    return fails ? 1 : 0;
+#endif
+
     /* ---- unarmed is a title card, not a list ---- */
     s_armed = false; s_pg = &s_pages[PG_LANDING]; s_cur = 0; s_busy = false;
     g_delta_down = knob_row_step(1);
@@ -3182,7 +3252,11 @@ def assembled(src):
             .replace("__UNUSED_OK__", ""))
 
 
-def build_and_run(src):
+def build_and_run(src, link_ui=True):
+    """Compile and run the harness. link_ui picks the build: True is the
+    CONFIG_ORB_LINK_UI=1 device, where the Link flow is the shipped behaviour;
+    False is the default switch-off build, whose harness runs only the hidden
+    state's own block and stops (v1.9.15: the same source, no define)."""
     import tempfile
     d = tempfile.mkdtemp(prefix="hostmenu_")
     # orb_app.h reaches for esp_err.h, which does not exist on a host. The two
@@ -3200,8 +3274,9 @@ def build_and_run(src):
         f.write(src)
     r = subprocess.run(["cc", "-O0", "-std=gnu11", "-Wall", "-Wextra",
                         "-Wno-unused-parameter", "-Wno-unused-function",
-                        "-Werror", "-I", d, "-I", P("main","app"), "-I", P("main","net"), "-I", P("main","menu"), "-DORB_ROTATION_HOST",
-                        "-o", exe, cf, P("main", "app", "orb_rotation.c")],
+                        "-Werror", "-I", d, "-I", P("main","app"), "-I", P("main","net"), "-I", P("main","menu"), "-DORB_ROTATION_HOST"]
+                       + (["-DCONFIG_ORB_LINK_UI=1"] if link_ui else [])
+                       + ["-o", exe, cf, P("main", "app", "orb_rotation.c")],
                        capture_output=True, text=True)
     if r.returncode:
         return False, "COMPILE FAILED:\n" + r.stderr[-2500:]
@@ -3712,12 +3787,13 @@ MUTATIONS = [
      # can lie are the label not following the link and the press not following the label. The
      # walk above reads the row's words before and after the link moves, and one press after.
      ("BF37: the major row stops following the link",
-      "        snprintf(out, outsz, \"%s\", orb_studio_linked() ? ORB_MENU_W_STUDIO_MODE\n"
-      "                                                       : ORB_MENU_W_LINK_ACCOUNT);",
+      "        snprintf(out, outsz, \"%s\", !orb_studio_linked() ? ORB_MENU_W_LINK_ACCOUNT\n"
+      "                                   : orb_studio_on()    ? ORB_MENU_W_STUDIO_LEAVE\n"
+      "                                                        : ORB_MENU_W_STUDIO_MODE);",
       "        snprintf(out, outsz, \"%s\", ORB_MENU_W_LINK_ACCOUNT);"),
      ("BF37: the major row's press stops leaving the menu",
-      "    (void)orb_studio_start(true);\n    input_router_menu_exit();",
-      "    (void)orb_studio_start(true);"),
+      "    else (void)orb_studio_start(true);\n    input_router_menu_exit();",
+      "    else (void)orb_studio_start(true);"),
     ("a worker result paints a list onto the title card",
      "if (!s_armed) {\n        /* Rows are already blank", "if (0) {\n        /* Rows are already blank"),
     # Cross-file: the scan now lives in the clock app. Painting from the posted
@@ -3977,6 +4053,19 @@ MUTATIONS = [
     ("i4-2: the reset card stops waking a dimmed glass",
      "    s_reset_up = true;\n    if (!was_up) idle_dim_activity(\"card\");",
      "    s_reset_up = true;"),
+    # CONFIG_ORB_LINK_UI (v1.9.15): the switch's own three guards. Each is a
+    # shape a future refactor could reach for by accident, and each is visible
+    # only to an OFF build — the ON build already carries every row the guard
+    # removes. The battery's OFF retry (see run_mutations) is what catches them.
+    ("link-off: the switch-off build forgets to leave the hidden row out",
+     "    if (s_top[n - 1].act == act_link_major && !orb_studio_linked()) n--;",
+     ""),
+    ("link-off: the LINK page row is compiled in without the switch's #ifdef",
+     "#ifdef CONFIG_ORB_LINK_UI\n    { ORB_LINK_W_PAGE, PG_LINK,      NULL },\n#endif\n",
+     "    { ORB_LINK_W_PAGE, PG_LINK,      NULL },\n"),
+    ("link-off: the hidden-row guard drops its link test and counts it out for a linked orb too",
+     "    if (s_top[n - 1].act == act_link_major && !orb_studio_linked()) n--;",
+     "    if (s_top[n - 1].act == act_link_major) n--;"),
 ]
 
 def run_mutations():
@@ -3992,6 +4081,12 @@ def run_mutations():
         mutated = shipped.replace(old, new, 1)
         if target == MENU_C:
             ok_c, out_c = build_and_run(assembled(mutated))
+            if ok_c and "FAIL" not in out_c:
+                # The ON build cannot see this one: what it guards is already
+                # there when the switch is on. The OFF build is where a guard's
+                # absence bites, so the mutation runs there too — which is also
+                # what makes the battery able to kill a dead switch.
+                ok_c, out_c = build_and_run(assembled(mutated), link_ui=False)
         else:
             # A cross-file pin cannot be spliced into the menu harness; it is
             # checked by the lints that read that file, which is exactly how the
@@ -4020,12 +4115,35 @@ def main():
     if "--mutations" in sys.argv:
         return run_mutations()
 
+    # Two builds of one harness: the switch ON, where the whole suite is today's
+    # Link flow, and the switch OFF (the shipped default since v1.9.15), where
+    # the same harness runs only the hidden state's block. The check lines name
+    # their build; the OFF build's Link-flow checks do not exist to run.
+    print("-- CONFIG_ORB_LINK_UI=y --")
     ok, out = build_and_run(assembled(menu_src))
     lines = [l for l in out.splitlines() if l.startswith(("PASS", "FAIL"))]
     for l in lines:
         check(l[5:], l.startswith("PASS"))
     if not lines:
         check("harness compiled and ran", ok, out.strip()[:1500])
+
+    print("-- CONFIG_ORB_LINK_UI=n --")
+    ok_n, out_n = build_and_run(assembled(menu_src), link_ui=False)
+    lines_n = [l for l in out_n.splitlines() if l.startswith(("PASS", "FAIL"))]
+    for l in lines_n:
+        check(l[5:], l.startswith("PASS"))
+    if not lines_n:
+        check("the switch-off harness compiled and ran", ok_n, out_n.strip()[:1500])
+
+    # The switch's own arithmetic is a function the model block names but does
+    # not define: TOP_OS_N expands to top_os_n(), and the only honest copy of
+    # it is the one that ships. It rides the big s_top lift (the span reaches
+    # from the word defines to hint_about, and the definition sits inside it);
+    # this says so out loud, so a narrowed span goes red by name rather than as
+    # an implicit-declaration compile error nobody asked about.
+    _c2, _f2 = lifts(menu_src)
+    check("top_os_n() lifts verbatim with the s_top block",
+          any("static int top_os_n(void)" in f for f in _f2))
 
     bad = threading_lint(menu_src)
     check("no blocking card call shares a function with a widget call",

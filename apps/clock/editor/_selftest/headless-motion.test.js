@@ -495,7 +495,7 @@ const post = async (p, body) => {
   return r.status;
 };
 const row = (i, name, motion) => post('/__runner/result', Buffer.from(JSON.stringify({
-  i, name, ok: true, stable: true, from: 1, to: 5, appVersion: 'v1.9.7 (test)', bake: 8, bakeKey: '', motion })));
+  i, name, ok: true, stable: true, from: 1, to: 6, appVersion: 'v1.9.7 (test)', bake: 8, bakeKey: '', motion })));
 (async () => {
   const rows = await (await fetch(base + '/__runner/designs')).json();
   const nm = (i) => rows[i] && rows[i].name;
@@ -513,7 +513,7 @@ const row = (i, name, motion) => post('/__runner/result', Buffer.from(JSON.strin
   await post('/__runner/motion?i=2&k=card', Buffer.from(card));
   await row(2, nm(2), {});
   require('fs').writeFileSync(process.env.FAKE_LOG, JSON.stringify(log));
-  await post('/__runner/done', Buffer.from(JSON.stringify({ errors: [], session: true, schema: 5, version: 'v1.9.7 (test)', slug: 'clock' })));
+  await post('/__runner/done', Buffer.from(JSON.stringify({ errors: [], session: true, schema: 6, version: 'v1.9.7 (test)', slug: 'clock' })));
 })().catch((e) => { console.error('fake chromium fell over: ' + e); process.exit(1); });
 `, { mode: 0o755 });
   NFS.chmodSync(FAKE, 0o755);

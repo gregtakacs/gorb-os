@@ -1,0 +1,122 @@
+{
+  "name": "wm",
+  "repo": "../..",
+  "base": "v1916-wifi",
+  "gate": "make check-sandbox",
+  "step_gate": "make check-host",
+  "retries": 2,
+  "timeout": 5400,
+  "steps": [
+    {
+      "name": "wm-1-invite-core",
+      "spec": "docs/specs/wm-1-invite-core.md",
+      "hard": true,
+      "worker": "auto",
+      "scope": [
+        "main/net/orb_auth.h",
+        "main/net/orb_auth.c",
+        "main/net/orb_net.c",
+        "main/net/orb_net.h",
+        "main/net/words.en.json",
+        "apps/sdk/orbauth.py",
+        "tests/fixtures/k2-auth-vectors.json",
+        "tools/host_auth_test.py",
+        "tools/host_auth_gate_test.py",
+        "tools/orb-manager/internal/orbauth/orbauth.go"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_auth_test.py | tail -2 && python3 tools/host_auth_test.py --mutations | tail -3 && python3 tools/host_auth_gate_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && python3 tools/host_page_auth_test.py | tail -1 && python3 apps/sdk/orbauth.py --vectors | diff - tests/fixtures/k2-auth-vectors.json && (cd tools/orb-manager && go test ./internal/orbauth/ ./internal/orbfake/ 2>&1 | tail -3) && make check-sandbox"
+    },
+    {
+      "name": "wm-2-wifi-try",
+      "spec": "docs/specs/wm-2-wifi-try.md",
+      "hard": true,
+      "worker": "auto",
+      "scope": [
+        "main/net/orb_wtry.c",
+        "main/net/orb_wtry.h",
+        "tools/host_wifi_try_test.py",
+        "main/CMakeLists.txt",
+        "main/net/orb_net.c",
+        "main/net/orb_net.h",
+        "main/net/orb_auth.c",
+        "main/net/words.en.json",
+        "tools/host_auth_gate_test.py",
+        "tools/host_auth_test.py",
+        "tools/orb-manager/internal/orbauth/orbauth.go"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_wifi_try_test.py | tail -2 && python3 tools/host_wifi_try_test.py --mutations | tail -2 && python3 tools/host_auth_test.py | tail -2 && python3 tools/host_auth_gate_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && python3 tools/host_scan_test.py | tail -1 && python3 tools/host_captive_routes_test.py | tail -1 && (cd tools/orb-manager && go test ./internal/orbauth/ ./internal/orbfake/ 2>&1 | tail -3) && make check-sandbox"
+    },
+    {
+      "name": "wm-3-glass",
+      "spec": "docs/specs/wm-3-glass.md",
+      "worker": "auto",
+      "scope": [
+        "main/menu/menu_view.c",
+        "main/menu/menu_view.h",
+        "main/input/input_router.c",
+        "main/net/orb_wtry.c",
+        "main/net/orb_wtry.h",
+        "main/net/words.en.json",
+        "tools/orb_page_words.py",
+        "tools/host_menu_test.py",
+        "tools/host_wifi_try_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_wifi_try_test.py | tail -2 && python3 tools/orb_page_words.py --check && python3 tools/host_auth_gate_test.py | tail -2 && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && idf.py build 2>&1 | tail -3 && make check-host"
+    },
+    {
+      "name": "wm-4-go",
+      "spec": "docs/specs/wm-4-go.md",
+      "hard": true,
+      "worker": "auto",
+      "scope": [
+        "tools/orb-manager/internal/orbauth/orbauth.go",
+        "tools/orb-manager/internal/orbauth/invite_test.go",
+        "tools/orb-manager/internal/orbfake/auth.go",
+        "tools/orb-manager/internal/orbfake/orbfake.go",
+        "tools/orb-manager/internal/orbfake/device.go",
+        "tools/orb-manager/internal/orbfake/wifitry_test.go",
+        "tools/orb-manager/internal/orbfake/invite_test.go",
+        "tools/orb-manager/security.go",
+        "tools/orb-manager/settingsdoor.go",
+        "tools/orb-manager/settingsdoor_test.go",
+        "tools/orb-manager/security_test.go",
+        "tools/orb-manager/invite_relay_test.go",
+        "tools/orb-manager/web/words.en.js"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && (cd tools/orb-manager && go test ./internal/orbauth/ ./internal/orbfake/ 2>&1 | tail -3 && go test -run 'Settings|Invite|Security|ResetLan' . 2>&1 | tail -3 && go vet ./...) && make check-sandbox"
+    },
+    {
+      "name": "wm-5-page",
+      "spec": "docs/specs/wm-5-page.md",
+      "worker": "auto",
+      "scope": [
+        "main/net/settings.html",
+        "main/net/words.en.json",
+        "tools/host_page_wifi_test.py",
+        "tools/host_page_invite_test.py",
+        "tools/host_page_qr_test.py",
+        "tests/fixtures/qr-vectors.json",
+        "tools/host_page_auth_test.py",
+        "tools/host_settings_page_test.py"
+      ],
+      "verify": "set -o pipefail && (. \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && idf.py reconfigure >/dev/null 2>&1; true) && python3 tools/host_page_qr_test.py > /tmp/wm-qr.log 2>&1; rc=$?; tail -2 /tmp/wm-qr.log; [ $rc -eq 0 ] && grep -q 'qr: C library compared' /tmp/wm-qr.log && python3 tools/host_page_qr_test.py --mutations | tail -2 && python3 tools/host_page_wifi_test.py | tail -2 && python3 tools/host_page_invite_test.py | tail -2 && python3 tools/host_page_auth_test.py | tail -1 && python3 tools/host_page_reset_test.py | tail -1 && python3 tools/host_settings_page_test.py | tail -1 && python3 tools/orb_page_words.py --check && make check-host"
+    },
+    {
+      "name": "wm-6-manager",
+      "spec": "docs/specs/wm-6-manager.md",
+      "worker": "auto",
+      "scope": [
+        "tools/orb-manager/web/wifi.js",
+        "tools/orb-manager/web/index.html",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/orbcmd.go",
+        "tools/orb-manager/wifi_ui_test.go",
+        "tools/orb-manager/orbcmd_wifi_test.go",
+        "tools/orb-manager/jscheck_test.go",
+        "tools/orb-manager/webui_test.go"
+      ],
+      "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && (cd tools/orb-manager && go test -run 'Wifi|WiFi|OrbCmd|JS|Words|UI' . 2>&1 | tail -3 && go vet ./...) && make check-sandbox"
+    }
+  ],
+  "notes": "WM slice (docs/specs/wm-design.md): W1-W4 of docs/specs/wifi-move-design.md. Run with DELEGATE_IMAGE=delegate-worker:gorb3."
+}

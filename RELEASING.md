@@ -87,8 +87,14 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    `tools/release_notes.sh vX.Y.Z`), raise `apps/<slug>/version.txt` for every in-tree shelf app
    whose bytes changed (ruling 39), and merge. Nothing built is committed. Commit the source
    before anything builds: the firmware stamps the commit it was built from.
-2. **Rehearse with a test tag** (optional, recommended before the first release of a new flow
-   or after a workflow change): `git tag test-vX.Y.Z-1 && git push origin test-vX.Y.Z-1`.
+2. **Rehearse with a test tag only when the pipeline changed** (owner 2026-11-30): run one when
+   the release workflows, a packer or the toolchain changed since the last good release. When
+   only app or firmware code changed, go straight to step 3: the real tag's draft waits at
+   `publish` too, so the owner tests the real-signed files before anything goes public. A test
+   tag exists to find pipeline failures without spending a version or touching the release key;
+   it proves nothing about the release itself (its files are TEST-ONLY signed, no real orb takes
+   them, and its `publish` deletes instead of publishing).
+   `git tag test-vX.Y.Z-1 && git push origin test-vX.Y.Z-1`.
    The whole run happens — real Azure and Apple signing included — but every firmware and app is
    signed with the TEST-ONLY key no real orb trusts, the real release key is only *probed* (it
    signs the word "probe" under the tag `probe-<run id>`, which nothing accepts), the draft is

@@ -11,7 +11,8 @@ from the first source that has it:
 
   firmware   --from DIR's firmware/orb-firmware*.zip (one file: `make dev`'s output, or a
              bootstrap copy); else a current `idf.py build` in build/ (`make -C tools/orb-manager
-             firmware`, which packs and checks it); else the embed already there, kept; else the
+             firmware`, which packs and checks it; over uncommitted edits it packs a -dirty dev
+             bundle with ALLOW_DIRTY=1 and says so); else the embed already there, kept; else the
              reference release's orb-firmware-<tag>.zip, its sha256 held to that release's
              sha256sums.txt and the sums' signature verified against keys/ (tools/orbsign.py).
   in-tree    `make apps` (tools/make_factory_apps.py, clang 21), then --from DIR's
@@ -21,7 +22,8 @@ from the first source that has it:
   themes     --from: a vendored file is only ever its pin's bytes.
   in-tree    --from DIR's themes/<file>; else the file already there when its design names the
   themes     app's release (rebake_shelf.py's own staleness rule); else `make rebake-shelf APPS=...`
-             in the pinned baker when Docker is on PATH; else the reference release's
+             in the pinned baker when Docker is on PATH; else tools/rebake_shelf.py with this
+             machine's Chrome/Chromium (ORB_CHROME, else on PATH: a dev bake); else the reference release's
              orb-shelf-<tag>.zip (verified as the firmware is), with a note that those are the
              released bakes.
 
@@ -128,10 +130,22 @@ def firmware(src, keys_dir):
             _write(BUNDLE_REL, f.read())
         return "firmware: %s (from %s)" % (BUNDLE_REL, got[0])
     if os.path.isfile(os.path.join(ROOT, "build", "flasher_args.json")):
-        r = subprocess.run(["make", "--no-print-directory", "-C", os.path.join(ROOT, "tools", "orb-manager"), "firmware"])
+        # A local gate runs over uncommitted work as often as not, and this bundle is a gitignored
+        # dev embed that no release ever ships (a release embeds its own CI build): so a -dirty
+        # build is packed here with orbpack's -force, and said so. A release-grade bundle is still
+        # `make -C tools/orb-manager firmware` on a clean tree, which refuses a -dirty one.
+        dirty = bool(subprocess.run(["git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"],
+                                    capture_output=True, text=True).stdout.strip())
+        cmd = ["make", "--no-print-directory", "-C", os.path.join(ROOT, "tools", "orb-manager"), "firmware"]
+        if dirty:
+            cmd.append("ALLOW_DIRTY=1")
+        r = subprocess.run(cmd)
         if r.returncode:
-            raise EmbedError("make -C tools/orb-manager firmware failed on this clone's build/ (a -dirty build is "
-                             "refused: commit, or remove build/ to take the reference release's bundle)")
+            raise EmbedError("make -C tools/orb-manager firmware failed on this clone's build/ (rerun idf.py build, "
+                             "or remove build/ to take the reference release's bundle)")
+        if dirty:
+            return ("firmware: %s (packed from build/ over uncommitted edits: a -dirty DEV bundle, never a "
+                    "release's)" % BUNDLE_REL)
         return "firmware: %s (packed from build/)" % BUNDLE_REL
     if os.path.isfile(os.path.join(ROOT, BUNDLE_REL)):
         return "firmware: %s kept (no build/ and no --from; delete it to take the reference release's)" % BUNDLE_REL
@@ -190,6 +204,19 @@ def in_tree_themes(src, keys_dir, docker=None):
         if r.returncode:
             raise EmbedError("make rebake-shelf APPS='%s' failed" % " ".join(need))
         return lines + ["theme: %s baked in the pinned baker" % ", ".join(rebake_shelf.DEFAULTS[s] for s in need)]
+    # No Docker (a toolchain container, such as the delegate worker's): bake with this machine's
+    # own Chrome or Chromium, as `make rebake` always could. These are dev bakes for the local
+    # gates and a local hub; the release bakes in the pinned baker (CI's shelf job) whatever is here.
+    chrome = os.environ.get("ORB_CHROME") or next(
+        (p for p in (shutil.which(n) for n in ("chromium", "chromium-browser", "google-chrome",
+                                                "google-chrome-stable")) if p), None)
+    if chrome:
+        for slug in need:
+            r = subprocess.run([sys.executable, os.path.join(HERE, "rebake_shelf.py"), slug], cwd=ROOT)
+            if r.returncode:
+                raise EmbedError("python3 tools/rebake_shelf.py %s failed (with %s)" % (slug, chrome))
+        return lines + ["theme: %s baked with %s (no Docker here for the pinned baker: a dev bake; the "
+                        "release bakes in the baker)" % (", ".join(rebake_shelf.DEFAULTS[s] for s in need), chrome)]
     tag = reference_tag()
     if tag is None:
         raise EmbedError("no baker for %s: no Docker (make rebake-shelf), no --from DIR/themes, and no release tag "

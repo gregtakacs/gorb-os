@@ -226,6 +226,10 @@ separate licence-check tool in the tree; `host_vendored_shelf_test.py` asserts t
   verified release pull (`orb-shelf-<tag>.zip`, signed into the release's sums), as it takes the
   firmware, and offers them as the seed of a new orb (app-platform-plan §72). The release run's
   `apps` job, which posts them into app review, is retired.
+- **Shipped apps cannot be removed from Orb Manager's library** (owner 2026-11-30): the default
+  apps and the built-in closed apps live in the program; there is no "Remove from hub library" for
+  them, and the hub refuses it. Apps an operator added keep their Remove. Uninstalling an app from
+  an orb is unchanged.
 - **Local testing** of closed apps stays with greg: dev mode, Orb Manager, or a signed `.orbapp`
   copied onto the card by hand. Nothing to build.
 - v1.9.14 and v1.9.15 are not published (greg is withdrawing v1.9.14 and will reject v1.9.15

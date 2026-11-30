@@ -1,6 +1,15 @@
 # Every check that needs no board, on every pull request and every push to main. The
 # same targets run locally: `make check` at the repo root runs them all after an
-# `idf.py build` (BUILDING.md).
+# `idf.py build` and `make embeds` (BUILDING.md).
+#
+# The repository commits no built binary (docs/specs/release-flow-design.md §4): the shelf
+# apps, the shelf themes and the hub's built-in firmware bundle are build outputs. The
+# `shelf` job makes the shelf once per run (the in-tree apps with clang 21, the vendored
+# apps and themes fetched by pin from the public `vendored-shelf` mirror, the in-tree themes
+# baked in tools/bake's pinned baker) and hands it on as the `embeds` artifact; the
+# `firmware` job packs its own build into the bundle and hands that on as
+# `firmware-bundle`. Nothing here holds a secret or a token beyond the run's read-only one,
+# so a pull request from a fork runs all of it.
 name: ci
 
 on:
@@ -17,15 +26,139 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The workflow files themselves (release-flow §2.2, "Workflow hygiene"): every action
+  # pinned to a commit, the signing key named by the two signing jobs alone, and those jobs
+  # running nothing but the signer. A pull request that weakens a workflow fails here.
+  workflows:
+    name: workflow hygiene
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/check_workflows.py
+      - run: python3 tools/host_check_workflows_test.py
+
+  # The shelf, made the way the release makes it (release-flow §2.4, §4.4). Its proof that
+  # the baker is deterministic is two bakes in one run held to each other stamps aside, and,
+  # when the reference release carries its orb-shelf zip, the fresh bake held to that too.
+  shelf:
+    name: shelf (apps, vendored, baked themes)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # the reference release is found among the tags
+          persist-credentials: false
+      # The shelf apps are byte-reproducible only with the clang they were built with
+      # (BUILDING.md: clang 21).
+      - name: Toolchain (clang 21)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
+          sudo apt-get install -y lld-21
+          echo "ORB_CLANG=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
+      - name: The in-tree shelf apps
+        run: make apps
+      # Every row of both manifests, downloaded from the public mirror and held to the row's
+      # sha256 and every vendored check; no token, so a fork runs it too.
+      - name: The vendored apps and themes, by pin
+        run: python3 tools/vendor_app.py --fetch-pinned
+      - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
+        id: tag
+        run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # The image must land in the daemon the later `make rebake-shelf…` steps run their own
+      # (cache-hit) builds against: build-push loads it there.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: tools/bake
+          load: true
+          tags: gorb-os-bake:${{ steps.tag.outputs.value }}
+          cache-from: type=gha,scope=baker-${{ steps.tag.outputs.value }}
+          cache-to: type=gha,mode=max,scope=baker-${{ steps.tag.outputs.value }}
+      # Bake twice in the pinned baker, offline: every byte but the wall-clock stamps must
+      # agree (tools/bake/bake_drift.py), or the bake is not a function of its sources.
+      - name: Bake the shelf themes twice, held to each other stamps aside
+        run: |
+          set -eu
+          make rebake-shelf
+          rm -rf "$RUNNER_TEMP/bake-1" && cp -a tools/orb-manager/themes "$RUNNER_TEMP/bake-1"
+          make rebake-shelf
+          python3 tools/bake/bake_drift.py "$RUNNER_TEMP/bake-1" tools/orb-manager/themes
+      # The reference release (the newest vX.Y.Z tag reachable from HEAD, other than one on
+      # HEAD itself) carries orb-shelf-<ref>.zip from the first CI-built release on: then the
+      # fresh bake must equal what shipped, stamps aside, or an untouched theme would re-seed on
+      # every hub for nothing (release-flow §2.4 step 3). Before that release there is nothing
+      # to hold it to, and this says so.
+      - name: The fresh bake against the reference release's shelf
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ref=""
+          here=$(git tag --points-at HEAD)
+          for t in $(git tag --merged HEAD --list 'v*' --sort=-v:refname); do
+            [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            grep -qxF -- "$t" <<<"$here" && continue
+            ref=$t; break
+          done
+          [ -n "$ref" ] || { echo "::notice::no vX.Y.Z tag is reachable from HEAD: no reference shelf"; exit 0; }
+          d="$RUNNER_TEMP/ref"
+          mkdir -p "$d"
+          if ! gh release download "$ref" --dir "$d" --pattern "orb-shelf-$ref.zip" --pattern 'sha256sums.txt*' 2>/dev/null \
+             || [ ! -f "$d/orb-shelf-$ref.zip" ]; then
+            echo "::notice::$ref carries no orb-shelf-$ref.zip (released before CI built the shelf): no reference to hold the bake to"
+            exit 0
+          fi
+          (cd "$d" && sha256sum -c --ignore-missing sha256sums.txt) | grep -qxF "orb-shelf-$ref.zip: OK" \
+            || { echo "::error::$ref's sha256sums.txt does not verify orb-shelf-$ref.zip"; exit 1; }
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
+          "$RUNNER_TEMP/venv/bin/python" tools/orbsign.py verify-sums --keys-dir keys --tag "$ref" \
+            "$d/sha256sums.txt" "$d/sha256sums.txt.sig"
+          python3 tools/orb-manager/packaging/orb-shelf.py --check "$d/orb-shelf-$ref.zip"
+          mkdir -p "$d/shelf" "$d/themes"
+          unzip -q "$d/orb-shelf-$ref.zip" -d "$d/shelf"
+          find "$d/shelf" -type f -name '*.orbtheme' -exec cp {} "$d/themes/" \;
+          python3 tools/bake/bake_drift.py "$d/themes" tools/orb-manager/themes
+      - name: The shelf gate inside the baker, offline
+        run: make rebake-shelf-check
+      # The fetch and the bakes write files only into the embed paths; the pins they read
+      # stay exactly as committed.
+      - name: The pins did not move
+        run: git diff --exit-code -- tools/orb-manager/apps/vendored.json tools/orb-manager/themes/vendored.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embeds
+          path: |
+            tools/orb-manager/apps/*.orbapp
+            tools/orb-manager/themes/*.orbtheme
+          if-no-files-found: error
+          retention-days: 3
+
   apps:
     name: apps and SDK
+    needs: [shelf]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # check_app_versions needs the release tags to compare against
-      # The shelf check is byte-for-byte, and a different clang emits a different module,
-      # so CI builds with the clang the shelf was baked with (BUILDING.md: clang 21).
+          persist-credentials: false
+      # The shelf this run made, into the embed paths (the artifact's root is
+      # tools/orb-manager/, the paths' common ancestor).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embeds
+          path: tools/orb-manager
+      # make_factory_apps.py --check rebuilds the in-tree apps and holds the two builds to
+      # each other, so this job needs the same clang as the shelf job.
       - name: Toolchain (clang 21)
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
@@ -34,8 +167,9 @@ jobs:
       - run: make check-apps
       # check-apps holds the tip; this holds every commit the event brings, since a commit that
       # adds a closed app's file and a later one that deletes it still publish it (apps-split
-      # design §4.4). tools/git-hooks/pre-push runs the same before a push leaves a clone.
-      - name: Closed-path guard over every commit
+      # design §4.4), and a built binary forced past .gitignore (release-flow §5) the same way.
+      # tools/git-hooks/pre-push runs the same before a push leaves a clone.
+      - name: Closed-path and no-binaries guards over every commit
         env:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -43,41 +177,71 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
+          set -eu
           if [ "$EVENT" = pull_request ]; then
             python3 tools/check_closed_paths.py --range "$PR_BASE..$PR_HEAD"
+            python3 tools/check_no_binaries.py --range "$PR_BASE..$PR_HEAD"
           elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             python3 tools/check_closed_paths.py --range "$BEFORE..$AFTER"
+            python3 tools/check_no_binaries.py --range "$BEFORE..$AFTER"
           else
             echo "no earlier commit to measure from ($EVENT): the tip only"
             python3 tools/check_closed_paths.py
+            python3 tools/check_no_binaries.py
           fi
       - name: SDK tarball builds a fresh app
         run: |
           make sdk
           v=$(cat version.txt)
-          mkdir -p /tmp/sdk && tar -xzf build/orb-sdk-$v.tar.gz -C /tmp/sdk
-          cd /tmp && python3 /tmp/sdk/orb-sdk-$v/orbsdk.py new hello
-          cd hello && make SDK=/tmp/sdk/orb-sdk-$v
-          make check-migrations SDK=/tmp/sdk/orb-sdk-$v
-          python3 /tmp/sdk/orb-sdk-$v/orbsdk.py inspect build/hello.orbapp
+          mkdir -p /tmp/sdk && tar -xzf "build/orb-sdk-$v.tar.gz" -C /tmp/sdk
+          cd /tmp && python3 "/tmp/sdk/orb-sdk-$v/orbsdk.py" new hello
+          cd hello && make SDK="/tmp/sdk/orb-sdk-$v"
+          make check-migrations SDK="/tmp/sdk/orb-sdk-$v"
+          python3 "/tmp/sdk/orb-sdk-$v/orbsdk.py" inspect build/hello.orbapp
 
+  # The hub embeds the shelf and the firmware bundle (//go:embed), so it waits for both:
+  # the shelf from the shelf job, the bundle packed from this run's own firmware build.
   hub:
     name: orb-manager
+    needs: [shelf, firmware]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embeds
+          path: tools/orb-manager
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware-bundle
+          path: tools/orb-manager/internal/firmware/bundle
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/orb-manager/go.mod
           cache-dependency-path: tools/orb-manager/go.sum
       - run: make check-hub
 
+  # The editor suites read the shelf's baked themes (headless-estimate.test.js opens
+  # themes/skeleton.orbtheme), which are build outputs now: this run's shelf job makes them.
   editor:
     name: theme editor
+    needs: [shelf]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embeds
+          path: tools/orb-manager
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 20
       - name: Toolchain
@@ -92,22 +256,27 @@ jobs:
   # only a configured firmware tree has: build/config/sdkconfig.h (host_idle_dim pins the
   # shipped ceiling from it) and ESP-IDF's own NVS generator (host_layout_carry checks the
   # carry against the real format). host_orbapp_install re-runs the shelf check, so it
-  # needs the shelf's clang, as the apps job does.
+  # needs the shelf's clang, as the apps job does; the suites that read the shelf read the
+  # shelf job's `embeds`. The build is packed into the hub's bundle here, for the hub job.
   firmware:
     name: firmware build and host suites
+    needs: [shelf]
     runs-on: ubuntu-24.04
-    container: espressif/idf:v5.5.6   # v1.8.2 moved to IDF v5.5.6 (the CMD59 retry; app-platform-plan §65)
+    permissions:
+      contents: read
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84 # v5.5.6 (the CMD59 retry; app-platform-plan §65)
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # the image's version stamp carries the commit SHA
+          persist-credentials: false
       - name: Build
         shell: bash
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           . "$IDF_PATH/export.sh"
           idf.py build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware
           path: |
@@ -123,15 +292,30 @@ jobs:
           apt-get install -y lld-21
           . "$IDF_PATH/export.sh"
           python3 -m pip install pillow numpy tzdata==2026.5   # tzdata: make_cities.py's pinned release
-      # node (host_firmware_sigline) and go (host_orbsdk_pair) are what BUILDING.md lists for the
-      # suites; the image carries neither.
-      - uses: actions/setup-node@v7
+      # node (host_firmware_sigline) and go (host_orbsdk_pair, the bundle pack) are what
+      # BUILDING.md lists for the suites; the image carries neither.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24          # host_page_reset_test stubs no `navigator`, which node 20 lacks as a global (21+ has it): it fails on 20, passes on 24
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/orb-manager/go.mod
           cache: false
+      # This run's build, packed into the hub's embed path by the same target a laptop runs
+      # (orbpack, then the BuiltInBundle tests over it), and handed to the hub job.
+      - name: Pack the hub's built-in bundle
+        shell: bash
+        run: make -C tools/orb-manager firmware
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-bundle
+          path: tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embeds
+          path: tools/orb-manager
       # The suites' unreadable-file cases only mean something to an unprivileged user (root
       # reads a chmod 000 file), and the image's job user is root: so they run as `ci`, which
       # gets the workspace and the PATH (node, go, clang, IDF) this job built up.
@@ -149,45 +333,3 @@ jobs:
           runuser -u ci -- env "PATH=$PATH" "HOME=/home/ci" "ORB_CLANG=$ORB_CLANG" \
             IDF_PATH="$IDF_PATH" IDF_PYTHON_ENV_PATH="$IDF_PYTHON_ENV_PATH" \
             make -C "$GITHUB_WORKSPACE" check-host
-
-  # A shelf bake is only portable if every machine bakes in the same pinned environment, and
-  # the only proof of that is re-baking the committed bytes somewhere else: this job builds
-  # tools/bake's baker (cached under the Dockerfile+pins hash, the same twelve hexes the
-  # Makefile's BAKE_HASH computes), forces a re-bake of the three defaults (APPS in the Makefile) inside it, and holds
-  # the result to the commit with tools/bake/bake_drift.py — every byte except the wall-clock
-  # stamps a re-bake must move (bake time, serial, and the CRCs over them). `git diff
-  # --exit-code` cannot be that gate across days: the stamps always move.
-  bake-drift:
-    name: baker image and shelf drift
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
-        id: tag
-        run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
-      # The docker driver, not docker-container: the image must land in the daemon the
-      # later `make rebake-shelf…` steps run their own (cache-hit) builds against.
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: tools/bake
-          load: true
-          tags: gorb-os-bake:${{ steps.tag.outputs.value }}
-          cache-from: type=gha,scope=baker-${{ steps.tag.outputs.value }}
-          cache-to: type=gha,mode=max,scope=baker-${{ steps.tag.outputs.value }}
-      - name: The shelf gate inside the baker, offline
-        run: make rebake-shelf-check
-      - name: Forced re-bake, held to the commit stamps aside
-        run: |
-          cp -a tools/orb-manager/themes /tmp/shelf-committed
-          make rebake-shelf
-          python3 tools/bake/bake_drift.py /tmp/shelf-committed tools/orb-manager/themes
-      - name: The re-bake moved only the shelf defaults (clock, flights, news)
-        run: |
-          git diff --name-only > /tmp/rebake-moved
-          if grep -qvE '^tools/orb-manager/themes/(skeleton|flights-scope|news-scope)\.orbtheme$' /tmp/rebake-moved; then
-            echo "the bake touched more than the three shelf defaults:"
-            cat /tmp/rebake-moved
-            exit 1
-          fi
-          git diff --exit-code -- tools/orb-manager/themes/vendored.json

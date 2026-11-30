@@ -1,101 +1,470 @@
-# Orb Manager release: the hub for Linux, Windows and macOS, signed where the secrets
-# are set, published as a draft GitHub release for a person to read over and publish.
+# Orb Manager release: CI builds, signs and ships (docs/specs/release-flow-design.md §2). The
+# repository holds sources and pins and no built binary; every file this run publishes is this
+# run's own build, signed by the two signing jobs, which hold the release key and run nothing
+# but tools/orbsign.py.
 #
-# Push a tag named after the OS version (git tag v1.2.6 && git push origin v1.2.6;
-# the tag must equal version.txt, or carry a -N suffix for a hub-only rebuild of the same
-# OS, v1.2.6-2) to cut a release. Run it by hand (Actions > release >
-# Run workflow) to build and sign the same artifacts without publishing anything: they
-# land on the run page.
+#   git tag v1.9.14 && git push origin v1.9.14       mode release: signed, drafted, published
+#                                                     when the owner approves `seal`
+#   git tag test-v1.9.14-1 && git push ...            mode test: the whole run, signed with the
+#                                                     TEST-ONLY key, drafted, then deleted
+#   Actions > release > Run workflow                  mode dry: unsigned, onto the run page only
 #
-# Signing is per platform and optional: with no Azure secrets the Windows exes ship
-# unsigned, with no Apple secrets the Mac app is ad-hoc signed and not notarized, and the
-# release notes say which. RELEASING.md lists every secret and where it comes from.
+# The tag must be version.txt (or version.txt-N, a hub-only rebuild that reuses the published
+# base release's firmware, §2.3); a test tag is test-<version.txt>-N. RELEASING.md walks the
+# owner through it, the secrets and the approvals.
 #
-# One build per release (docs/specs/bf-v191-bench-fixes-firmware.md, spec 21): the
-# firmware job builds first and builds the one firmware this release ships; the build
-# job embeds exactly those bytes before compiling the hub, so what /api/build reports
-# and what the release attaches are the same file by construction — and the build job
-# digests both and refuses the pair otherwise (tools/release_bundle_check.py).
+#   preflight     every rule that costs seconds: mode, tag, notes, keys, pins, guards, workflows
+#   firmware      one IDF build, no secrets (or, on -N, the base release's signed file)
+#   shelf         the in-tree apps, the vendored apps by pin, the themes in the pinned baker
+#   sign-embeds   [release-signing] the bundle and every .orbapp, then verified
+#   build         the hub around the signed embeds; Linux, SDK, runtimes, orb-shelf
+#   windows/macos [release] Azure / Apple signing, unchanged
+#   draft         every file onto a DRAFT release, no sums yet
+#   seal          release-seal.yml: collect -> seal [release-signing: approving it publishes]
+#                 -> go-live
+#   apps          [site] the raised in-tree shelf apps to the Orb Studio site
 name: release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'test-v*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# One run per tag at a time; a second push of the same tag waits rather than racing the draft.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
-    working-directory: tools/orb-manager
+
+env:
+  # the Orb Studio site's production host unless the ORB_SITE variable names another
+  # (orbsdk.py's DEFAULT_SITE; tools/host_publish_test.py holds this line to it)
+  ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
 
 jobs:
-  # One build per release (spec 21). The order is firmware -> sign -> build:
-  #   firmware  builds the one firmware this release ships, packs it, signs it on a tag
-  #             (the release key, in that step alone) and uploads it as dist-firmware;
-  #   sign      (tags only) takes that signed file as the hub's built-in bundle, unchanged:
-  #             it is already release-signed and is never signed twice or rebuilt. It signs
-  #             the built-in shelf apps with the release key (docs/specs/k1-5-release-signing.md),
-  #             verifies both against the pinned keys and uploads them as signed-embeds;
-  #   build     embeds dist-firmware's exact zip (its digest checked) and the signed shelf
-  #             apps, then compiles the hub.
-  # A by-hand run has no tag and no secret: sign skips, the build proceeds from the firmware
-  # job's unsigned file and the committed shelf apps, and the jobs that care say out loud that
-  # the release is unsigned. The secret is read only by the steps that sign (RELEASING.md,
-  # "Signing (K1)").
-  sign:
-    needs: [firmware]
-    if: github.ref_type == 'tag'
+  preflight:
     runs-on: ubuntu-24.04
-    environment: release
-    defaults:
-      run:
-        working-directory: .
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      tag: ${{ steps.mode.outputs.tag }}
+      os: ${{ steps.mode.outputs.os }}
+      version: ${{ steps.mode.outputs.version }}
+      notes: ${{ steps.mode.outputs.notes }}
+      ref: ${{ steps.ref.outputs.ref }}
+      ref_shelf: ${{ steps.ref.outputs.shelf }}
+      base: ${{ steps.base.outputs.base }}
+    env:
+      EVENT: ${{ github.event_name }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
-      # orbsign.py needs the cryptography package (RELEASING.md's openssl line generates
-      # the key it signs with; the Python does the PSS math and the SBv2 block). A venv in
-      # RUNNER_TEMP, on this job's PATH, from the runner's own python.
-      - name: Python with cryptography
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # tags and remote branches: describe, the shipping line, the reference
+          persist-credentials: false
+      - id: mode
+        name: Mode, tag and version
+        run: |
+          set -eu
+          os=$(tr -d '[:space:]' < version.txt)
+          [[ "$os" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version.txt says '$os', which is not vX.Y.Z"; exit 1; }
+          tag=""; notes=""
+          if [ "$EVENT" = workflow_dispatch ]; then
+            mode="dry"
+            version=$(git describe --tags --match 'v[0-9]*' --always --dirty)
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            case "$tag" in
+              test-*)
+                mode="test"
+                n=${tag#"test-$os-"}
+                if [ "$n" = "$tag" ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
+                  echo "::error::test tag $tag is not test-$os-N (test-<version.txt>-<N>)"; exit 1
+                fi
+                notes=$os ;;
+              *)
+                mode="release"
+                if [ "$tag" != "$os" ]; then
+                  n=${tag#"$os-"}
+                  if [ "$n" = "$tag" ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
+                    echo "::error::tag $tag is not the OS version in version.txt ($os), nor $os-N"; exit 1
+                  fi
+                fi
+                d=$(git describe --tags --match 'v[0-9]*' --always --dirty)   # --tags: a plain `git tag` is lightweight
+                [ "$d" = "$tag" ] || { echo "::error::git describe says $d, not $tag"; exit 1; }
+                notes=$tag ;;
+            esac
+            version=$tag
+          else
+            echo "::error::release runs on a tag push or by hand, not on $GITHUB_REF"; exit 1
+          fi
+          echo "mode $mode, tag ${tag:-none}, OS $os, version $version"
+          { echo "mode=$mode"; echo "tag=$tag"; echo "os=$os"; echo "version=$version"; echo "notes=$notes"; } >> "$GITHUB_OUTPUT"
+      # A tag on a commit no shipping line carries is a release of code nobody merged.
+      - name: The tag is on a shipping line
+        if: steps.mode.outputs.mode != 'dry'
+        run: |
+          set -eu
+          lines=$(git branch -r --contains "$GITHUB_SHA" --format '%(refname:short)')
+          grep -Eqx 'origin/(main|release/v[^[:space:]]+)' <<<"$lines" || {
+            echo "::error::$GITHUB_REF_NAME names $GITHUB_SHA, which is on neither origin/main nor an origin/release/v* branch"
+            exit 1
+          }
+      - name: Release notes written
+        if: steps.mode.outputs.mode != 'dry'
+        env:
+          NOTES: ${{ steps.mode.outputs.notes }}
+        run: tools/release_notes.sh --check "$NOTES"
+      - name: Workflow hygiene
+        run: python3 tools/check_workflows.py
+      # No release job reads an embed path from the checkout (release-flow §5): they are
+      # build outputs, and the run fills them only from its own artifacts.
+      - name: No built binary in the tree
+        run: |
+          set -eu
+          python3 tools/check_closed_paths.py
+          python3 tools/check_no_binaries.py
+          tracked=$(git ls-files -- 'tools/orb-manager/apps/*.orbapp' 'tools/orb-manager/themes/*.orbtheme' \
+            tools/orb-manager/internal/firmware/bundle/orb-firmware.zip)
+          [ -z "$tracked" ] || { echo "::error::the tree tracks built files in the embed paths: $tracked"; exit 1; }
+          shopt -s nullglob
+          left=(tools/orb-manager/apps/*.orbapp tools/orb-manager/themes/*.orbtheme tools/orb-manager/internal/firmware/bundle/orb-firmware.zip)
+          [ "${#left[@]}" -eq 0 ] || { echo "::error::the checkout carries files in the embed paths: ${left[*]}"; exit 1; }
+      # make_trusted_keys.py and orbsign.py need cryptography; this job holds no secret.
+      - name: A Python with cryptography
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      # The refusal is its own step: a by-hand run cannot reach this branch, so an
-      # unconfigured or half-removed secret fails here, in words, and not at the sign.
+      - name: The pinned key lists are in shape
+        run: |
+          set -eu
+          "$RUNNER_TEMP/venv/bin/python" tools/make_trusted_keys.py --check
+          "$RUNNER_TEMP/venv/bin/python" tools/make_trusted_keys.py --release-check
+      - name: The pins name files the mirror carries
+        run: |
+          set -eu
+          gh release view vendored-shelf --json assets > "$RUNNER_TEMP/mirror.json" \
+            || { echo "::error::this repository has no vendored-shelf prerelease (RELEASING.md, \"Vendoring a closed-app release\")"; exit 1; }
+          python3 tools/vendored_apps.py --check-pins --assets "$RUNNER_TEMP/mirror.json"
+      # The reference release (§4.3): the newest vX.Y.Z tag reachable from HEAD, other than one
+      # on HEAD itself. Its orb-shelf zip, when it carries one, is the bytes that shipped:
+      # verified against its signed sums, then handed to ruling 39 and to the shelf job.
+      - id: ref
+        name: The reference release
+        run: |
+          set -eu
+          ref=""
+          here=$(git tag --points-at HEAD)
+          for t in $(git tag --merged HEAD --list 'v*' --sort=-v:refname); do
+            [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            grep -qxF -- "$t" <<<"$here" && continue
+            ref=$t; break
+          done
+          shelf=false
+          d="$RUNNER_TEMP/reference"
+          mkdir -p "$d/shelf"
+          if [ -z "$ref" ]; then
+            echo "::notice::no vX.Y.Z tag is reachable from HEAD: no reference release"
+          elif [ "$(gh release view "$ref" --json isDraft -q .isDraft 2>/dev/null || echo none)" != false ]; then
+            echo "::notice::$ref was never published: ruling 39 reads its tree"
+          elif ! gh release download "$ref" --dir "$d" --pattern "orb-shelf-$ref.zip" --pattern 'sha256sums.txt*' \
+               || [ ! -f "$d/orb-shelf-$ref.zip" ]; then
+            echo "::notice::$ref carries no orb-shelf-$ref.zip (released before CI built the shelf): ruling 39 reads its tree"
+          else
+            (cd "$d" && sha256sum -c --ignore-missing sha256sums.txt) | grep -xF "orb-shelf-$ref.zip: OK" >/dev/null \
+              || { echo "::error::$ref's sha256sums.txt does not verify orb-shelf-$ref.zip"; exit 1; }
+            "$RUNNER_TEMP/venv/bin/python" tools/orbsign.py verify-sums --keys-dir keys --tag "$ref" \
+              "$d/sha256sums.txt" "$d/sha256sums.txt.sig" \
+              || { echo "::error::$ref's sha256sums.txt.sig does not verify against keys/"; exit 1; }
+            python3 tools/orb-manager/packaging/orb-shelf.py --check "$d/orb-shelf-$ref.zip"
+            unzip -q "$d/orb-shelf-$ref.zip" -d "$d/shelf"
+            shelf=true
+          fi
+          echo "reference ${ref:-none}, its shelf: $shelf"
+          { echo "ref=$ref"; echo "shelf=$shelf"; } >> "$GITHUB_OUTPUT"
+      - name: Ruling 39 (bytes moved, version higher)
+        env:
+          REF_SHELF: ${{ steps.ref.outputs.shelf }}
+        run: |
+          if [ "$REF_SHELF" = true ]; then
+            python3 tools/check_app_versions.py --shelf-ref "$RUNNER_TEMP/reference/shelf"
+          else
+            python3 tools/check_app_versions.py
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.ref.outputs.shelf == 'true'
+        with:
+          name: reference-shelf
+          path: ${{ runner.temp }}/reference/shelf
+          if-no-files-found: error
+          retention-days: 3
+      # A -N tag ships the OS version's firmware bytes once (ruling 39): when a published
+      # release of this OS version exists (vX.Y.Z or vX.Y.Z-M), its signed file is reused and
+      # the firmware job verifies it; with none (v1.9.13-2's case), the run builds.
+      - id: base
+        name: The published base release of a -N tag
+        if: steps.mode.outputs.mode != 'dry'
+        env:
+          TAG: ${{ steps.mode.outputs.tag }}
+          OS: ${{ steps.mode.outputs.os }}
+        run: |
+          set -eu
+          base=""
+          if [ "$TAG" != "$OS" ]; then
+            for t in $(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName -q '.[].tagName'); do
+              [ "$t" = "$TAG" ] && continue
+              if [ "$t" = "$OS" ] || { n=${t#"$OS-"}; [ "$n" != "$t" ] && [[ "$n" =~ ^[0-9]+$ ]]; }; then
+                base=$t; break
+              fi
+            done
+          fi
+          if [ -n "$base" ]; then
+            d="$RUNNER_TEMP/base"
+            mkdir -p "$d"
+            gh release download "$base" --dir "$d" --pattern "orb-firmware-$OS.zip" --pattern 'sha256sums.txt*' \
+              || { echo "::error::could not download $base's orb-firmware-$OS.zip and sums"; exit 1; }
+            for f in "orb-firmware-$OS.zip" sha256sums.txt sha256sums.txt.sig; do
+              [ -f "$d/$f" ] || { echo "::error::the published base release $base lacks $f"; exit 1; }
+            done
+            echo "::notice::$TAG reuses the signed firmware of the published release $base"
+          else
+            echo "no published release of $OS: this run builds the firmware"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.base.outputs.base != ''
+        with:
+          name: firmware-base
+          path: ${{ runner.temp }}/base
+          if-no-files-found: error
+          retention-days: 3
+
+  # The one firmware build of the release, the same build ci.yml runs on every pull request,
+  # on the same image (pinned by digest), packed by the same script a laptop runs. No
+  # environment and no secret: the key is never in a job that compiles anything.
+  firmware:
+    needs: [preflight]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84 # v5.5.6 (ci.yml's firmware image, BUILDING.md:53)
+    env:
+      OS: ${{ needs.preflight.outputs.os }}
+      BASE: ${{ needs.preflight.outputs.base }}
+    steps:
+      # First, before anything runs git: the container's root does not own the checkout
+      # (v1.9.13 failed here).
+      - name: The checkout is a safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # the build's version stamp carries the commit SHA
+          persist-credentials: false
+      # -N: the base release's file, already release-signed, verified and passed on as is. A
+      # failure here fails the run: there is no rebuild fallback (ruling 39).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.BASE != ''
+        with:
+          name: firmware-base
+          path: base
+      - name: The base release's signed firmware verifies
+        if: env.BASE != ''
+        run: |
+          set -euo pipefail
+          py=/opt/esp/python_env/idf5.5_py3.12_env/bin/python   # the image's IDF venv (cryptography), without export.sh
+          "$py" tools/orbsign.py verify-sums --keys-dir keys --tag "$BASE" base/sha256sums.txt base/sha256sums.txt.sig \
+            || { echo "::error::$BASE's sha256sums.txt.sig does not verify against keys/: the -N tag cannot reuse its firmware"; exit 1; }
+          (cd base && sha256sum -c --ignore-missing sha256sums.txt) | grep -xF "orb-firmware-$OS.zip: OK" >/dev/null \
+            || { echo "::error::$BASE's sha256sums.txt does not verify orb-firmware-$OS.zip"; exit 1; }
+          "$py" tools/orbsign.py verify-bundle --keys-dir keys "base/orb-firmware-$OS.zip"
+          mkdir -p out && cp "base/orb-firmware-$OS.zip" out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BASE != ''
+        with:
+          name: firmware-signed
+          path: out/orb-firmware-*.zip
+          if-no-files-found: error
+      - name: Build
+        if: env.BASE == ''
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
+      # packaging/orb-firmware.sh runs orbpack, which is Go; the image carries none (v1.9.13-2).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: env.BASE == ''
+        with:
+          go-version-file: tools/orb-manager/go.mod
+          cache: false
+      # Named for the OS release, read from version.txt and not from the tag: a -N tag ships
+      # these same firmware bytes under one file name. Packed unsigned; sign-embeds signs it.
+      - name: Release firmware file
+        if: env.BASE == ''
+        working-directory: tools/orb-manager
+        run: packaging/orb-firmware.sh "$OS" bin/dist
+      # Unpacked with Python's own reader, each digest recomputed with sha256sum (a different
+      # implementation from the one that wrote them), then the script's own --check.
+      - name: The asset verifies
+        if: env.BASE == ''
+        working-directory: tools/orb-manager
+        run: |
+          set -o pipefail
+          shopt -s nullglob
+          zips=(bin/dist/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/dist holds ${#zips[@]} firmware files, and the release attaches one"; exit 1; }
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          python3 -m zipfile -e "${zips[0]}" "$dir"
+          python3 - "$dir/flash.json" >"$dir/expected.txt" <<'PY'
+          import json, sys
+          doc = json.load(open(sys.argv[1]))
+          for image in doc["plans"]["full"]["images"]:
+              print("%s  %s" % (image["sha256"], image["file"]))
+          PY
+          (cd "$dir" && sha256sum --quiet -c expected.txt) ||
+            { echo "::error::${zips[0]} carries a member that does not match its own flash.json"; exit 1; }
+          packaging/orb-firmware.sh --check "${zips[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.BASE == ''
+        with:
+          name: firmware-unsigned
+          path: tools/orb-manager/bin/dist/orb-firmware-*.zip
+          if-no-files-found: error
+
+  # The shelf, exactly as ci.yml's shelf job makes it (§2.4), plus bake-or-reuse: an in-tree
+  # theme whose fresh bake equals the reference release's stamps aside ships the released
+  # bytes, so seed.go does not re-seed an untouched theme on every hub for a new stamp.
+  shelf:
+    needs: [preflight]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (clang 21)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
+          sudo apt-get install -y lld-21
+          echo "ORB_CLANG=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
+      - name: The in-tree shelf apps
+        run: python3 tools/make_factory_apps.py
+      - name: The vendored apps and themes, by pin
+        run: python3 tools/vendor_app.py --fetch-pinned
+      - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
+        id: tag
+        run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # The baker from ci.yml's cache (read only: a release run writes no cache entry).
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: tools/bake
+          load: true
+          tags: gorb-os-bake:${{ steps.tag.outputs.value }}
+          cache-from: type=gha,scope=baker-${{ steps.tag.outputs.value }}
+      - name: Bake the in-tree themes in the baker, offline
+        run: make rebake-shelf
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.preflight.outputs.ref_shelf == 'true'
+        with:
+          name: reference-shelf
+          path: ${{ runner.temp }}/reference
+      - name: Bake or reuse
+        if: needs.preflight.outputs.ref_shelf == 'true'
+        env:
+          REF: ${{ needs.preflight.outputs.ref }}
+        run: |
+          set -eu
+          vendored=$(python3 -c 'import json,sys; print("\n".join(r["file"] for r in json.load(open(sys.argv[1]))["themes"]))' \
+            tools/orb-manager/themes/vendored.json)
+          for fresh in tools/orb-manager/themes/*.orbtheme; do
+            name=$(basename "$fresh")
+            grep -qxF -- "$name" <<<"$vendored" && continue    # vendored: the pin's bytes, always
+            old=$(find "$RUNNER_TEMP/reference" -type f -name "$name" | head -1)
+            [ -n "$old" ] || { echo "$name: new since $REF, the fresh bake ships"; continue; }
+            a="$RUNNER_TEMP/drift/$name/ref"; b="$RUNNER_TEMP/drift/$name/fresh"
+            mkdir -p "$a" "$b" && cp "$old" "$a/" && cp "$fresh" "$b/"
+            if python3 tools/bake/bake_drift.py "$a" "$b"; then
+              cp "$old" "$fresh"
+              echo "$name: the bake equals $REF's stamps aside, $REF's bytes ship"
+            else
+              echo "$name: the bake moved since $REF, the fresh bake ships"
+            fi
+          done
+      # The shelf gates over the files this job made (§2.4 step 4).
+      - name: The shelf gates
+        run: |
+          set -eu
+          python3 tools/make_factory_apps.py --check
+          python3 tools/make_default_theme.py --check
+          make rebake-shelf-check
+          git diff --exit-code -- tools/orb-manager/apps/vendored.json tools/orb-manager/themes/vendored.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shelf-unsigned
+          path: |
+            tools/orb-manager/apps/*.orbapp
+            tools/orb-manager/themes/*.orbtheme
+          if-no-files-found: error
+
+  # The first of the two signing jobs. Its environment hands it the key only on a v* or test-v*
+  # tag after the owner approves; it runs nothing but tools/orbsign.py in the IDF image (pinned
+  # by digest, whose venv carries cryptography), so there is no package install anywhere near
+  # the key. tools/check_workflows.py holds this job to that.
+  sign-embeds:
+    needs: [preflight, firmware, shelf]
+    if: needs.preflight.outputs.mode != 'dry'
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    permissions:
+      contents: read
+    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84 # v5.5.6
+    env:
+      # The image's IDF venv. export.sh sets this; it is not in the image's ENV, and this job
+      # never runs export.sh (nothing of the IDF tool manager runs next to the key).
+      IDF_PYTHON_ENV_PATH: /opt/esp/python_env/idf5.5_py3.12_env
+      MODE: ${{ needs.preflight.outputs.mode }}
+      REUSED: ${{ needs.preflight.outputs.base != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.preflight.outputs.base == ''
+        with:
+          name: firmware-unsigned
+          path: fw
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.preflight.outputs.base != ''
+        with:
+          name: firmware-signed
+          path: fw
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shelf-unsigned
+          path: shelf
+      # Its own step, so an unset or half-removed secret fails here, in words. A test run
+      # needs it too: it probes the real key (§7.2).
       - name: The key is in the environment
         env:
           HAVE: ${{ secrets.ORB_RELEASE_SIGNING_KEY != '' }}
         run: |
           if [ "$HAVE" != true ]; then
-            echo "::error::ORB_RELEASE_SIGNING_KEY is not set in the release environment"
+            echo "::error::ORB_RELEASE_SIGNING_KEY is not set in the release-signing environment"
             exit 1
           fi
-      - name: The pinned key lists are in shape
-        run: |
-          python3 tools/make_trusted_keys.py --check
-          python3 tools/make_trusted_keys.py --release-check
-      # The built-in bundle is the firmware job's own release file (spec 21's one build),
-      # signed there: copied in byte for byte, its digest held to the artifact's.
-      - uses: actions/download-artifact@v8
-        with:
-          name: dist-firmware
-          path: embed-staging
-          merge-multiple: true
-      - name: The built-in bundle is the release firmware
-        run: |
-          set -eu
-          shopt -s nullglob
-          zips=(embed-staging/orb-firmware-*.zip)
-          [ "${#zips[@]}" -eq 1 ] \
-            || { echo "::error::dist-firmware holds ${#zips[@]} files, and the hub embeds exactly one"; exit 1; }
-          cp "${zips[0]}" tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
-          want=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
-          python3 tools/release_bundle_check.py --digest-check \
-            --bundle tools/orb-manager/internal/firmware/bundle/orb-firmware.zip --want "$want"
-      - name: Sign the shelf apps
+      # The secret is this step's env alone, decoded into RUNNER_TEMP under umask 077 and
+      # deleted on every exit: success, a failing command under set -e, exit 1, and a cancel
+      # (the runner sends SIGINT, then SIGTERM; each becomes an exit, which runs the trap).
+      - name: Sign with the release key
+        if: env.MODE == 'release'
         env:
           KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
         run: |
@@ -103,153 +472,244 @@ jobs:
           umask 077
           key="$RUNNER_TEMP/release-key.pem"
           trap 'rm -f "$key" "$key.pub"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           printf '%s' "$KEY" | base64 -d > "$key"
           openssl pkey -in "$key" -pubout -out "$key.pub"
-          key_id=$(python3 tools/orbsign.py key-id "$key.pub")
-          # The key must be one of keys/release/'s ids (docs/specs/k1-5-release-signing.md):
-          # compare by computed id, since the files are named for the key and year, not hex.
+          key_id=$("$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py key-id "$key.pub")
+          # The key must be one of keys/release/'s ids: compared by computed id, since the
+          # files are named for the key and year, not hex.
           pinned=0
           for pub in keys/release/*.pem; do
             [ -e "$pub" ] || continue
-            if [ "$(python3 tools/orbsign.py key-id "$pub")" = "$key_id" ]; then
+            if [ "$("$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py key-id "$pub")" = "$key_id" ]; then
               pinned=1
             fi
           done
           test "$pinned" = 1 \
             || { echo "::error::the signing key ($key_id) is not one of the ids in keys/release/"; exit 1; }
-          for app in tools/orb-manager/apps/*.orbapp; do
-            python3 tools/orbsign.py sign-app --key "$key" "$app" "$app.new"
+          if [ "$REUSED" != true ]; then
+            for zip in fw/orb-firmware-*.zip; do
+              "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py sign-bundle --key "$key" "$zip" "$zip.new"
+              mv "$zip.new" "$zip"
+            done
+          fi
+          for app in shelf/apps/*.orbapp; do
+            "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py sign-app --key "$key" "$app" "$app.new"
             mv "$app.new" "$app"
           done
+      # Test mode (§7.2): the real key proven without signing anything shippable. A sums
+      # signature over the one word "probe", bound to a tag no release has, then deleted.
+      - name: Probe the release key
+        if: env.MODE == 'test'
+        env:
+          KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          umask 077
+          key="$RUNNER_TEMP/release-key.pem"
+          probe="$RUNNER_TEMP/probe"
+          trap 'rm -f "$key" "$key.pub" "$probe" "$probe.sig"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          printf '%s' "$KEY" | base64 -d > "$key"
+          openssl pkey -in "$key" -pubout -out "$key.pub"
+          key_id=$("$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py key-id "$key.pub")
+          pinned=0
+          for pub in keys/release/*.pem; do
+            [ -e "$pub" ] || continue
+            if [ "$("$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py key-id "$pub")" = "$key_id" ]; then
+              pinned=1
+            fi
+          done
+          test "$pinned" = 1 \
+            || { echo "::error::the signing key ($key_id) is not one of the ids in keys/release/"; exit 1; }
+          printf 'probe\n' > "$probe"
+          "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py sign-sums --key "$key" --tag "probe-$GITHUB_RUN_ID" "$probe" "$probe.sig"
+          "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py verify-sums --keys-dir keys --tag "probe-$GITHUB_RUN_ID" "$probe" "$probe.sig"
+          echo "the release key ($key_id) decodes, is pinned in keys/release/ and signs; nothing shippable was signed with it"
+      # Test mode signs with the TEST-ONLY key, which no real orb trusts: every test firmware
+      # and app is UNSIGNED to a real orb (docs/signing.md), and verifies against
+      # tests/fixtures/keys/trusted only.
+      - name: Sign with the TEST-ONLY key
+        if: env.MODE == 'test'
+        run: |
+          set -eu
+          umask 077
+          key=tests/fixtures/keys/private/TEST-ONLY-release-a.pem
+          pub="$RUNNER_TEMP/test-key.pub"
+          trap 'rm -f "$pub"' EXIT
+          openssl pkey -in "$key" -pubout -out "$pub"
+          key_id=$("$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py key-id "$pub")
+          pinned=0
+          for p in tests/fixtures/keys/trusted/release/*.pem; do
+            if [ "$("$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py key-id "$p")" = "$key_id" ]; then
+              pinned=1
+            fi
+          done
+          test "$pinned" = 1 \
+            || { echo "::error::the TEST-ONLY key ($key_id) is not one of the ids in tests/fixtures/keys/trusted/release/"; exit 1; }
+          if [ "$REUSED" != true ]; then
+            for zip in fw/orb-firmware-*.zip; do
+              "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py sign-bundle --key "$key" "$zip" "$zip.new"
+              mv "$zip.new" "$zip"
+            done
+          fi
+          for app in shelf/apps/*.orbapp; do
+            "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py sign-app --key "$key" "$app" "$app.new"
+            mv "$app.new" "$app"
+          done
+      # Verified against the pinned keys, not the key just used. A reused -N firmware is the
+      # published release's, signed with the release key in either mode.
       - name: The signatures verify against the pinned keys
         run: |
           set -eu
-          python3 tools/orbsign.py verify-bundle \
-            tools/orb-manager/internal/firmware/bundle/orb-firmware.zip --keys-dir keys
-          for app in tools/orb-manager/apps/*.orbapp; do
-            python3 tools/orbsign.py verify-app "$app" --keys-dir keys
+          kd=keys
+          [ "$MODE" = test ] && kd=tests/fixtures/keys/trusted
+          fwkd=$kd
+          [ "$REUSED" = true ] && fwkd=keys
+          shopt -s nullglob
+          zips=(fw/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::the firmware artifact holds ${#zips[@]} files, and the hub embeds exactly one"; exit 1; }
+          "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py verify-bundle --keys-dir "$fwkd" "${zips[0]}"
+          apps=(shelf/apps/*.orbapp)
+          [ "${#apps[@]}" -gt 0 ] || { echo "::error::the shelf artifact holds no .orbapp"; exit 1; }
+          for app in "${apps[@]}"; do
+            "$IDF_PYTHON_ENV_PATH/bin/python" tools/orbsign.py verify-app --keys-dir "$kd" "$app"
           done
-      - uses: actions/upload-artifact@v7
+          mkdir -p out/apps out/themes out/internal/firmware/bundle dist
+          cp shelf/apps/*.orbapp out/apps/
+          cp shelf/themes/*.orbtheme out/themes/
+          cp "${zips[0]}" out/internal/firmware/bundle/orb-firmware.zip
+          cp "${zips[0]}" dist/
+          want=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
+          "$IDF_PYTHON_ENV_PATH/bin/python" tools/release_bundle_check.py --digest-check \
+            --bundle out/internal/firmware/bundle/orb-firmware.zip --want "$want"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-embeds
-          path: |
-            tools/orb-manager/internal/firmware/bundle/orb-firmware.zip
-            tools/orb-manager/apps/*.orbapp
+          path: out
+          if-no-files-found: error
+      # The release file the draft attaches: the very bytes embedded above.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-firmware
+          path: dist/orb-firmware-*.zip
           if-no-files-found: error
 
-  # A pushed tag runs every OS. A workflow_dispatch run goes to Linux only, so the manual
-  # smoke test has a package: signing, notarizing and publishing stay tag-only.
+  # The hub around the signed embeds (or, by hand, the unsigned ones), then every file the
+  # release carries except the platform installers.
   build:
-    # One build per release (spec 21): the hub compiles around the firmware this run
-    # built and signed in the firmware job, never around a bundle packed earlier, and
-    # after sign has signed the shelf apps. A by-hand run skips sign and embeds the same
-    # way, from its own unsigned firmware build.
-    needs: [firmware, sign]
-    if: ${{ !cancelled() && needs.firmware.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
-    runs-on: ubuntu-latest
+    needs: [preflight, firmware, shelf, sign-embeds]
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' && needs.firmware.result == 'success'
+      && needs.shelf.result == 'success'
+      && (needs.sign-embeds.result == 'success'
+          || (needs.preflight.outputs.mode == 'dry' && needs.sign-embeds.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
-      version: ${{ steps.v.outputs.version }}
+      version: ${{ needs.preflight.outputs.version }}
+    env:
+      MODE: ${{ needs.preflight.outputs.mode }}
+      OS: ${{ needs.preflight.outputs.os }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      REUSED: ${{ needs.preflight.outputs.base != '' }}
+    defaults:
+      run:
+        working-directory: tools/orb-manager
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # git describe needs the tags
-      - uses: actions/setup-go@v7
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/orb-manager/go.mod
           cache-dependency-path: tools/orb-manager/go.sum
-      - id: v
-        name: Version
-        run: |
-          v=$(git describe --tags --match 'v[0-9]*' --always --dirty)   # --tags: a plain `git tag` is lightweight
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            os=$(cat ../../version.txt)
-            case $GITHUB_REF_NAME in
-              "$os" | "$os"-[0-9]*) ;;
-              *) echo "::error::tag $GITHUB_REF_NAME is not the OS version in version.txt ($os), nor $os-N"; exit 1 ;;
-            esac
-            [ "$v" = "$GITHUB_REF_NAME" ] || { echo "::error::git describe says $v, not $GITHUB_REF_NAME"; exit 1; }
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-      # The signed embeds land before anything reads the tree: the version-stamp check,
-      # the suite, and `make release` must all see the files the sign job signed. Their
-      # bundle is the firmware job's file already; the embed step below copies that same
-      # file from dist-firmware again and holds its digest, on every run.
-      - uses: actions/download-artifact@v8
-        if: github.ref_type == 'tag'
+      # The embeds land before anything reads the tree: the stamp test, the suite and
+      # `make release` all see the files the signing job signed.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.MODE != 'dry'
         with:
           name: signed-embeds
-          path: .
-          merge-multiple: true
+          path: tools/orb-manager
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.MODE != 'dry'
+        with:
+          name: dist-firmware
+          path: tools/orb-manager/embed-staging
+      # Re-verified here with the pinned keys: this job holds no secret, so a venv install
+      # is acceptable (§2.6).
       - name: The signed embeds verify
-        if: github.ref_type == 'tag'
+        if: env.MODE != 'dry'
         run: |
           set -eu
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
-          "$RUNNER_TEMP/venv/bin/python3" ../../tools/orbsign.py verify-bundle internal/firmware/bundle/orb-firmware.zip --keys-dir ../../keys
+          kd=../../keys
+          [ "$MODE" = test ] && kd=../../tests/fixtures/keys/trusted
+          fwkd=$kd
+          [ "$REUSED" = true ] && fwkd=../../keys
+          "$RUNNER_TEMP/venv/bin/python" ../../tools/orbsign.py verify-bundle --keys-dir "$fwkd" internal/firmware/bundle/orb-firmware.zip
           for app in apps/*.orbapp; do
-            "$RUNNER_TEMP/venv/bin/python3" ../../tools/orbsign.py verify-app "$app" --keys-dir ../../keys
+            "$RUNNER_TEMP/venv/bin/python" ../../tools/orbsign.py verify-app --keys-dir "$kd" "$app"
           done
-      - name: Unsigned embeds
-        if: github.ref_type != 'tag'
-        run: |
-          echo "::notice::by-hand run: the built-in firmware and shelf apps are unsigned"
-      # The one build (spec 21): the release's firmware was packed and signed in the
-      # firmware job, and those exact bytes become the hub's embedded bundle before the
-      # hub compiles, replacing whatever the tree carried. The download keeps the
-      # dist-firmware name the publish merge already knows; merge-multiple flattens it
-      # so the cp takes the one orb-firmware-*.zip. The digest check is A21.1: the hub's
-      # /api/build reports sha256 of the embedded zip bytes (internal/firmware's
-      # digestOf), so comparing that digest against the artifact's proves the hub will
-      # report the release asset's own sha256 without asking a running hub.
-      - uses: actions/download-artifact@v8
+          # A21.1: the hub reports sha256 of the embedded zip, so it must be the release asset's.
+          shopt -s nullglob
+          zips=(embed-staging/orb-firmware-*.zip)
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::dist-firmware holds ${#zips[@]} files, and the hub embeds exactly one"; exit 1; }
+          want=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
+          python3 ../../tools/release_bundle_check.py --digest-check \
+            --bundle internal/firmware/bundle/orb-firmware.zip --want "$want"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.MODE == 'dry'
         with:
-          name: dist-firmware
+          name: shelf-unsigned
+          path: tools/orb-manager
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.MODE == 'dry'
+        with:
+          name: firmware-unsigned
           path: tools/orb-manager/embed-staging
-          merge-multiple: true
-      - name: The hub embeds the firmware this release ships
+      - name: Unsigned embeds
+        if: env.MODE == 'dry'
         run: |
           set -eu
           shopt -s nullglob
           zips=(embed-staging/orb-firmware-*.zip)
-          [ "${#zips[@]}" -eq 1 ] \
-            || { echo "::error::dist-firmware holds ${#zips[@]} files, and the hub embeds exactly one"; exit 1; }
+          [ "${#zips[@]}" -eq 1 ] || { echo "::error::firmware-unsigned holds ${#zips[@]} files, and the hub embeds exactly one"; exit 1; }
+          mkdir -p internal/firmware/bundle
           cp "${zips[0]}" internal/firmware/bundle/orb-firmware.zip
-          want=$(sha256sum "${zips[0]}" | cut -d' ' -f1)
-          python3 ../../tools/release_bundle_check.py --digest-check \
-            --bundle internal/firmware/bundle/orb-firmware.zip --want "$want"
-      # A tag's notes open with what it brings users, written by hand in
-      # docs/releases/<tag>.md (docs/releases/README.md). Checked first, so a missing file
-      # fails in seconds rather than after the build and the signing.
-      - name: Release notes written
-        if: github.ref_type == 'tag'
-        working-directory: .
-        run: tools/release_notes.sh --check "$GITHUB_REF_NAME"
-      # The firmware the hub just embedded is what every user flashes: its stamp must
-      # name a clean commit and declare the OS version being released (v1.2.9 first
-      # shipped as 197adaa-dirty). Since spec 21 this is the release's own build, so the
-      # gate vouches for the artifact, not for a bundle committed elsewhere; it runs on a
-      # by-hand run too, so a dry run catches it.
+          echo "::notice::by-hand run: the built-in firmware and shelf apps are unsigned"
+      # The firmware the hub embeds is what every user flashes: its stamp must name a clean
+      # commit and declare the OS version being released.
       - name: Firmware stamp
-        run: ORB_RELEASE_VERSION="$(cat ../../version.txt)" go test -count=1 -v ./internal/firmware/ -run 'BuiltInBundleIsReleasable$'
+        run: ORB_RELEASE_VERSION="$OS" go test -count=1 -v ./internal/firmware/ -run 'BuiltInBundleIsReleasable$'
+      # A release embeds the sign-embeds job's release-signed bundle, and A19.1
+      # (TestShippedBundleIsSignedWithTheReleaseKey) holds it to that; a test or by-hand run
+      # embeds a TEST-ONLY-signed or unsigned one, where the test skips.
       - name: Test
-        run: make test vet crosscheck vendor-check
+        run: |
+          if [ "$MODE" = release ]; then export ORB_RELEASE_SIGNED=1; fi
+          make test vet crosscheck vendor-check
       - name: Windows icon and version resource
         run: |
-          w=$(echo '${{ steps.v.outputs.version }}' | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p')
+          w=$(printf '%s' "$VERSION" | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p')
           make winres WINVER="${w:-0.0.0}"
       - name: Build
-        run: make release VERSION='${{ steps.v.outputs.version }}'
+        run: make release VERSION="$VERSION"
       - name: Package Linux
         run: |
-          packaging/dist.sh stage linux bin/release '${{ steps.v.outputs.version }}' bin/dist
-          packaging/dist.sh pack linux '${{ steps.v.outputs.version }}' bin/dist
-      - uses: actions/upload-artifact@v7
+          packaging/dist.sh stage linux bin/release "$VERSION" bin/dist
+          packaging/dist.sh pack linux "$VERSION" bin/dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries
           path: tools/orb-manager/bin/release
           retention-days: 3
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux
           path: tools/orb-manager/bin/dist/*.tar.gz
@@ -257,35 +717,22 @@ jobs:
       # container writer and the app template, named after the OS release it describes.
       - name: App SDK
         run: python3 ../../apps/sdk/orbsdk.py dist -o bin/sdk
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-sdk
           path: tools/orb-manager/bin/sdk/*.tar.gz
-      # The web release (orb-os-net design §6.1): the runtime as the hub serves it, the
-      # shelf .orbapp files and the hub's editor API fixtures, for a site that hosts the
-      # editors. The Linux build just made lays out the runtime, so it is this release's.
+      # The web release (orb-os-net design §6.1), kept as `web-release` and not `dist-web`, so
+      # the release attaches no orb-web file: the site's release pull refuses a name it has no
+      # place for, and the runtimes zip carries the runtime to a site (RELEASING.md).
       - name: Web release file
-        run: packaging/orb-web.sh '${{ steps.v.outputs.version }}' bin/web bin/release/orb-manager-linux-amd64/orb-manager
-      # Kept as `web-release` and not `dist-web`, so publish never merges it into dist and the
-      # release attaches no orb-web file: the public site's release pull refuses a file it has
-      # no place for (`names no platform the download page knows`), and the runtimes zip below is
-      # what carries the runtime to a site now. A site pinned to an orb-web build makes one
-      # itself with `make web` from the commit its lock names (RELEASING.md).
-      - uses: actions/upload-artifact@v7
+        run: packaging/orb-web.sh "$VERSION" bin/web bin/release/orb-manager-linux-amd64/orb-manager
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-release
           path: tools/orb-manager/bin/web/*.tar.gz
-      # The editor runtimes as a release file of their own (docs/specs/sh1-design.md, SH1):
-      # every runtime id this hub serves, the migration runner and the editor API contract, with
-      # the orb-runtimes.json manifest the site's release pull reads. The same program a laptop
-      # runs through `make runtimes` packs it, reproducibly, from the Linux build above.
+      # The editor runtimes as a release file of their own (docs/specs/sh1-design.md, SH1).
       - name: Runtimes release file
-        run: python3 packaging/orb-runtimes.py '${{ steps.v.outputs.version }}' bin/runtimes bin/release/orb-manager-linux-amd64/orb-manager
-      # Verified on the way out exactly as the firmware asset is, in the job below: unpacked
-      # with Python's own reader, every digest the manifest declares recomputed with sha256sum
-      # (a different implementation from the one that wrote them), and then the program's own
-      # --check, which applies the site's rules to the archive and the manifest inside it. A bad
-      # asset fails this job, on this job's logs, instead of costing the release at publish.
+        run: python3 packaging/orb-runtimes.py "$VERSION" bin/runtimes bin/release/orb-manager-linux-amd64/orb-manager
       - name: The runtimes file verifies
         run: |
           set -o pipefail
@@ -309,137 +756,47 @@ jobs:
           (cd "$dir" && sha256sum --quiet -c expected.txt) ||
             { echo "::error::${zips[0]} carries a member that does not match its own orb-runtimes.json"; exit 1; }
           python3 packaging/orb-runtimes.py --check "${zips[0]}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-runtimes
           path: tools/orb-manager/bin/runtimes/orb-runtimes-*.zip
-
-  # The one firmware build of the release (spec 21): the same build ci.yml runs on every
-  # pull request, on the same image, packed by the same script a laptop runs, and the
-  # only firmware build this run does. It runs first: the build job embeds its artifact
-  # and the publish job attaches it, so the hub and the release asset carry one binary.
-  # Its own job because the asset needs ESP-IDF and the ubuntu-latest the build job runs
-  # on carries none. The `dist-firmware` name is the whole publishing mechanism: publish
-  # already merges pattern: dist-* and its `sha256sum -- *` line already covers whatever
-  # lands in dist, so the checksum is written down once and the only new logic there is
-  # an assertion.
-  firmware:
-    needs: []
-    runs-on: ubuntu-24.04
-    environment: release
-    container: espressif/idf:v5.5.6   # ci.yml's firmware job's image, and the image's own IDF version (BUILDING.md:53)
-    # No job-wide working-directory: idf.py builds the project at the repo root, and
-    # tools/orb-manager has no CMakeLists.txt to find there.
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0          # the build's version stamp carries the commit SHA
-      # A21.2 (spec 21): the committed bundle is a dev convenience now, but a tag cut
-      # from a commit whose bundle is stale would leave anyone building the hub by hand
-      # from that tag embedding firmware older than the tag. Refuse the tag before the
-      # IDF build burns its minutes; release_bundle_check.py --self-test covers the rule.
-      - name: The committed bundle is current with the tag
-        if: github.ref_type == 'tag'
-        working-directory: .      # the workflow default cwd is tools/orb-manager; the checker and the paths here are root-relative
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"   # the container's root does not own the checkout
-          python3 tools/release_bundle_check.py --stamp-check \
-            --bundle tools/orb-manager/internal/firmware/bundle/orb-firmware.zip \
-            --ref "$GITHUB_REF_NAME"
-      - name: Build
-        working-directory: .
-        shell: bash
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          . "$IDF_PATH/export.sh"
-          idf.py build
-      # The asset is named for the OS release, read from the file and not from git
-      # describe: a hub-only rebuild tag (v1.8.4-2) ships these same firmware bytes and
-      # must keep one file name. Verbatim, v and all, as orb-sdk and orb-web are named.
-      - id: os
-        name: OS version
-        working-directory: tools/orb-manager
-        run: |
-          os=$(cat ../../version.txt)
-          echo "os=$os" >> "$GITHUB_OUTPUT"
-      - name: Release firmware file
-        working-directory: tools/orb-manager
-        run: packaging/orb-firmware.sh '${{ steps.os.outputs.os }}' bin/dist
-      # The asset is packed unsigned, exactly as a laptop packs it, and signed right
-      # here: the .sig covers the release's own bytes, flash.json and all (sign-bundle
-      # rewrites the plan against the embedded images first). The key lives only in
-      # this step's env and is deleted on every exit path (RELEASING.md, Signing (K1)).
-      - name: Sign the release firmware file
-        if: github.ref_type == 'tag'
-        working-directory: tools/orb-manager
-        env:
-          KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
+      # The public, signed record of what shipped (§2.6): the signed .orbapp files, the
+      # .orbtheme files and shelf.json. Ruling 39 and bake-or-reuse read it from the next
+      # release on; `make embeds` fetches it for a contributor.
+      - name: Shelf release file
         run: |
           set -eu
-          . "$IDF_PATH/export.sh" >/dev/null 2>&1   # orbsign.py needs the IDF venv's cryptography
-          umask 077
-          key="$RUNNER_TEMP/release-key.pem"
-          trap 'rm -f "$key"' EXIT
-          printf '%s' "$KEY" | base64 -d > "$key"
-          shopt -s nullglob
-          zips=(bin/dist/orb-firmware-*.zip)
-          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/dist holds ${#zips[@]} firmware files, and the release signs exactly one"; exit 1; }
-          python3 ../../tools/orbsign.py sign-bundle --key "$key" "${zips[0]}" "${zips[0]}.sig-ed"
-          mv "${zips[0]}.sig-ed" "${zips[0]}"
-      # Verified on the way out and not only on the way in: unpacked with Python's own
-      # reader, each digest recomputed with sha256sum (a different implementation from
-      # the one that wrote them), and then the same --check the script runs at pack time
-      # and publish runs on the merged dist. On a tag the file under check is the signed
-      # one, and orbsign's own verify adds the key and the chain to what was just read.
-      # A bad asset fails this job, on this job's
-      # logs, instead of costing the whole release at publish.
-      - name: The asset verifies
-        working-directory: tools/orb-manager
-        run: |
-          set -o pipefail
-          . "$IDF_PATH/export.sh" >/dev/null 2>&1   # the last line's orbsign needs the IDF venv's cryptography
-          shopt -s nullglob
-          zips=(bin/dist/orb-firmware-*.zip)
-          [ "${#zips[@]}" -eq 1 ] || { echo "::error::bin/dist holds ${#zips[@]} firmware files, and the release attaches one"; exit 1; }
-          dir=$(mktemp -d)
-          trap 'rm -rf "$dir"' EXIT
-          python3 -m zipfile -e "${zips[0]}" "$dir"
-          python3 - "$dir/flash.json" >"$dir/expected.txt" <<'PY'
-          import json, sys
-          doc = json.load(open(sys.argv[1]))
-          for image in doc["plans"]["full"]["images"]:
-              print("%s  %s" % (image["sha256"], image["file"]))
-          PY
-          (cd "$dir" && sha256sum --quiet -c expected.txt) ||
-            { echo "::error::${zips[0]} carries a member that does not match its own flash.json"; exit 1; }
-          packaging/orb-firmware.sh --check "${zips[0]}"
-          python3 ../../tools/orbsign.py verify-bundle "${zips[0]}" --keys-dir ../../keys
-      # The tag path signed above and hard-failed if it could not; a dispatch run skips
-      # the key entirely and says so instead of shipping the silence.
-      - name: Unsigned by-hand build
-        if: github.ref_type != 'tag'
-        working-directory: tools/orb-manager
-        run: |
-          echo "::notice::this firmware file is unsigned: only a pushed tag signs (orb-firmware-*.zip carries no .sig; docs/specs/k1-5-release-signing.md)"
-      - uses: actions/upload-artifact@v7
+          python3 packaging/orb-shelf.py "$VERSION" bin/shelf apps themes
+          python3 packaging/orb-shelf.py --check "bin/shelf/orb-shelf-$VERSION.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-firmware
-          path: tools/orb-manager/bin/dist/orb-firmware-*.zip
+          name: dist-shelf
+          path: tools/orb-manager/bin/shelf/orb-shelf-*.zip
+          if-no-files-found: error
 
   windows:
-    needs: build
+    needs: [preflight, build]
+    if: needs.preflight.outputs.mode != 'dry'
     runs-on: windows-latest
-    # The signing secrets live in the `release` environment, whose required reviewer is the
-    # owner: the run waits for an Approve before this job sees them (RELEASING.md).
+    # The Azure secrets live in the `release` environment, whose required reviewer is the
+    # owner: the run waits for an Approve before this job sees them (RELEASING.md). It never
+    # sees the release key, which lives in release-signing.
     environment: release
+    permissions:
+      contents: read
     outputs:
       signed: ${{ steps.flag.outputs.signed }}
     env:
       VERSION: ${{ needs.build.outputs.version }}
       HAS_AZURE: ${{ secrets.AZURE_CLIENT_SECRET != '' }}
+    defaults:
+      run:
+        working-directory: tools/orb-manager
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-binaries
           path: tools/orb-manager/bin/release
@@ -447,7 +804,7 @@ jobs:
         run: packaging/dist.sh stage windows bin/release "$VERSION" bin/dist
       - name: Sign (Azure Artifact Signing)
         if: env.HAS_AZURE == 'true'
-        uses: azure/artifact-signing-action@v2
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -482,26 +839,35 @@ jobs:
           "signed=$signed" >> $env:GITHUB_OUTPUT
       - name: Package
         run: packaging/dist.sh pack windows "$VERSION" bin/dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-windows
           path: tools/orb-manager/bin/dist/*.zip
 
   macos:
-    needs: build
+    needs: [preflight, build]
+    if: needs.preflight.outputs.mode != 'dry'
     runs-on: macos-latest
     timeout-minutes: 345
     # The signing secrets live in the `release` environment, whose required reviewer is the
     # owner: the run waits for an Approve before this job sees them (RELEASING.md).
     environment: release
+    permissions:
+      contents: read
     outputs:
       signed: ${{ steps.flag.outputs.signed }}
+      pending: ${{ steps.pending.outputs.pending }}
     env:
       VERSION: ${{ needs.build.outputs.version }}
       HAS_APPLE: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_API_KEY_P8 != '' }}
+    defaults:
+      run:
+        working-directory: tools/orb-manager
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-binaries
           path: tools/orb-manager/bin/release
@@ -543,8 +909,8 @@ jobs:
       # usually takes minutes but held this account's submissions for hours (2026-11-12: v1.8.0
       # was still In Progress when notarytool's 3 h --wait ran out, and the run was lost).
       # The submission id is kept with the signed dmg, so an answer that comes after this
-      # job is still used: the draft goes out without the Mac download, and the notarize
-      # workflow (Actions > notarize, given this run's id) staples it and attaches it.
+      # job is still used: the draft goes out without the Mac download and is not sealed; the
+      # notarize workflow attaches the dmg, and release-seal seals and publishes.
       - id: submit
         name: Submit for notarization
         if: env.HAS_APPLE == 'true'
@@ -565,7 +931,7 @@ jobs:
           [ -n "$id" ] || { echo "::error::notarytool gave no submission id"; exit 1; }
           mkdir -p bin/signed && cp "$dmg" bin/signed/ && echo "$id" > bin/signed/submission.txt
           echo "id=$id" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.HAS_APPLE == 'true'
         with:
           name: macos-signed
@@ -581,173 +947,155 @@ jobs:
           ID: ${{ steps.submit.outputs.id }}
           WAIT_MIN: 320 # inside the job's timeout-minutes, itself inside GitHub's 6 h
         run: packaging/notary_wait.sh "$ID" "bin/dist/orb-manager-$VERSION-macos.dmg" "$WAIT_MIN"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.HAS_APPLE != 'true' || steps.notary.outputs.state == 'Accepted'
         with:
           name: dist-macos
           path: tools/orb-manager/bin/dist/*.dmg
-      - name: Notarization still pending
+      - id: pending
+        name: Notarization still pending
         if: env.HAS_APPLE == 'true' && steps.notary.outputs.state != 'Accepted'
+        env:
+          ID: ${{ steps.submit.outputs.id }}
         run: |
-          msg="Apple has not answered submission ${{ steps.submit.outputs.id }} yet. The draft goes out without the Mac download; when Apple answers, run Actions > notarize with run id $GITHUB_RUN_ID and tag $VERSION."
+          msg="Apple has not answered submission $ID yet. The draft goes out without the Mac download and is not sealed. When Apple answers: Actions > notarize (run id $GITHUB_RUN_ID, tag $VERSION), then Actions > release-seal from the tag $VERSION (RELEASING.md)."
           echo "::warning::$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          echo "pending=true" >> "$GITHUB_OUTPUT"
 
-  publish:
-    if: github.ref_type == 'tag'
-    # sign is a need so a release whose embeds failed to sign never drafts; a skipped
-    # sign (a by-hand run) already skips publish through this job's own tag guard.
-    needs: [build, sign, windows, macos]
-    runs-on: ubuntu-latest
-    environment: release
+  # Every file onto a DRAFT release, without sha256sums.txt: the sums are written and signed
+  # by `seal` once every file is in (a late Mac included), so no file is ever added after the
+  # signature (release-flow §1.5).
+  draft:
+    needs: [preflight, build, sign-embeds, windows, macos]
+    if: needs.preflight.outputs.mode != 'dry'
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
+      MODE: ${{ needs.preflight.outputs.mode }}
+      TAG: ${{ needs.preflight.outputs.tag }}
+      OS: ${{ needs.preflight.outputs.os }}
       VERSION: ${{ needs.build.outputs.version }}
+      NOTES: ${{ needs.preflight.outputs.notes }}
       WIN_SIGNED: ${{ needs.windows.outputs.signed }}
       MAC_SIGNED: ${{ needs.macos.outputs.signed }}
+      MAC_PENDING: ${{ needs.macos.outputs.pending }}
       GH_TOKEN: ${{ github.token }}
-    defaults:
-      run:
-        working-directory: .
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the notes list every commit since the previous tag
-      - uses: actions/download-artifact@v8
+          fetch-depth: 0 # the notes list every commit since the previous release
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           merge-multiple: true
           path: dist
-      # One file per release, one checksum file: the sums are written here, once, over whatever
-      # the run merged out of the dist-* artifacts, and every step after this one holds the
-      # release to them. The two checks below are the two halves of that, from the two sides:
-      # `--dist` says the directory about to be drafted matches its own sums, and `--release`
-      # says the draft GitHub made carries exactly those files, with GitHub's own digests. A
-      # release whose files and checksums disagree is refused whole by the public site's release
-      # pull, and v1.7.0 to v1.8.3 were published that way: nothing had ever compared the two.
-      - name: Checksums
-        run: cd dist && sha256sum -- * > sha256sums.txt && cat sha256sums.txt
-      # The sums file is signed before anything reads it, so every consumer that arrives
-      # by name — the site's release pull, `gh release download`, a person with curl —
-      # can get sha256sums.txt and its detached .sig and check the release against the
-      # pinned key without trusting this run. --tag binds the signature to this version:
-      # a sums file moved onto another tag does not verify (docs/signing.md §4). The key
-      # is this step's env only and dies with the step.
-      - name: Sign the checksums
-        env:
-          KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}
+      # The files this release must not lose on the way here: a whole platform, the firmware,
+      # the runtimes, the SDK or the shelf going missing is a failed upload, not a smaller
+      # release. The firmware and SDK are named from version.txt, a -N being the hub's.
+      - name: Every release file is here
         run: |
           set -eu
-          umask 077
-          key="$RUNNER_TEMP/release-key.pem"
-          trap 'rm -f "$key"' EXIT
-          printf '%s' "$KEY" | base64 -d > "$key"
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==44.0.3
-          "$RUNNER_TEMP/venv/bin/python3" tools/orbsign.py sign-sums --key "$key" --tag "$VERSION" \
-            dist/sha256sums.txt dist/sha256sums.txt.sig
-          "$RUNNER_TEMP/venv/bin/python3" tools/orbsign.py verify-sums --keys-dir keys --tag "$VERSION" \
-            dist/sha256sums.txt dist/sha256sums.txt.sig
-      # Before anything is drafted: every file the merge put in dist is named by the sums and
-      # every name the sums carry is a file in dist with that digest. The three requires are the
-      # files this release must not lose on the way here — a whole platform or the firmware or
-      # the runtimes going missing is a failed upload, not a smaller release. The firmware is
-      # named from version.txt and not git describe's: a rebuild tag's -N suffix is a fact about
-      # the hub, and the firmware file keeps its name (docs/specs/o0-design.md).
-      - name: Every file is listed, every listed file is here
-        run: |
-          os=$(sed 's/-[0-9]*$//' version.txt)   # version.txt verbatim, the tag's -N is not in it
-          python3 tools/release_assets_check.py --dist dist --require-sig \
-            --require "orb-firmware-$os.zip" --require "orb-runtimes-$VERSION.zip" --require "orb-sdk-$os.tar.gz"
-      # The hand-written docs/releases/<tag>.md on top, the template every release carries
-      # (firmware, apps, downloads, signing), then every commit since the previous tag,
-      # folded. tools/release_notes.sh previews the same on a laptop before tagging.
+          ls -l dist
+          if [ -e dist/sha256sums.txt ]; then echo "::error::dist carries a sha256sums.txt: the sums are seal's to write"; exit 1; fi
+          need=("orb-firmware-$OS.zip" "orb-runtimes-$VERSION.zip" "orb-sdk-$OS.tar.gz" "orb-shelf-$VERSION.zip"
+                "orb-manager-$VERSION-linux-amd64.tar.gz" "orb-manager-$VERSION-windows-amd64.zip")
+          [ "$MAC_PENDING" = true ] || need+=("orb-manager-$VERSION-macos.dmg")
+          for f in "${need[@]}"; do
+            [ -f "dist/$f" ] || { echo "::error::no $f in this release"; exit 1; }
+          done
       - name: Release notes
         run: |
-          tools/release_notes.sh "$VERSION" > notes.md
+          set -eu
+          tools/release_notes.sh "$NOTES" > notes.md
+          if [ "$MODE" = test ]; then
+            { printf '> TEST RUN %s: signed with the TEST-ONLY key, never published, deleted by the run.\n\n' "$TAG"; cat notes.md; } > notes.test.md
+            mv notes.test.md notes.md
+          fi
           cat notes.md
-      # The gate's first clause, both halves, before anything is drafted: this release
-      # carries orb-firmware-<version>.zip, and this release's own sha256sums.txt verifies
-      # it. Grepping the name out of the checksums file would prove only that someone typed
-      # it, so the check is `sha256sum -c`, from inside dist because the file lists bare
-      # names. The version is version.txt's and not git describe's: a rebuild tag's -N
-      # suffix is a fact about the hub, and the firmware file keeps its name (docs/specs/
-      # o0-design.md). A release that lost the artifact is not published, which is the point.
-      - name: The release carries its firmware
-        run: |
-          set -o pipefail
-          os=$(sed 's/-[0-9]*$//' version.txt)   # version.txt verbatim, the tag's -N is not in it
-          test -f "dist/orb-firmware-$os.zip" || { echo "::error::no orb-firmware-$os.zip in this release"; exit 1; }
-          # grep without -q, output thrown away: -q stops reading, and pipefail then reads
-          # the SIGPIPE sha256sum died of as a release whose checksums do not verify.
-          (cd dist && sha256sum -c sha256sums.txt --ignore-missing) | grep "^orb-firmware-$os.zip: OK$" >/dev/null \
-            || { echo "::error::sha256sums.txt does not verify orb-firmware-$os.zip"; exit 1; }
-          echo "the release carries orb-firmware-$os.zip, and its checksum verifies"
-      # A tag moved and pushed again re-deploys: the draft it made last time is replaced.
-      # A published release is never replaced; a fix after publishing takes a new tag
-      # (v1.2.6-2 for a hub-only rebuild of the same OS).
+      # A tag moved and pushed again re-drafts: the draft it made last time is replaced. A
+      # published release is never replaced; a fix after publishing takes a new tag.
       - name: Draft the release
         run: |
-          if draft=$(gh release view "$VERSION" --json isDraft -q .isDraft 2>/dev/null); then
+          set -eu
+          if draft=$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then
-              echo "::error::$VERSION is already published; tag the fix as $VERSION-2 (or the next version) instead"
+              echo "::error::$TAG is already published; tag the fix as $OS-N (or the next version) instead"
               exit 1
             fi
-            echo "replacing the earlier draft of $VERSION"
-            gh release delete "$VERSION" --yes
+            echo "replacing the earlier draft of $TAG"
+            gh release delete "$TAG" --yes
           fi
-          gh release create "$VERSION" dist/* --draft --verify-tag --title "Orb Manager $VERSION" --notes-file notes.md
-      # The draft as GitHub wrote it, not as the job meant it: names, GitHub's own sha256 for
-      # each asset, and the state each is in, against the sums file the draft itself carries.
-      # This is what the site does with the published release, run a step earlier and on the
-      # draft; `release-check.yml` runs the same program again the moment anyone publishes.
-      # An asset left in state starter, or one GitHub never computed a digest for, is refused
-      # too: the release must be whole and checkable before a person reads it over.
-      - name: The draft carries exactly what sha256sums.txt lists
-        run: |
-          gh release view "$VERSION" --json assets > "$RUNNER_TEMP/assets.json"
-          python3 tools/release_assets_check.py --release "$RUNNER_TEMP/assets.json" --sums dist/sha256sums.txt --require-sig || {
-            echo "::error::the draft of $VERSION does not match its sha256sums.txt: delete the draft and push the tag again"
-            exit 1
-          }
+          title="Orb Manager $TAG"
+          [ "$MODE" != test ] || title="TEST $TAG (deleted by the run)"
+          gh release create "$TAG" dist/* --draft --verify-tag --title "$title" --notes-file notes.md
+          if [ "$MAC_PENDING" = true ]; then
+            echo "The draft of $TAG waits for the Mac download: Actions > notarize, then Actions > release-seal from the tag $TAG." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-  # The shelf apps ride the release (the public site's rulings 45 and 57): every one of them
-  # is an ordinary app there, owned by the owner's developer account, and this job posts the
-  # raised ones — each shelf app whose apps/<slug>/version.txt went up since the previous
-  # release tag — through the site's CI door with apps/sdk/orbsdk.py publish, one developer
-  # token for the whole shelf, and reports the site's answer per app. Unchanged apps are the
-  # site's already and are not re-sent. The job runs after publish, so a failed release
-  # never sends anything and a refused app never costs the release: the draft is out by
-  # then, and pushing the tag again re-publishes (the site answers a re-send duplicate).
-  # Only a tag pushed to this repository runs it — the owner's act, and all a single shared
-  # token can be trusted with: no pull request, no fork, no by-hand run ever sees it. The
-  # token lives in the one step that needs it, never in the job's env, where every step
-  # could read it; its sibling step dry-runs without one. RELEASING.md, "Publishing the
-  # shelf apps to the site", sets up the secret and the ORB_SITE variable it publishes to.
+  # collect -> seal -> go-live, one definition in release-seal.yml, called here when this
+  # run's platform jobs are done and by hand after a late Mac. Approving its `seal` job (the
+  # release-signing environment) is the publish decision: read the draft, then approve.
+  seal:
+    needs: [preflight, draft, macos]
+    if: needs.preflight.outputs.mode != 'dry' && needs.macos.outputs.pending != 'true'
+    permissions:
+      contents: write   # go-live: the sums onto the release, the flip
+      actions: write    # go-live: release-check started by workflow_dispatch
+    uses: ./.github/workflows/release-seal.yml
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+
+  # The raised in-tree shelf apps (clock, flights, news) to the site through its CI door
+  # (rulings 45 and 57), from this run's signed bytes. The token is the `site` environment's,
+  # approved by the owner, in the one step that needs it. Closed apps are orb-apps' to publish
+  # (ruling Q1): publish_shelf.py reports them and never posts them.
   apps:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, publish]
-    runs-on: ubuntu-latest
+    needs: [preflight, sign-embeds, seal]
+    if: needs.preflight.outputs.mode == 'release'
+    runs-on: ubuntu-24.04
+    environment: site
     permissions:
       contents: read
     env:
       HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}
-      # the Orb Studio site's production host unless the ORB_SITE variable names another
-      # (orbsdk.py's DEFAULT_SITE; tools/host_publish_test.py holds this line to it)
-      ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
-    defaults:
-      run:
-        working-directory: .
+      TAG: ${{ needs.preflight.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0          # the previous release is found among the tags
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-embeds
+          path: ${{ runner.temp }}/signed
       - name: No site token
         if: env.HAS_SITE_TOKEN != 'true'
-        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$GITHUB_REF_NAME" --dry-run && echo "::notice::ORB_SITE_TOKEN is not set, so no shelf app was published to $ORB_SITE (RELEASING.md)"
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/signed/apps" --dry-run && echo "::notice::ORB_SITE_TOKEN is not set in the site environment, so no shelf app was published to $ORB_SITE (RELEASING.md)"
       - name: Publish the shelf apps
         if: env.HAS_SITE_TOKEN == 'true'
         env:
           ORB_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN }}
-        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$GITHUB_REF_NAME"
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/signed/apps"
+
+  # Test mode (§7.1): the same command, dry-run only, with no environment and no token.
+  apps-dry-run:
+    needs: [preflight, sign-embeds, seal]
+    if: needs.preflight.outputs.mode == 'test'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-embeds
+          path: ${{ runner.temp }}/signed
+      - name: Dry-run the shelf publish
+        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/signed/apps" --dry-run

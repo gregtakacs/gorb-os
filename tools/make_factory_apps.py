@@ -6,15 +6,20 @@ with an app.json is an app; the ones whose manifest says "shelf": true are writt
 into ``tools/orb-manager/apps/``, which the hub compiles in and seeds every user's
 library from. Each container goes through apps/sdk/orbsdk.py, the same build and the
 same writer (``orbapp.write_container``) an app outside this tree uses, so folding an
-app in is copying its directory into apps/. Run it and commit the result whenever a
-shelf container changes:
+app in is copying its directory into apps/.
 
-    python3 tools/make_factory_apps.py
+    python3 tools/make_factory_apps.py              # the embed path (make apps, make embeds)
+    python3 tools/make_factory_apps.py --out DIR    # DIR instead (make dev: dist/dev/apps)
+    python3 tools/make_factory_apps.py --check      # the embed path against its sources
 
-The sentinel lint (tools/host_orbapp_install_test.py) re-runs this module in
---check mode and byte-compares, the same freshness rule ``bake_clock.py`` serves
-for the clock themes, so a hand-edit of a seed file is a lint failure and never
-a silently-stale app.
+Since the release flow (docs/specs/release-flow-design.md §4) the embed path is a gitignored
+build output: nothing is committed, `make embeds` fills it locally and the release's own
+`shelf` job in CI. --check holds what is there to the sources: each shelf container must
+equal a fresh build (the body under a release-key trailer, when the release signed it), and
+that build must equal a SECOND build of a copy of the app in a temporary directory — the
+reproducibility claim the old byte-compare against a committed file stood for, now made
+directly. A stray .orbapp no source and no vendored.json row explains is refused, and so is
+an unreleased ("shelf": false) app on the shelf.
 
 Deterministic by construction: the two containers carry no art, no code, and no
 timestamps beyond ``baked_ms`` — which is pinned to a constant so a rebuild of
@@ -29,7 +34,9 @@ the release key's (tools/vendored_apps.py release_body).
 """
 import importlib.util
 import os
+import shutil
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("orbapp", os.path.join(HERE, "orbapp.py"))
@@ -136,47 +143,88 @@ def main():
         print("wrote unreleased %s to %s" % (", ".join(held), dest))
         return 0
     if "--check" in args:
-        rc = 0
-        for slug in held:
-            if os.path.exists(os.path.join(OUT_DIR, slug + ".orbapp")):
-                sys.stderr.write("%s.orbapp is unreleased and must not ship on the shelf\n" % slug)
-                rc = 1
-        # a committed container is the build, unsigned or as the release signed it: the body
-        # under a release-key trailer is what is held to the source (vendored_apps.release_body)
-        root = os.path.normpath(os.path.join(HERE, os.pardir))
-        for slug, blob in files.items():
-            path = os.path.join(OUT_DIR, slug + ".orbapp")
-            have = open(path, "rb").read() if os.path.exists(path) else b""
-            try:
-                have = vendored_apps.release_body(have, "%s.orbapp" % slug, root)
-            except vendored_apps.VendorError as e:
-                sys.stderr.write("refused: %s\n" % e)
-                rc = 1
-                continue
-            if have != blob:
-                sys.stderr.write("%s.orbapp is stale — run tools/make_factory_apps.py\n" % slug)
-                rc = 1
-        # the vendored half: every shelf file no source here builds needs its row, and every
-        # row its file, its sha256, its stamp and a clean read (held apps are refused above)
-        bad = vendored_apps.verify(root, set(files) | set(held))
-        for b in bad:
-            sys.stderr.write("refused: %s\n" % b)
-            rc = 1
-        if rc == 0:
-            rows = vendored_apps.load(root)
-            print("seed containers fresh (%d containers: %s)%s"
-                  % (len(files), ", ".join("%s %d B" % (k, len(v)) for k, v in files.items()),
-                     "; vendored %d: %s" % (len(rows), ", ".join("%s %s" % (r["slug"], r["version"]) for r in rows))
-                     if rows else "; vendored none"))
-        return rc
-    os.makedirs(OUT_DIR, exist_ok=True)
+        return check(files, held)
+    out = OUT_DIR
+    if "--out" in args:
+        i = args.index("--out")
+        if len(args) != 2 or i != 0 or args[1].startswith("--"):
+            sys.stderr.write("usage: make_factory_apps.py [--out DIR | --check | --unreleased DIR]\n")
+            return 2
+        out = args[i + 1]
+    elif args:
+        sys.stderr.write("usage: make_factory_apps.py [--out DIR | --check | --unreleased DIR]\n")
+        return 2
+    os.makedirs(out, exist_ok=True)
     for slug, blob in files.items():
-        with open(os.path.join(OUT_DIR, slug + ".orbapp"), "wb") as f:
+        with open(os.path.join(out, slug + ".orbapp"), "wb") as f:
             f.write(blob)
+    rel = os.path.relpath(out, os.path.join(HERE, os.pardir))
     print("wrote %s: %s"
-          % (os.path.relpath(OUT_DIR, os.path.join(HERE, os.pardir)),
+          % (out if rel.startswith(os.pardir) else rel,
              ", ".join("%s %s %d B" % (k, orbapp.parse_header(v)["version"], len(v)) for k, v in files.items())))
     return 0
+
+
+def second_build(slugs):
+    """slug -> container bytes, each built from a copy of apps/<slug>/ (its build/ left out) in a
+    temporary directory: the same sources at another path, so a build that leaks its location,
+    a clock or a stale build/ product into the bytes differs here."""
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="factory-second-") as td:
+        for slug in slugs:
+            src = os.path.join(APPS_DIR, slug)
+            dst = os.path.join(td, "apps", slug)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("build", "__pycache__"))
+            m = orbsdk.manifest(dst)
+            out[slug] = orbsdk.container(dst, editor=editor_region(slug, m))
+    return out
+
+
+def check(files, held):
+    """--check: see the module docstring. Returns the exit code."""
+    rc = 0
+    for slug in held:
+        if os.path.exists(os.path.join(OUT_DIR, slug + ".orbapp")):
+            sys.stderr.write("%s.orbapp is unreleased and must not ship on the shelf\n" % slug)
+            rc = 1
+    # an embedded container is the build, unsigned or as the release signed it: the body
+    # under a release-key trailer is what is held to the source (vendored_apps.release_body)
+    root = os.path.normpath(os.path.join(HERE, os.pardir))
+    for slug, blob in files.items():
+        path = os.path.join(OUT_DIR, slug + ".orbapp")
+        if not os.path.exists(path):
+            sys.stderr.write("tools/orb-manager/apps/%s.orbapp is missing — run make embeds (or make apps)\n" % slug)
+            rc = 1
+            continue
+        have = open(path, "rb").read()
+        try:
+            have = vendored_apps.release_body(have, "%s.orbapp" % slug, root)
+        except vendored_apps.VendorError as e:
+            sys.stderr.write("refused: %s\n" % e)
+            rc = 1
+            continue
+        if have != blob:
+            sys.stderr.write("%s.orbapp is stale — run make apps (or make embeds)\n" % slug)
+            rc = 1
+    again = second_build(sorted(files))
+    for slug, blob in files.items():
+        if again[slug] != blob:
+            sys.stderr.write("%s.orbapp is not reproducible: a second build of the same sources in a "
+                             "temporary directory differs (%d B vs %d B)\n" % (slug, len(again[slug]), len(blob)))
+            rc = 1
+    # the vendored half: every shelf file no source here builds needs its row, and every
+    # row its file, its sha256, its stamp and a clean read (held apps are refused above)
+    bad = vendored_apps.verify(root, set(files) | set(held))
+    for b in bad:
+        sys.stderr.write("refused: %s\n" % b)
+        rc = 1
+    if rc == 0:
+        rows = vendored_apps.load(root)
+        print("seed containers fresh and reproducible (%d containers: %s)%s"
+              % (len(files), ", ".join("%s %d B" % (k, len(v)) for k, v in files.items()),
+                 "; vendored %d: %s" % (len(rows), ", ".join("%s %s" % (r["slug"], r["version"]) for r in rows))
+                 if rows else "; vendored none"))
+    return rc
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@
 #   make check          every check that needs no board: host suites, apps, hub, editor
 #   make firmware       idf.py build (needs ESP-IDF v5.4 sourced: . ~/esp/esp-idf/export.sh)
 #   make apps           re-bake the shelf apps into tools/orb-manager/apps/
+#   make embeds         fill the hub's gitignored embed paths: firmware, shelf apps, themes (EMBED_FROM=DIR)
+#   make dev            a dev build into dist/dev/: firmware and shelf apps (APP=slug, SIGN_KEY=path outside the repo)
 #   make hub            build tools/orb-manager/bin/orb-manager for this machine
 #   make sdk            write build/orb-sdk-<version>.tar.gz, the standalone app SDK
 #   make dist           the hub's release archives (unsigned), into tools/orb-manager/bin/dist/
@@ -45,9 +47,13 @@ BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # so every stage of a run shares this one writable dir under the host's uid.
 BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
-.PHONY: check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
+.PHONY: embeds dev check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
-check: check-host check-apps check-hub check-editor
+## check fills the embeds first (build outputs since the release flow: make embeds), then runs
+## every gate over them; CI's jobs call the same gates on the shelf/firmware jobs' artifacts.
+check:
+	@$(MAKE) --no-print-directory embeds || { echo 'check: the embeds could not be filled (the refusals above say why); fix that and rerun, or run make embeds alone'; exit 1; }
+	@$(MAKE) --no-print-directory check-host check-apps check-hub check-editor
 	@echo 'check: host suites, apps, hub and editor all green'
 
 ## check-sandbox: the gate a delegate worker runs, in .delegate/Dockerfile's image.
@@ -68,6 +74,8 @@ check-sandbox:
 	  else grep -E 'error:|undefined reference|ninja: build stopped' $(SANDBOX_LOG) | head -30; exit 1; fi; \
 	  $(PYTHON) tools/stack_budget.py build || exit 1; \
 	else echo "SKIP firmware build: no ESP-IDF (IDF_PATH unset)"; fi
+	@# the hub's embeds are build outputs (release-flow-design §4): fill them before a suite reads one
+	@$(MAKE) --no-print-directory embeds || { echo 'check-sandbox: the embeds could not be filled (the refusals above say why); fix that and rerun, or run make embeds alone'; exit 1; }
 	@fail=0; for t in tools/host_*_test.py; do b=$${t#tools/}; \
 	  case " $(SANDBOX_SKIP) " in *" $$b "*) echo "SKIP $$t: $$($(MAKE) -s --no-print-directory sandbox-why-$$b)"; continue;; esac; \
 	  if $(PYTHON) $$t >$(SANDBOX_LOG) 2>&1; then echo "ok   $$t"; \
@@ -75,9 +83,9 @@ check-sandbox:
 	    tail -5 $(SANDBOX_LOG); fail=1; fi; \
 	done; exit $$fail
 	tools/orb_version.sh --self-test
-	@# the hub's bundle guard compares the committed firmware bundle with build/; a slice that
+	@# the hub's bundle guard compares the embedded firmware bundle with build/; a slice that
 	@# changes main/ always differs until the ship step repacks it, so the guard is off here only
-	@echo "SKIP hub bundle guard: a slice that changes main/ differs from the committed bundle until its ship step runs make -C tools/orb-manager firmware; make check arms it"
+	@echo "SKIP hub bundle guard: a slice that changes main/ differs from the embedded bundle until its ship step runs make -C tools/orb-manager firmware; make check arms it"
 	$(MAKE) --no-print-directory check-apps check-editor
 	$(MAKE) --no-print-directory -C tools/orb-manager check BUILD_DIR=/nonexistent
 	@echo 'check-sandbox: green apart from the named skips; the host runs `make check` in full'
@@ -119,16 +127,18 @@ check-apps: check-closed
 	$(PYTHON) tools/check_app_versions.py
 
 ## check-closed: no source of a vendored (closed) app in the working tree (apps-split-design
-## §4.4). CI also runs it over every commit of a push or pull request (--range), and
+## §4.4), and no built binary in a tracked path (tools/check_no_binaries.py, release-flow-design
+## §5). CI also runs them over every commit of a push or pull request (--range), and
 ## `make hooks` runs that before a push leaves this clone.
 check-closed:
 	$(PYTHON) tools/check_closed_paths.py
+	$(PYTHON) tools/check_no_binaries.py
 
 ## hooks: enable this repository's git hooks in this clone (tools/git-hooks/pre-push runs the
-## closed-path guard over every commit a push sends)
+## closed-path and no-binaries guards over every commit a push sends)
 hooks:
 	git config core.hooksPath tools/git-hooks
-	@echo 'hooks: core.hooksPath is tools/git-hooks (pre-push runs tools/check_closed_paths.py)'
+	@echo 'hooks: core.hooksPath is tools/git-hooks (pre-push runs tools/check_closed_paths.py and tools/check_no_binaries.py)'
 
 ## check-hub: the hub's Go suite, vet, every release platform, the vendored runtime
 check-hub:
@@ -332,6 +342,28 @@ firmware:
 
 apps:
 	$(PYTHON) tools/make_factory_apps.py
+
+## embeds: fill Orb Manager's embed paths (tools/make_embeds.py; release-flow-design §11.4) — the
+## firmware bundle, the in-tree shelf apps (make apps), the vendored apps and themes by their pins
+## (vendor_app.py --fetch-pinned from the public mirror; ORB_VENDOR_MIRROR overrides it) and the
+## in-tree themes (make rebake-shelf where Docker is, else the reference release's). They are
+## gitignored build outputs, never committed. EMBED_FROM=DIR takes DIR's firmware/, apps/ and
+## themes/ files first (make dev writes dist/dev). No token is needed.
+EMBED_FROM ?=
+embeds:
+	$(PYTHON) tools/make_embeds.py $(if $(EMBED_FROM),--from "$(EMBED_FROM)")
+
+## dev: a development build, never committed (tools/make_dev.py; release-flow-design §11): idf.py
+## build + pack when ESP-IDF is exported, and the in-tree shelf apps, into the gitignored dist/dev/,
+## every name carrying -dev-<git describe>. APP=slug builds that one app and no firmware.
+## SIGN_KEY=path signs every output with tools/orbsign.py (ruled: the release key, so a test build
+## installs without developer mode); a key path inside the repository, and a key whose id is not one
+## of KEYS_DIR/release/*.pem's (keys/ by default), are refused before anything is built.
+APP ?=
+SIGN_KEY ?=
+KEYS_DIR ?=
+dev:
+	$(PYTHON) tools/make_dev.py $(if $(APP),--app "$(APP)") $(if $(SIGN_KEY),--sign-key "$(SIGN_KEY)") $(if $(KEYS_DIR),--keys-dir "$(KEYS_DIR)")
 
 hub:
 	$(MAKE) -C tools/orb-manager manager

@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""host_check_app_versions_test.py — ruling 39 without committed bytes (release-flow-design §4.3).
+
+Run:  python3 tools/host_check_app_versions_test.py
+Exit 0 = every case ok; the suite stops at the first FAIL.
+
+tools/check_app_versions.py measures HEAD against the newest vX.Y.Z tag. Since the release flow
+the tree commits no shelf file, so the reference's bytes come from that release's
+orb-shelf-<ref>.zip (--shelf-ref DIR, an unpacked copy, written here by the real
+tools/orb-manager/packaging/orb-shelf.py) or, for every tag before the switch, from git history; the
+firmware is held by its sources. Each case runs the real tool in a throw-away git root (the tools
+under test copied in, a stand-in vendored app written by tools/orbapp.py, no in-tree app):
+
+  * via orb-shelf: unchanged bytes pass; changed bytes under the same version are refused; a
+    raised version passes; a lowered one is refused; a shelf dir of another tag, a tampered
+    file and a missing shelf.json are refused;
+  * via git history (a tag that still committed its container, format 1 manifest): unchanged
+    bytes pass, changed bytes under the same version are refused;
+  * the firmware: a change under main/ with version.txt unraised is refused, raised passes, a
+    docs-only change passes;
+  * no release tag reachable is refused in words.
+(tools/host_vendored_shelf_test.py holds the vendored-row cases across the apps split.)
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import orbapp                       # noqa: E402
+
+TOOLS = ("check_app_versions.py", "make_factory_apps.py", "vendored_apps.py", "orbapp.py", "release_bundle_check.py")
+SLUG = "standin"
+COMMIT = "ab" * 20
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+N = [0]
+MANIFEST = "tools/orb-manager/apps/vendored.json"
+
+
+def ok(case, cond, detail=""):
+    if not cond:
+        print("FAIL  %s%s" % (case, (" — " + str(detail)[-600:]) if detail else ""))
+        print("      (%d assertions passed before it)" % N[0])
+        sys.exit(1)
+    N[0] += 1
+    print("ok    %s" % case)
+
+
+def run(cmd, cwd):
+    r = subprocess.run(cmd, cwd=cwd, env=GIT_ENV, capture_output=True, text=True, timeout=300)
+    return r.returncode, r.stdout + r.stderr
+
+
+def git(d, *args):
+    rc, out = run(["git"] + list(args), d)
+    assert rc == 0, out
+
+
+def check(d, *args):
+    return run([sys.executable, "tools/check_app_versions.py"] + list(args), d)
+
+
+def passes(case, rc_out, needle=""):
+    rc, out = rc_out
+    ok(case, rc == 0 and needle in out, "rc %d:\n%s" % (rc, out))
+
+
+def refused(case, rc_out, needle):
+    rc, out = rc_out
+    ok(case, rc == 1 and needle in out, "rc %d, wanted %r in:\n%s" % (rc, needle, out))
+
+
+def blob(work, version, title="Stand-in"):
+    d = tempfile.mkdtemp(dir=work)
+    p = os.path.join(d, SLUG + ".orbapp")
+    orbapp.write_container(p, SLUG, title, version=version, serial=orbapp.serial_of_version(version))
+    return open(p, "rb").read()
+
+
+def row(data, version):
+    return {"slug": SLUG, "version": version, "sha256": hashlib.sha256(data).hexdigest(),
+            "release": "%s-%s" % (SLUG, version), "commit": COMMIT, "mirror": "%s-%s.orbapp" % (SLUG, version),
+            "notices": None, "editor_modules": [], "licence": "x", "os_min": None}
+
+
+def put(d, rel, data):
+    p = os.path.join(d, *rel.split("/"))
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+
+
+def pin(d, data, version):
+    put(d, MANIFEST, json.dumps({"format": 2, "apps": [row(data, version)]}))
+
+
+def make_root(work, name):
+    d = os.path.join(work, name)
+    os.makedirs(os.path.join(d, "tools"))
+    for t in TOOLS:
+        shutil.copyfile(os.path.join(HERE, t), os.path.join(d, "tools", t))
+    shutil.copytree(os.path.join(ROOT, "apps", "sdk"), os.path.join(d, "apps", "sdk"))
+    put(d, "version.txt", "v1.0.0\n")
+    put(d, "main/main.c", "int main;\n")
+    put(d, ".gitignore", "__pycache__/\n")
+    git(d, "init", "-q", "-b", "main")
+    git(d, "config", "core.hooksPath", "/dev/null")
+    return d
+
+
+def commit(d, msg, tag=None):
+    git(d, "add", "-A")
+    git(d, "commit", "-qm", msg)
+    if tag:
+        git(d, "tag", tag)
+
+
+def shelf_ref(work, name, tag, data):
+    """An unpacked orb-shelf-<tag>.zip carrying `data` as the stand-in, by the real packer."""
+    src = os.path.join(work, name + "-src")
+    put(src, "apps/%s.orbapp" % SLUG, data)
+    put(src, "themes/x-scope.orbtheme", b"theme")
+    out = os.path.join(work, name + "-zip")
+    rc, txt = run([sys.executable, os.path.join(HERE, "orb-manager", "packaging", "orb-shelf.py"), tag, out,
+                   os.path.join(src, "apps"), os.path.join(src, "themes")], ROOT)
+    assert rc == 0, txt
+    dest = os.path.join(work, name)
+    zipfile.ZipFile(os.path.join(out, "orb-shelf-%s.zip" % tag)).extractall(dest)
+    return dest
+
+
+def main():
+    work = tempfile.mkdtemp(prefix="app-versions-")
+    try:
+        cases(work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("%d assertions ok" % N[0])
+    print("ALL PASS")
+    return 0
+
+
+def cases(work):
+    a = blob(work, "v1.0.0")
+    b = blob(work, "v1.0.0", title="Other bytes")
+    c = blob(work, "v1.0.1")
+    old = blob(work, "v0.9.9")
+
+    # 1. no release tag
+    d = make_root(work, "notag")
+    pin(d, a, "v1.0.0")
+    commit(d, "no tag yet")
+    refused("no vX.Y.Z tag reachable", check(d), "no vX.Y.Z release tag is reachable")
+
+    # 2. via orb-shelf: the reference release committed no shelf file
+    d = make_root(work, "shelf")
+    pin(d, a, "v1.0.0")
+    commit(d, "v1.0.0, released by CI", "v1.0.0")
+    ref = shelf_ref(work, "ref1", "v1.0.0", a)
+    passes("unchanged bytes pass via orb-shelf", check(d, "--shelf-ref", ref), "bytes from orb-shelf-v1.0.0.zip")
+    pin(d, b, "v1.0.0")
+    refused("changed bytes under the same version are refused via orb-shelf", check(d, "--shelf-ref", ref),
+            "%s (vendored) changed since v1.0.0 but its version is v1.0.0" % SLUG)
+    pin(d, c, "v1.0.1")
+    passes("a raised version passes", check(d, "--shelf-ref", ref))
+    pin(d, old, "v0.9.9")
+    refused("a lowered version is refused", check(d, "--shelf-ref", ref), "its version is v0.9.9")
+    pin(d, a, "v1.0.0")
+    refused("a shelf dir of another release", check(d, "--shelf-ref", shelf_ref(work, "ref2", "v0.9.0", a)),
+            "is the shelf of v0.9.0, and the reference release is v1.0.0")
+    tampered = shelf_ref(work, "ref3", "v1.0.0", a)
+    put(tampered, SLUG + ".orbapp", b)
+    refused("a shelf dir whose file is not the release's", check(d, "--shelf-ref", tampered), "not the release's file")
+    os.remove(os.path.join(tampered, "shelf.json"))
+    refused("a shelf dir with no shelf.json", check(d, "--shelf-ref", tampered), "shelf.json does not read")
+
+    # 3. via git history: a tag of the committed-file era (container + format 1 row)
+    d = make_root(work, "history")
+    put(d, "tools/orb-manager/apps/%s.orbapp" % SLUG, a)
+    put(d, MANIFEST, json.dumps({"format": 1, "apps": [{"slug": SLUG, "version": "v1.0.0",
+         "sha256": hashlib.sha256(a).hexdigest(), "source": "x", "licence": "x", "os_min": None}]}))
+    commit(d, "v1.0.0, the shelf committed", "v1.0.0")
+    os.remove(os.path.join(d, "tools", "orb-manager", "apps", SLUG + ".orbapp"))
+    pin(d, a, "v1.0.0")
+    passes("unchanged bytes pass via git history", check(d), "bytes from git history")
+    pin(d, b, "v1.0.0")
+    refused("changed bytes under the same version are refused via git history", check(d),
+            "%s (vendored) changed since v1.0.0 but its version is v1.0.0" % SLUG)
+    pin(d, a, "v1.0.0")
+
+    # 4. the firmware, by its sources
+    put(d, "docs/notes.md", "a docs change\n")
+    passes("a change outside the firmware sources passes", check(d))
+    put(d, "main/main.c", "int main = 1;\n")
+    refused("a firmware source change under the same version.txt", check(d),
+            "firmware sources (main components")
+    put(d, "version.txt", "v1.0.1\n")
+    passes("and passes once version.txt is raised", check(d))
+    commit(d, "v1.0.1 sources")
+    passes("committed, it still passes against the reference", check(d))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

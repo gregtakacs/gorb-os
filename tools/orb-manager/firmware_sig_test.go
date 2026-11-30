@@ -127,9 +127,10 @@ func bundleZipMember(t *testing.T, blob []byte, name string) []byte {
 // describes, with the short key id the words file's {key} placeholder is fed.
 func TestBuildPayloadCarriesTheSignatureOfWhatIsLoaded(t *testing.T) {
 	s := newHub()
-	b, err := firmware.BuiltIn()
+	blob, short := releaseSignedZip(t)
+	b, err := firmware.Load(blob, "release-signed")
 	if err != nil {
-		t.Fatalf("BuiltIn: %v", err)
+		t.Fatalf("Load: %v", err)
 	}
 	s.adoptFirmware(b)
 	payload, err := s.describeFirmware(nil)
@@ -138,10 +139,31 @@ func TestBuildPayloadCarriesTheSignatureOfWhatIsLoaded(t *testing.T) {
 	}
 	sig := sigOf(t, jsonKeys(t, payload))
 	if str(sig["state"]) != "release" {
-		t.Errorf("state = %q, want release: the shipped firmware is signed with the release key", sig["state"])
+		t.Errorf("state = %q, want release: the loaded firmware is signed with a trusted release key", sig["state"])
 	}
-	if str(sig["short"]) != "6f4d9937…a513d1" {
-		t.Errorf("short = %q, want the release-2026 id cut for the panel", sig["short"])
+	if str(sig["short"]) != short {
+		t.Errorf("short = %q, want %q, the signing key's id cut for the panel", sig["short"], short)
+	}
+}
+
+// The same panel for an image with no signature sector at all.
+func TestBuildPayloadOfAnUnsignedBundleSaysUnsigned(t *testing.T) {
+	s := newHub()
+	b, err := firmware.Load(unsignedZip(t), "unsigned")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	s.adoptFirmware(b)
+	payload, err := s.describeFirmware(nil)
+	if err != nil {
+		t.Fatalf("describeFirmware: %v", err)
+	}
+	sig := sigOf(t, jsonKeys(t, payload))
+	if str(sig["state"]) != "unsigned" {
+		t.Errorf("state = %q, want unsigned for an image with no signature sector", sig["state"])
+	}
+	if str(sig["short"]) != "" {
+		t.Errorf("short = %q, want none: an unsigned image names no key", sig["short"])
 	}
 }
 
@@ -163,22 +185,35 @@ func TestBuildPayloadWithoutFirmwareSaysUnsigned(t *testing.T) {
 // a firmware loaded tells the user how it is signed.
 func TestUploadAndResetAnswerWithTheSignature(t *testing.T) {
 	s := newHub()
-	code, resp := uploadBundle(t, s, "upload-me.zip", builtInZip(t))
+	blob, _ := releaseSignedZip(t)
+	code, resp := uploadBundle(t, s, "upload-me.zip", blob)
 	if code != http.StatusOK || resp["ok"] != true {
 		t.Fatalf("upload rejected: %d %v", code, resp)
 	}
 	if got := str(sigOf(t, resp)["state"]); got != "release" {
-		t.Errorf("upload answer says %q, want release for the shipped firmware", got)
+		t.Errorf("upload answer says %q, want release for a bundle a trusted release key signed", got)
 	}
 
+	code, resp = uploadBundle(t, s, "unsigned.zip", unsignedZip(t))
+	if code != http.StatusOK || resp["ok"] != true {
+		t.Fatalf("unsigned upload rejected: %d %v", code, resp)
+	}
+	if got := str(sigOf(t, resp)["state"]); got != "unsigned" {
+		t.Errorf("upload answer says %q, want unsigned for an image with no signature sector", got)
+	}
+
+	// The reset puts the built-in bundle back: release-signed on a release build, TEST-ONLY
+	// signed (other-key) on a release workflow test run, this build's own unsigned firmware
+	// otherwise.
+	want := builtInSignature(t)
 	rec := httptest.NewRecorder()
 	s.handleFirmwareReset(rec, httptest.NewRequest(http.MethodPost, "/api/firmware/reset", nil))
 	var staged map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &staged); err != nil {
 		t.Fatalf("staged answer is not json: %v (%s)", err, rec.Body)
 	}
-	if got := str(sigOf(t, staged)["state"]); got != "release" {
-		t.Errorf("the answer after a reset says %q, want release for the firmware just put up", got)
+	if got := str(sigOf(t, staged)["state"]); got != want {
+		t.Errorf("the answer after a reset says %q, want %s for the built-in firmware just put up", got, want)
 	}
 }
 
@@ -197,6 +232,88 @@ func TestUploadOfAnOtherKeyBundleReportsOtherKey(t *testing.T) {
 	}
 }
 
+// --- the fixtures: one image, three signature states ----------------------------
+
+// shortID is the panel's cut of a key id: the first eight and the last six hex digits.
+func shortID(id string) string { return id[:8] + "…" + id[len(id)-6:] }
+
+// builtInSignature is what the embedded bundle's signature should read as, worked out with
+// this file's own reading of the format rather than the parser under test: "release" for a
+// sector whose key is one of keys/release/'s, "other-key" for a sector by any other key (a
+// release workflow test run embeds a TEST-ONLY-signed bundle), "unsigned" for none (a dev or
+// CI build's own firmware). ORB_RELEASE_SIGNED=1 (a release build) makes anything but
+// "release" a failure.
+func builtInSignature(t *testing.T) string {
+	t.Helper()
+	app := bundleZipMember(t, builtInZip(t), "images/gorb-os.bin")
+	off := sbImageLen(t, app)
+	aligned := (off + sbSector - 1) &^ (sbSector - 1)
+	state := "unsigned"
+	if len(app) == aligned+sbSector {
+		// the first block's modulus and exponent (n at 36, little-endian; e at 420), as the
+		// key id tools/orbsign.py prints: sha256 of the DER SubjectPublicKeyInfo
+		blk := app[aligned : aligned+1216]
+		le := blk[36 : 36+384]
+		be := make([]byte, len(le))
+		for i := range le {
+			be[i] = le[len(le)-1-i]
+		}
+		pub := &rsa.PublicKey{N: new(big.Int).SetBytes(be), E: int(binary.LittleEndian.Uint32(blk[420:]))}
+		spki, err := x509.MarshalPKIXPublicKey(pub)
+		if err != nil {
+			t.Fatalf("the built-in bundle's signature block holds no usable key: %v", err)
+		}
+		sum := sha256.Sum256(spki)
+		state = "other-key"
+		if releaseKeyIDs(t)[hex.EncodeToString(sum[:])] {
+			state = "release"
+		}
+	}
+	if os.Getenv("ORB_RELEASE_SIGNED") == "1" && state != "release" {
+		t.Fatalf("ORB_RELEASE_SIGNED=1, and the built-in bundle reads %s, not signed by a key in keys/release/", state)
+	}
+	return state
+}
+
+// releaseKeyIDs are the ids of keys/release/*.pem, read from the checkout.
+func releaseKeyIDs(t *testing.T) map[string]bool {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(repoFile(t, "keys", "release"), "*.pem"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no keys/release/*.pem: %v", err)
+	}
+	out := map[string]bool{}
+	for _, f := range files {
+		blk, _ := pem.Decode(readRepoFile(t, "keys", "release", filepath.Base(f)))
+		if blk == nil {
+			t.Fatalf("%s is not PEM", f)
+		}
+		sum := sha256.Sum256(blk.Bytes)
+		out[hex.EncodeToString(sum[:])] = true
+	}
+	return out
+}
+
+// releaseSignedZip is the built-in bundle signed by a trusted release key, with that key's
+// short id: the built-in as it is on a release build; otherwise the built-in re-signed with
+// TEST-ONLY-release-b, whose id is trusted for the length of the test.
+func releaseSignedZip(t *testing.T) ([]byte, string) {
+	t.Helper()
+	if builtInSignature(t) == "release" {
+		return builtInZip(t), shortID("6f4d993783ebadab926f361c5eaaf1c77a4633314325ac5b932406c46da513d1")
+	}
+	keyPath := repoFile(t, "tests", "fixtures", "keys", "private", "TEST-ONLY-release-b.pem")
+	key := mustFixtureKey(t, keyPath)
+	t.Cleanup(firmware.TrustKeyForTest(key.id, "test-only-release-b"))
+	return resignBuiltInZip(t, keyPath), shortID(key.id)
+}
+
+// unsignedZip is the built-in bundle with its app image cut at the packed image: no sector.
+func unsignedZip(t *testing.T) []byte {
+	t.Helper()
+	return rewriteApp(t, func(app []byte) []byte { return append([]byte{}, app[:sbImageLen(t, app)]...) })
+}
+
 // --- the fixture signer -------------------------------------------------------
 
 // resignBuiltInZip swaps the bundle's app image for the same bytes re-signed
@@ -204,22 +321,35 @@ func TestUploadOfAnOtherKeyBundleReportsOtherKey(t *testing.T) {
 // member left exactly as they shipped.
 func resignBuiltInZip(t *testing.T, keyPath string) []byte {
 	t.Helper()
+	return rewriteApp(t, func(app []byte) []byte { return resignImage(t, app, keyPath) })
+}
+
+// rewriteApp is the built-in bundle with its app image replaced by f(app). A bundle that
+// carries flash.json (the release file, and every bundle `make firmware` packs) has the app
+// image's sha256 and size rewritten there to describe the new bytes, as orbsign.py
+// sign-bundle does, so the reader's own member digest check still holds.
+func rewriteApp(t *testing.T, f func([]byte) []byte) []byte {
+	t.Helper()
 	const appMember = "images/gorb-os.bin"
 	blob := builtInZip(t)
 	zr, err := zip.NewReader(bytes.NewReader(blob), int64(len(blob)))
 	if err != nil {
 		t.Fatalf("read zip: %v", err)
 	}
+	app := f(bundleZipMember(t, blob, appMember))
 	var out bytes.Buffer
 	zw := zip.NewWriter(&out)
-	for _, f := range zr.File {
-		w, err := zw.Create(f.Name)
+	for _, zf := range zr.File {
+		w, err := zw.Create(zf.Name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data := bundleZipMember(t, blob, f.Name)
-		if f.Name == appMember {
-			data = resignImage(t, data, keyPath)
+		data := bundleZipMember(t, blob, zf.Name)
+		switch zf.Name {
+		case appMember:
+			data = app
+		case firmware.FlashJSONName:
+			data = describeApp(t, data, appMember, app)
 		}
 		if _, err := w.Write(data); err != nil {
 			t.Fatal(err)
@@ -231,13 +361,56 @@ func resignBuiltInZip(t *testing.T, keyPath string) []byte {
 	return out.Bytes()
 }
 
-// resignImage cuts the shipped app image at its packed header length, keeps the
-// image bytes, and puts a new sector on the end signed with keyPath.
+// describeApp rewrites every flash.json entry that names member so its sha256 and size
+// describe app; any other entry and every other field is left as it was.
+func describeApp(t *testing.T, raw []byte, member string, app []byte) []byte {
+	t.Helper()
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("flash.json: %v", err)
+	}
+	sum := sha256.Sum256(app)
+	n := 0
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if x["file"] == member {
+				x["sha256"] = hex.EncodeToString(sum[:])
+				if _, ok := x["size"]; ok {
+					x["size"] = len(app)
+				}
+				n++
+			}
+			for _, c := range x {
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	walk(doc)
+	if n == 0 {
+		t.Fatalf("flash.json names no %s", member)
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// resignImage cuts the app image at its packed header length, pads it with erased flash to
+// the sector boundary (as tools/orbsign.py does), and puts a new sector on the end signed
+// with keyPath. The input may be signed already or carry no sector at all.
 func resignImage(t *testing.T, app []byte, keyPath string) []byte {
 	t.Helper()
 	key := mustFixtureKey(t, keyPath)
 	off := sbImageLen(t, app)
-	image := append([]byte{}, app[:off]...)
+	aligned := (off + sbSector - 1) &^ (sbSector - 1)
+	image := append(append([]byte{}, app[:off]...), bytes.Repeat([]byte{0xFF}, aligned-off)...)
 	digest := sha256.Sum256(image)
 	sig, err := rsa.SignPSS(rand.Reader, key.priv, crypto.SHA256, digest[:],
 		&rsa.PSSOptions{SaltLength: sha256.Size})
@@ -272,8 +445,8 @@ func sbImageLen(t *testing.T, data []byte) int {
 		pos += 32
 	}
 	pos += ((pos + 1 + 15) &^ 15) - pos // the checksum byte, last, on a padded line
-	if pos > len(data) || len(data)-pos < sbSector {
-		t.Fatalf("fixture has %d bytes after the image, want at least one signature sector", len(data)-pos)
+	if pos > len(data) {
+		t.Fatalf("fixture image claims %d bytes, the file has %d", pos, len(data))
 	}
 	return pos
 }

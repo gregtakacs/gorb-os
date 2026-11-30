@@ -1,9 +1,11 @@
 # orb-manager — build the hub binary, the headless flasher, run checks.
 #
-# Nothing here needs esptool, Python, or a stub loader, nor an ESP-IDF build dir:
-# the hub ships its firmware as a committed bundle (make firmware) and the OS theme
-# runtime every app's editor builds with (web/runtime/: the dc-runtime, the theme
-# builder, and the vendored React/Babel/fonts), and both are compiled in. The web UI
+# Nothing here needs esptool, a stub loader, nor an ESP-IDF build dir: the hub compiles in
+# its firmware bundle, its shelf apps and themes (gitignored build outputs since the
+# release flow, docs/specs/release-flow-design.md §4: `make embeds` at the repo root fills
+# them, and the release's own CI jobs in a release) and the OS theme runtime every app's
+# editor builds with (web/runtime/: the dc-runtime, the theme builder, and the vendored
+# React/Babel/fonts). The web UI
 # is embedded at compile time (main.go //go:embed web), so editing web/ files and
 # rebuilding is all a "web build" means here.
 #
@@ -29,7 +31,7 @@ MODULE    := github.com/gregtakacs/gorb-os/tools/orb-manager
 VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release firmware-check vendor-runtime vendor-check release dist web runtimes winres usb-doc-test
+.PHONY: all build manager orbflash library test contract vet fmt check run desktop cdp reload flash windows win-test crosscheck clean firmware firmware-release embeds-present vendor-runtime vendor-check release dist web runtimes winres usb-doc-test
 
 all: test build
 
@@ -43,25 +45,25 @@ MANIFEST := flasher_args.json
 ## Dev convenience (docs/specs/bf-v191-bench-fixes-firmware.md, spec 21): a release
 ## builds its firmware once in the release workflow and embeds that build, so this
 ## target exists for the bench and for `make flash`, not to bless a release. It is
-## still what a manual `make release` from a checkout embeds, so a release TAG is
-## refused when its carried bundle is stale — cut it from a commit where this target
-## (via the packer's own route, see RELEASING.md step 1) is current, and check with
-## `make firmware-check`. The bundle is committed, so a plain `make build` needs no
-## ESP-IDF. The test suite refuses a bundle that disagrees with $(BUILD_DIR) when
-## ORB_BUILD_DIR is set, so a stale bundle cannot slip through unnoticed.
+## one of the sources `make embeds` takes the bundle from (a current build/ beats the
+## reference release's file). The bundle is a gitignored build output, never committed
+## (release-flow-design §4), so the A21.2 "committed bundle is stale" gate and its
+## `firmware-check` target are retired. The test suite refuses a bundle that disagrees with
+## $(BUILD_DIR) when ORB_BUILD_DIR is set, so a stale bundle cannot slip through unnoticed.
 ## A build stamped -dirty is refused; ALLOW_DIRTY=1 packs it for a bench build that
 ## is never committed.
 ##
 ## -flashjson (docs/specs/o0-design.md) projects the ESPHome layout into the bundle as
 ## flash.json, so the release asset this target prints is the identical member set the manager
-## ships: one pack, both names. The committed $(BUNDLE) keeps its name, so //go:embed and every
+## ships: one pack, both names. The embedded $(BUNDLE) keeps its name, so //go:embed and every
 ## test beside it is unchanged; the copy under $(BIN_DIR)/firmware is the same bytes, named for
 ## version.txt verbatim (docs/specs/o0-design.md's owner question: tag or file, with or without
 ## the v — the file, and the v kept) the way the SDK and web assets are named. Step 2's
 ## `firmware-release` target and packaging/orb-firmware.sh wrap this for the workflow.
 firmware:
 	@test -f $(BUILD_DIR)/flasher_args.json || { echo 'no $(BUILD_DIR)/flasher_args.json — run idf.py build first'; exit 1; }
-	$(GO) run ./cmd/orbpack -flashjson -build $(BUILD_DIR) -out $(BUNDLE)$(if $(ALLOW_DIRTY), -force)
+	@mkdir -p $(dir $(BUNDLE))   # a build output now: a fresh checkout has no bundle/ folder
+	$(GO) run -tags orbpack ./cmd/orbpack -flashjson -build $(BUILD_DIR) -out $(BUNDLE)$(if $(ALLOW_DIRTY), -force)
 	@mkdir -p $(BIN_DIR)/firmware; version=$$(cat $(REPO)/version.txt); \
 		cp $(BUNDLE) "$(BIN_DIR)/firmware/orb-firmware-$$version.zip"; \
 		echo "orb-firmware-$$version.zip"; \
@@ -81,16 +83,6 @@ firmware:
 firmware-release:
 	@version=$$(sed 's/-[0-9]*$$//' $(REPO)/version.txt); \
 	packaging/orb-firmware.sh "$$version" $(BIN_DIR)/firmware $(BUILD_DIR)
-
-## firmware-check: the spec 21 gates, on a laptop, before you tag. Proves the checker's
-## rules on a throwaway repo, then applies the tag gate (A21.2) to this checkout: the
-## committed bundle's stamp commit must not differ from HEAD on any firmware source
-## path. A release workflow run refuses that mismatch on the tag itself; running it
-## here first turns a refused tag into an un-pushed one.
-firmware-check:
-	@python3 $(REPO)/tools/release_bundle_check.py --self-test
-	@python3 $(REPO)/tools/release_bundle_check.py --stamp-check \
-	  --bundle $(BUNDLE) --ref HEAD
 
 ## library: mirror the two shelf kinds beside one built executable, the ladder rung
 ## library.go:libLadder names "beside the executable". This is the dev layout: a `make
@@ -113,7 +105,15 @@ endef
 library:
 	$(call LIB_COPY,$(BIN_DIR))
 
-manager:
+## embeds-present: the embed paths are build outputs (docs/specs/release-flow-design.md §4), not
+## committed files, and a go build with them empty fails on "pattern ... no matching files found".
+## manager, test and release check first and say what fills them.
+embeds-present:
+	@test -f $(BUNDLE) || { echo 'no $(BUNDLE): run make embeds (from the repo root)'; exit 1; }
+	@ls apps/*.orbapp >/dev/null 2>&1 || { echo 'no apps/*.orbapp: run make embeds (from the repo root)'; exit 1; }
+	@ls themes/*.orbtheme >/dev/null 2>&1 || { echo 'no themes/*.orbtheme: run make embeds (from the repo root)'; exit 1; }
+
+manager: embeds-present
 	@mkdir -p $(BIN_DIR)
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/orb-manager .
 	@echo "built $(BIN_DIR)/orb-manager $(VERSION)"
@@ -153,7 +153,7 @@ orbflash:
 ## names a real build dir, so a committed bundle that disagrees with the tree passed
 ## the whole suite silently. Arm it here whenever this clone has a build, and skip it
 ## cleanly where there is none — an end user's machine, and CI on a source checkout.
-test:
+test: embeds-present
 	@if [ -f "$(BUILD_DIR)/$(MANIFEST)" ]; then \
 	  echo "go test ./... — bundle guard armed against $(BUILD_DIR)"; \
 	  ORB_BUILD_DIR="$(BUILD_DIR)" $(GO) test -count=1 ./... ; \
@@ -253,7 +253,7 @@ LDFLAGS_GUI   := $(LDFLAGS) -H windowsgui
 RELEASE_DIR       ?= $(BIN_DIR)/release
 RELEASE_NAME      ?= orb-manager
 RELEASE_PLATFORMS ?= darwin/amd64 darwin/arm64 linux/amd64 windows/amd64
-release:
+release: embeds-present
 	@command -v sha256sum >/dev/null || { echo 'sha256sum is required to sign the release set'; exit 1; }
 	@rm -rf $(RELEASE_DIR)
 	@for p in $(RELEASE_PLATFORMS); do \

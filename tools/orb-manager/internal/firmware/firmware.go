@@ -21,7 +21,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -813,8 +812,8 @@ func ReleaseName(v string) (string, error) {
 	return fmt.Sprintf("orb-firmware-v%d.%d.%d.zip", parsed.Major, parsed.Minor, parsed.Patch), nil
 }
 
-//go:embed bundle/orb-firmware.zip
-var embedded []byte
+// embedded is the built-in bundle: bundle_embed.go compiles it in, bundle_packer.go (the
+// `orbpack` build tag) leaves it empty so the packer that writes it can build before it exists.
 
 // Release is the three facts about a firmware build that can be honestly compared:
 // what release it declares, when it was compiled and the digest of the ELF it came

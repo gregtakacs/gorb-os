@@ -627,8 +627,8 @@ pack() {
   # -flashjson is the point of the call: the release file carries the plan, the
   # embedded bundle is packed by `make firmware` with the same flag, and the two are
   # the same bytes (docs/specs/o0-1-flash-json.md).
-  (cd "$pkg" && GOFLAGS=${GOFLAGS:--buildvcs=false} "$go" run ./cmd/orbpack -build "$build" -out "$first" -flashjson) >/dev/null
-  (cd "$pkg" && GOFLAGS=${GOFLAGS:--buildvcs=false} "$go" run ./cmd/orbpack -build "$build" -out "$second" -flashjson) >/dev/null
+  (cd "$pkg" && GOFLAGS=${GOFLAGS:--buildvcs=false} "$go" run -tags orbpack ./cmd/orbpack -build "$build" -out "$first" -flashjson) >/dev/null
+  (cd "$pkg" && GOFLAGS=${GOFLAGS:--buildvcs=false} "$go" run -tags orbpack ./cmd/orbpack -build "$build" -out "$second" -flashjson) >/dev/null
 
   local sha1 sha2
   sha1=$(sha256sum "$first" | cut -d' ' -f1)

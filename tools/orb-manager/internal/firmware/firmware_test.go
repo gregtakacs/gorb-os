@@ -350,10 +350,18 @@ func TestBuiltInBundleIsReleasable(t *testing.T) {
 		t.Fatalf("built-in bundle is stamped %q, not a v<major>.<minor>.<patch> version", b.Version)
 	}
 	t.Logf("built-in bundle is stamped %s", b.Version)
+	// A release (ORB_RELEASE_VERSION set: the release workflow's stamp step) must embed a build
+	// of a clean, committed tree. Anywhere else the bundle is a gitignored dev embed, which
+	// `make embeds` may pack over uncommitted edits (release-flow-design §11.4): said, not failed.
+	want := os.Getenv("ORB_RELEASE_VERSION")
 	if v.Dirty || v.Commit == "" {
-		t.Errorf("built-in bundle is stamped %q: rebuild from a clean, committed tree and rerun make firmware", b.Version)
+		if want != "" {
+			t.Errorf("built-in bundle is stamped %q: rebuild from a clean, committed tree and rerun make firmware", b.Version)
+		} else {
+			t.Logf("built-in bundle is stamped %q: a dev embed, not releasable", b.Version)
+		}
 	}
-	if want := os.Getenv("ORB_RELEASE_VERSION"); want != "" && v.Declared() != want {
+	if want != "" && v.Declared() != want {
 		t.Errorf("built-in bundle declares %s, the release is %s: rebuild the firmware and rerun make firmware", v.Declared(), want)
 	}
 }

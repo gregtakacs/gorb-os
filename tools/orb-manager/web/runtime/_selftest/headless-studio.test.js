@@ -85,6 +85,7 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(S.topCrowded(barOf([el('st-crumb', 0, 300, [el('', 0, 100), el('', 110, 360)]), el('', 380, 400)])) === true, 'a crumb piece spilling out of the crumb is crowded');
   ok(S.topCrowded(barOf([el('', 0, 100), el('', 900, 1010)])) === true, 'a piece past the bar’s edge is crowded');
   ok(S.topCrowded(barOf([el('', 0, 100, [], { scrollWidth: 140 })])) === true, 'a word cut short is crowded');
+  ok(S.topCrowded(barOf([Object.assign(el('st-steps', 0, 1000, [el('', -40, 100), el('', 100, 1040)]), { tagName: 'NAV' })])) === true, 'tabs spilling past their row are crowded');
   ok(S.topCrowded(null) === false, 'no bar, nothing to measure');
   // N1 (v1.9.4, owner): the bar has no Go to menu: a goTo prop draws nothing (the list on the left
   // reaches every step, and its last row is Render)

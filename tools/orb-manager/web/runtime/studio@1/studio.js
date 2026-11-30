@@ -185,6 +185,10 @@
       if (!last && g.tagName !== 'NAV' && !/\bst-quiet\b/.test(g.className)) {
         if (first === null) first = gr; else if (gr.top >= first.bottom - 2) return true;
       }
+      if (g.tagName === 'NAV') {
+        // the tabs are centred: a row of them wider than the bar would spill off both ends
+        for (j = 0; j < g.children.length; j++) { var tr = seen(g.children[j]); if (tr && (tr.left < gr.left - 1 || tr.right > gr.right + 1)) return true; }
+      }
       if (g.tagName === 'NAV' || !/\bst-(crumb|acts|quiet)\b/.test(g.className)) { items.push({ el: g, r: gr }); continue; }
       // a group (the crumb, the acts, the quiet row): its pieces stay inside it, on one line
       var top = null;

@@ -245,6 +245,9 @@
         active: function (v) { return !v || !v.shows || v.shows === 'list'; },
         options: [['ok', NW('news.view.foot-ok'), NW('news.view.foot-ok-tip')], ['trouble', NW('news.view.foot-trouble'), NW('news.view.foot-trouble-tip')]] },
     ],
+    // the news pages (v1916-editors K3): the list, one opened story's card, the message; the kit
+    // draws them as the preview's Page switcher, and In turn plays them as a slide show
+    pages: { key: 'shows' },
     draw: draw,
     bake: function (d, o) { return B.bake(d, o); },
     // nothing on a news theme moves but the words the app writes: rows against the stage's cap

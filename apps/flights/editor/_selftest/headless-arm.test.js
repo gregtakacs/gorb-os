@@ -339,6 +339,10 @@ ok(JSON.parse(fs.readFileSync(path.join(ED, 'editor.json'), 'utf8')).schema === 
       keysOf(shown('arm', (d) => { d.arm = Object.assign(B.armOf('pointer', 8), { tail: 0 }); })).forEach((k) => held.add(k));
       keysOf(shown('arm', (d) => { d.arm = Object.assign(B.armOf('needle', 8), { tail: 0 }); })).forEach((k) => held.add(k));
     } else held = keysOf(shown(pane));
+    // v1916-editors: a row a ground, a family or a frame style alone draws is held under that one
+    if (pane === 'scope') B.GROUNDS.forEach((gr) => keysOf(shown('scope', (d) => { d.scope.ground = gr; })).forEach((k) => held.add(k)));
+    if (pane === 'planes') keysOf(shown('planes', (d) => { d.planes.family = 'custom'; d.planes.form = 'single'; })).forEach((k) => held.add(k));
+    if (pane === 'frames') keysOf(shown('frames', (d) => { d.frames.style = 'picture'; })).forEach((k) => held.add(k));
     T[pane].look.concat(T[pane].fine).forEach((k) => { if (!held.has(k)) missing.push(pane + ': ' + k); });
   });
   ok(!missing.length, 'every key of the depth table is a key a field of that step really carries', missing.slice(0, 6).join(', '));

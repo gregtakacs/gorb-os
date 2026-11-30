@@ -28,7 +28,7 @@ developers take:
 | Workflow | When | What |
 |---|---|---|
 | `release.yml` | a pushed tag `vX.Y.Z` / `vX.Y.Z-N` (mode `release`), `test-vX.Y.Z-N` (mode `test`), or Run workflow (mode `dry`) | preflight → firmware, shelf → sign-embeds → build → windows, macos → draft → seal (release-seal.yml) → apps |
-| `release-seal.yml` | called by `release.yml`; by hand after a late Mac | collect → seal → go-live |
+| `release-seal.yml` | started by `release.yml`'s `draft` (its own run, so its `seal` job gets the `release-signing` key; a called workflow did not, v1.9.14); by hand after a late Mac | collect → seal → go-live → apps |
 | `notarize.yml` | by hand, when Apple answered after the release run stopped waiting | attaches the stapled dmg to the **draft** |
 | `release-check.yml` | every published `v*` release (prereleases skipped), or by hand | the files against their sums and `.sig`; the firmware's signature and stamp |
 | `vendor.yml` | by hand, from `main`, per orb-apps release | mirrors one closed-app release onto the `vendored-shelf` prerelease |
@@ -63,14 +63,14 @@ What a tag release runs, job by job:
   `orb-shelf-<tag>.zip`.
 - **`windows` / `macos`** (environment `release`: no reviewer, `v*`/`test-v*` tags only): Azure and Apple signing.
 - **`draft`**: every file onto a **draft** release. No `sha256sums.txt` yet.
-- **`seal`** → `release-seal.yml`: `collect` downloads the draft's files; **`seal`**
+- **`seal`** → `release-seal.yml`, started by `draft` as its own run under Actions → release-seal: `collect` downloads the draft's files; **`seal`**
   (environment `release-signing`, you approve — **this approval publishes**) re-verifies the
   firmware and every `.orbapp` inside the `orb-shelf` zip, writes `sha256sums.txt` and signs it
   bound to the tag; `go-live` attaches the sums and `.sig`, holds the draft to them by GitHub's
   own digests, publishes, and holds the published release to them again (a failure after the
   flip turns it back into a draft), then starts `release-check.yml` on it by name (a release
   published with the run's own token raises no `published` run).
-- **`apps`** (environment `site`, you approve): the raised in-tree shelf apps to the site.
+- **`apps`** (in `release-seal.yml`, environment `site`): the raised in-tree shelf apps to the site, where they wait for the site's own app review.
 
 `release-check.yml` then runs on the `published` event: the files against `sha256sums.txt`,
 `verify-sums` against `keys/`, and the firmware's `verify-bundle` plus its stamp commit equal to

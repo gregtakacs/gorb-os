@@ -139,9 +139,9 @@ def case_pins(s):
 
 def case_key(s):
     refused(s, "the key named in a third job is refused",
-            [("release.yml", "      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}",
+            [("release-seal.yml", "      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}",
               "      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}\n      K: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}")],
-            "release.yml: job apps: names ORB_RELEASE_SIGNING_KEY")
+            "release-seal.yml: job apps: names ORB_RELEASE_SIGNING_KEY")
     refused(s, "the key in the build job is refused",
             [("release.yml", "      REUSED: ${{ needs.preflight.outputs.base != '' }}\n    defaults:",
               "      REUSED: ${{ needs.preflight.outputs.base != '' }}\n      KEY: ${{ secrets.ORB_RELEASE_SIGNING_KEY }}\n    defaults:")],
@@ -233,9 +233,10 @@ def case_everywhere(s):
             [("ci.yml", "on:\n  pull_request:\n", "on:\n  pull_request_target:\n")],
             "ci.yml: triggers on pull_request_target")
     refused(s, "secrets: inherit is refused",
-            [("release.yml", "    uses: ./.github/workflows/release-seal.yml\n",
-              "    uses: ./.github/workflows/release-seal.yml\n    secrets: inherit\n")],
-            "release.yml: job seal: secrets: inherit")
+            [("release.yml", "  apps-dry-run:\n",
+              "  seal-called:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/release-seal.yml\n"
+              "    secrets: inherit\n    with:\n      tag: x\n\n  apps-dry-run:\n")],
+            "release.yml: job seal-called: secrets: inherit")
     refused(s, "a job without its own permissions is refused",
             [("ci.yml", "    name: apps and SDK\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n",
               "    name: apps and SDK\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n")],

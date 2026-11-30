@@ -49,7 +49,15 @@ themes. The arm still runs only on a fresh slate, so it never refills an orb its
    }
    ```
    A test reads `tools/rebake_shelf.py` and holds every `Wears` to its `DEFAULTS` entry (regex on
-   the `DEFAULTS = {...}` line), so the two cannot drift.
+   the `DEFAULTS = {...}` line), so the two cannot drift. The test must accept BOTH shapes of
+   that line: today's `{"clock": "skeleton.orbtheme", ...}` and the shape a coming branch
+   (v1916-themes) lands, a list per app with the worn theme FIRST:
+   `{"clock": ["skeleton.orbtheme", "clock-phase.orbtheme"], "flights": ["flights-scope.orbtheme",
+   "flights-paper.orbtheme"], "news": ["news-scope.orbtheme", "news-paper.orbtheme"]}`. For a
+   list, `Wears` must equal its first entry, and every later entry must be what `secondTheme`
+   would pick when those files are in the stock (test both shapes on literal strings as well as
+   on the real file). Note `clock-phase.orbtheme` sorts before `skeleton.orbtheme`: item 2 is what
+   keeps a new orb wearing Skeleton; use these exact names in the fixture-theme tests.
 2. **The worn theme is the designated default.** `appTheme(slug)` picks, for a starter app, the
    library file named `Wears` when it is present, readable, not stale and themes that app;
    otherwise it falls back to today's rule (the first matching shelf theme by file name). For

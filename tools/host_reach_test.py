@@ -17,9 +17,16 @@ The lints then pin what a host build cannot see (main/net/orb_reach.c and its ca
     LAN firmware door, the bulk lane's uploads and every orb_jobs job hold the channel closed;
   - the session and check-in answers' `wait` reach the channel; the owner's switch is a menu row.
 
+Wake 2b, firmware step 1 (wake2b-design §2.1, §2.2): main/net/orb_studio_core.c, compiled verbatim
+beside orb_claim_core.c, writes "reach":<0|1> after freeKb in the session and check-in bodies and the
+check-in's "wake":"<reason>" echo (each read back by json.loads, under the site's 4096-byte cap at
+every offset of the themes' cut); the 404's code word is read into the verdict; and the glue's
+refusal word and echo (lifted verbatim from orb_reach.c) are kept, written and cleared as §2.2 says.
+
 Run:  python3 tools/host_reach_test.py              (rc 0 = pass)
       python3 tools/host_reach_test.py --mutations  (also prove the checks bite)
 """
+import json
 import os
 import re
 import subprocess
@@ -31,6 +38,8 @@ ROOT = os.path.dirname(HERE)
 NET = os.path.join(ROOT, "main", "net")
 CORE = os.path.join(NET, "orb_reach_core.c")
 JSON_C = os.path.join(ROOT, "main", "app", "orb_json.c")
+STUDIO_CORE = os.path.join(NET, "orb_studio_core.c")
+CLAIM_C = os.path.join(NET, "orb_claim_core.c")
 
 
 def P(*a):
@@ -193,6 +202,73 @@ int main(void)
     CK(b2, "verdict: a 200 that is not a wake is a failure, backed off");
     orb_reach_core_judge(404, "{}", 2, 0, 0, &v);
     CK(v.act == ORB_REACH_A_STOP, "verdict: 404 stops (the door is off, or this orb's switch)");
+
+    /* ---- wake 2b: the 404's word ---- */
+    w = "{\"error\":\"not_covered\",\"message\":\"The plan does not cover this.\"}";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_covered"), "code: a 404 {error:not_covered} stops, code not_covered");
+    w = "{\"code\":\"switched_off\"}";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "switched_off"), "code: a 404 {code:switched_off}");
+    w = "{\"error\":\"not_found\",\"code\":\"paused\",\"x\":{\"code\":\"switched_off\"}}";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "paused"), "code: code wins over error, a nested code is not the refusal's");
+    static char four_k[4097];
+    memset(four_k, 'a', 4096); four_k[4096] = 0;
+    orb_reach_core_judge(404, four_k, 4096, 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: 4 kB of a -> not_found");
+    w = "{\"code\":null}";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: {code:null} -> not_found");
+    w = "{\"code\":\"../../etc/passwd\"}";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: {code:../../etc/passwd} is outside the grammar -> not_found");
+    orb_reach_core_judge(404, NULL, 0, 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: no body at all -> not_found");
+    orb_reach_core_judge(404, "", 0, 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: an empty body -> not_found");
+    w = "{\"code\":\"paused\",\"pad\":\"aaaa";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: a body cut short (too big, kept to 512 B) -> not_found");
+    w = "{\"code\":\"\",\"error\":7}";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: an empty code, a number error -> not_found");
+    w = "[\"not_covered\"]";
+    orb_reach_core_judge(404, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && !strcmp(v.code, "not_found"), "code: not an object -> not_found");
+    {
+        char body[400];
+        int k2 = snprintf(body, sizeof body, "{\"code\":\"");
+        memset(body + k2, 'x', 300); k2 += 300;
+        snprintf(body + k2, sizeof body - (size_t)k2, "\",\"error\":\"paused\"}");
+        orb_reach_verdict_t vv;
+        memset(&vv, 0x5a, sizeof vv);
+        orb_reach_core_judge(404, body, strlen(body), 0, 0, &vv);
+        int xs = 1;
+        for (int i = 0; i < ORB_REACH_CODE_MAX; i++) if (vv.code[i] != 'x') xs = 0;
+        CK(vv.act == ORB_REACH_A_STOP && xs && vv.code[ORB_REACH_CODE_MAX] == 0 && strlen(vv.code) == 23 &&
+           vv.reason[0] == 0 && vv.site_ms == -1 && vv.wait_ms == 0,
+           "code: a 300-char code fills to 23 chars and a NUL, the verdict's other fields untouched");
+        k2 = snprintf(body, sizeof body, "{\"code\":\"");
+        memset(body + k2, '.', 300); k2 += 300;   /* as long, and outside the grammar */
+        snprintf(body + k2, sizeof body - (size_t)k2, "\",\"n\":{\"a\":[1]},\"error\":\"paused\"}");
+        orb_reach_core_judge(404, body, strlen(body), 0, 0, &vv);
+        CK(vv.act == ORB_REACH_A_STOP && !strcmp(vv.code, "paused"),
+           "code: the fields after a 300-char code still parse (the error after it is read)");
+    }
+    orb_reach_core_judge(204, "{\"code\":\"paused\"}", 17, 0, 0, &v);
+    CK(v.act == ORB_REACH_A_AGAIN && v.code[0] == 0, "code: only a 404 carries one (a 204 has none)");
+    w = "{\"wait\":false,\"code\":\"paused\"}";
+    orb_reach_core_judge(200, w, strlen(w), 0, 0, &v);
+    CK(v.act == ORB_REACH_A_STOP && v.code[0] == 0, "code: a 200 {wait:false} stops without one");
+    char cw[ORB_REACH_CODE_MAX + 1];
+    CK(orb_reach_core_code("paused", 6, cw) && !strcmp(cw, "paused") && !orb_reach_core_code("Paused", 6, cw) && cw[0] == 0 &&
+       !orb_reach_core_code("", 0, cw) && !orb_reach_core_code(NULL, 4, cw) && !orb_reach_core_code("a b", 3, cw) &&
+       orb_reach_core_code("ab\0zz", 5, cw) && !strcmp(cw, "ab"), "code: the stored word's grammar (a-z 0-9 - _, cut at a NUL)");
+    CK(orb_reach_core_why("switched_off") == ORB_REACH_WHY_SWITCHED_OFF && orb_reach_core_why("not_covered") == ORB_REACH_WHY_NOT_COVERED &&
+       orb_reach_core_why("paused") == ORB_REACH_WHY_PAUSED && orb_reach_core_why("not_found") == ORB_REACH_WHY_NOT_FOUND &&
+       orb_reach_core_why("gone_fishing") == ORB_REACH_WHY_OTHER && orb_reach_core_why("") == ORB_REACH_WHY_NONE &&
+       orb_reach_core_why(NULL) == ORB_REACH_WHY_NONE, "code: the four words, another, and none");
     orb_reach_core_judge(401, "{}", 2, 0, 0, &v);
     CK(v.act == ORB_REACH_A_UNLINKED, "verdict: 401 stops; the studio task deals with the link");
     orb_reach_core_judge(409, "{}", 2, 30, 0, &v);
@@ -232,6 +308,12 @@ int main(void)
     CK(!strcmp(line, "WAKE1 ev=wake reason=bench site_ms=12 work_ms=340 work=204"), "line: one wake's line");
     orb_reach_core_event(line, sizeof line, "", -1, -1, 0);
     CK(!strcmp(line, "WAKE1 ev=wake reason=- site_ms=-1 work_ms=-1 work=0"), "line: a wake with nothing known");
+    orb_reach_core_stop_event(line, sizeof line, "not_covered");
+    CK(!strcmp(line, "WAKE1 ev=stop code=not_covered"), "line: a stop's line, WAKE1 ev=stop code=not_covered");
+    orb_reach_core_stop_event(line, sizeof line, "");
+    CK(!strcmp(line, "WAKE1 ev=stop code=not_found"), "line: a stop with no word says not_found");
+    orb_reach_core_stop_event(line, sizeof line, "a b\nWAKE1 up=0");
+    CK(!strcmp(line, "WAKE1 ev=stop code=not_found"), "line: a word outside the grammar never reaches the log");
     char js[512];
     n = orb_reach_core_json(js, sizeof js, &s);
     CK(n > 0 && !strncmp(js, "\"wake\":{\"on\":true,", 18) && js[n - 1] == '}' && strstr(js, "\"fpsX10\":298") &&
@@ -242,6 +324,342 @@ int main(void)
     return fails ? 1 : 0;
 }
 """
+
+
+# Wake 2b (wake2b-design §2.1, §2.2): the two delivery bodies (main/net/orb_studio_core.c, compiled
+# verbatim beside main/net/orb_claim_core.c) carry the switch and the wake echo; the glue's refusal
+# word and echo (lifted verbatim from main/net/orb_reach.c at @LIFTED@) keep and clear them. Every
+# BODY line is read back by json.loads below.
+GLUE_HARNESS = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "orb_reach.h"          /* the glue's own prototypes: plain C, no IDF include */
+#include "orb_studio_core.h"
+
+static int fails, runs;
+#define CK(cond, name) do { runs++; if (!(cond)) { fails++; printf("FAIL %s\n", name); } else printf("ok   %s\n", name); } while (0)
+
+static int s_mu = 1;
+static void lock(void) {}
+static void unlock(void) {}
+static int posts;
+static bool post(void) { posts++; return true; }
+static bool (*s_post_nvs)(void) = post;
+static char s_why[ORB_REACH_CODE_MAX + 1];
+static volatile bool s_pend_why;
+static char s_echo[ORB_REACH_REASON_MAX + 1];
+/* wake 2b §2.4: the switch, the answer stamp and the clock the lifted display reads;
+ * the reachable() one-liner is the module's own storage read, restated as it ships. */
+static volatile bool s_reach = true;
+static volatile int64_t s_ans_ms;
+static volatile int64_t s_now_us = 600000000;   /* uptime: 10 min, in us */
+static int64_t now_us(void) { return s_now_us; }
+bool orb_reach_reachable(void) { return s_reach; }
+static volatile bool g_claim_busy;                /* orb_claim_busy's answer, per check */
+bool orb_claim_busy(void) { return g_claim_busy; } /* the seam: orb_claim.c is device-only */
+@LIFTED@
+
+static char out[8192];
+
+static void body(const char *tag, int n)
+{
+    printf("BODY %s %d %s\n", tag, n, n < 0 ? "-" : out);
+}
+
+int main(void)
+{
+    (void)s_mu;
+    static orb_studio_app_t apps[32];
+    static char slug[32][40], ver[32][20];
+    for (int i = 0; i < 32; i++) {
+        snprintf(slug[i], sizeof slug[i], "app-%02d-%s", i, "abcdefghijklmnopqrstuvwxy");   /* 32 */
+        snprintf(ver[i], sizeof ver[i], "v%d.%d.%d", 1000 + i, 9999, 9999);
+        apps[i].slug = slug[i]; apps[i].version = ver[i]; apps[i].held = true;
+    }
+    static orb_studio_theme_t th[64];
+    static char ids[64][70];
+    static int32_t face[64];
+    for (int i = 0; i < 64; i++) {
+        snprintf(ids[i], sizeof ids[i], "clock-%s-%012d", "a-long-theme-name-to-fill-the-sixty-four-byte", i);   /* 64 */
+        th[i].id = ids[i]; th[i].serial = 4294967295u; th[i].baked_s = 1700000000u + (uint32_t)i;
+        face[i] = 86400;
+    }
+    orb_studio_holds_t h;
+    memset(&h, 0, sizeof h);
+    h.firmware = "v1.9.14+0a1b2c3"; h.apps = apps; h.n_apps = 32; h.themes = th; h.n_themes = 64;
+    h.free_kb = 0xffffffffu; h.lan_ip = "192.168.100.200"; h.fetch = true;
+    const orb_studio_telemetry_t t = { true, 4294967295u, 9999, "brownout", 999999 };
+
+    /* ---- the bodies at the site's cap ---- */
+    h.reach = ORB_STUDIO_REACH_ON;
+    body("session-on-max", orb_studio_core_session_body(out, 4096, &h, true));
+    h.reach = ORB_STUDIO_REACH_OFF;
+    body("session-off-max", orb_studio_core_session_body(out, 4096, &h, false));
+    h.wake = "send_theme";
+    body("session-wake-max", orb_studio_core_session_body(out, 4096, &h, false));
+    h.reach = ORB_STUDIO_REACH_ON;
+    h.wake = "abcdefghijklmnopqrstuvwxyz012345";       /* 32: the longest reason */
+    body("checkin-on-max", orb_studio_core_checkin_body(out, 4096, &h, &t));
+    h.face_s = face;
+    body("checkin-face-on-max", orb_studio_core_checkin_body(out, 4096, &h, &t));
+    h.reach = ORB_STUDIO_REACH_OFF;
+    body("checkin-face-off-max", orb_studio_core_checkin_body(out, 4096, &h, &t));
+    h.face_s = NULL;
+    body("checkin-off-max", orb_studio_core_checkin_body(out, 4096, &h, &t));
+    /* The same three bodies with the firmware string 0-99 bytes longer: the last theme that fits
+     * lands at every offset, so the room the themes leave for the tail is tested at its tightest. */
+    static char fw[160];
+    for (int k = 0; k < 100; k++) {
+        char tag[40];
+        snprintf(fw, sizeof fw, "v1.9.14+%.*s", k, "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789");
+        h.firmware = fw;
+        h.reach = ORB_STUDIO_REACH_ON;
+        h.face_s = NULL;
+        snprintf(tag, sizeof tag, "sweep-session-%d", k);
+        body(tag, orb_studio_core_session_body(out, 4096, &h, true));
+        snprintf(tag, sizeof tag, "sweep-checkin-%d", k);
+        body(tag, orb_studio_core_checkin_body(out, 4096, &h, &t));
+        h.face_s = face;
+        snprintf(tag, sizeof tag, "sweep-face-%d", k);
+        body(tag, orb_studio_core_checkin_body(out, 4096, &h, &t));
+    }
+    h.face_s = NULL;
+
+    /* ---- small bodies: the keys in order ---- */
+    orb_studio_holds_t s1;
+    memset(&s1, 0, sizeof s1);
+    s1.firmware = "v1.9.14"; s1.apps = apps; s1.n_apps = 1; s1.n_themes = -1; s1.free_kb = 2048;
+    body("session-unsaid", orb_studio_core_session_body(out, sizeof out, &s1, false));
+    s1.reach = ORB_STUDIO_REACH_ON;
+    body("session-on", orb_studio_core_session_body(out, sizeof out, &s1, false));
+    s1.reach = ORB_STUDIO_REACH_OFF;
+    body("session-off", orb_studio_core_session_body(out, sizeof out, &s1, false));
+    s1.reach = 7;
+    body("session-bad-reach", orb_studio_core_session_body(out, sizeof out, &s1, false));
+    const orb_studio_telemetry_t off = { false, 0, 0, NULL, 0 };
+    s1.reach = ORB_STUDIO_REACH_OFF;
+    body("checkin-off", orb_studio_core_checkin_body(out, sizeof out, &s1, &off));
+    s1.reach = ORB_STUDIO_REACH_ON;
+    const char *bad_wakes[] = { "", "Send_Theme", "send theme", "abcdefghijklmnopqrstuvwxyz0123456", "a\"b", NULL };
+    for (int i = 0; bad_wakes[i]; i++) {
+        char tag[32];
+        snprintf(tag, sizeof tag, "checkin-bad-wake-%d", i);
+        s1.wake = bad_wakes[i];
+        body(tag, orb_studio_core_checkin_body(out, sizeof out, &s1, &off));
+    }
+    s1.wake = NULL;
+
+    /* ---- the echo: once, then never again ---- */
+    char echo[ORB_REACH_REASON_MAX + 1];
+    s1.wake = orb_reach_wake_echo(echo, sizeof echo) ? echo : NULL;
+    body("echo-none", orb_studio_core_checkin_body(out, sizeof out, &s1, &off));
+    snprintf(s_echo, sizeof s_echo, "%s", "send_theme");   /* take_wake: a wake obeyed */
+    s1.wake = orb_reach_wake_echo(echo, sizeof echo) ? echo : NULL;
+    body("echo-session", orb_studio_core_session_body(out, sizeof out, &s1, false));
+    body("echo-first", orb_studio_core_checkin_body(out, sizeof out, &s1, &off));
+    orb_reach_wake_echo_sent(s1.wake);                     /* the check-in's answer read it */
+    s1.wake = orb_reach_wake_echo(echo, sizeof echo) ? echo : NULL;
+    body("echo-after", orb_studio_core_checkin_body(out, sizeof out, &s1, &off));
+    snprintf(s_echo, sizeof s_echo, "%s", "send_work");
+    s1.wake = orb_reach_wake_echo(echo, sizeof echo) ? echo : NULL;
+    snprintf(s_echo, sizeof s_echo, "%s", "manual");        /* a newer wake while that one rode */
+    orb_reach_wake_echo_sent(s1.wake);
+    CK(orb_reach_wake_echo(echo, sizeof echo) && !strcmp(echo, "manual"), "echo: a newer wake is not cleared by the older one's check-in");
+    orb_reach_wake_echo_sent(NULL);
+    CK(orb_reach_wake_echo(echo, sizeof echo), "echo: a check-in that carried none clears nothing");
+
+    /* ---- the refusal word: kept, written once, cleared by a 204 or a wake ---- */
+    orb_reach_verdict_t v;
+    char word[ORB_REACH_CODE_MAX + 1];
+    CK(orb_reach_reported() == ORB_REACH_WHY_NONE && !orb_reach_reported_word(word, sizeof word) && word[0] == 0,
+       "reported: none on a first boot with nothing stored");
+    const char *nc = "{\"error\":\"not_covered\",\"message\":\"...\"}";
+    orb_reach_core_judge(404, nc, strlen(nc), 0, 0, &v);
+    set_why(v.code);
+    CK(orb_reach_reported() == ORB_REACH_WHY_NOT_COVERED && orb_reach_reported_word(word, sizeof word) &&
+       !strcmp(word, "not_covered") && s_pend_why && posts == 1, "reported: a 404's not_covered, owed to NVS once");
+    s_pend_why = false;
+    set_why(v.code);
+    CK(!s_pend_why && posts == 1, "reported: the same word again writes nothing");
+    char small[4];
+    CK(orb_reach_reported_word(small, sizeof small) && !strcmp(small, "not"), "reported: a short buffer is cut, never overrun");
+    orb_reach_core_judge(204, "", 0, 0, 0, &v);
+    set_why("");
+    CK(orb_reach_reported() == ORB_REACH_WHY_NONE && s_pend_why && posts == 2, "reported: a 204 clears the code (and the clear is written)");
+    orb_reach_core_judge(404, NULL, 0, 0, 0, &v);
+    set_why(v.code);
+    CK(orb_reach_reported() == ORB_REACH_WHY_NOT_FOUND, "reported: a 404 with no body is not_found");
+
+    /* ---- wake 2b §2.4: the word on the row, the whole table on passed-in values ---- */
+    const int64_t T = 600000;   /* now, ms: the fake clock's 10 min */
+    CK(orb_reach_display(true, ORB_REACH_WHY_NOT_COVERED, T - 1000, true, T) == ORB_REACH_DISPLAY_NOCOVER,
+       "display: notcovered outranks a fresh poll and a pending claim");
+    CK(orb_reach_display(false, ORB_REACH_WHY_NOT_COVERED, 0, false, T) == ORB_REACH_DISPLAY_NOCOVER,
+       "display: notcovered stands even with the dial's switch off (it is the site's standing word)");
+    CK(orb_reach_display(false, ORB_REACH_WHY_NONE, T - 1000, true, T) == ORB_REACH_DISPLAY_OFF,
+       "display: the switch off says off, fresh poll and pending claim be damned");
+    CK(orb_reach_display(false, ORB_REACH_WHY_SWITCHED_OFF, 0, false, T) == ORB_REACH_DISPLAY_OFF,
+       "display: the site's switched_off says off");
+    CK(orb_reach_display(true, ORB_REACH_WHY_SWITCHED_OFF, T - 1000, false, T) == ORB_REACH_DISPLAY_OFF,
+       "display: a site that still hears off shows off, not the fresh poll");
+    CK(orb_reach_display(true, ORB_REACH_WHY_PAUSED, T - 1000, true, T) == ORB_REACH_DISPLAY_ASLEEP,
+       "display: paused is asleep even beside a fresh poll and a pending claim");
+    CK(orb_reach_display(true, ORB_REACH_WHY_NOT_FOUND, T - 1000, false, T) == ORB_REACH_DISPLAY_ASLEEP,
+       "display: a 404 with no word is asleep");
+    CK(orb_reach_display(true, ORB_REACH_WHY_OTHER, T - 1000, false, T) == ORB_REACH_DISPLAY_ASLEEP,
+       "display: a word this dial doesn't know is asleep");
+    CK(orb_reach_display(true, ORB_REACH_WHY_NONE, 0, true, T) == ORB_REACH_DISPLAY_NOW,
+       "display: a pending claim answers now, never-polled or not");
+    CK(orb_reach_display(true, ORB_REACH_WHY_NONE, T - 120000, false, T) == ORB_REACH_DISPLAY_NOW,
+       "display: an answer 120 s old is fresh to the boundary");
+    CK(orb_reach_display(true, ORB_REACH_WHY_NONE, T - 120001, false, T) == ORB_REACH_DISPLAY_ASLEEP,
+       "display: one ms past the window, asleep");
+    CK(orb_reach_display(true, ORB_REACH_WHY_NONE, 0, false, T) == ORB_REACH_DISPLAY_ASLEEP,
+       "display: an orb that never heard an answer says asleep");
+    /* The wiring: the same table through the module's own state. */
+    s_reach = true; set_why(""); s_ans_ms = 0;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_ASLEEP,
+       "display: the factory orb (switch on, never polled, empty code) sleeps on the row");
+    s_ans_ms = T - 60000;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_NOW, "display: a wait answer a minute old reads now");
+    s_ans_ms = T - 121000;
+    g_claim_busy = true;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_NOW, "display: a pending claim answers now through the wiring too");
+    g_claim_busy = false;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_ASLEEP, "display: two missed cycles and the row sleeps");
+    s_ans_ms = 0; set_why("not_covered");
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_NOCOVER, "display: the stored not_covered wears the nocover word");
+    set_why("switched_off"); s_reach = false;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_OFF, "display: the switch and the site in accord: off");
+    set_why("paused"); s_reach = true;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_ASLEEP, "display: a site that paused the channel sleeps the row");
+    set_why("");
+
+    printf("%d checks, %d failed\n", runs, fails);
+    return fails ? 1 : 0;
+}
+"""
+
+GLUE_LIFT = ["static void set_why(const char *code)", "int orb_reach_reported(void)",
+             "bool orb_reach_reported_word(char *out, size_t cap)", "bool orb_reach_wake_echo(char *out, size_t cap)",
+             "void orb_reach_wake_echo_sent(const char *word)",
+             "orb_reach_display_t orb_reach_display(bool switch_on, int why, int64_t last_answer_ms,\n                                      bool claim_pending, int64_t now_ms)",
+             "orb_reach_display_t orb_reach_display_state(void)"]
+
+
+def glue_lift(glue_src):
+    parts = []
+    for head in GLUE_LIFT:
+        b = fn_body(glue_src, head)
+        if not b:
+            return None, head
+        parts.append(head + "\n" + b)
+    return "\n\n".join(parts), None
+
+
+def build_and_run_glue(core_src, studio_src, glue_src):
+    lifted, missing = glue_lift(glue_src)
+    if lifted is None:
+        return 2, "the lift lost %s\n" % missing
+    with tempfile.TemporaryDirectory() as d:
+        core = os.path.join(d, "orb_reach_core.c")
+        studio = os.path.join(d, "orb_studio_core.c")
+        with open(core, "w") as f:
+            f.write(core_src)
+        with open(studio, "w") as f:
+            f.write(studio_src)
+        h = os.path.join(d, "glue.c")
+        with open(h, "w") as f:
+            f.write(GLUE_HARNESS.replace("@LIFTED@", lifted))
+        exe = os.path.join(d, "g")
+        cmd = ["gcc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", NET,
+               "-I", os.path.join(ROOT, "main", "app"), core, studio, CLAIM_C, JSON_C, h, "-o", exe]
+        cc = subprocess.run(cmd, capture_output=True, text=True)
+        if cc.returncode:
+            return 2, cc.stderr
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+
+SITE_MAX = 4096   # the site's MAX_ORB_BODY_BYTES
+
+
+def body_checks(out):
+    """The BODY lines of GLUE_HARNESS, read back as the site reads them."""
+    bodies = {}
+    for ln in out.splitlines():
+        if ln.startswith("BODY "):
+            _, tag, n, txt = ln.split(" ", 3)
+            bodies[tag] = (int(n), txt)
+    res = []
+
+    def ck(name, cond):
+        res.append((name, bool(cond)))
+
+    def j(tag):
+        n, txt = bodies.get(tag, (-1, "-"))
+        if n < 0 or n != len(txt.encode()):
+            return None
+        try:
+            return json.loads(txt)
+        except ValueError:
+            return None
+
+    for tag, reach in (("session-on-max", 1), ("session-off-max", 0), ("checkin-on-max", 1),
+                       ("checkin-face-on-max", 1), ("checkin-face-off-max", 0), ("checkin-off-max", 0)):
+        b = j(tag)
+        n = bodies.get(tag, (-1, ""))[0]
+        ck("bodies: %s is valid JSON under the site's %d-byte cap, \"reach\":%d after freeKb" % (tag, SITE_MAX, reach),
+           b is not None and 0 < n < SITE_MAX and b.get("reach") == reach and
+           list(b).index("reach") == list(b).index("freeKb") + 1 and
+           n > SITE_MAX - 200 and   # the themes were cut to fit: the cap itself was tested
+           (len(b.get("themes", [])) >= 1 or len(b.get("holds", {}).get("themes", [])) >= 1))
+    for tag in ("checkin-on-max", "checkin-face-on-max", "checkin-face-off-max", "checkin-off-max"):
+        b = j(tag)
+        ck("bodies: %s carries the longest wake word and its telemetry whole" % tag,
+           b is not None and b.get("wake") == "abcdefghijklmnopqrstuvwxyz012345" and
+           list(b)[-3:] == ["reach", "wake", "telemetry"] and b["telemetry"].get("heapMinKb") == 65535)
+    sweep = [(k, kind) for k in range(100) for kind in ("session", "checkin", "face")]
+    bad_sweep = []
+    for k, kind in sweep:
+        b = j("sweep-%s-%d" % (kind, k))
+        n = bodies.get("sweep-%s-%d" % (kind, k), (-1, ""))[0]
+        good = b is not None and 0 < n < SITE_MAX and b.get("reach") == 1 and (
+            kind == "session" and list(b)[-2:] == ["reach", "ask"] or
+            kind != "session" and b.get("wake") == "abcdefghijklmnopqrstuvwxyz012345" and list(b)[-1] == "telemetry")
+        if not good:
+            bad_sweep.append("%s-%d" % (kind, k))
+    ck("bodies: at every offset of the themes' cut (300 bodies) both writers stay whole JSON under %d B with reach and wake"
+       % SITE_MAX + ("" if not bad_sweep else "  (broke: %s)" % ", ".join(bad_sweep[:6])), not bad_sweep)
+    b = j("session-wake-max")
+    ck("bodies: the session never carries the wake echo", b is not None and "wake" not in b and b.get("reach") == 0)
+    b = j("session-unsaid")
+    ck("bodies: a caller that says nothing sends no reach (the 2a body)", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "ask"])
+    b = j("session-on")
+    ck("bodies: the session with the switch on: \"reach\":1", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "ask"] and b["reach"] == 1)
+    b = j("session-off")
+    ck("bodies: the session with the switch off: \"reach\":0", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "ask"] and b["reach"] == 0)
+    b = j("session-bad-reach")
+    ck("bodies: a reach value that is neither says nothing", b is not None and "reach" not in b)
+    b = j("checkin-off")
+    ck("bodies: the check-in with the switch off: \"reach\":0, no wake", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "telemetry"] and b["reach"] == 0)
+    bad = [j("checkin-bad-wake-%d" % i) for i in range(5)]
+    ck("bodies: a wake word that is empty, upper, spaced, 33 long or quoted is left out",
+       all(x is not None and "wake" not in x and x.get("reach") == 1 for x in bad))
+    ck("echo: no wake obeyed, no wake key", j("echo-none") is not None and "wake" not in j("echo-none"))
+    b = j("echo-first")
+    ck("echo: the check-in after a wake carries it once", b is not None and b.get("wake") == "send_theme" and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "wake", "telemetry"])
+    ck("echo: the session beside it does not carry it (nor clear it)",
+       j("echo-session") is not None and "wake" not in j("echo-session"))
+    ck("echo: the check-in after that has no wake key at all", j("echo-after") is not None and "wake" not in j("echo-after"))
+    return res
 
 
 def build_and_run(core_src):
@@ -341,7 +759,7 @@ def lints(files):
        "if (ca == ORB_STUDIO_A_WORK) site_wait(s_cupd.wait);" in fn_body(studio, "static void checkin(void)"))
     ck("studio: the site's word is kept by the radio task, read at boot, handed to the channel's init",
        "nvs_put_u8(ST_KEY_WAKE, s_wake_site ? 1 : 0);" in fn_body(studio, "void orb_studio_nvs_on_radio(void)") and
-       "orb_reach_init(s_hooks.leased, kick_task, s_wake_site);" in fn_body(studio, "void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)"))
+       "orb_reach_init(s_hooks.leased, kick_task, s_wake_site, s_hooks.post_nvs);" in fn_body(studio, "void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)"))
     ck("lan: the firmware door holds the channel around its body",
        re.search(r"orb_reach_hold\(ORB_REACH_BY_LAN\);[\s\S]*h_ota_body\(req\);[\s\S]*orb_reach_release\(ORB_REACH_BY_LAN\);",
                  fn_body(net, "static esp_err_t h_ota(httpd_req_t *req)")))
@@ -353,11 +771,59 @@ def lints(files):
     ck("status: the full frame carries the wake object", "wake_json," in net and "orb_reach_core_json(wake_json" in net)
     ck("menu: the STUDIO MODE page's third row is the owner's switch",
        "orb_reach_set_reachable(!orb_reach_reachable());" in fn_body(menu, "static void act_studio(int row)"))
+    ck("wake 2b: the row wears the module's one decision, and every whole answer stamps the freshness",
+       "reach_word(orb_reach_display_state())" in fn_body(menu, "static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)") and
+       "s_ans_ms = now_us() / 1000;" in fn_body(glue, "static void on_answer(void)"))
+
+    # ---- wake 2b (wake2b-design §2.1, §2.2) ----
+    for name in ("main/net/orb_reach_core.c", "main/net/orb_studio_core.c"):
+        c = code_only(files[name])
+        ck("pure: %s stays free of ESP, FreeRTOS and NVS (the switch arrives as an argument)" % name,
+           not re.search(r"\besp_|\bnvs_|freertos|xTask|orb_reach_reachable", c))
+    ck("budget: the answer kept stays ORB_REACH_BODY_MAX 512, the code 23 + NUL",
+       re.search(r"#define ORB_REACH_BODY_MAX\s+512\b", files["main/net/orb_reach_core.h"]) and
+       re.search(r"#define ORB_REACH_CODE_MAX\s+23\b", files["main/net/orb_reach_core.h"]))
+    ck("budget: no new task for wake 2b", "xTaskCreate" not in glue)
+    ck("switch: the owner's switch still defaults to on (SV37)",
+       "static volatile bool s_reach = true;" in glue and "uint8_t v = 1;" in fn_body(glue, "void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait, bool (*post_nvs)(void))"))
+    ans = fn_body(glue, "static void on_answer(void)")
+    ck("reported: a 204 and a wake clear the site's word",
+       re.search(r"case ORB_REACH_A_AGAIN:\s*set_why\(\"\"\);", ans) and re.search(r"case ORB_REACH_A_WORK:\s*set_why\(\"\"\);\s*take_wake", ans))
+    ck("reported: a 404's stop keeps its word and says WAKE1 ev=stop on the serial log",
+       re.search(r"case ORB_REACH_A_STOP:\s*if \(s_resp\.status == 404\) \{\s*set_why\(v\.code\);\s*"
+                 r"orb_reach_core_stop_event\(s_line, sizeof s_line, v\.code\);\s*printf\(\"%s\\n\", s_line\);", ans) and
+       re.search(r"s_stopped = true;", ans))
+    init = fn_body(glue, "void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait, bool (*post_nvs)(void))")
+    radio = fn_body(glue, "void orb_reach_nvs_on_radio(void)")
+    ck("reported: the word is kept in NVS beside the switch (reachwhy), read back through the grammar at boot",
+       '#define WK_KEY_WHY       "reachwhy"' in files["main/net/orb_reach.c"] and
+       "nvs_get_str(h, WK_KEY_WHY, why, &len)" in init and "orb_reach_core_code(why, sizeof why, s_why)" in init and
+       "s_post_nvs = post_nvs;" in init)
+    ck("reported: the radio task writes it (internal stack), from a copy on its own stack, and erases it when cleared",
+       "nvs_set_str(h, WK_KEY_WHY, w)" in radio and "nvs_erase_key(h, WK_KEY_WHY)" in radio and
+       "orb_reach_nvs_on_radio();" in fn_body(studio, "void orb_studio_nvs_on_radio(void)") and
+       "nvs_" not in fn_body(glue, "static void set_why(const char *code)"))
+    wk = fn_body(glue, "static void take_wake(const orb_reach_verdict_t *v)")
+    ck("echo: only a wake the orb obeyed (its work fetch answered) is echoed",
+       -1 < wk.find('if (x != X_DONE) { fail_once("the work fetch after a wake failed"); return; }') <
+       wk.find("if (v->reason[0]) snprintf(s_echo, sizeof s_echo, \"%s\", v->reason);"))
+    hof = fn_body(studio, "static void holds_of(orb_studio_holds_t *h, bool themes)")
+    ci = fn_body(studio, "static void checkin(void)")
+    ck("studio: both bodies get the switch's real value (holds_of, which the session and the check-in gather with)",
+       re.search(r"memset\(h, 0, sizeof \*h\);[\s\S]*h->reach = orb_reach_reachable\(\) \? ORB_STUDIO_REACH_ON : ORB_STUDIO_REACH_OFF;", hof) and
+       re.search(r"holds_of\(&h, true\);[\s\S]{0,120}orb_studio_core_session_body\(s_body", studio) and
+       -1 < ci.find("holds_of(&hd, true);") < ci.find("orb_studio_core_checkin_body("))
+    ck("studio: the check-in carries the pending echo, and an answer the site read clears it (a session never does)",
+       -1 < ci.find("if (orb_reach_wake_echo(echo, sizeof echo)) hd.wake = echo;") < ci.find("orb_studio_core_checkin_body(") <
+       ci.find("if (v == ORB_STUDIO_V_ANSWER && hd.wake) orb_reach_wake_echo_sent(hd.wake);") and
+       "orb_reach_wake_echo" not in fn_body(studio, "static void session_open(void)") and
+       sum(code_only(t).count("orb_reach_wake_echo_sent(") for f, t in files.items() if f != "main/net/orb_reach.c") == 1)
     return out
 
 
 FILES = ["main/net/orb_reach.c", "main/net/orb_studio.c", "main/net/orb_net.c", "main/app/orb_jobs.c",
-         "main/menu/menu_view.c"]
+         "main/menu/menu_view.c", "main/net/orb_reach_core.c", "main/net/orb_reach_core.h",
+         "main/net/orb_studio_core.c"]
 
 MUTATIONS = [
     ("core: Content-Length ignored", "core", "        r->left = (uint32_t)r->content_len;\n", "        r->left = 0;\n"),
@@ -374,6 +840,61 @@ MUTATIONS = [
      "         * release above, so let the channel go here too (a release is idempotent) */\n        orb_reach_release(ORB_REACH_BY_STUDIO);",
      "         * release above, so let the channel go here too (a release is idempotent) */\n        (void)0;"),
     ("jobs: no hold", "main/app/orb_jobs.c", "        orb_reach_hold(ORB_REACH_BY_JOB);", "        (void)0;"),
+    # wake 2b: the reach field
+    ("studio core: the switch off still says reach 1", "main/net/orb_studio_core.c",
+     'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":0");', 'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":1");'),
+    ("studio core: the session without reach", "main/net/orb_studio_core.c", "    put_reach(&w, h, false);", "    (void)0;"),
+    ("studio core: the session carries the wake echo", "main/net/orb_studio_core.c", "    put_reach(&w, h, false);", "    put_reach(&w, h, true);"),
+    ("studio core: the check-in without reach and wake", "main/net/orb_studio_core.c", "    put_reach(&w, h, true);", "    (void)0;"),
+    ("studio core: the themes leave no room for reach and wake", "main/net/orb_studio_core.c",
+     "put_themes(&w, h, 110 + reach_cost(h, true));", "put_themes(&w, h, 110);"),
+    ("studio core: the session's themes leave no room for reach", "main/net/orb_studio_core.c",
+     "put_themes(&w, h, 31 + reach_cost(h, false));", "put_themes(&w, h, 31);"),
+    ("studio core: the face arm leaves no room for reach and wake", "main/net/orb_studio_core.c",
+     "put_checkin_holds(&w, held, 112 + reach_cost(held, true));", "put_checkin_holds(&w, held, 112);"),
+    ("studio core: any wake word goes", "main/net/orb_studio_core.c",
+     "            !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;", "            false) return false;"),
+    ("studio: the switch not passed", "main/net/orb_studio.c",
+     "    h->reach = orb_reach_reachable() ? ORB_STUDIO_REACH_ON : ORB_STUDIO_REACH_OFF;", "    h->reach = ORB_STUDIO_REACH_ON;"),
+    ("glue: the switch defaults off", "main/net/orb_reach.c", "static volatile bool s_reach = true;", "static volatile bool s_reach = false;"),
+    # wake 2b §2.4: the row's word
+    ("glue: the display's precedence inverted (off before notcovered)", "main/net/orb_reach.c",
+     "    if (why == ORB_REACH_WHY_NOT_COVERED) return ORB_REACH_DISPLAY_NOCOVER;\n    if (!switch_on || why == ORB_REACH_WHY_SWITCHED_OFF) return ORB_REACH_DISPLAY_OFF;",
+     "    if (!switch_on || why == ORB_REACH_WHY_SWITCHED_OFF) return ORB_REACH_DISPLAY_OFF;\n    if (why == ORB_REACH_WHY_NOT_COVERED) return ORB_REACH_DISPLAY_NOCOVER;"),
+    ("glue: the display's fresh window stretched to an hour", "main/net/orb_reach.c",
+     "now_ms - last_answer_ms <= 120000", "now_ms - last_answer_ms <= 3600000"),
+    # wake 2b: the code read
+    ("core: the 404's code not read", "core", "    if (status == 404) read_404(body, n, v);", "    (void)0;"),
+    ("core: a code outside the grammar kept", "core",
+     "        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {", "        if (0) {"),
+    ("core: a long code not cut at 23", "core", "        if (k < ORB_REACH_CODE_MAX) out[k++] = c;",
+     "        if (k < ORB_REACH_CODE_MAX + 1) out[k++] = c;"),
+    ("core: a cut body's code believed", "core",
+     "        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return;\n        if (r == ORB_JSON_OBJ_END && t.depth == 0) break;\n        if (r == ORB_JSON_OBJ || r == ORB_JSON_ARR) {\n            if (orb_json_skip(&j) == ORB_JSON_ERROR) return;\n            continue;\n        }\n        if (t.key_trunc || r != ORB_JSON_STR) continue;",
+     "        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) break;\n        if (r == ORB_JSON_OBJ_END && t.depth == 0) break;\n        if (r == ORB_JSON_OBJ || r == ORB_JSON_ARR) {\n            if (orb_json_skip(&j) == ORB_JSON_ERROR) return;\n            continue;\n        }\n        if (t.key_trunc || r != ORB_JSON_STR) continue;"),
+    ("core: error wins over code", "core", "    if (code[0]) memcpy(v->code, code, sizeof v->code);\n    else if (err[0])",
+     "    if (err[0]) memcpy(v->code, err, sizeof v->code);\n    else if (code[0]) memcpy(v->code, code, sizeof v->code);\n    else if (0)"),
+    ("core: no default word", "core", '    snprintf(v->code, sizeof v->code, "%s", ORB_REACH_CODE_DEFAULT);\n    if (!body', "    if (!body"),
+    ("core: the stop line prints a bad word", "core",
+     '    if (!code || !orb_reach_core_code(code, strlen(code), w)) snprintf(w, sizeof w, "%s", ORB_REACH_CODE_DEFAULT);',
+     '    snprintf(w, sizeof w, "%s", code && code[0] ? code : ORB_REACH_CODE_DEFAULT);'),
+    ("glue: a 204 keeps the code", "main/net/orb_reach.c",
+     '        set_why("");                                 /* wake 2b: the site holds this orb again */', "        (void)0;"),
+    ("glue: a 404 forgets its code", "main/net/orb_reach.c", "            set_why(v.code);\n", "            (void)0;\n"),
+    ("glue: the word written twice for nothing", "main/net/orb_reach.c",
+     "    const bool changed = strcmp(s_why, code) != 0;", "    const bool changed = true;"),
+    ("glue: the word not kept across a reboot", "main/net/orb_reach.c",
+     "            (void)orb_reach_core_code(why, sizeof why, s_why);", "            (void)why;"),
+    ("glue: the echo never cleared", "main/net/orb_reach.c",
+     "    if (word && !strcmp(word, s_echo)) s_echo[0] = '\\0';", "    (void)word;"),
+    ("glue: a newer echo cleared by an older check-in", "main/net/orb_reach.c",
+     "    if (word && !strcmp(word, s_echo)) s_echo[0] = '\\0';", "    if (word) s_echo[0] = '\\0';"),
+    ("glue: a failed wake echoed", "main/net/orb_reach.c",
+     '    if (x != X_DONE) { fail_once("the work fetch after a wake failed"); return; }\n    if (v->reason[0]) snprintf(s_echo, sizeof s_echo, "%s", v->reason);   /* wake 2b: obeyed, echoed */',
+     '    if (v->reason[0]) snprintf(s_echo, sizeof s_echo, "%s", v->reason);   /* wake 2b: obeyed, echoed */\n    if (x != X_DONE) { fail_once("the work fetch after a wake failed"); return; }'),
+    ("studio: the echo kept after the check-in", "main/net/orb_studio.c",
+     "    if (v == ORB_STUDIO_V_ANSWER && hd.wake) orb_reach_wake_echo_sent(hd.wake);", "    (void)0;"),
+    ("studio: the word never written", "main/net/orb_studio.c", "    orb_reach_nvs_on_radio();", "    (void)0;"),
 ]
 
 
@@ -431,16 +952,28 @@ def bench_checks():
     return out
 
 
+def suite(core_src, files, show):
+    """The two C harnesses, the bodies read back and the lints: True when all of it is green."""
+    rc, out = build_and_run(core_src)
+    if show:
+        print(out, end="")
+    ok = rc == 0
+    rc2, out2 = build_and_run_glue(core_src, files["main/net/orb_studio_core.c"], files["main/net/orb_reach.c"])
+    if show:
+        print("".join(l + "\n" for l in out2.splitlines() if not l.startswith("BODY ")), end="")
+    ok = ok and rc2 == 0
+    for name, good in body_checks(out2) + [("lint: " + n, g) for n, g in lints(files)]:
+        if show:
+            print(("ok   " if good else "FAIL ") + name)
+        ok = ok and good
+    return ok
+
+
 def main():
     mutations = "--mutations" in sys.argv
     core_src = open(CORE).read()
-    rc, out = build_and_run(core_src)
-    print(out, end="")
-    ok = rc == 0
     files = {f: open(P(f), encoding="utf-8").read() for f in FILES}
-    for name, good in lints(files):
-        print(("ok   " if good else "FAIL ") + "lint: " + name)
-        ok = ok and good
+    ok = suite(core_src, files, True)
     for name, good in bench_checks():
         print(("ok   " if good else "FAIL ") + name)
         ok = ok and good
@@ -448,13 +981,12 @@ def main():
         for name, where, old, new in MUTATIONS:
             if where == "core":
                 assert old in core_src, name
-                rc2, _ = build_and_run(core_src.replace(old, new, 1))
-                bit = rc2 != 0
+                bit = not suite(core_src.replace(old, new, 1), files, False)
             else:
                 assert old in files[where], name
                 mutated = dict(files)
                 mutated[where] = files[where].replace(old, new, 1)
-                bit = not all(g for _, g in lints(mutated))
+                bit = not suite(core_src, mutated, False)
             print(("ok   " if bit else "FAIL ") + "mutant caught: " + name)
             ok = ok and bit
     print("host_reach_test: " + ("PASS" if ok else "FAIL"))

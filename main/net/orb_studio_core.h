@@ -322,9 +322,21 @@ typedef struct {
      * v1.9.2's (top-level `themes`); set, the check-in carries `holds.themes` instead. The
      * session and report bodies never read it. */
     const int32_t           *face_s;
+    /* Wake 2b (wake2b-design §2.1): the owner's "Reachable remotely" switch, as orb_reach_reachable()
+     * answers it, passed in (this core reads no NVS): "reach":1 / "reach":0 after freeKb in the
+     * session and check-in bodies. ORB_STUDIO_REACH_UNSAID (0, a zeroed struct) leaves it out.
+     * The report body's holds never read it. */
+    int8_t                   reach;
+    /* Wake 2b: the reason of the last wake the orb obeyed since a check-in carried one, 1-32 of
+     * a-z 0-9 - _: "wake":"<reason>" in the check-in body only. NULL, "" or a word outside the
+     * grammar leaves it out. */
+    const char              *wake;
 } orb_studio_holds_t;
 
-/** {"firmware","apps","freeKb","ask"}: its length, or -1 when it does not fit cap. Apps whose
+enum { ORB_STUDIO_REACH_UNSAID = 0, ORB_STUDIO_REACH_OFF, ORB_STUDIO_REACH_ON };
+#define ORB_STUDIO_WAKE_MAX 32
+
+/** {"firmware","apps","freeKb","reach"?,"ask"}: its length, or -1 when it does not fit cap. Apps whose
  *  slug or version break §3's grammar are left out, at most 32 go. */
 int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t *h, bool ask);
 
@@ -373,7 +385,7 @@ typedef struct {
     uint32_t    heap_min_kb;        /* capped at 65535                                      */
 } orb_studio_telemetry_t;
 
-/** {"firmware","apps","freeKb","telemetry"}: telemetry false, or exactly §3.6's four fields.
+/** {"firmware","apps","freeKb","reach"?,"wake"?,"telemetry"}: telemetry false, or exactly §3.6's four fields.
  *  SH (sh-design §10): with h->face_s set and the card listed, `holds` takes the place of the
  *  top-level `themes` - {"themes":[{"id","serial","faceS"?}]}, the held pairs verbatim, no id
  *  twice, newest bake first, at most 64, cut whole from the back to fit cap; `faceS` only for

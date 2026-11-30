@@ -311,6 +311,8 @@ static void holds_of(orb_studio_holds_t *h, bool themes)
     h->free_kb = free_kb();
     h->lan_ip = orb_net_sta_ip();                   /* OM F3 (F-D6): the builder gates it private */
     h->fetch = true;                                /* this orb fetches app and firmware work too */
+    /* Wake 2b (wake2b-design §2.1): the owner's switch rides the session and check-in bodies */
+    h->reach = orb_reach_reachable() ? ORB_STUDIO_REACH_ON : ORB_STUDIO_REACH_OFF;
     if (themes) {
         h->themes = s_themes;
         h->n_themes = gather_themes();
@@ -2262,6 +2264,10 @@ static void checkin(void)
         .last_reset = reset_word(),
         .heap_min_kb = (uint32_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
     };
+    /* Wake 2b (wake2b-design §2.1): the reason of the last wake this orb obeyed, once: the
+     * answer that read it clears it below (the switch rode in with holds_of). */
+    char echo[ORB_REACH_REASON_MAX + 1];
+    if (orb_reach_wake_echo(echo, sizeof echo)) hd.wake = echo;
     const int n = orb_studio_core_checkin_body(s_body, sizeof s_body, &hd, &t);
     /* One call. A wait the site asks for (429/503) or a transport failure moves the check-in
      * that far on rather than holding the task, so a Studio Mode press is never queued behind
@@ -2283,6 +2289,7 @@ static void checkin(void)
         return;
     }
     orb_studio_sm_stop(&s_csm, ORB_STUDIO_END_NONE);
+    if (v == ORB_STUDIO_V_ANSWER && hd.wake) orb_reach_wake_echo_sent(hd.wake);   /* the site read it */
     if (v == ORB_STUDIO_V_UNLINK) {
         wipe(s_resp, sizeof s_resp);
         if (key_refused(false)) {                     /* B12: the handover, once, else unlinked */
@@ -2563,6 +2570,7 @@ void orb_studio_nvs_on_radio(void)
         s_pend_wake = false;
         nvs_put_u8(ST_KEY_WAKE, s_wake_site ? 1 : 0);
     }
+    orb_reach_nvs_on_radio();                        /* wake 2b: the site's last refusal word */
     if (s_pend_order) {                              /* BF13: the order's record, or its erase */
         s_pend_order = false;
         lock();
@@ -2678,7 +2686,7 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
         s_forget_after = true;
         ESP_LOGW(TAG, "the new owner's forgetWifi is owed from the last boot");
     }
-    orb_reach_init(s_hooks.leased, kick_task, s_wake_site);   /* SV 2a: before this task runs it */
+    orb_reach_init(s_hooks.leased, kick_task, s_wake_site, s_hooks.post_nvs);   /* SV 2a: before this task runs it */
     if (!task_up()) ESP_LOGE(TAG, "no memory for the studio task: no Studio Mode, no check-in");
     ESP_LOGI(TAG, "check for updates: %s, usage data: %s%s%s", s_checkin_on ? "on" : "off",
              orb_studio_linked() ? "on (linked)" : "off (not linked)", s_owed ? "; a session is owed" : "",

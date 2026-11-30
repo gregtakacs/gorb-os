@@ -36,6 +36,7 @@ static const char *TAG = "orb_reach";
 #define WK_NVS_PARTITION "storage"     /* beside Studio Mode's settings (orb_studio.c) */
 #define WK_NVS_NAMESPACE "orb.site"
 #define WK_KEY_REACH     "reach"       /* u8: "Reachable remotely", default 1 */
+#define WK_KEY_WHY       "reachwhy"    /* str (wake 2b): the site's last 404 word, absent = none */
 #define WK_TICK_MS       250u          /* every read and every idle look is this long at most: a hold waits no longer */
 #define WK_MIN_LARGEST   1536          /* the studio task's room test (ST_MIN_LARGEST) */
 #define WK_HS_MS         15000         /* a connect and handshake, at most */
@@ -81,7 +82,15 @@ static volatile bool s_stopped;       /* a 404 / {wait:false} / 401: until the s
 static const char *volatile s_state = "off";
 EXT_RAM_BSS_ATTR static orb_reach_stats_t s_st;   /* the counters; s_mu guards the copy out */
 static uint32_t s_fails;              /* transport failures in a row */
+/* Wake 2b: the site's last refusal word ("" none; s_mu guards it, the radio task writes it to
+ * NVS), and the reason of the last wake obeyed, until a check-in carries it (studio task). */
+static char s_why[ORB_REACH_CODE_MAX + 1];
+static volatile bool s_pend_why;
+static bool (*s_post_nvs)(void);
+static char s_echo[ORB_REACH_REASON_MAX + 1];
 static int64_t s_next_us;             /* no wait before this (LATER, back-off, room) */
+/* Wake 2b (§2.4): uptime ms of the last whole wait answer (0: never heard), for the row's word. */
+static volatile int64_t s_ans_ms;
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 static void lock(void)   { xSemaphoreTake(s_mu, portMAX_DELAY); }
@@ -98,6 +107,19 @@ static void bump(uint32_t *c)
     lock();
     (*c)++;
     unlock();
+}
+
+/* The site's refusal word, "" to clear it; a change is written by the radio task. */
+static void set_why(const char *code)
+{
+    lock();
+    const bool changed = strcmp(s_why, code) != 0;
+    if (changed) {
+        snprintf(s_why, sizeof s_why, "%s", code);
+        s_pend_why = true;
+    }
+    unlock();
+    if (changed && s_post_nvs) (void)s_post_nvs();
 }
 
 /* ---- the heap, sampled each tick for the window's low ------------------------------------------ */
@@ -425,6 +447,7 @@ static void take_wake(const orb_reach_verdict_t *v)
     printf("%s\n", s_line);
     if (x == X_HELD) { bump(&s_st.closes); close_all(); return; }
     if (x != X_DONE) { fail_once("the work fetch after a wake failed"); return; }
+    if (v->reason[0]) snprintf(s_echo, sizeof s_echo, "%s", v->reason);   /* wake 2b: obeyed, echoed */
     if (s_resp.close) close_all();
     /* 204: nothing waits. A 200 that only ends a session (end: true) needs none; any other 200
      * (deliveries, a name, a move) is Studio Mode's to take, on its own connection. */
@@ -439,18 +462,27 @@ static void take_wake(const orb_reach_verdict_t *v)
 static void on_answer(void)
 {
     s_fails = 0;
+    s_ans_ms = now_us() / 1000;                      /* wake 2b §2.4: the dial's fresh stamp */
     bump(&s_st.answers);
     orb_reach_verdict_t v;
     orb_reach_core_judge(s_resp.status, s_resp.body, s_resp.body_n, s_resp.retry_after_s, esp_random(), &v);
     if (s_resp.close) close_all();
     switch (v.act) {
     case ORB_REACH_A_AGAIN:
+        set_why("");                                 /* wake 2b: the site holds this orb again */
         set_state("hold");
         return;
     case ORB_REACH_A_WORK:
+        set_why("");
         take_wake(&v);
         return;
     case ORB_REACH_A_STOP:
+        if (s_resp.status == 404) {                  /* wake 2b: the door's word, kept and said */
+            set_why(v.code);
+            orb_reach_core_stop_event(s_line, sizeof s_line, v.code);
+            printf("%s\n", s_line);
+        }
+        /* fall through */
     case ORB_REACH_A_UNLINKED:
         ESP_LOGI(TAG, "the site says this orb does not wait (%d); stopped until it says wait again", s_resp.status);
         s_stopped = true;
@@ -520,12 +552,13 @@ void orb_reach_run(uint32_t max_ms)
 
 /* ---- the doors -------------------------------------------------------------------------------- */
 
-void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait)
+void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait, bool (*post_nvs)(void))
 {
     if (s_mu) return;
     s_mu = xSemaphoreCreateMutexStatic(&s_mu_buf);
     s_leased = leased;
     s_kick = kick;
+    s_post_nvs = post_nvs;
     s_site = site_wait;
     s_c.net.fd = -1;
     s_st.last_site_ms = -1;
@@ -536,10 +569,15 @@ void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait)
     if (nvs_open_from_partition(WK_NVS_PARTITION, WK_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
         uint8_t v = 1;
         if (nvs_get_u8(h, WK_KEY_REACH, &v) == ESP_OK) s_reach = v != 0;
+        char why[ORB_REACH_CODE_MAX + 1] = "";
+        size_t len = sizeof why;
+        if (nvs_get_str(h, WK_KEY_WHY, why, &len) == ESP_OK)
+            (void)orb_reach_core_code(why, sizeof why, s_why);   /* anything else stored: none */
         nvs_close(h);
     }
-    ESP_LOGI(TAG, "wake channel: site %s, reachable remotely %s; the connection's contexts take %u B of PSRAM",
-             s_site ? "says wait" : "has not said wait", s_reach ? "on" : "off", (unsigned)sizeof s_c);
+    ESP_LOGI(TAG, "wake channel: site %s, reachable remotely %s%s%s; the connection's contexts take %u B of PSRAM",
+             s_site ? "says wait" : "has not said wait", s_reach ? "on" : "off",
+             s_why[0] ? ", the site's last refusal " : "", s_why, (unsigned)sizeof s_c);
 }
 
 void orb_reach_site_says(bool wait)
@@ -562,6 +600,74 @@ void orb_reach_set_reachable(bool on)
     }
     ESP_LOGI(TAG, "reachable remotely: %s", on ? "on" : "off");
     if (s_kick) s_kick();
+}
+
+/* Wake 2b (§2.4): the word the STUDIO MODE reach row wears, whole in one pure function —
+ * every fact arrives as an argument, so tools/host_reach_test.py drives the table without
+ * NVS, radio or clock, and the row's branch in the menu reads one call, not four conditions. */
+orb_reach_display_t orb_reach_display(bool switch_on, int why, int64_t last_answer_ms,
+                                      bool claim_pending, int64_t now_ms)
+{
+    if (why == ORB_REACH_WHY_NOT_COVERED) return ORB_REACH_DISPLAY_NOCOVER;
+    if (!switch_on || why == ORB_REACH_WHY_SWITCHED_OFF) return ORB_REACH_DISPLAY_OFF;
+    if (why != ORB_REACH_WHY_NONE) return ORB_REACH_DISPLAY_ASLEEP;   /* paused, not_found, a
+                                                                       * word this dial doesn't
+                                                                       * know: it says asleep */
+    if (claim_pending) return ORB_REACH_DISPLAY_NOW;
+    if (last_answer_ms != 0 && now_ms - last_answer_ms <= 120000)
+        return ORB_REACH_DISPLAY_NOW;          /* a poll two minutes old: one cycle plus slack */
+    return ORB_REACH_DISPLAY_ASLEEP;           /* factory orb included: never polled, asleep */
+}
+
+orb_reach_display_t orb_reach_display_state(void)
+{
+    return orb_reach_display(orb_reach_reachable(), orb_reach_reported(), s_ans_ms,
+                             orb_claim_busy(), now_us() / 1000);
+}
+
+int orb_reach_reported(void)
+{
+    char w[ORB_REACH_CODE_MAX + 1];
+    (void)orb_reach_reported_word(w, sizeof w);
+    return orb_reach_core_why(w);
+}
+
+bool orb_reach_reported_word(char *out, size_t cap)
+{
+    if (!out || !cap) return false;
+    out[0] = '\0';
+    if (!s_mu) return false;
+    lock();
+    snprintf(out, cap, "%s", s_why);
+    unlock();
+    return out[0] != '\0';
+}
+
+void orb_reach_nvs_on_radio(void)
+{
+    if (!s_mu || !s_pend_why) return;
+    char w[ORB_REACH_CODE_MAX + 1];                  /* this stack, not a buffer the studio task writes */
+    lock();
+    s_pend_why = false;
+    snprintf(w, sizeof w, "%s", s_why);
+    unlock();
+    nvs_handle_t h;
+    if (nvs_open_from_partition(WK_NVS_PARTITION, WK_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    const esp_err_t e = w[0] ? nvs_set_str(h, WK_KEY_WHY, w) : nvs_erase_key(h, WK_KEY_WHY);
+    if (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) (void)nvs_commit(h);
+    nvs_close(h);
+}
+
+bool orb_reach_wake_echo(char *out, size_t cap)
+{
+    if (!out || !cap) return false;
+    snprintf(out, cap, "%s", s_echo);
+    return out[0] != '\0';
+}
+
+void orb_reach_wake_echo_sent(const char *word)
+{
+    if (word && !strcmp(word, s_echo)) s_echo[0] = '\0';
 }
 
 void orb_reach_hold(uint32_t who)
@@ -617,11 +723,26 @@ void orb_reach_stats(orb_reach_stats_t *s)
 
 #include <string.h>
 
-void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait) { (void)leased; (void)kick; (void)site_wait; }
+void orb_reach_init(bool (*leased)(void), void (*kick)(void), bool site_wait, bool (*post_nvs)(void))
+{
+    (void)leased; (void)kick; (void)site_wait; (void)post_nvs;
+}
 void orb_reach_run(uint32_t max_ms) { (void)max_ms; }
 void orb_reach_site_says(bool wait) { (void)wait; }
 bool orb_reach_reachable(void) { return false; }
 void orb_reach_set_reachable(bool on) { (void)on; }
+orb_reach_display_t orb_reach_display(bool switch_on, int why, int64_t last_answer_ms,
+                                      bool claim_pending, int64_t now_ms)
+{
+    (void)why; (void)last_answer_ms; (void)claim_pending; (void)now_ms;
+    return switch_on ? ORB_REACH_DISPLAY_ASLEEP : ORB_REACH_DISPLAY_OFF;
+}
+orb_reach_display_t orb_reach_display_state(void) { return ORB_REACH_DISPLAY_OFF; }
+int  orb_reach_reported(void) { return ORB_REACH_WHY_NONE; }
+bool orb_reach_reported_word(char *out, size_t cap) { if (out && cap) out[0] = '\0'; return false; }
+void orb_reach_nvs_on_radio(void) {}
+bool orb_reach_wake_echo(char *out, size_t cap) { if (out && cap) out[0] = '\0'; return false; }
+void orb_reach_wake_echo_sent(const char *word) { (void)word; }
 void orb_reach_hold(uint32_t who) { (void)who; }
 void orb_reach_release(uint32_t who) { (void)who; }
 void orb_reach_stats(orb_reach_stats_t *s)

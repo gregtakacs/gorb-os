@@ -643,10 +643,21 @@ static bool orb_studio_checkin_enabled(void) { return g_st_checkin; }
 static void orb_studio_set_checkin(bool on) { g_st_checkin = on; }
 static void orb_studio_notice(char *out, unsigned outsz) { snprintf(out, outsz, "%s", g_st_notice); }
 /* SV 2a: the wake channel's switch (orb_wake.h), kept as the module keeps it. */
+#include "orb_reach.h"          /* the display's enum, not restated — the row's words hang on it */
 static bool g_wk_reach = true;
 static int  g_wk_sets;
-static bool orb_reach_reachable(void) { return g_wk_reach; }
-static void orb_reach_set_reachable(bool on) { g_wk_reach = on; g_wk_sets++; }
+bool orb_reach_reachable(void) { return g_wk_reach; }
+/* Wake 2b (§2.4): the row wears orb_reach_display_state()'s word, and the precedence that
+ * picks it is host_reach_test.py's to pin, over the shipped function itself. The harness
+ * keeps the state as a settable word — the one rule it mirrors from the module is that a
+ * toggled switch moves the row (off says off; back on, with no fake ever answering, sleeps). */
+static orb_reach_display_t g_wk_disp = ORB_REACH_DISPLAY_ASLEEP;
+orb_reach_display_t orb_reach_display_state(void) { return g_wk_disp; }
+void orb_reach_set_reachable(bool on)
+{
+    g_wk_reach = on; g_wk_sets++;
+    g_wk_disp = on ? ORB_REACH_DISPLAY_ASLEEP : ORB_REACH_DISPLAY_OFF;
+}
 
 /* WL LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §5): the link's doors, kept as the
  * module keeps them — a press that starts only for a hand and stops for any press, a leave that
@@ -1546,7 +1557,7 @@ int main(void)
     ck("R1: the page is the session, the setting, the reach switch, the notice and back: no usage-data row",
        page_rows() == 5 && !strcmp(rowline(0), "off - press to start") &&
        !strcmp(rowline(1), "check for updates: on") &&
-       !strcmp(rowline(2), "reachable remotely: on") &&
+       !strcmp(rowline(2), "reachable remotely: on - asleep") &&
        !strcmp(rowline(3), "check for updates now") && !strcmp(rowline(4), "<- back"));
     ck("the page names itself", !strcmp(title_studio(), "STUDIO MODE") &&
        !strcmp(page_hint(), "push: designs from the site reach this orb"));
@@ -1569,7 +1580,23 @@ int main(void)
     ck("SV 2a: reachable remotely toggles off", !g_wk_reach && g_wk_sets == 1 &&
        !strcmp(rowline(2), "reachable remotely: off") && g_st_starts == 1 && !g_st_on);
     menu_view_apply_input(0, true);
-    ck("SV 2a: and on again", g_wk_reach && g_wk_sets == 2 && !strcmp(rowline(2), "reachable remotely: on"));
+    ck("SV 2a: and on again", g_wk_reach && g_wk_sets == 2 && !strcmp(rowline(2), "reachable remotely: on - asleep"));
+    /* wake 2b §2.4: the four words, one per state the module can report. The states themselves
+     * are host_reach_test.py's table; here the row must wear the word the state names. */
+    g_wk_disp = ORB_REACH_DISPLAY_NOW;
+    ck("wake 2b: a fresh answer wears the reach-now word",
+       !strcmp(rowline(2), "reachable remotely: on - reachable now"));
+    g_wk_disp = ORB_REACH_DISPLAY_NOCOVER;
+    ck("wake 2b: not covered by the plan is its own word...",
+       !strcmp(rowline(2), "reachable remotely: not covered by your plan"));
+    menu_view_apply_input(0, true);
+    ck("...and its press is still the plain switch: the row is never a dead end",
+       !g_wk_reach && g_wk_sets == 3 && g_wk_disp == ORB_REACH_DISPLAY_OFF &&
+       !strcmp(rowline(2), "reachable remotely: off"));
+    menu_view_apply_input(0, true);
+    g_wk_disp = ORB_REACH_DISPLAY_ASLEEP;
+    ck("wake 2b: back on with nothing heard since, the row sleeps", g_wk_reach && g_wk_sets == 4 &&
+       !strcmp(rowline(2), "reachable remotely: on - asleep"));
     snprintf(g_st_notice, sizeof g_st_notice, "weather v1.9.1 available");
     ck("the check-in's notice shows on its row", !strcmp(rowline(3), "weather v1.9.1 available - update"));
     s_cur = 3; menu_view_apply_input(0, true);
@@ -3501,6 +3528,15 @@ def worker_lint(menu_src, ct=None):
 MUTATIONS = [
     # (name, old text, new text). Each must make SOME check go red; a pin you can
     # delete without a failure is not a pin.
+    # wake 2b §2.4: the row's word is chosen from the state — swapping two of the four
+    # sentences must red the word check that names them.
+    ("wake 2b: the asleep and nocover words swapped",
+     '#define ORB_MENU_W_REACH_SLEEP   "reachable remotely: on - asleep"\n'
+     '#define ORB_MENU_W_REACH_OFF     "reachable remotely: off"\n'
+     '#define ORB_MENU_W_REACH_NOCOVER "reachable remotely: not covered by your plan"',
+     '#define ORB_MENU_W_REACH_SLEEP   "reachable remotely: not covered by your plan"\n'
+     '#define ORB_MENU_W_REACH_OFF     "reachable remotely: off"\n'
+     '#define ORB_MENU_W_REACH_NOCOVER "reachable remotely: on - asleep"'),
     ("clamp removed at the bottom",
      "if (next >= rows) next = rows - 1;", "if (0) next = rows - 1;"),
     ("clamp removed at the top",
@@ -4427,12 +4463,31 @@ def main():
                    ("ORB_MENU_W_STUDIO_MODE", "orb.link.row-studio"),
                    ("ORB_MENU_W_STUDIO_LEAVE", "orb.link.row-studio-leave"),
                    ("ORB_MENU_W_STUDIO_LEAVE_ROW", "orb.link.studio-leave-row"),
-                   ("ORB_MENU_W_REACH_ON", "orb.link.reach-on"),        # SV 2a
-                   ("ORB_MENU_W_REACH_OFF", "orb.link.reach-off")):
+                   ("ORB_MENU_W_REACH_ON", "orb.link.reach-on"),        # SV 2a; wake 2b: the reach-now sentence, as the site has it
+                   ("ORB_MENU_W_REACH_OFF", "orb.link.reach-off"),      # SV 2a
+                   ("ORB_MENU_W_REACH_NOW", "orb.link.reach-now"),      # wake 2b §2.4
+                   ("ORB_MENU_W_REACH_SLEEP", "orb.link.reach-sleep"),  # wake 2b §2.4
+                   ("ORB_MENU_W_REACH_NOCOVER", "orb.link.reach-nocover")):  # wake 2b §2.4
         _mir = re.search(r'#define %s\s+"((?:[^"\\]|\\.)*)"' % _m, menu_src)
         ck_ = _mir and _mir.group(1) == _wtxt.get(_k, {}).get("text")
         check("words: %s mirrors %s byte for byte" % (_m, _k), bool(ck_),
-              "" if ck_ else "%r != %r" % (_mir and _mir.group(1), _wtxt.get(_k)))
+              "" if ck_ else "%r != %r" % (_mir and _mir.group(1), _wtxt.get(_k, {}).get("text")))
+    # wake 2b §2.4: the family's shape, and the face's charset rule for the whole file.
+    _reach_keys = sorted(k for k in _wtxt if k.startswith("orb.link.reach"))
+    check("words: the reach family is the file's five keys (reach-on keeps its key)",
+          _reach_keys == ["orb.link.reach-nocover", "orb.link.reach-now", "orb.link.reach-off",
+                          "orb.link.reach-on", "orb.link.reach-sleep"],
+          repr(_reach_keys))
+    check("words: reach-on's text is the reach-now sentence, as it is on the site",
+          _wtxt.get("orb.link.reach-on", {}).get("text") == _wtxt.get("orb.link.reach-now", {}).get("text"))
+    _reach_txt = "".join(_wtxt[k]["text"] for k in _reach_keys)
+    check("words: no em dash in any reach word (the face draws 0x20-0x7E, degree, bullet)",
+          "—" not in _reach_txt)
+    _rw = re.search(r"static const char \*reach_word\(orb_reach_display_t d\)\n\{[\s\S]*?\n\}", menu_src)
+    _names = set(re.findall(r"ORB_REACH_DISPLAY_[A-Z]+", open(P("main", "net", "orb_reach.h"), encoding="utf-8").read()))
+    check("display: reach_word names every state of orb_reach.h's enum and only those",
+          _rw is not None and set(re.findall(r"ORB_REACH_DISPLAY_[A-Z]+", _rw.group(0))) == _names,
+          "%s != %s" % (sorted(set(re.findall(r"ORB_REACH_DISPLAY_[A-Z]+", _rw.group(0)))) if _rw else None, sorted(_names)))
     check("the row's two words are in the words file with the exact copy ruling 6 gave",
           _wtxt.get("orb.link.row-account", {}).get("text") == "Link to account"
           and _wtxt.get("orb.link.row-studio", {}).get("text") == "Studio Mode")

@@ -1104,6 +1104,37 @@ static void put_lan(wr_t *w, const orb_studio_holds_t *h)
     put(w, "}");
 }
 
+/* Wake 2b: the switch's ",\"reach\":N" and the check-in's ",\"wake\":\"<reason>\"" - each only
+ * when the caller said it - and the bytes they take, so the themes leave them room. */
+static bool wake_ok(const char *w)
+{
+    size_t k = 0;
+    if (!w) return false;
+    for (; w[k]; k++) {
+        const char c = w[k];
+        if (k >= ORB_STUDIO_WAKE_MAX ||
+            !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+    }
+    return k > 0;
+}
+
+static size_t reach_cost(const orb_studio_holds_t *h, bool with_wake)
+{
+    size_t n = (h->reach == ORB_STUDIO_REACH_ON || h->reach == ORB_STUDIO_REACH_OFF) ? 10 : 0;
+    if (with_wake && wake_ok(h->wake)) n += 10 + strlen(h->wake);
+    return n;
+}
+
+static void put_reach(wr_t *w, const orb_studio_holds_t *h, bool with_wake)
+{
+    if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\"reach\":1");
+    else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\"reach\":0");
+    if (with_wake && wake_ok(h->wake)) {
+        put(w, ",\"wake\":");
+        put_str(w, h->wake);
+    }
+}
+
 int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t *h, bool ask)
 {
     wr_t w = { out, cap, 0, cap == 0 };
@@ -1120,10 +1151,11 @@ int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t
      * ,"freeKb":999999,"ask":true} — the most the rest of this body can cost. */
     if (h->n_themes >= 0) {
         put(&w, ",\"themes\":");
-        put_themes(&w, h, 31);
+        put_themes(&w, h, 31 + reach_cost(h, false));
     }
     put(&w, ",\"freeKb\":");
     putf_u(&w, clamp_kb(h->free_kb));
+    put_reach(&w, h, false);                         /* wake 2b: never the echo, which is the check-in's */
     put(&w, ask ? ",\"ask\":true}" : ",\"ask\":false}");
     return w.bad ? -1 : (int)w.n;
 }
@@ -1695,13 +1727,14 @@ int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t
      * ,"freeKb":8digits + ,"telemetry":{...90 max...} + NUL — the most the tail can cost. */
     if (h->n_themes >= 0) {
         put(&w, ",\"themes\":");
-        put_themes(&w, h, 110);
+        put_themes(&w, h, 110 + reach_cost(h, true));
     }
     /* SH: the face arm, where the themes rode - the same tail budget plus its closing "}".
      * A card that cannot be listed says nothing: no `holds` at all. */
-    if (held->face_s && held->n_themes >= 0) put_checkin_holds(&w, held, 112);
+    if (held->face_s && held->n_themes >= 0) put_checkin_holds(&w, held, 112 + reach_cost(held, true));
     put(&w, ",\"freeKb\":");
     putf_u(&w, clamp_kb(h->free_kb));
+    put_reach(&w, h, true);
     if (!t || !t->on) {
         put(&w, ",\"telemetry\":false}");
     } else {

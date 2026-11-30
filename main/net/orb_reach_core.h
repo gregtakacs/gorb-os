@@ -25,6 +25,8 @@
 #define ORB_REACH_LINE_MAX      256      /* a status or header line; a longer one is cut, not bad */
 #define ORB_REACH_HOST_MAX      63       /* the claim's origin grammar (o1-claim §4.1)            */
 #define ORB_REACH_REASON_MAX    32
+#define ORB_REACH_CODE_MAX      23       /* a 404's code word, kept: code[24] (wake2b §2.2)      */
+#define ORB_REACH_CODE_DEFAULT  "not_found"   /* a 404 that names no code (a site without codes) */
 #define ORB_REACH_REPLACED_S    30       /* a 409 without Retry-After                             */
 #define ORB_REACH_RA_DEFAULT_S  15       /* a 429/503 without Retry-After                         */
 #define ORB_REACH_RA_CAP_S      300
@@ -78,7 +80,8 @@ bool orb_reach_resp_eof(const orb_reach_resp_t *r);
 enum {
     ORB_REACH_A_AGAIN = 0,   /* 204: ask again at once, on the same connection                     */
     ORB_REACH_A_WORK,        /* 200 {work: true}: fetch the work, then ask again                    */
-    ORB_REACH_A_STOP,        /* 404 or {wait: false}: stop until a session or check-in says wait    */
+    ORB_REACH_A_STOP,        /* 404 or {wait: false}: stop until a session or check-in says wait;
+                              * a 404's refusal word is in code                                    */
     ORB_REACH_A_UNLINKED,    /* 401: stop; the studio task's own calls deal with the link           */
     ORB_REACH_A_LATER,       /* 409 / 429 / 503: wait *wait_ms, then ask again                      */
     ORB_REACH_A_ERROR,       /* anything else: a failure, backed off like a transport failure       */
@@ -89,10 +92,32 @@ typedef struct {
     uint32_t wait_ms;                       /* LATER                                              */
     char     reason[ORB_REACH_REASON_MAX + 1];   /* WORK: the site's reason ("" when none)         */
     int32_t  site_ms;                       /* WORK: notify to answer on the site's clock, -1 none */
+    /* 404 (wake2b §2.2): the refusal's word - "switched_off", "not_covered", "paused", or any word
+     * of 1-23 of a-z 0-9 - _ (a longer one is cut to 23) - read from the body's "code", else its
+     * "error". ORB_REACH_CODE_DEFAULT when the body is not one whole JSON object, names neither,
+     * or names a word outside that grammar: a middlebox that ate the body fails nothing. "" for
+     * every other answer. */
+    char     code[ORB_REACH_CODE_MAX + 1];
 } orb_reach_verdict_t;
 
 void orb_reach_core_judge(int status, const char *body, size_t n, uint32_t retry_after_s,
                          uint32_t rnd, orb_reach_verdict_t *v);
+
+/** The site's refusal words, as the dial reads them (orb_reach_reported). */
+enum {
+    ORB_REACH_WHY_NONE = 0,       /* no refusal heard since the last answer that woke the orb     */
+    ORB_REACH_WHY_SWITCHED_OFF,   /* the owner's switch is off, as the site last heard it          */
+    ORB_REACH_WHY_NOT_COVERED,    /* the account's plan does not cover the wake channel            */
+    ORB_REACH_WHY_PAUSED,         /* the site has paused the channel                               */
+    ORB_REACH_WHY_NOT_FOUND,      /* a 404 with no code: a site that has no codes yet               */
+    ORB_REACH_WHY_OTHER,          /* a word this firmware does not know                            */
+};
+/** The word's ORB_REACH_WHY_* ("" or NULL: NONE). */
+int orb_reach_core_why(const char *code);
+/** s (n bytes, NUL-terminated or not) as a code word into out[ORB_REACH_CODE_MAX + 1]: true when
+ *  it is 1+ of a-z 0-9 - _ (cut to ORB_REACH_CODE_MAX); false (out "") otherwise. The stored
+ *  word is read back through this, so a flash that holds anything else holds nothing. */
+bool orb_reach_core_code(const char *s, size_t n, char out[ORB_REACH_CODE_MAX + 1]);
 
 /** The wait a Retry-After earns: ra (0 = absent: dflt) capped at 300 s, x (1 + rnd's 0-20 %). */
 uint32_t orb_reach_core_retry_ms(uint32_t ra_s, uint32_t dflt_s, uint32_t rnd);
@@ -127,5 +152,7 @@ int orb_reach_core_line(char *out, size_t cap, const orb_reach_stats_t *s);
 /** One wake's line: "WAKE1 ev=wake reason=… site_ms=… work_ms=… work=<status>". */
 int orb_reach_core_event(char *out, size_t cap, const char *reason, int32_t site_ms,
                         int32_t work_ms, int work_status);
+/** A 404's stop: "WAKE1 ev=stop code=<word>" (an empty or bad word prints not_found). */
+int orb_reach_core_stop_event(char *out, size_t cap, const char *code);
 /** The same counters as one JSON object for /api/v1/status ("wake":{…}), no trailing comma. */
 int orb_reach_core_json(char *out, size_t cap, const orb_reach_stats_t *s);

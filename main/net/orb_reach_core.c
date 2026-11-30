@@ -338,11 +338,66 @@ static int read_200(const char *body, size_t n, orb_reach_verdict_t *v)
     return ORB_REACH_A_ERROR;
 }
 
+bool orb_reach_core_code(const char *s, size_t n, char out[ORB_REACH_CODE_MAX + 1])
+{
+    size_t k = 0;
+    out[0] = '\0';
+    if (!s) return false;
+    for (size_t i = 0; i < n && s[i]; i++) {
+        const char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+            out[0] = '\0';                           /* outside the grammar: no word at all */
+            return false;
+        }
+        if (k < ORB_REACH_CODE_MAX) out[k++] = c;     /* a longer word is cut, the rest still read */
+    }
+    out[k] = '\0';
+    return k > 0;
+}
+
+int orb_reach_core_why(const char *code)
+{
+    if (!code || !code[0]) return ORB_REACH_WHY_NONE;
+    if (!strcmp(code, "switched_off")) return ORB_REACH_WHY_SWITCHED_OFF;
+    if (!strcmp(code, "not_covered")) return ORB_REACH_WHY_NOT_COVERED;
+    if (!strcmp(code, "paused")) return ORB_REACH_WHY_PAUSED;
+    if (!strcmp(code, ORB_REACH_CODE_DEFAULT)) return ORB_REACH_WHY_NOT_FOUND;
+    return ORB_REACH_WHY_OTHER;
+}
+
+/* A 404's body: {code?, error?, message?}. The word is taken only from one whole object (a body
+ * cut at ORB_REACH_BODY_MAX never closes, so it names nothing); "code" wins over "error". */
+static void read_404(const char *body, size_t n, orb_reach_verdict_t *v)
+{
+    char code[ORB_REACH_CODE_MAX + 1] = "", err[ORB_REACH_CODE_MAX + 1] = "";
+    snprintf(v->code, sizeof v->code, "%s", ORB_REACH_CODE_DEFAULT);
+    if (!body || n == 0) return;
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, body, n);
+    if (orb_json_next(&j, &t) != ORB_JSON_OBJ || t.depth != 0) return;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return;
+        if (r == ORB_JSON_OBJ_END && t.depth == 0) break;
+        if (r == ORB_JSON_OBJ || r == ORB_JSON_ARR) {
+            if (orb_json_skip(&j) == ORB_JSON_ERROR) return;
+            continue;
+        }
+        if (t.key_trunc || r != ORB_JSON_STR) continue;
+        if (!strcmp(t.key, "code")) (void)orb_reach_core_code(t.str, sizeof t.str, code);
+        else if (!strcmp(t.key, "error")) (void)orb_reach_core_code(t.str, sizeof t.str, err);
+    }
+    if (code[0]) memcpy(v->code, code, sizeof v->code);
+    else if (err[0]) memcpy(v->code, err, sizeof v->code);
+}
+
 void orb_reach_core_judge(int status, const char *body, size_t n, uint32_t retry_after_s,
                          uint32_t rnd, orb_reach_verdict_t *v)
 {
     memset(v, 0, sizeof *v);
     v->site_ms = -1;
+    if (status == 404) read_404(body, n, v);         /* the verdict itself is the switch's below */
     switch (status) {
     case 204: v->act = ORB_REACH_A_AGAIN; return;
     case 200: v->act = read_200(body ? body : "", body ? n : 0, v); return;
@@ -394,6 +449,15 @@ int orb_reach_core_event(char *out, size_t cap, const char *reason, int32_t site
     if (!out || !cap) return 0;
     const int n = snprintf(out, cap, "WAKE1 ev=wake reason=%s site_ms=%ld work_ms=%ld work=%d",
                            (reason && reason[0]) ? reason : "-", (long)site_ms, (long)work_ms, work_status);
+    return clip(n, cap);
+}
+
+int orb_reach_core_stop_event(char *out, size_t cap, const char *code)
+{
+    if (!out || !cap) return 0;
+    char w[ORB_REACH_CODE_MAX + 1];
+    if (!code || !orb_reach_core_code(code, strlen(code), w)) snprintf(w, sizeof w, "%s", ORB_REACH_CODE_DEFAULT);
+    const int n = snprintf(out, cap, "WAKE1 ev=stop code=%s", w);
     return clip(n, cap);
 }
 

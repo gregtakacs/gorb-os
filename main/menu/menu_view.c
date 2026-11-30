@@ -669,8 +669,15 @@ static void shape_check(int rows)
 #define ORB_MENU_W_STUDIO_LEAVE_ROW "leave Studio Mode ({left} left)"
 /* SV 2a (orb-os-net docs/specs/services-design.md §5, SV13/SV37): the owner's own switch for the
  * wake channel, on the STUDIO MODE page. Mirrors of orb.link.reach-on and orb.link.reach-off. */
-#define ORB_MENU_W_REACH_ON  "reachable remotely: on"
-#define ORB_MENU_W_REACH_OFF "reachable remotely: off"
+/* Wake 2b (orb-os-net wake2b-design §2.4): the row now says four of those words, one per state
+ * the site can report, chosen by orb_reach_display_state(). The words are the site's, byte for
+ * byte: plain "-" separators (the face has no em dash), reach-on keeps its key and wears the
+ * reach-now sentence, and tools/host_menu_test.py pins every pair to the same bytes. */
+#define ORB_MENU_W_REACH_ON      "reachable remotely: on - reachable now"
+#define ORB_MENU_W_REACH_NOW     "reachable remotely: on - reachable now"
+#define ORB_MENU_W_REACH_SLEEP   "reachable remotely: on - asleep"
+#define ORB_MENU_W_REACH_OFF     "reachable remotely: off"
+#define ORB_MENU_W_REACH_NOCOVER "reachable remotely: not covered by your plan"
 
 /* BF37's icon slots (ruling 6, amended 2026-11-25: the cards are drawn and committed; the
  * plumbing names their ids and the label path picks them up when it grows an icon column,
@@ -1067,6 +1074,19 @@ static void act_dev(int row)
  * holds no wait for the site's wake channel, whatever the site says. */
 static int rows_studio(void) { return 5; }        /* session, check, reach, notice, back */
 
+/* Wake 2b (§2.4): the reach state's word. The precedence that picks the state lives in
+ * orb_reach_display; this row just wears whatever word it is given. */
+static const char *reach_word(orb_reach_display_t d)
+{
+    switch (d) {
+    case ORB_REACH_DISPLAY_NOCOVER: return ORB_MENU_W_REACH_NOCOVER;
+    case ORB_REACH_DISPLAY_OFF:     return ORB_MENU_W_REACH_OFF;
+    case ORB_REACH_DISPLAY_NOW:     return ORB_MENU_W_REACH_NOW;
+    case ORB_REACH_DISPLAY_ASLEEP:
+    default:                        return ORB_MENU_W_REACH_SLEEP;
+    }
+}
+
 static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
 {
     if (sel_hi) *sel_hi = false;
@@ -1091,7 +1111,7 @@ static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
         return;
     }
     if (row == 2) {
-        snprintf(out, outsz, "%s", orb_reach_reachable() ? ORB_MENU_W_REACH_ON : ORB_MENU_W_REACH_OFF);
+        snprintf(out, outsz, "%s", reach_word(orb_reach_display_state()));
         return;
     }
     if (row == 3) {

@@ -113,7 +113,15 @@ if [ -n "$prev" ]; then
     echo "<details><summary>Every change since $prev (the last release, $newest, is on the history before the rewrite; its changes are in this list)</summary>"
   fi
   echo
-  git log --no-merges --format='- %s' "$prev..$ref"
+  # GitHub refuses a release body over 125000 characters (v1.9.14's first draft: 900-odd commits since
+  # v1.7.0 came to 288 KB). A list over 60000 characters becomes its count and GitHub's comparison.
+  list=$(git log --no-merges --format='- %s' "$prev..$ref")
+  if [ "${#list}" -le 60000 ]; then
+    printf '%s\n' "$list"
+  else
+    n=$(git rev-list --no-merges --count "$prev..$ref")
+    echo "$n changes, too many to list here: https://github.com/gregtakacs/gorb-os/compare/$prev...$VERSION"
+  fi
   echo
   echo "</details>"
 fi

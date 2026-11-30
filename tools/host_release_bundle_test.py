@@ -197,11 +197,20 @@ def check(files):
         need(judged("v1.9.1") and judged("v1.9.1-rc2") and judged("v2.0.0") and judged("v1.10.0")
              and not judged("v1.9.0") and not judged("v1.8.3-2") and not judged("release-x"),
              "release tags from %s on are judged; the pre-BF21 ones are not" % ".".join(map(str, JUDGED_FROM)))
+        need(flow_built("v1.9.14") and flow_built("v1.9.14-2") and flow_built("v1.10.0")
+             and not flow_built("v1.9.13") and not flow_built("v1.9.13-2") and not flow_built("test-v1.9.14-1"),
+             "tags from v%s on are release-flow tags; v1.9.13-2 and older committed their bundle"
+             % ".".join(map(str, FLOW_FROM)))
         for tag in git("tag", "-l", "v*").split():
             if not judged(tag):
                 continue
             own = subprocess.run(["git", "show", "%s:tools/orb-manager/internal/firmware/bundle/orb-firmware.zip" % tag],
                                  cwd=ROOT, capture_output=True)
+            if flow_built(tag):
+                # cut by the release flow (release-flow-design §4.1): CI builds the bundle and the
+                # release job's BuiltInBundleIsReleasable holds its stamp, so the tag commits none
+                need(own.returncode != 0, "the release-flow tag %s commits no bundle (CI builds it)" % tag)
+                continue
             if own.returncode != 0:
                 need(False, "release tag %s carries a committed bundle" % tag)
                 continue
@@ -248,6 +257,17 @@ def judged(tag):
     """True for a release tag vX.Y.Z[-...] at or after JUDGED_FROM."""
     m = re.match(r"^v(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", tag)
     return bool(m) and tuple(int(x) for x in m.groups()) >= JUDGED_FROM
+
+
+# The first release cut by the release flow (CI builds and signs every embed; nothing built is
+# committed). From here on a tag must commit NO bundle, the opposite of the committed-file era.
+FLOW_FROM = (1, 9, 14)
+
+
+def flow_built(tag):
+    """True for a release tag vX.Y.Z[-...] at or after FLOW_FROM."""
+    m = re.match(r"^v(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", tag)
+    return bool(m) and tuple(int(x) for x in m.groups()) >= FLOW_FROM
 
 
 YML = ".github/workflows/release.yml"

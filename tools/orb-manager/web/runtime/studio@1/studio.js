@@ -261,14 +261,13 @@
     var main = pr ? h('button', { key: 'main', className: sv ? 'st-main' : 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null;
     var vers = p.versions ? h('button', { key: 'vers', className: 'st-vbtn', onClick: p.versions.on, title: p.versions.tip || '', 'aria-haspopup': 'dialog' }, p.versions.label) : null;
     var save = sv ? h(SaveSplit, Object.assign({ key: 'save' }, sv)) : null;
-    // levels 0 and 1: the bar as it always read, the tabs after the crumb or on their own row
-    if (lv < 2) return h('header', { className: lv ? 'st-top st-top-rows' : 'st-top', ref: bar },
-      [crumb].concat(lv ? [] : [tabs], [undo, redo], extra, [saved, fitB, theme, second, main, vers, save], lv && steps.length ? [tabs] : []));
+    // levels 0 and 1: the bar as it always read, the tabs after the crumb or on their own row;
     // levels 2 and 3: the name and the acts, the tabs, the quiet buttons
-    var quiet = extra.concat([vers, theme]);
-    return h('header', { className: 'st-top st-top-rows st-top-split' + (lv >= 3 ? ' st-top-wrap' : ''), ref: bar },
-      crumb, h('div', { key: 'acts', className: 'st-acts' }, undo, redo, saved, fitB, second, main, save),
-      steps.length ? tabs : null, h('div', { key: 'quiet', className: 'st-quiet' }, quiet));
+    var kids = lv < 2 ? [crumb].concat(lv ? [] : [tabs], [undo, redo], extra, [saved, fitB, theme, second, main, vers, save], lv && steps.length ? [tabs] : [])
+      : [crumb, h('div', { key: 'acts', className: 'st-acts' }, undo, redo, saved, fitB, second, main, save),
+        steps.length ? tabs : null, h('div', { key: 'quiet', className: 'st-quiet' }, extra.concat([vers, theme]))];
+    var cls = ['st-top', 'st-top st-top-rows', 'st-top st-top-rows st-top-split', 'st-top st-top-rows st-top-split st-top-wrap'][Math.min(lv, S.TOP_LAST)];
+    return h('header', { className: cls, ref: bar }, kids);
   }
 
   S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left'), onClickCapture: p.onClickCapture }, p.children); };

@@ -121,7 +121,11 @@ const framePage = (slug) => '<!doctype html><meta charset="utf-8"><body style="m
   + '<iframe id="f" src="/editor/' + IP + '/' + slug + '/?ui=light" style="border:0;width:' + SEQ[0] + 'px;height:860px"></iframe><script>'
   + "var f=document.getElementById('f'),seq=" + JSON.stringify(SEQ) + ",out=[];"
   + "function step(i){if(i>=seq.length){fetch('/__fit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({bar:true,seq:out})});return;}"
-  + "f.style.width=seq[i]+'px';setTimeout(function(){var m;try{m=f.contentWindow.__topbar.measure();}catch(x){m={bar:false,err:String(x)};}m.width=seq[i];out.push(m);step(i+1);},600);}"
+  // the frame's new width is the parent's layout: force it, then tell the editor. A browser sends
+  // the resize event with its next frame, and headless --screenshot under a virtual time budget
+  // draws no frames until the picture (a requestAnimationFrame here never fires), so the page
+  // sends the event the browser would have sent, once the new width is laid out
+  + "f.style.width=seq[i]+'px';void f.offsetWidth;f.contentWindow.dispatchEvent(new Event('resize'));setTimeout(function(){var m;try{m=f.contentWindow.__topbar.measure();}catch(x){m={bar:false,err:String(x)};}m.width=seq[i];out.push(m);step(i+1);},600);}"
   + "f.addEventListener('load',function(){setTimeout(function(){var T=f.contentWindow.__topbar;var went=T&&T.start();"
   + "setTimeout(function(){try{T.name();}catch(x){}},1200);setTimeout(function(){out.started=went;step(0);},3500);},5000);});"
   + '</script>';
@@ -247,6 +251,7 @@ const rows = (report.apps || []).filter((a) => a.status === 'ok' && (a.editor.ru
     ok(seq.length === SEQ.length, row.slug + ' resized: the framed editor was measured after each resize', r ? r.err || '' : 'no report');
     seq.forEach((m, i) => {
       const at = row.slug + ' resized to ' + m.width;
+      ok(m.bar && Math.abs(m.w - m.width) <= 1, at + ': the bar was measured at the frame\'s new width', 'bar ' + m.w);
       ok(m.bar && !m.overlap.length && !m.clipped.length && !m.outside.length && !m.scroll.length && m.acts.length && m.acts.every((a) => a.ok),
         at + ': nothing overlaps, is cut or is out of view, Save, Send and Download whole (' + m.cls + ')',
         m.err || [].concat(m.overlap || [], m.clipped || [], m.outside || [], m.scroll || []).slice(0, 6).join(' | '));

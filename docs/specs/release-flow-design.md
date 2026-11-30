@@ -1,5 +1,10 @@
 # Release flow: CI builds, signs and ships; the repo holds no built binaries
 
+**Amendment (owner, 2026-11-29): releases come from `main` only.** Work happens on a branch;
+when it is release-worthy it merges into `main`, `main`'s CI goes green, and `main` is tagged.
+There are no `release/vX` branches: the `release/v1.9.14` steps in §9 below are history (v1.9.14
+was merged into main and tagged there), and the preflight accepts a tag on `origin/main` only.
+
 Status: DESIGN, for the owner's review (2026-11-29). Nothing here is built yet. Every
 workflow, script and setting named as "new" or "changed" is a proposal; every name given
 as existing was read from the tree at `main` d10e336e (gorb-os), orb-apps `be8a1e3` /
@@ -143,8 +148,9 @@ It fails in words (`::error::`) on:
   `$(cat version.txt)-<N>` (the `case` the `build` job's Version step runs today, moved here).
   `test` mode: `test-$(cat version.txt)-<N>`. And `git describe --tags --match 'v[0-9]*'`
   equals the tag in release mode (today's check).
-- **Tag is on a shipping line**: the tagged commit is reachable from `origin/main` or an
-  `origin/release/v*` branch (`git branch -r --contains`). A tag on an unmerged commit is refused.
+- **Tag is on main**: the tagged commit is reachable from `origin/main` (`git branch -r
+  --contains`). A tag on a commit main does not carry is refused (owner, 2026-11-29: releases
+  come from main only).
 - **Release notes**: `tools/release_notes.sh --check "$GITHUB_REF_NAME"` (moved from `build`).
 - **Ruling 39**: `python3 tools/check_app_versions.py`, rewritten for a tree without committed
   bytes (§4.3).

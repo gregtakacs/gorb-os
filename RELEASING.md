@@ -37,8 +37,8 @@ developers take:
 What a tag release runs, job by job:
 
 - **`preflight`** (seconds, no secrets): the mode; the tag against `version.txt` (`vX.Y.Z`, or
-  `vX.Y.Z-N`, or for a test `test-vX.Y.Z-N`); the tagged commit on `origin/main` or an
-  `origin/release/v*` branch; `docs/releases/<tag>.md` written; `tools/check_workflows.py`
+  `vX.Y.Z-N`, or for a test `test-vX.Y.Z-N`); the tagged commit on `origin/main` (releases come
+  from main only); `docs/releases/<tag>.md` written; `tools/check_workflows.py`
   (every action pinned to a commit, the key only in the two signing jobs, those jobs running
   only the signer); the closed-path and no-binaries guards, and the embed paths empty in the
   checkout; `make_trusted_keys.py --check` and `--release-check`; the pins against the
@@ -78,7 +78,8 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
 
 ## Cutting a release
 
-1. **On the release branch** (`main` or `release/vX.Y`): bump `version.txt` to the new
+1. **On `main`** (the only line a release is cut from; work on a branch, merge it into main
+   when it is release-worthy, then tag main): bump `version.txt` to the new
    `vX.Y.Z`, write `docs/releases/vX.Y.Z.md` (what the release brings users; preview with
    `tools/release_notes.sh vX.Y.Z`), raise `apps/<slug>/version.txt` for every in-tree shelf app
    whose bytes changed (ruling 39), and merge. Nothing built is committed. Commit the source

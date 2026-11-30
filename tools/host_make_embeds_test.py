@@ -140,7 +140,7 @@ def cases(work):
     ok("no --from, no build/, no bundle: the reference release's file, verified",
        open(bundle, "rb").read() == zipb and "signed sums verified" in line, line)
     ok("a bundle already there is kept", "kept" in me.firmware(None, TRUSTED))
-    # the release branch after its bump: version.txt moved past every release
+    # main after its version bump: version.txt moved past every release
     with open(os.path.join(root, "version.txt"), "w") as f:
         f.write("v9.9.10\n")
     refused("a kept bundle older than version.txt is not kept, and no release has this version",

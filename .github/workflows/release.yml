@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0          # tags and remote branches: describe, the shipping line, the reference
+          fetch-depth: 0          # tags and remote branches: describe, main, the reference
           persist-credentials: false
       - id: mode
         name: Mode, tag and version
@@ -107,14 +107,15 @@ jobs:
           fi
           echo "mode $mode, tag ${tag:-none}, OS $os, version $version"
           { echo "mode=$mode"; echo "tag=$tag"; echo "os=$os"; echo "version=$version"; echo "notes=$notes"; } >> "$GITHUB_OUTPUT"
-      # A tag on a commit no shipping line carries is a release of code nobody merged.
-      - name: The tag is on a shipping line
+      # Releases come from main only (owner, 2026-11-29: "nothing is released that is not on main").
+      # A tag on a commit main does not carry is a release of code nobody merged.
+      - name: The tag is on main
         if: steps.mode.outputs.mode != 'dry'
         run: |
           set -eu
           lines=$(git branch -r --contains "$GITHUB_SHA" --format '%(refname:short)')
-          grep -Eqx 'origin/(main|release/v[^[:space:]]+)' <<<"$lines" || {
-            echo "::error::$GITHUB_REF_NAME names $GITHUB_SHA, which is on neither origin/main nor an origin/release/v* branch"
+          grep -qx 'origin/main' <<<"$lines" || {
+            echo "::error::$GITHUB_REF_NAME names $GITHUB_SHA, which is not on origin/main: merge it into main, then tag main"
             exit 1
           }
       - name: Release notes written

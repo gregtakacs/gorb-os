@@ -202,3 +202,32 @@ separate licence-check tool in the tree; `host_vendored_shelf_test.py` asserts t
   vendored `.orbtheme` too). *Superseded the same day by the apps split: radar, weather and
   pomodoro needed theirs, so vendored default themes were built (apps-split-design §3, G1).*
 - The NOTICE wording ("proprietary, free to use with gorb-os") stands for now (owner, 2026-11-22).
+
+## 11. Owner rulings (greg, 2026-11-30), outstanding, target v1.9.16
+
+- **Two kinds of first-party app.** The *default apps* (Clock, News, Flights) are open source and
+  stay in gorb-os `apps/`. The *closed apps* (Radar, Weather, Pomodoro, HSB; Gallery excluded)
+  stay in orb-apps.
+- **Closed apps are built into Orb Manager and never handed out as files.** Orb Manager installs
+  them onto an orb's SD card and the orb from the copy compiled into the program, and offers no way
+  to save one to a file. They are not copied into the user's library folder
+  (`<user config>/orb-manager/apps`, `seed.go`'s `seedUserLibrary`), which today they are. A copy
+  exists only on an orb, and taking it off the card is the only way to get one.
+- **No public copy of a closed app anywhere** (option (a)):
+  - `orb-shelf-<tag>.zip` carries only the default apps and their themes.
+  - The release run reads the closed builds straight from the private orb-apps release with a
+    read-only token, held by one job, as `vendor.yml`'s `fetch` does today. The public
+    `vendored-shelf` prerelease is retired and deleted.
+- **Closed apps reach the site like any developer's** (no shortcut): owned by greg's account,
+  uploaded through the developer pages, reviewed, signed by the site. The ownerless shelf rows on
+  the site move to greg's account (`scripts/adopt-shelf.ts`). orb-os-net money design D16 is
+  amended to match.
+- **Default apps travel with the firmware**: the site takes Clock, News and Flights from the
+  verified release pull (`orb-shelf-<tag>.zip`, signed into the release's sums), as it takes the
+  firmware, and offers them as the seed of a new orb (app-platform-plan §72). The release run's
+  `apps` job, which posts them into app review, is retired.
+- **Local testing** of closed apps stays with greg: dev mode, Orb Manager, or a signed `.orbapp`
+  copied onto the card by hand. Nothing to build.
+- v1.9.14 and v1.9.15 are not published (greg is withdrawing v1.9.14 and will reject v1.9.15
+  after testing its draft), so v1.9.16 is the first release under these rulings.
+  `check_app_versions.py`'s reference (`FLOW_FROM`, the published v1.9.14 shelf) moves with it.

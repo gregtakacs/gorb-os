@@ -750,7 +750,8 @@ def lints(files):
        re.search(r"if \(session_on\(\)\) \{\s*open = true;\s*(?:/\*.*?\*/\s*)?orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*(?:/\*.*?\*/\s*)?session_step\(\);"
                  r"[\s\S]*?if \(open\) \{\s*open = false;\s*session_close\(\);\s*orb_reach_release\(ORB_REACH_BY_STUDIO\);", st_task, re.S))
     ck("studio: a session stopped from the menu lets the channel go once the task sees it off",
-       re.search(r"\n        session_close\(\);\s*(?:/\*.*?\*/\s*)?orb_reach_release\(ORB_REACH_BY_STUDIO\);\s*if \(s_checkin_at", st_task, re.S))
+       re.search(r"\n        session_close\(\);\s*(?:/\*.*?\*/\s*)?orb_reach_release\(ORB_REACH_BY_STUDIO\);\s*"
+                 r"(?:licence_restart_due\(\);\s*(?:/\*.*?\*/\s*)?)?if \(s_checkin_at", st_task, re.S))  # M1f's restart may sit between
     ck("studio: the check-in and the seed order hold it too",
        re.search(r"orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*checkin\(\);", st_task) and
        re.search(r"orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*run_order\(\);", st_task))

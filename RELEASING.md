@@ -104,7 +104,7 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
       `release-signing` for **seal**. **This approval is the publish decision**: `go-live`
       publishes the release seconds later, with no further click. To stop, reject the
       deployment instead; the draft stays, unsealed and unpublished.
-   2. `site` for **apps**.
+   2. On the site: review the shelf apps `apps` uploaded (they arrive pending, like any developer's).
    Nothing can sign as you from a branch: the environments admit `v*` and `test-v*` tags only,
    only the owner can push those (the tag ruleset), nothing publishes without the seal, and no
    administrator bypasses the seal's reviewer.
@@ -244,7 +244,7 @@ not use:
 | `release-signing` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | `ORB_RELEASE_SIGNING_KEY` | `release-seal.yml` `seal` — like `sign-embeds`, a job that runs nothing but `tools/orbsign.py` (`tools/check_workflows.py` refuses the name in any other job) |
 | `release-embeds` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | `ORB_RELEASE_SIGNING_KEY` (the same key) | `release.yml` `sign-embeds` |
 | `release` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | the Apple and Azure secrets below | `windows`, `macos`, `notarize` |
-| `site` | tags `v*`; reviewer the owner | `ORB_SITE_TOKEN` | `release.yml` `apps` |
+| `site` | tags `v*`; no reviewer (owner 2026-11-30: the site's own app review is the one approval) | `ORB_SITE_TOKEN` | `release.yml` `apps` |
 | `vendor` | branch `main`; reviewer the owner | `ORB_APPS_READ` | `vendor.yml` `fetch` |
 
 The variable `ORB_SITE` (repository variable) names the Orb Studio site's host.

@@ -127,3 +127,30 @@ the hover work with the loupe magnifier? Start the implementation."
    larger strip (costs another upload)?
 4. **Old designs fill in as they are re-saved or rebaked** (picked), or a one-off rebake of every public
    design to give the whole library motion at once?
+
+## Every app records its motion (owner 2026-11-30, outstanding, target v1.9.16)
+
+Owner: "for 1.9.16 I want the animate to generate slides for all apps of how they work."
+The clock is done (R1 to R7). Each other app's editor gets a strip recorder that plays a short
+scripted scene, drawn through Panel in the design's own look, from fixture data (no live feed):
+
+| App | Scene |
+|---|---|
+| News | the news page, then one story opened |
+| Radar | rain moving across, with the map behind it |
+| Flights | planes moving about, then a flight's preview pane opening |
+| Pomodoro | a countdown running |
+| Weather | the main page, the hourly forecast turning, the 5-day page at the end |
+
+Not in scope: HSB and Gallery (no editor, no themes).
+
+Open before building:
+- **Length.** R2's 4 s / 48 frames is too short for a scene of three pages. A longer scene needs R2
+  amended for these apps and the site's validator (`frames <= 48`) raised. A vertical strip also
+  stops at WebP's 16,383 px side (35 frames at 466 px), so a longer one is laid out as a grid.
+- **Where it plays.** Per design (every theme of the app shows the scene in its own look, as the
+  clock's do, and the rebake runner fills in every design, R4), and the app's page shows the strip
+  of its default theme.
+- **Fixture words** (headlines, flight numbers, place names) go in each app's word file and are
+  made up: no real news, airline or person.
+- Radar, Weather and Pomodoro live in orb-apps and reach gorb-os by vendoring.

@@ -8747,3 +8747,22 @@ gaps in the first build, all closed before step 4: a forget of the claimed app s
 inside the route's window (now held to the unclaim); a plane read under a switch answered OK and
 could mark a same-named row of the new tree (now re-checked after the read); the walk's tallies
 and the album edit's save were not epoch-checked; the re-walk timer posted a pass with no owner.
+
+## 72. The starter shelf on a new orb — 2026-11-30 (owner) — *outstanding*
+
+Ruled and not built; target v1.9.16.
+
+- **A new orb gets Clock, News and Flights, each with two themes**, from Orb Manager's automatic
+  install on a fresh orb, as well as from the site's seed (orb-os-net `docs/specs/m1-money-design.md`
+  D18). Each app wears the first of its pair; the second waits on the card. This widens D36's
+  automatic arm from the clock alone to these three. The reason it was narrowed still holds: the arm
+  runs only on a fresh orb, so it never refills an orb its owner emptied.
+- **The six themes:** the Clock keeps Skeleton (D37) and gains one; News and Flights get two each.
+  Claude designs and bakes the five new themes. Themes live on the SD card and the flash pool caches
+  only the worn one per app, so six fit.
+- **Orb Manager's shelf** is Clock, News, Flights, Pomodoro, Radar, Weather and HSB, all free.
+  **Gallery leaves Orb Manager** (it is sold on the site, D15).
+- **Free copies stay free** (D17): an app installed free through Orb Manager keeps running for as
+  long as the owner holds it, and Orb Manager is the only way it is updated.
+- Removing Gallery bumps no other app's version (versions move only when an app's bytes change,
+  ruling 39).

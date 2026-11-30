@@ -144,6 +144,9 @@ check-editor:
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
+	@# the glass drawn in code (room, cracked, cracked-top): same seed same pixels, inside the round
+	@# screen, opacity in proportion, drawn within its bound and reused
+	cd apps/clock/editor/_selftest && $(NODE) glass-gen.js
 	@# E4: every case tile, as the round tile shows it, measurably apart from every other
 	cd apps/clock/editor/_selftest && $(PYTHON) case_distinguishability.py
 	@# the flights arm (f1-arms-design §8): schema 3's migration, the arm every schema-2 design drew,
@@ -168,8 +171,6 @@ check-editor:
 	$(PYTHON) tools/host_disc_test.py
 	@# the hub's map tool (maps@1) against tools/orbmap.py's bytes and orb_map_raster.c's pixels
 	$(PYTHON) tools/host_orbmap_js_test.py
-	@# the stock glass overlays the runtime ships (stock@1): every file as glass.json lists it, in its stock form
-	$(PYTHON) tools/make_stock_glass.py --check
 	@# the data files (words, templates, depth) are data: the strict shape, the keys, the limits,
 	@# and every hostile fixture refused for its reason (clock-bench-phase1-design §4.5)
 	$(NODE) tools/orb-manager/web/runtime/_selftest/data-lint.js

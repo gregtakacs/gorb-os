@@ -3823,9 +3823,11 @@
   }
   const edgeOf = (v) => (v == null || !isFinite(+v) ? GLASS_EDGE : Math.max(1, Math.min(GLASS_EDGE, +v)));
   function glareLayer(gl) {
-    const a = assetGet(gl.art), w = a.w, h = a.h, op = gl.opacity == null ? 0.5 : +gl.opacity;
+    const op = gl.opacity == null ? 0.5 : +gl.opacity;
     // the cover box: S x scale, an exact whole number kept whole so the 4 -> 5 step's 442 is 442
     const sc = gl.scale == null ? 1 : Math.max(GLARE_SCALE[0], Math.min(GLARE_SCALE[1], +gl.scale || 1)), raw = S * sc, cov = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : raw;
+    // a look drawn in code is drawn at the cover box's own size, so it is never resampled up
+    const a = GLASS_GEN[gl.gen] ? glassGen(gl.gen, gl.seed, cov) : assetGet(gl.art), w = a.w, h = a.h;
     const k = Math.max(cov / w, cov / h), dw = w * k, dh = h * k, rot = +gl.rotate || 0, gx = +gl.x || 0, gy = +gl.y || 0;
     const t = cv(S), tx = t.getContext('2d'); tx.imageSmoothingQuality = 'high';
     if (!rot && !gx && !gy) tx.drawImage(a.el, C - dw / 2, C - dh / 2, dw, dh);
@@ -3838,6 +3840,344 @@
     lightOnly(d); tx.putImageData(id, 0, 0);
     return { canvas: t, alpha: op };
   }
+  /* Glass drawn in code (owner, 2026-11-28: "eliminate all non-generative assets from the app"):
+   * design.glare.gen names a look below in place of design.glare.art, and design.glare.seed (a
+   * whole number, 1 when absent) makes its random choices, so one design draws the same glass in
+   * every bake, editor, site and Orb Manager. The look is drawn as the picture it replaces would be:
+   * a 1024-unit square (the stock photos' own frame, centre 512) at the size the cover box lays it,
+   * so opacity, scale, rotate, x, y, edge and the blend mean exactly what they mean for the photo.
+   *  - room: the default Orb Studio glare. A window and the room behind it reflected in a domed
+   *    crystal on black, laid as Light only: the window's panes curving round the upper left rim,
+   *    a fainter second window upper right, the dome's soft inner ring, and the crystal's rim.
+   *  - cracked / cracked-top: broken glass with its own alpha, laid as it is. An impact, the cracks
+   *    radiating from it (some running clean across the dial) with ring cracks between them,
+   *    shattered chips at the core, a smaller second impact, a haze that thickens to the rim and
+   *    follows the cracks, and rust at the rim. cracked strikes the upper left (the cracked-1
+   *    photo), cracked-top above the centre on the right (cracked-2).
+   * Drawn once per look, seed and size, and the canvas kept (glassGen; `fresh` draws it anew, for
+   * the suite), so a design pays the draw when its face is built, never per frame. */
+  const GLASS_GEN = {
+    room: { mode: 'light' },
+    cracked: { mode: 'asis', hits: [[290, 370, 1], [830, 742, 0.36]] },
+    'cracked-top': { mode: 'asis', hits: [[652, 290, 1], [287, 822, 0.38]] },
+  };
+  const GLASS_SEED_MAX = 999999, GEN_KEEP = 8, genCache = new Map();
+  const seedOf = (v) => (v == null || !isFinite(+v) ? 1 : Math.max(1, Math.min(GLASS_SEED_MAX, Math.round(+v))));
+  function glassGen(gen, seed, side, fresh) {
+    const sd = seedOf(seed), n = Math.max(16, Math.ceil(side)), key = gen + '|' + sd + '|' + n;
+    if (!fresh && genCache.has(key)) return genCache.get(key);
+    const c = cv(n), x = c.getContext('2d'), u = n / 1024, rnd = L().rng(sd * 7919 + (gen === 'room' ? 11 : gen === 'cracked' ? 23 : 37));
+    x.setTransform(u, 0, 0, u, 0, 0);
+    if (gen === 'room') genRoom(x, u, rnd); else genCracked(x, u, rnd, GLASS_GEN[gen].hits);
+    x.setTransform(1, 0, 0, 1, 0, 0); x.filter = 'none'; x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+    const rec = { el: c, w: n, h: n };
+    genCache.set(key, rec);
+    if (genCache.size > GEN_KEEP) genCache.delete(genCache.keys().next().value);
+    return rec;
+  }
+  // a layer the size of the look's canvas, in the same 1024-unit frame, drawn back blurred
+  function genLayer(x, u, blur, fn, op) {
+    const n = x.canvas.width, t = cv(n), tx = t.getContext('2d');
+    tx.setTransform(u, 0, 0, u, 0, 0); fn(tx);
+    x.save(); x.setTransform(1, 0, 0, 1, 0, 0);
+    if (op) x.globalCompositeOperation = op;
+    x.filter = blur > 0 ? 'blur(' + (blur * u).toFixed(2) + 'px)' : 'none';
+    x.drawImage(t, 0, 0); x.restore();
+  }
+  // a band along an arc about (512, 512): radius r, width w, from a0 to a1 degrees, its light
+  // rising and falling along the way (env), drawn as short strokes so the ends fade
+  function arcBand(x, r, w, a0, a1, col, peak, env) {
+    const N = Math.max(8, Math.ceil(Math.abs(a1 - a0) / 2)), da = (a1 - a0) / N;
+    x.lineWidth = w; x.lineCap = 'butt'; x.strokeStyle = col;
+    for (let i = 0; i < N; i++) {
+      const t = (i + 0.5) / N, k = env ? env(t) : Math.pow(Math.sin(Math.PI * t), 0.8);
+      x.globalAlpha = Math.max(0, Math.min(1, peak * k));
+      x.beginPath(); x.arc(512, 512, r, rad(a0 + i * da), rad(a0 + (i + 1) * da + da * 0.15)); x.stroke();
+    }
+    x.globalAlpha = 1;
+  }
+  // a pane of the window: the ring sector r0..r1, a0..a1 degrees, filled
+  function pane(x, r0, r1, a0, a1, col, al) {
+    x.globalAlpha = al; x.fillStyle = col; x.beginPath();
+    x.arc(512, 512, r1, rad(a0), rad(a1)); x.arc(512, 512, r0, rad(a1), rad(a0), true); x.closePath(); x.fill(); x.globalAlpha = 1;
+  }
+  function genRoom(x, u, rnd) {
+    const j = (s) => (rnd() - 0.5) * 2 * s;
+    x.fillStyle = '#000'; x.fillRect(0, 0, 1024, 1024);
+    // the dome's soft inner ring: the room's dark walls, lit a little left and right
+    genLayer(x, u, 34, (t) => {
+      arcBand(t, 320, 90, 140 + j(6), 262 + j(6), 'rgb(200,200,205)', 0.12);
+      arcBand(t, 330, 90, -60 + j(6), 60 + j(6), 'rgb(200,198,195)', 0.12);
+      // the bubble's own inner curve, a C round the right of the dome
+      arcBand(t, 352, 34, -70 + j(5), 75 + j(5), 'rgb(210,206,200)', 0.16);
+      arcBand(t, 340, 30, 115 + j(5), 165 + j(5), 'rgb(205,200,195)', 0.10);
+      arcBand(t, 300, 70, 270 + j(5), 340 + j(5), 'rgb(190,180,170)', 0.09);
+    }, 'lighter');
+    // the dome's edge: a soft glow inside the rim all round, stronger on the right and the top
+    genLayer(x, u, 16, (t) => {
+      arcBand(t, 408, 64, 0, 360, 'rgb(200,200,205)', 0.09, () => 1);
+      arcBand(t, 428, 28, 0, 360, 'rgb(205,205,210)', 0.09, () => 1);
+      arcBand(t, 405, 60, 272 + j(4), 392 + j(4), 'rgb(215,205,195)', 0.13);
+    }, 'lighter');
+    // the main window, upper left: tall panes round the rim, warm low and cool high, with the
+    // frame's bars dark between them and a second row of panes fainter inside
+    const W = [[176, 191, 380, 440, 'rgb(232,176,124)', 0.8], [193, 207, 370, 441, 'rgb(240,190,142)', 1], [209, 223, 368, 441, 'rgb(242,214,184)', 0.95], [225, 238, 378, 442, 'rgb(214,224,240)', 0.85], [240, 250, 394, 442, 'rgb(196,206,222)', 0.55], [252, 258, 412, 442, 'rgb(180,186,196)', 0.25]];
+    genLayer(x, u, 6.5, (t) => {
+      W.forEach((p) => { const s = j(1.5), b = 0.84 + j(0.08); pane(t, p[2] + j(4), p[3], p[0] + s, p[1] + s, p[4], p[5] * b); });
+      // the transom: a dark line across the panes
+      t.globalCompositeOperation = 'destination-out';
+      arcBand(t, 404 + j(4), 6, 172, 262, '#000', 0.7, () => 1);
+      // the room's own lines across the window, slanting as the dome bends them
+      t.lineCap = 'round'; t.strokeStyle = '#000';
+      for (let i = 0; i < 3; i++) {
+        const a = rad(186 + i * 22 + j(4)), r0 = 360, r1 = 450, tw = 0.35 + j(0.1);
+        t.globalAlpha = 0.55; t.lineWidth = 5 + j(1.5); t.beginPath();
+        t.moveTo(512 + Math.cos(a) * r0, 512 + Math.sin(a) * r0); t.lineTo(512 + Math.cos(a + tw * 0.25) * r1, 512 + Math.sin(a + tw * 0.25) * r1); t.stroke();
+      }
+      t.globalAlpha = 1;
+      t.globalCompositeOperation = 'source-over';
+      pane(t, 322, 360, 196 + j(2), 214 + j(2), 'rgb(220,180,140)', 0.28);
+      pane(t, 326, 362, 216 + j(2), 236 + j(2), 'rgb(200,210,225)', 0.22);
+    }, 'lighter');
+    // the window's glow round its panes
+    genLayer(x, u, 24, (t) => { arcBand(t, 405, 70, 172, 258, 'rgb(230,200,170)', 0.30); }, 'lighter');
+    // the second window, upper right: two short warm streaks, and a fainter one further round
+    genLayer(x, u, 7, (t) => {
+      arcBand(t, 372 + j(5), 20, 294 + j(3), 314 + j(3), 'rgb(236,200,160)', 0.75);
+      arcBand(t, 398 + j(5), 16, 298 + j(3), 324 + j(3), 'rgb(230,196,160)', 0.55);
+      arcBand(t, 412 + j(4), 18, 326 + j(3), 352 + j(3), 'rgb(220,200,180)', 0.40);
+      arcBand(t, 408 + j(4), 22, -10 + j(3), 18 + j(3), 'rgb(205,200,194)', 0.38);
+      arcBand(t, 396 + j(4), 16, 18 + j(3), 40 + j(3), 'rgb(200,196,190)', 0.22);
+    }, 'lighter');
+    // the rim: a thin bright edge all round, brighter where the window lights it
+    genLayer(x, u, 1.4, (t) => {
+      arcBand(t, 443, 3, 0, 360, 'rgb(165,165,168)', 0.5, () => 1);
+      arcBand(t, 443, 4, 180, 285, 'rgb(220,220,225)', 0.45);
+    }, 'lighter');
+  }
+  // one crack: a wandering line from (x0, y0) at angle a, `len` units long or to the glass's edge
+  function crackPath(rnd, x0, y0, a, len, wob) {
+    // a crack bends gently one way and wavers a little, rather than wandering
+    const pts = [[x0, y0]], drift = (rnd() - 0.5) * 0.05; let px = x0, py = y0, d = 0, h = a;
+    while (d < len) {
+      const st = 16 + rnd() * 24; h += drift + (rnd() - 0.5) * wob;
+      // glass breaks jagged: a kink half way along each step
+      const kx = px + Math.cos(h) * st * 0.5 - Math.sin(h) * (rnd() - 0.5) * 5, ky = py + Math.sin(h) * st * 0.5 + Math.cos(h) * (rnd() - 0.5) * 5;
+      px += Math.cos(h) * st; py += Math.sin(h) * st; d += st;
+      pts.push([kx, ky], [px, py]);
+      if (Math.hypot(px - 512, py - 512) > 506) break;
+    }
+    return pts;
+  }
+  const along = (pts, f) => { const i = Math.min(pts.length - 1, Math.max(0, Math.round(f * (pts.length - 1)))); return pts[i]; };
+  function genCracked(x, u, rnd, hits) {
+    const lines = [], rings = [], hairs = [], chips = [], spikes = [], web = [];
+    hits.forEach(([hx, hy, k], hi) => {
+      const n = Math.round(5 + k * 6 + rnd() * 2), a0 = rnd() * TAU, rad0 = [];
+      for (let i = 0; i < n; i++) {
+        const a = a0 + (i / n) * TAU + (rnd() - 0.5) * (TAU / n) * 0.7;
+        // the main impact's cracks run to the rim; the second's die out partway
+        const len = hi === 0 ? (rnd() < 0.7 ? 2000 : 140 + rnd() * 260) : 40 + rnd() * 200 * k;
+        const p = crackPath(rnd, hx, hy, a, len, 0.1);
+        lines.push(p); rad0.push({ a, p });
+        // a branch or two off the longer cracks
+        if (p.length > 6 && rnd() < 0.6) {
+          const at = along(p, 0.2 + rnd() * 0.6), b = crackPath(rnd, at[0], at[1], a + (rnd() < 0.5 ? -1 : 1) * (0.35 + rnd() * 0.5), 60 + rnd() * 200, 0.12);
+          b.w0 = 0.7; lines.push(b);
+          if (b.length > 6 && rnd() < 0.35) { const at2 = along(b, 0.4 + rnd() * 0.4), c = crackPath(rnd, at2[0], at2[1], a + (rnd() - 0.5) * 1.6, 40 + rnd() * 100, 0.14); c.w0 = 0.5; lines.push(c); }
+        }
+        // and the burst at the core: short bright spikes between the cracks
+        spikes.push([hx, hy, a + (rnd() - 0.5) * 0.25, (30 + rnd() * 70) * k * k + 8]);
+        spikes.push([hx, hy, a + Math.PI / n + (rnd() - 0.5) * 0.4, (16 + rnd() * 40) * k * k + 5]);
+      }
+      // ring cracks between neighbouring cracks, the web round the impact
+      const R = hi === 0 ? [18 + rnd() * 6, 38 + rnd() * 10, 72 + rnd() * 20, 130 + rnd() * 30, 220 + rnd() * 40] : [(15 + rnd() * 5) * k * 1.6, (34 + rnd() * 8) * k * 1.6];
+      R.forEach((rr, ri) => {
+        for (let i = 0; i < rad0.length; i++) {
+          // close in the web is dense; further out the rings break off
+          if (rnd() > (rr < 50 ? 0.85 : 0.42 - ri * 0.06)) continue;
+          const A = rad0[i], B = rad0[(i + 1) % rad0.length];
+          // a web strand spans neighbours only: never a gap so wide it would run off round the dial
+          if (((B.a - A.a) % TAU + TAU) % TAU > 1.3) continue;
+          const pa = pointAt(A.p, rr * (0.9 + rnd() * 0.2)), pb = pointAt(B.p, rr * (0.9 + rnd() * 0.2));
+          if (!pa || !pb || Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) > 170) continue;
+          const m = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2], bow = 0.04 + rnd() * 0.08;
+          // bowed in toward the impact, as a spider-web crack is
+          const c1 = [m[0] + (hx - m[0]) * bow + (rnd() - 0.5) * 6, m[1] + (hy - m[1]) * bow + (rnd() - 0.5) * 6];
+          const seg = [pa, [(pa[0] + c1[0]) / 2 + (rnd() - 0.5) * 4, (pa[1] + c1[1]) / 2 + (rnd() - 0.5) * 4], c1, [(pb[0] + c1[0]) / 2 + (rnd() - 0.5) * 4, (pb[1] + c1[1]) / 2 + (rnd() - 0.5) * 4], pb];
+          (ri >= 3 && rnd() < 0.5 ? hairs : rings).push(seg);
+        }
+      });
+      // the star break: a dense web of short jagged shards round the point of impact, spokes and
+      // the rings between them, tighter toward the centre
+      const ns = Math.round(30 * k + 4), sp = [];
+      for (let i = 0; i < ns; i++) {
+        const a = (i / ns) * TAU + (rnd() - 0.5) * (TAU / ns) * 0.8, r1 = (18 + Math.pow(rnd(), 1.6) * 90) * k + 6, q = [[hx + Math.cos(a) * 3, hy + Math.sin(a) * 3]];
+        for (let r = 3 + 6 + rnd() * 4; r < r1; r += 6 + rnd() * 6) { const aa = a + (rnd() - 0.5) * 0.25; q.push([hx + Math.cos(aa) * r, hy + Math.sin(aa) * r]); }
+        q.push([hx + Math.cos(a) * r1, hy + Math.sin(a) * r1]); web.push(q); sp.push({ a, r1 });
+      }
+      [8, 15, 23, 33, 45, 60].forEach((rr0) => {
+        const rr = rr0 * k + 2;
+        for (let i = 0; i < ns; i++) {
+          const A = sp[i], B = sp[(i + 1) % ns];
+          if (A.r1 < rr || B.r1 < rr * 0.9 || rnd() > 0.9) continue;
+          const r2 = rr * (0.9 + rnd() * 0.2), am = (A.a + B.a + (B.a < A.a ? TAU : 0)) / 2;
+          web.push([[hx + Math.cos(A.a) * rr, hy + Math.sin(A.a) * rr], [hx + Math.cos(am) * r2 * 0.94, hy + Math.sin(am) * r2 * 0.94], [hx + Math.cos(B.a) * r2, hy + Math.sin(B.a) * r2]]);
+        }
+      });
+      // frosted panes in the star, milky between its spokes
+      for (let i = 0; i < ns; i++) {
+        if (rnd() > 0.55) continue;
+        const A = sp[i], B = sp[(i + 1) % ns], r0 = 4 + rnd() * 6, r1 = Math.min(A.r1, B.r1) * (0.5 + rnd() * 0.45);
+        if (r1 <= r0 + 3) continue;
+        chips.push({ pane: [[hx + Math.cos(A.a) * r0, hy + Math.sin(A.a) * r0], [hx + Math.cos(A.a) * r1, hy + Math.sin(A.a) * r1], [hx + Math.cos(B.a) * r1, hy + Math.sin(B.a) * r1], [hx + Math.cos(B.a) * r0, hy + Math.sin(B.a) * r0]], lit: rnd() });
+      }
+      // chipped shards in the web: dark, lit white, gold or frosted, each with its edge
+      const nc = Math.round(60 * k * k + 4);
+      for (let i = 0; i < nc; i++) {
+        const a = rnd() * TAU, d = 4 + Math.pow(rnd(), 1.2) * 62 * k, s = (2 + rnd() * 6 * (1 - d / 100)) * (0.6 + 0.4 * k);
+        chips.push({ x: hx + Math.cos(a) * d, y: hy + Math.sin(a) * d, s, a: rnd() * TAU, lit: rnd() });
+      }
+    });
+    // every crack's width wavers along it and its light comes and goes
+    lines.concat(rings, web).forEach((p) => { p.wv = p.map(() => 0.55 + rnd() * 0.95); p.lit = p.map(() => rnd()); });
+    // small chips and frost flakes along the whole length of the long cracks
+    lines.forEach((p) => p.forEach((q, i) => {
+      if (!i || rnd() > 0.1) return;
+      chips.push({ x: q[0] + (rnd() - 0.5) * 6, y: q[1] + (rnd() - 0.5) * 6, s: 1.5 + rnd() * 3, a: rnd() * TAU, lit: rnd() });
+    }));
+    // the haze: greyer toward the rim, open in the middle, bitten unevenly
+    genLayer(x, u, 18, (t) => {
+      const g = t.createRadialGradient(512, 512, 250, 512, 512, 512);
+      g.addColorStop(0, 'rgba(170,166,158,0)'); g.addColorStop(0.42, 'rgba(170,166,158,0.04)'); g.addColorStop(0.75, 'rgba(176,172,164,0.12)');
+      g.addColorStop(0.93, 'rgba(184,180,170,0.30)'); g.addColorStop(1, 'rgba(184,180,170,0)');
+      t.fillStyle = g; t.fillRect(0, 0, 1024, 1024);
+      for (let i = 0; i < 26; i++) {           // bright patches in the haze
+        const a = rnd() * TAU, d = 300 + rnd() * 170, r = 40 + rnd() * 90;
+        const gg = t.createRadialGradient(512 + Math.cos(a) * d, 512 + Math.sin(a) * d, 0, 512 + Math.cos(a) * d, 512 + Math.sin(a) * d, r);
+        gg.addColorStop(0, 'rgba(205,202,195,' + (0.05 + rnd() * 0.10).toFixed(3) + ')'); gg.addColorStop(1, 'rgba(205,202,195,0)');
+        t.fillStyle = gg; t.fillRect(0, 0, 1024, 1024);
+      }
+      t.globalCompositeOperation = 'destination-out';
+      for (let i = 0; i < 18; i++) {           // and bites out of it
+        const a = rnd() * TAU, d = 220 + rnd() * 170, r = 50 + rnd() * 80;
+        const gg = t.createRadialGradient(512 + Math.cos(a) * d, 512 + Math.sin(a) * d, 0, 512 + Math.cos(a) * d, 512 + Math.sin(a) * d, r);
+        gg.addColorStop(0, 'rgba(0,0,0,0.8)'); gg.addColorStop(1, 'rgba(0,0,0,0)');
+        t.fillStyle = gg; t.fillRect(0, 0, 1024, 1024);
+      }
+    });
+    // the haze follows the cracks into the open middle
+    genLayer(x, u, 9, (t) => {
+      t.lineJoin = 'round'; t.lineCap = 'round'; t.strokeStyle = 'rgba(200,196,188,0.06)'; t.lineWidth = 12;
+      lines.forEach((p) => strokePts(t, p));
+      hits.forEach(([hx, hy, k]) => { const g = t.createRadialGradient(hx, hy, 0, hx, hy, 60 * k + 20); g.addColorStop(0, 'rgba(235,235,240,0.12)'); g.addColorStop(1, 'rgba(235,235,240,0)'); t.fillStyle = g; t.fillRect(hx - 160, hy - 160, 320, 320); });
+    });
+    // the rust at the rim, and specks of it
+    genLayer(x, u, 1.2, (t) => {
+      t.strokeStyle = 'rgba(112,78,46,0.92)'; t.lineWidth = 9; t.beginPath(); t.arc(512, 512, 499, 0, TAU); t.stroke();
+      t.strokeStyle = 'rgba(232,222,200,0.55)'; t.lineWidth = 2; t.beginPath(); t.arc(512, 512, 492, 0, TAU); t.stroke();
+      t.strokeStyle = 'rgba(232,222,200,0.25)'; t.lineWidth = 1.5; t.beginPath(); t.arc(512, 512, 470, 0, TAU); t.stroke();
+      for (let i = 0; i < 140; i++) {
+        const a = rnd() * TAU, d = 380 + Math.pow(rnd(), 0.4) * 125, s = 0.8 + rnd() * 2.2;
+        t.fillStyle = 'rgba(' + (110 + rnd() * 50 | 0) + ',' + (70 + rnd() * 30 | 0) + ',40,' + (0.5 + rnd() * 0.4).toFixed(2) + ')';
+        t.beginPath(); t.arc(512 + Math.cos(a) * d, 512 + Math.sin(a) * d, s, 0, TAU); t.fill();
+      }
+    });
+    // the frosted bloom round each impact, where the glass is crushed milky
+    genLayer(x, u, 4, (t) => {
+      hits.forEach(([hx, hy, k]) => {
+        const r = 64 * k + 8, g = t.createRadialGradient(hx, hy, 0, hx, hy, r), al = k > 0.6 ? 1 : 0.45;
+        g.addColorStop(0, 'rgba(228,234,244,' + (0.55 * al).toFixed(2) + ')'); g.addColorStop(0.6, 'rgba(216,224,238,' + (0.28 * al).toFixed(2) + ')'); g.addColorStop(1, 'rgba(216,224,238,0)');
+        t.fillStyle = g; t.beginPath(); t.arc(hx, hy, r, 0, TAU); t.fill();
+      });
+    });
+    // frost: milky blue-grey flakes lifted beside the cracks, thick near an impact and thinning out
+    const near = (q) => hits.reduce((m, h) => Math.min(m, Math.hypot(q[0] - h[0], q[1] - h[1]) / (h[2] + 0.2)), 1e9);
+    genLayer(x, u, 0.3, (t) => {
+      lines.concat(rings).forEach((p) => p.forEach((q, i) => {
+        const dn = near(q); if (!i || rnd() > 0.12 + 0.8 * Math.exp(-dn / 55)) return;
+        const side = rnd() < 0.5 ? -1 : 1, o = 2 + rnd() * 6, s = 2.5 + rnd() * 6 * Math.max(0.3, 1 - dn / 300), a = rnd() * TAU;
+        const nx = q[0] + side * o * Math.cos(a), ny = q[1] + side * o * Math.sin(a);
+        t.fillStyle = 'rgba(' + (190 + rnd() * 50 | 0) + ',' + (200 + rnd() * 40 | 0) + ',' + (215 + rnd() * 35 | 0) + ',' + (0.35 + rnd() * 0.4).toFixed(2) + ')';
+        t.beginPath(); t.moveTo(nx - s, ny); t.lineTo(nx, ny - s * (0.4 + rnd() * 0.6)); t.lineTo(nx + s * (0.5 + rnd() * 0.5), ny + s * 0.2); t.lineTo(nx - s * 0.2, ny + s * (0.4 + rnd() * 0.5)); t.closePath(); t.fill();
+      }));
+    });
+    // the cracks: a dark line, thick where the crack starts and thinning along it (a branch starts
+    // thinner), its shadow to the lower right, with the gold and then the bright refracted edge laid
+    // along its upper left, so each crack reads as one bright edge on a dark break
+    const ink = (t, list, wd, wb, run) => {
+      t.lineJoin = 'round'; t.lineCap = 'round';
+      // gap: the share of a crack's length its light leaves out, so the edge catches the light in places
+      const pass = (col, wk, ox, oy, lo, gap) => {
+        t.strokeStyle = col;
+        list.forEach((p) => {
+          let d = 0; const w0 = p.w0 || 1;
+          for (let i = 1; i < p.length; i++) {
+            d += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+            if (gap && p.lit[i] < gap) continue;
+            t.lineWidth = Math.max(lo, wk * w0 * Math.max(0.42, 1.35 - d / run) * p.wv[i]);
+            t.beginPath(); t.moveTo(p[i - 1][0] + ox, p[i - 1][1] + oy); t.lineTo(p[i][0] + ox, p[i][1] + oy); t.stroke();
+          }
+        });
+      };
+      pass('rgba(48,30,16,0.95)', wd, 0.9, 0.9, 1.4);
+      pass('rgba(186,146,96,0.45)', wb * 0.8, 0.2, 0.2, 0.7, 0);
+      pass('rgba(246,249,253,1)', wb, -0.6, -0.6, 0.8, 0.14);
+    };
+    genLayer(x, u, 0, (t) => {
+      ink(t, lines, 5.4, 3, 260); ink(t, rings, 3.4, 2, 200); ink(t, web, 3, 1.8, 60);
+      // the burst: dark tapering spikes round each impact, a gold glint down each
+      spikes.forEach(([hx, hy, a, l]) => {
+        const w = 2.6 + l * 0.085, c = Math.cos(a), s = Math.sin(a);
+        t.fillStyle = 'rgba(30,20,10,0.92)'; t.beginPath(); t.moveTo(hx - s * w, hy + c * w); t.lineTo(hx + c * l, hy + s * l); t.lineTo(hx + s * w, hy - c * w); t.closePath(); t.fill();
+        t.fillStyle = 'rgba(240,244,250,0.9)'; t.beginPath(); t.moveTo(hx - s * w * 0.35, hy + c * w * 0.35); t.lineTo(hx + c * l * 0.9, hy + s * l * 0.9); t.lineTo(hx + s * w * 0.2, hy - c * w * 0.2); t.closePath(); t.fill();
+      });
+    });
+    // the hairlines: dotted, as a fine crack catches the light
+    genLayer(x, u, 0.4, (t) => {
+      t.setLineDash([2.2, 3.4]); t.lineCap = 'round'; t.strokeStyle = 'rgba(248,240,222,0.75)'; t.lineWidth = 1.6; hairs.forEach((p) => strokePts(t, p));
+      t.setLineDash([]);
+    });
+    // the chipped shards: sharp polygons, dark, lit white, gold or frosted, each edged in light or
+    // shadow, and the bright point of impact
+    genLayer(x, u, 0, (t) => {
+      chips.forEach((c) => {
+        if (c.pane) {
+          t.fillStyle = 'rgba(214,224,238,' + (0.28 + c.lit * 0.3).toFixed(2) + ')'; t.beginPath(); c.pane.forEach((q, i) => (i ? t.lineTo(q[0], q[1]) : t.moveTo(q[0], q[1]))); t.closePath(); t.fill();
+          return;
+        }
+        t.save(); t.translate(c.x, c.y); t.rotate(c.a); t.beginPath();
+        t.moveTo(-c.s, -c.s * 0.4); t.lineTo(c.s * 0.7, -c.s * 0.7); t.lineTo(c.s, c.s * 0.5); t.lineTo(-c.s * 0.3, c.s * 0.8); t.closePath();
+        const lit = c.lit > 0.6;
+        t.fillStyle = c.lit > 0.8 ? 'rgba(246,248,252,0.95)' : lit ? 'rgba(196,208,222,0.85)' : c.lit > 0.45 ? 'rgba(170,130,80,0.85)' : 'rgba(30,22,14,0.92)'; t.fill();
+        t.strokeStyle = lit ? 'rgba(30,22,14,0.9)' : 'rgba(255,250,236,0.95)'; t.lineWidth = 1; t.stroke(); t.restore();
+      });
+      hits.forEach(([hx, hy, k]) => {
+        // the crushed glass round the point darkened, so the star stands out of a dark heart
+        if (k > 0.6) { const dg = t.createRadialGradient(hx, hy, 0, hx, hy, 34 * k); dg.addColorStop(0, 'rgba(34,24,14,0.55)'); dg.addColorStop(1, 'rgba(34,24,14,0)'); t.fillStyle = dg; t.beginPath(); t.arc(hx, hy, 34 * k, 0, TAU); t.fill(); }
+        // a pit of crushed glass, dark, with the bright point at its heart
+        t.fillStyle = 'rgba(26,20,14,0.85)'; t.beginPath(); t.arc(hx, hy, 9 * k + 2, 0, TAU); t.fill();
+        const g = t.createRadialGradient(hx, hy, 0, hx, hy, 4 * k + 2); g.addColorStop(0, 'rgba(255,255,250,1)'); g.addColorStop(0.5, 'rgba(255,240,200,0.95)'); g.addColorStop(1, 'rgba(255,236,190,0)');
+        t.fillStyle = g; t.beginPath(); t.arc(hx, hy, 4 * k + 2, 0, TAU); t.fill();
+      });
+    });
+    // nothing past the glass's rim
+    x.save(); x.setTransform(u, 0, 0, u, 0, 0); x.globalCompositeOperation = 'destination-in'; x.beginPath(); x.arc(512, 512, 505, 0, TAU); x.fillStyle = '#000'; x.fill(); x.restore();
+  }
+  function pointAt(pts, dist) {
+    let d = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const s = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      if (d + s >= dist) { const f = (dist - d) / s; return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f]; }
+      d += s;
+    }
+    return null;
+  }
+  function strokePts(t, p, ox, oy) {
+    const dx = ox || 0, dy = oy || 0; t.beginPath(); t.moveTo(p[0][0] + dx, p[0][1] + dy);
+    for (let i = 1; i < p.length; i++) t.lineTo(p[i][0] + dx, p[i][1] + dy);
+    t.stroke();
+  }
   function crtLines(x, crt) {
     const sp = Math.max(2, Math.min(8, +crt.spacing || 3)), lw = Math.max(0.5, Math.min(3, +crt.weight || 1)), st = Math.max(0, Math.min(1, crt.strength == null ? 0.35 : +crt.strength));
     const e = edgeOf(crt.edge), ph = ((Math.round(+crt.phase || 0) % sp) + sp) % sp, top = C - e - 1;
@@ -3848,10 +4188,11 @@
   }
   function glassExtras(g, D) {
     const crt = D.crt, gl = D.glare;
-    if (!crt && !(gl && gl.art)) return;
+    const drawn = gl && GLASS_GEN[gl.gen];
+    if (!crt && !(gl && (gl.art || drawn))) return;
     const x = g.getContext('2d');
     if (crt && !crt.over) crtLines(x, crt);
-    if (gl && gl.art && assetReady(gl.art)) {
+    if (gl && (drawn || (gl.art && assetReady(gl.art)))) {
       const L = glareLayer(gl), e = edgeOf(gl.edge);
       if (L) { x.save(); x.beginPath(); x.arc(C, C, e + (e < GLASS_EDGE ? 1 : 0), 0, TAU); x.clip(); x.globalAlpha = L.alpha; x.drawImage(L.canvas, 0, 0); x.globalAlpha = 1; x.restore(); }
     }
@@ -6185,7 +6526,11 @@
     return c;
   }
   function canonGlare(g0) {
-    const g = { art: g0.art, mode: g0.mode === 'asis' || g0.mode === 'luma' ? g0.mode : 'light' };
+    // a look drawn in code takes the place of a picture: its name and seed, and its own blend by default
+    const look = typeof g0.gen === 'string' && Object.prototype.hasOwnProperty.call(GLASS_GEN, g0.gen) ? g0.gen : null;
+    const g = look ? { gen: look } : { art: g0.art };
+    if (look && seedOf(g0.seed) !== 1) g.seed = seedOf(g0.seed);
+    g.mode = g0.mode === 'asis' || g0.mode === 'luma' || g0.mode === 'light' ? g0.mode : look ? GLASS_GEN[look].mode : 'light';
     if (g0.opacity != null) g.opacity = num01(g0.opacity, 0.05, 1, 0.5, 100);
     const sc = g0.scale == null || !isFinite(+g0.scale) ? 1 : Math.max(GLARE_SCALE[0], Math.min(GLARE_SCALE[1], +g0.scale));
     if (sc !== 1) g.scale = Math.abs(sc * S - Math.round(sc * S)) < 1e-6 ? sc : Math.round(sc * 1e4) / 1e4;
@@ -6213,7 +6558,7 @@
     // what lies in the glass (schema 5; glassExtras): CRT lines and the glass overlay, every number
     // held to its control's range and every default left out, so an untouched part writes nothing
     if (d.crt && typeof d.crt === 'object') { const c0 = d.crt, c = canonCrt(c0); d.crt = c; } else delete d.crt;
-    if (d.glare && typeof d.glare === 'object' && typeof d.glare.art === 'string' && d.glare.art) d.glare = canonGlare(d.glare); else delete d.glare;
+    if (d.glare && typeof d.glare === 'object' && ((typeof d.glare.art === 'string' && d.glare.art) || Object.prototype.hasOwnProperty.call(GLASS_GEN, d.glare.gen))) d.glare = canonGlare(d.glare); else delete d.glare;
     /* Uploaded art is REFERENCED here, never embedded: a design carries the asset id
      * (and the placed geometry), the bytes live in the browser's asset store, and the
      * design document (in a theme or a design file) carries them. Every default is
@@ -6478,7 +6823,7 @@
    * second copy of the number exists to drift. */
   window.WatchEngine = { SIZE: S, DIAL_R: DR, PRESETS, SCRATCH, template,
     TEETH_PER_LOOP: window.DialRenderer.TEETH_PER_LOOP,
-    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, moonTile, moonShown, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES,
+    bankFrames: (f) => window.DialRenderer.bankFrames(f), gearTempo: (g) => (Math.abs(g - 7.5) < 0.01 ? 8 : Math.round(g)), LENSES, DIAL_COLORS, COLOR_GROUPS, PLATES, BEZEL, canonDesign, overlayOf, overlayWord, faceFit, SCALE_STYLES, SCALE_GAP, TRACK_OF, FIGURES, scaleFamily, scaleRadius, CAL_DIMS, HAND_DIMS, caseMetalOf: (o) => caseMetal(o), TYPEFACES, OPENWORK, SEC_STYLES, NEW_COMP, TRAINS, dt: { compile: dtCompile, run: dtRun, plan: dtPlan, label: dtLabel, labelPlane: dtLabelPlane, glyphFont: dtGlyphFont, fixedMask: dtFixedMask, cellValue: dtCellValue, compose: labelCompose, composeArc: labelComposeArc, widest: dtWidest }, HAND_STYLES, HAND_FINISHES, GEN_WEIGHTS, GEN_HOLLOW_MAX, HAND_OUTLINE_MAX, genParts, COMP_TYPES, COMP_STYLES, FRAME_COLORS, SHOWS, NUMERALS, SURFACES, COLOR_NAMES, SHAPES, SIZE_RANGE, TURN, CASE_STYLES, CASE_METALS, GLASS_STYLES, HAND_SHOWS, MARKERS, WHEEL_SHOWS, WHEEL_DIGITS, WHEEL_SRC, wheelSpec, CUT_LIES, WHEEL_TICKS, TICK_POS, wheelTicks, WHEEL_RIMS, RIM_POS, wheelRims, WHEEL_FINISHES, INDEX_STYLES, INDEX_SPANS, FACE_SNAPS, normDeg, prime, _holePts: holePts, WHEEL_FORMS, WHEEL_FACES, WHEEL_STYLES, LEGIBLE, LEGIBLE_PX, legible, PANEL, MM_PER_PX, pxMm, REAL_CSS, REAL_Z, RULER_MM, realCss, rulerPx, screenInch, handParts, caseLayer, glassLayer, movement, face, compose, composeLayers, topLayer, liveSeq, faceReach, punchHoles, drawCage, handPreview, moonPhase, moonTile, moonShown, cycleDate, previewDate, PREVIEW_MOON, isHex, LUME_INK, fmtDate, features, aimAngle, trainAngle, tune, wb: whiteBalance, wbData, FONT_NAME, FONTS, FLARE_ICONS, IMAGES, GLASS_GEN, glassGen,
     // uploaded art: the registry the composer persists, and the two draw helpers
     // (drawAsset for a placed backdrop, handSpriteAsset for a sprite-backed hand)
     ownFontAdd, ownFontRestore, ownFontsReady, ownFontsOf, ownFontDump, ownFontGet, ownFontClear, isOwnFont, fontSniff, fontNameClean, OWN_FONT_MAX_BYTES, OWN_FONTS_MAX,

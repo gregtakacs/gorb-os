@@ -58,8 +58,9 @@ var runtimeCatalog = map[string]runtimeEntry{
 	// fonts.css: the design typefaces a bake draws with; ui-fonts.css: the UI faces (Inter, Geist
 	// Mono) the editors and the hub's pages wear, never a bake's (Clock Bench phase 1, §3.5)
 	"fonts@1": {dir: "vendor", files: []string{"fonts.css", "ui-fonts.css"}, prefix: "fonts/", vendor: true},
-	// the stock art an editor may pick, the same bytes on the site and here: Orb Studio's glass
-	// overlays (v1.9.5; glass.json and glass/*.png, written by tools/make_stock_glass.py)
+	// the stock art a clock editor of v1.9.5 to v1.9.8 asks for (their editor.json names it). Since
+	// clock design schema 6 the glass is drawn in code and glass.json lists nothing: kept so those
+	// editors, installed beside this hub, still open
 	"stock@1": {dir: "stock@1"},
 }
 

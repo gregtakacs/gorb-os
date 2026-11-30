@@ -67,7 +67,7 @@ function face4(doc) {
 {
   const F3 = fixture('schema-3.orbdesign'), before = JSON.stringify(F3), d = step(F3);
   ok(JSON.stringify(F3) === before && d !== F3, 'the 3 → 4 step is pure: the document it is handed is untouched');
-  ok(Comp.prototype.DESIGN_SCHEMA === undefined && new Comp({}).DESIGN_SCHEMA === 5 && new Comp({}).DESIGN_MIGRATE[3] === step, 'the clock reads schema 5, and its one step from 3 is migrateHandsOwn');
+  ok(Comp.prototype.DESIGN_SCHEMA === undefined && new Comp({}).DESIGN_SCHEMA === 6 && new Comp({}).DESIGN_MIGRATE[3] === step, 'the clock reads schema 6, and its one step from 3 is migrateHandsOwn');
   const hands = d.design.comps.filter((c) => c.type === 'hand'), subs = d.design.comps.filter((c) => c.type === 'subdial');
   ok(hands.length === 7 && hands.every((h) => h.style && h.finish && h.shade && h.shadow && typeof h.shadow.dist === 'number'), 'every hand carries its own style, finish, shading and shadow', JSON.stringify(hands.map((h) => [h.id, h.style, h.finish, h.shade])));
   const by = (id) => d.design.comps.find((c) => c.id === id);

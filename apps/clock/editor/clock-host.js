@@ -602,13 +602,14 @@
   var hostSay = null;
   var app = {
     setup: function (o) { hostSay = o && typeof o.say === 'function' ? o.say : null; if (ctl) ctl.hostSay = hostSay; },
-    slug: 'clock', title: CW('clock.clock'), schema: 5,
+    slug: 'clock', title: CW('clock.clock'), schema: 6,
     // the very functions the class's own session walks (clock-logic.js): the hub's editor and an
     // .orbdesign opened in the clock agree on what each step means (L0's sound files; hand-gen's
     // identity step, schema 3 holding the hands' own colour, outline and shape; v1.9.4's step,
     // schema 4: every hand its own look and shadow, every sub-dial its own drop; v1.9.5's step,
-    // schema 5: the glass overlay and CRT lines as Orb Studio drew them)
-    migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen, 3: Base.migrateHandsOwn, 4: Base.migrateGlassOverlay },
+    // schema 5: the glass overlay and CRT lines as Orb Studio drew them; v1.9.9's step, schema 6:
+    // the stock glass photos become the looks drawn in code)
+    migrate: { 1: Base.migrateSoundFiles, 2: Base.migrateHandGen, 3: Base.migrateHandsOwn, 4: Base.migrateGlassOverlay, 5: Base.migrateGlassDrawn },
     check: function (d) { return d && d.design && Array.isArray(d.design.comps) && root.WatchEngine && (d.scratch || root.WatchEngine.template(d.dial)) ? null : CW('clock.that-design-has-no-watch-in-it'); },
     blank: { note: CW('clock.nothing-yet-no-dial-hands-case-or'), make: scratchSnap },
     // the template table (spec §4.4): names, notes and the recommended start, Zion's words

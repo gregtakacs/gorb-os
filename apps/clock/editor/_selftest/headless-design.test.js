@@ -29,7 +29,7 @@ const mk = () => {
   const sub = a.design().comps.find((c) => c.type === 'subdial').id;
   a.setComp(sub, { size: 47 }); a.setState({ caseStyle: 'none', caseOpen: 210, themeName: 'Field test', train: 'orbital', glassStyle: 'flat' });
   const doc = await a.designDoc(true);
-  ok(doc.format === 'wc-design' && doc.schema === 5 && doc.app === 'clock' && doc.appVersion === 'v1.2.2' && doc.art === true,
+  ok(doc.format === 'wc-design' && doc.schema === 6 && doc.app === 'clock' && doc.appVersion === 'v1.2.2' && doc.art === true,
     'the document names its format, schema, app and the app’s version', JSON.stringify([doc.format, doc.schema, doc.app, doc.appVersion]));
   const bare = await a.designDoc(false);
   ok(bare.art === false && bare.assets.length === 0 && Object.keys(bare.sounds.up || {}).length === 0, 'without art it carries no asset or uploaded-sound bytes');
@@ -56,17 +56,17 @@ const mk = () => {
   ok(sdoc.dial === 'scratch' && rs.applyDesignDoc(sdoc, 'the card') === null && rs.state.dial === 'scratch' && rs.design().noDial === true && rs.design().comps.length === 1 && rs.themeName() === 'Untitled',
     'a scratch design reopens as Untitled, its own watch, with no dial and its one hand', JSON.stringify([sdoc.dial, rs.state.dial, rs.themeName()]));
   ok(/an?other|not clock/.test(mk().applyDesignDoc(Object.assign({}, back, { app: 'hsb' })) || '') || /hsb app/.test(mk().applyDesignDoc(Object.assign({}, back, { app: 'hsb' })) || ''), 'another app’s design is refused by name');
-  const newer = mk().applyDesignDoc(Object.assign({}, back, { schema: 6, appVersion: 'v1.3.0' }));
-  ok(/clock v1\.3\.0/.test(newer || '') && /reads schema 5/.test(newer || '') && /update the app/.test(newer || ''), 'a newer schema names the version that made it and the fix', newer);
+  const newer = mk().applyDesignDoc(Object.assign({}, back, { schema: 7, appVersion: 'v1.3.0' }));
+  ok(/clock v1\.3\.0/.test(newer || '') && /reads schema 6/.test(newer || '') && /update the app/.test(newer || ''), 'a newer schema names the version that made it and the fix', newer);
   ok(/not one this editor wrote/.test(mk().applyDesignDoc({ format: 'wckit' }) || ''), 'a foreign document is refused');
   // option b: an older schema walks forward through one pure step per bump (here a pretend schema 1
   // that renamed themeName — the clock's own step is L0's, and its suite walks it)
   const m2 = mk(); m2.DESIGN_SCHEMA = 2; m2.DESIGN_MIGRATE = { 1: (d) => Object.assign(d, { title: d.themeName, themeName: undefined }) };
   const mig = m2.migrateDesign(Object.assign({}, back, { schema: 1 }));
-  ok(mig.doc && mig.doc.schema === 2 && mig.doc.title === 'Field test' && back.schema === 5 && back.themeName === 'Field test', 'an older design is migrated one step per bump, leaving the original untouched', JSON.stringify(mig.doc && [mig.doc.schema, mig.doc.title]));
-  const m3 = mk(); m3.DESIGN_SCHEMA = 6; m3.DESIGN_MIGRATE = { 1: (d) => d, 2: (d) => d, 3: (d) => d, 4: (d) => d };
-  ok(/no step from schema 5 to 6/.test(m3.applyDesignDoc(back) || ''), 'and a missing step is refused by name, never guessed');
-  ok(Object.keys(mk().DESIGN_MIGRATE).join(',') === '1,2,3,4', 'the clock declares its steps: schema 1 to 2, a sound is its owner\u2019s file (L0); 2 to 3, the hands\u2019 own colour, outline and shape (hand-gen); 3 to 4, every hand its own look and shadow, every sub-dial its own drop (E1/E2); 4 to 5, the glass overlay as Orb Studio drew it (v1.9.5)');
+  ok(mig.doc && mig.doc.schema === 2 && mig.doc.title === 'Field test' && back.schema === 6 && back.themeName === 'Field test', 'an older design is migrated one step per bump, leaving the original untouched', JSON.stringify(mig.doc && [mig.doc.schema, mig.doc.title]));
+  const m3 = mk(); m3.DESIGN_SCHEMA = 7; m3.DESIGN_MIGRATE = { 1: (d) => d, 2: (d) => d, 3: (d) => d, 4: (d) => d, 5: (d) => d };
+  ok(/no step from schema 6 to 7/.test(m3.applyDesignDoc(back) || ''), 'and a missing step is refused by name, never guessed');
+  ok(Object.keys(mk().DESIGN_MIGRATE).join(',') === '1,2,3,4,5', 'the clock declares its steps: schema 1 to 2, a sound is its owner\u2019s file (L0); 2 to 3, the hands\u2019 own colour, outline and shape (hand-gen); 3 to 4, every hand its own look and shadow, every sub-dial its own drop (E1/E2); 4 to 5, the glass overlay as Orb Studio drew it (v1.9.5); 5 to 6, the stock glass photos become the looks drawn in code');
   const later = mk().applyDesignDoc(Object.assign({}, back, { appVersion: 'v1.10.0' }));
   ok(later === null, 'a same-schema design from a newer clock opens: only the schema says what this editor reads (ruling 21)', later);
   ok(mk().applyDesignDoc(Object.assign({}, back, { appVersion: 'v1.2.1' })) === null, 'while one from an older clock opens');

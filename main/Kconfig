@@ -24,6 +24,18 @@ menu "Orb networking"
             Pairing, phones, Orb Manager and orbsdk are unchanged; the key code and
             its storage stay, so turning this on restores today's behaviour.
 
+    config ORB_LINK_UI
+        bool "Show Link to account on an unlinked orb (menu row, LINK page, carousel card)"
+        default n
+        help
+            Off since v1.9.15 (owner, 2026-11-30): the Wi-Fi link to an account is not
+            ready (it answers "can't connect to the site" and jumps into the settings
+            menu), so an unlinked orb shows no way into it: no LINK page row, no
+            "Link to account" row and no Link card on the carousel. A LINKED orb is
+            unchanged: the same row and card are its one-press Studio Mode. The link
+            code and its routes stay; turning this on restores today's behaviour, for
+            the QR/code flow to be rebuilt and tested behind it.
+
     config ORB_NET_ENABLE
         bool "Bring up WiFi + the config-page HTTP server"
         default n

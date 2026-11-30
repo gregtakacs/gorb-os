@@ -190,7 +190,7 @@ struct menu_page_s {
 extern const menu_page_t s_pages[PG_N];
 static const menu_page_t *s_pg = &s_pages[PG_LANDING];
 #define P(id) (&s_pages[id])
-#define TOP_OS_N ((int)(sizeof(s_top) / sizeof(s_top[0])))
+#define TOP_OS_N top_os_n()
 #define TOP_EXIT (TOP_OS_N + app_rows())      /* the top page's last row      */
 
 /* Everything the table names, declared before it: the definitions follow in
@@ -713,7 +713,9 @@ static const menu_row_t s_top[] = {
     { "STUDIO MODE", PG_STUDIO,      NULL },
     /* WL (docs/specs/wl-wifi-link-firmware.md §5): an orb set up without the site joins an
      * account over Wi-Fi. Last in the run, so no back_cur above moves. */
+#ifdef CONFIG_ORB_LINK_UI
     { ORB_LINK_W_PAGE, PG_LINK,      NULL },
+#endif
     /* BF37 (docs/specs/v192-fw-design.md §7): the major row, after the phone-connect row and
      * before the app run (ruling 6's "beside 'phone connect'"). Its label follows the link and
      * its press follows the label — label_top() says which door, act_link_major() opens it. The
@@ -721,6 +723,19 @@ static const menu_row_t s_top[] = {
      * deleting doors — so this row rides the run's tail, where nothing's back_cur moves. */
     { ORB_MENU_W_LINK_ACCOUNT, MENU_GO_NONE, act_link_major },
 };
+
+/* The top page's OS rows. CONFIG_ORB_LINK_UI off (the default since v1.9.15, owner 2026-11-30):
+ * an UNLINKED orb shows no Link to account row. That row is the table's last entry, so leaving
+ * it out moves no other row's number (every back_cur above keeps its row); a linked orb counts it,
+ * because there it is the one-press Studio Mode row. */
+static int top_os_n(void)
+{
+    int n = (int)(sizeof(s_top) / sizeof(s_top[0]));
+#ifndef CONFIG_ORB_LINK_UI
+    if (s_top[n - 1].act == act_link_major && !orb_studio_linked()) n--;
+#endif
+    return n;
+}
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
  * it in a box over the list. While it is up the knob answers nothing else: a press,

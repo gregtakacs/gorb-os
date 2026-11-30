@@ -965,7 +965,14 @@ bool orb_strip_open(const orb_app_t *from, int step)
         if (a == from) s_from_i = s_n;
         s_n++;
     }
-    if (s_link) s_it[s_n++] = (item_t){ .app = NULL, .kind = IT_LINK, .px = s_link, .side = PV };
+    /* CONFIG_ORB_LINK_UI off (owner 2026-11-30): an unlinked orb shows no Link card; a linked one
+     * keeps the card, which is its Studio Mode door. */
+#ifdef CONFIG_ORB_LINK_UI
+    const bool link_card = true;
+#else
+    const bool link_card = linked;
+#endif
+    if (s_link && link_card) s_it[s_n++] = (item_t){ .app = NULL, .kind = IT_LINK, .px = s_link, .side = PV };
     if (s_phone) s_it[s_n++] = (item_t){ .app = NULL, .kind = IT_PHONE, .px = s_phone, .side = PV };
     s_it[s_n] = (item_t){ .app = NULL, .kind = IT_SETTINGS, .px = s_gear, .side = PV };
     if (from == NULL || from->kind == ORB_APP_KIND_SHELL) s_from_i = s_n;

@@ -1729,6 +1729,7 @@ function openJoinDialog(port, mac, skipAp) {
   $("#ob-done").hidden = true;
   $("#sp-log").textContent = "";
   $("#sp-log").hidden = true;
+  $("#sp-name").value = "";                          // each setup names its own orb
   showWhereRow(false);
   joinLock(true);
   $("#wj-lock-msg").textContent = lockIntro;
@@ -1914,8 +1915,10 @@ function joinDone(ip, st) {
       return;
     }
     $("#ob-watch").textContent = W("hub.join.paired-over-the-cable-setting-its");
-    setJoinHome(ip).then((line) => {
+    setJoinHome(ip).then(async (line) => {
       $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
+      const named = await setJoinName(ip);
+      if (named) $("#ob-done-msg").textContent += " " + named[0].toUpperCase() + named.slice(1) + ".";
       autoInstall(ip);
     });
   });
@@ -2609,6 +2612,28 @@ $("#sp-loc").onclick = () => {
 // orb places the point itself (its own city list names it and picks the zone), so only
 // the point travels. A refusal is reported and the seed still runs; the Orb face's Home
 // sets it later. Answers the sentence the done panel shows.
+// setJoinName sends the name the setup form carries (owner 2026-11-30), the same road as the home:
+// the orb's POST /api/v1/name through this hub, now that it is paired. Blank sends nothing and
+// says nothing (the orb keeps orb-XXXXXX); a refusal is said, never fatal: the seed goes on.
+async function setJoinName(ip) {
+  const name = ($("#sp-name").value || "").trim();
+  if (!name) return "";
+  let last = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/name", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      }));
+      return W("hub.join.named-name", { name: (d && d.name) || name });
+    } catch (e) {
+      last = e;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  return W("hub.join.the-orb-did-not-take-its-name-last", { last: last && last.message });
+}
+
 async function setJoinHome(ip) {
   if (!joinHome) return W("hub.join.no-home-set-the-clock-runs-on-utc");
   let last = null;
@@ -2656,7 +2681,7 @@ function seedGuard() {
 // showWhereRow is one lever, pulled by joinLock. The home row is a join field
 // like the other two: a row that hid itself whenever the scan came back empty
 // is how this form once read as "the picker is dead".
-function showWhereRow(on) { $("#sp-whererow").hidden = !on; }
+function showWhereRow(on) { $("#sp-whererow").hidden = !on; $("#sp-namerow").hidden = !on; }
 
 $("#sp-go").onclick = async () => {
   const jlog = $("#sp-log");

@@ -651,6 +651,12 @@
             <button id="sp-loc" class="ghost" type="button" data-w-title="hub.page.ask-this-browser-where-it-is" data-w="hub.page.use-my-location"></button>
           </span>
         </label>
+        <!-- The orb's name (owner 2026-11-30): set once at setup, sent with the home after the
+             join (setJoinName); blank keeps orb-XXXXXX; renaming later is the orb's settings page. -->
+        <label id="sp-namerow" hidden data-w="hub.page.name-this-orb">
+          <span data-w-slot="field"><input id="sp-name" maxlength="32" autocomplete="off"
+                 data-w-placeholder="hub.page.name-this-orb-placeholder"></span>
+        </label>
       </div>
       <div id="sp-hits" class="tzlist" role="listbox" hidden></div>
       <div class="row"><span id="sp-wherestate" class="hint" data-w="hub.page.the-clock-s-time-zone-comes-from"></span></div>

@@ -1136,3 +1136,28 @@ func TestJoinExitsHideTheFlashMaskToo(t *testing.T) {
 		t.Error("Done no longer puts the flash panel and its mask away")
 	}
 }
+
+// Setup names the orb (owner 2026-11-30: "I did not see a single place where it asked me for the
+// orb's name"): an optional field beside Wi-Fi and the home, shown and hidden with the home row,
+// cleared for each setup, sent through the hub to the orb's own POST /api/v1/name after the home
+// and before the seed; blank sends nothing.
+func TestSetupNamesTheOrb(t *testing.T) {
+	js, page := readAppJS(t), readWebFile(t, "index.html")
+	if !strings.Contains(page, `id="sp-namerow"`) || !strings.Contains(page, `<input id="sp-name" maxlength="32"`) {
+		t.Fatal("the setup form has no name field (32 characters, the orb's limit)")
+	}
+	for _, want := range []string{
+		`function showWhereRow(on) { $("#sp-whererow").hidden = !on; $("#sp-namerow").hidden = !on; }`,
+		`$("#sp-name").value = "";`,
+		`"/api/v1/name"`,
+		`if (!name) return "";`,
+		"const named = await setJoinName(ip);",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("setup's name step is missing %q", want)
+		}
+	}
+	if strings.Index(js, "const named = await setJoinName(ip);") > strings.Index(js, "if (named) $(\"#ob-done-msg\")") {
+		t.Error("the name is reported before it is sent")
+	}
+}

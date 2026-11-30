@@ -41,11 +41,12 @@ ref=HEAD
 git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null && ref="$VERSION"
 
 # The last release owners actually got: published, not this one, and an ancestor of it.
-prev=""
+prev=""; newest=""
 if published=$(gh release list --exclude-drafts --exclude-pre-releases --limit 50 \
                  --json tagName -q '.[].tagName' 2>/dev/null); then
   for t in $published; do
     [ "$t" = "$VERSION" ] && continue
+    [ -z "$newest" ] && newest=$t
     git rev-parse -q --verify "refs/tags/$t" >/dev/null || continue
     if git merge-base --is-ancestor "$t" "$ref"; then prev=$t; break; fi
   done
@@ -104,7 +105,13 @@ echo "verify-app and verify-sums check the shelf apps and the checksum list the 
 [ "${MAC_SIGNED:-}" = true ] || { echo; echo "The macOS build is not notarized, so macOS says it could not verify Orb Manager. Choose Done, open System Settings > Privacy & Security, press Open Anyway beside Orb Manager, then open it again. (macOS 14 and earlier: right-click Orb Manager, choose Open, then Open.)"; }
 if [ -n "$prev" ]; then
   echo
-  echo "<details><summary>Every change since $prev, the last release</summary>"
+  if [ -z "$newest" ] || [ "$newest" = "$prev" ]; then
+    echo "<details><summary>Every change since $prev, the last release</summary>"
+  else
+    # the newest published release is not in this history (2026-11-29: v1.8.3 sits on the history
+    # before the rewrite): count from the newest one that is, and say which the last release was
+    echo "<details><summary>Every change since $prev (the last release, $newest, is on the history before the rewrite; its changes are in this list)</summary>"
+  fi
   echo
   git log --no-merges --format='- %s' "$prev..$ref"
   echo

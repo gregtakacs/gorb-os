@@ -193,11 +193,14 @@ jobs:
       - name: Ruling 39 (bytes moved, version higher)
         env:
           REF_SHELF: ${{ steps.ref.outputs.shelf }}
+          REF: ${{ steps.ref.outputs.ref }}
         run: |
+          # the reference the `ref` step picked (it skips the tag being cut, which is HEAD's own)
+          set -- ${REF:+--ref "$REF"}
           if [ "$REF_SHELF" = true ]; then
-            python3 tools/check_app_versions.py --shelf-ref "$RUNNER_TEMP/reference/shelf"
+            python3 tools/check_app_versions.py "$@" --shelf-ref "$RUNNER_TEMP/reference/shelf"
           else
-            python3 tools/check_app_versions.py
+            python3 tools/check_app_versions.py "$@"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.ref.outputs.shelf == 'true'

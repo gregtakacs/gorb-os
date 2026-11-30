@@ -182,6 +182,20 @@ def cases(work):
     os.remove(os.path.join(tampered, "shelf.json"))
     refused("a shelf dir with no shelf.json", check(d, "--shelf-ref", tampered), "shelf.json does not read")
 
+    # 2b. release.yml's tag run: HEAD carries the tag being cut, and the workflow names the
+    #     previous release with --ref (its `ref` step skips HEAD's own tag)
+    d = make_root(work, "tagrun")
+    pin(d, a, "v1.0.0")
+    commit(d, "v1.0.0, released by CI", "v1.0.0")
+    pin(d, c, "v1.0.1")
+    commit(d, "v1.0.1: the app raised", "v1.0.1")
+    passes("--ref names the reference when HEAD carries the tag being cut",
+           check(d, "--ref", "v1.0.0", "--shelf-ref", ref), "bytes from orb-shelf-v1.0.0.zip")
+    refused("without --ref the tag being cut is its own reference (why the workflow passes it)",
+            check(d, "--shelf-ref", ref), "is the shelf of v1.0.0, and the reference release is v1.0.1")
+    refused("--ref that is not a vX.Y.Z tag", check(d, "--ref", "v1.0.0-2"), "is not a vX.Y.Z release tag")
+    refused("--ref with a trailing newline", check(d, "--ref", "v1.0.0\n"), "is not a vX.Y.Z release tag")
+
     # 3. via git history: a tag of the committed-file era (container + format 1 row)
     d = make_root(work, "history")
     put(d, "tools/orb-manager/apps/%s.orbapp" % SLUG, a)

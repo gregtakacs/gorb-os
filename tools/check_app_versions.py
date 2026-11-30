@@ -227,8 +227,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="check_app_versions.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--shelf-ref", metavar="DIR",
                     help="the reference release's orb-shelf-<ref>.zip, unpacked: its bytes instead of git history")
+    ap.add_argument("--ref", metavar="TAG",
+                    help="the reference release to measure against (release.yml passes its `ref` step's pick, "
+                         "which skips the tag being cut); default: the newest reachable vX.Y.Z tag")
     a = ap.parse_args(argv)
-    tag = newest_release_tag()
+    if a.ref is not None and (not RELEASE_RE.match(a.ref) or a.ref != a.ref.strip()):
+        sys.stderr.write("check_app_versions: --ref %r is not a vX.Y.Z release tag\n" % a.ref)
+        return 1
+    tag = a.ref or newest_release_tag()
     if tag is None:
         sys.stderr.write(
             "check_app_versions: no vX.Y.Z release tag is reachable from HEAD; ruling 39 "

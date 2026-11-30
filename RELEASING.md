@@ -28,7 +28,7 @@ developers take:
 | Workflow | When | What |
 |---|---|---|
 | `release.yml` | a pushed tag `vX.Y.Z` / `vX.Y.Z-N` (mode `release`), `test-vX.Y.Z-N` (mode `test`), or Run workflow (mode `dry`) | preflight → firmware, shelf → sign-embeds → build → windows, macos → draft → seal (release-seal.yml) → apps |
-| `release-seal.yml` | started by `release.yml`'s `draft` (its own run, so its `seal` job gets the `release-signing` key; a called workflow did not, v1.9.14); by hand after a late Mac | collect → seal → go-live → apps |
+| `release-seal.yml` | started by `release.yml`'s `draft` (its own run, so its `seal` job gets the `release-signing` key; a called workflow did not, v1.9.14); by hand after a late Mac | collect → seal → attach → **publish** (your click) → apps |
 | `notarize.yml` | by hand, when Apple answered after the release run stopped waiting | attaches the stapled dmg to the **draft** |
 | `release-check.yml` | every published `v*` release (prereleases skipped), or by hand | the files against their sums and `.sig`; the firmware's signature and stamp |
 | `vendor.yml` | by hand, from `main`, per orb-apps release | mirrors one closed-app release onto the `vendored-shelf` prerelease |
@@ -64,12 +64,15 @@ What a tag release runs, job by job:
 - **`windows` / `macos`** (environment `release`: no reviewer, `v*`/`test-v*` tags only): Azure and Apple signing.
 - **`draft`**: every file onto a **draft** release. No `sha256sums.txt` yet.
 - **`seal`** → `release-seal.yml`, started by `draft` as its own run under Actions → release-seal: `collect` downloads the draft's files; **`seal`**
-  (environment `release-signing`, you approve — **this approval publishes**) re-verifies the
+  (environment `release-signing`: the key, **no reviewer** since 2026-11-30) re-verifies the
   firmware and every `.orbapp` inside the `orb-shelf` zip, writes `sha256sums.txt` and signs it
-  bound to the tag; `go-live` attaches the sums and `.sig`, holds the draft to them by GitHub's
-  own digests, publishes, and holds the published release to them again (a failure after the
-  flip turns it back into a draft), then starts `release-check.yml` on it by name (a release
-  published with the run's own token raises no `published` run).
+  bound to the tag; `attach` puts the sums and `.sig` on the draft and holds the draft to them by
+  GitHub's own digests. The draft is now sealed and waits.
+- **`publish`** (environment `publish`, **you approve: the one click**, owner 2026-11-30):
+  holds the draft to the sums once more, publishes, holds the published release to them again
+  (a failure after the flip turns it back into a draft), then starts `release-check.yml` on it
+  by name (a release published with the run's own token raises no `published` run). Not
+  approving leaves the sealed draft unpublished.
 - **`apps`** (in `release-seal.yml`, environment `site`): the raised in-tree shelf apps to the site, where they wait for the site's own app review.
 
 `release-check.yml` then runs on the `published` event: the files against `sha256sums.txt`,
@@ -89,33 +92,32 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    The whole run happens — real Azure and Apple signing included — but every firmware and app is
    signed with the TEST-ONLY key no real orb trusts, the real release key is only *probed* (it
    signs the word "probe" under the tag `probe-<run id>`, which nothing accepts), the draft is
-   named `TEST …`, `go-live` never publishes it and deletes it at the end, and `apps` is a dry
-   run. Approve its three environments the same way as a release. Its files stay on the run
-   page for 3 days as `draft-assets`. Push `test-vX.Y.Z-2` for a second rehearsal.
+   named `TEST …` and is sealed with the TEST-ONLY key, then **waits at `publish`**: download
+   and test from the draft under Releases, then approve `publish`, which for a test tag only
+   **deletes** the draft (it never publishes). `apps` is a dry run. Its files also stay on the
+   run page for 3 days as `draft-assets`. Push `test-vX.Y.Z-2` for a second rehearsal.
 3. **Tag and push.**
    ```sh
    git tag vX.Y.Z && git push origin vX.Y.Z
    ```
    For a hub-only rebuild of an OS version already published, tag `vX.Y.Z-2` (it reuses that
    release's signed firmware).
-4. **Approve, under Actions → release → the run → Review deployments** (owner 2026-11-29: the
-   seal is the one signing click; sign-embeds, windows and macos run on their own):
-   1. When the draft exists: read it under Releases (files, notes). Then approve
-      `release-signing` for **seal**. **This approval is the publish decision**: `go-live`
-      publishes the release seconds later, with no further click. To stop, reject the
-      deployment instead; the draft stays, unsealed and unpublished.
+4. **Approve, under Actions → release-seal → the run → Review deployments** (owner 2026-11-30:
+   one click, and it means "publish"; sign-embeds, windows, macos and the seal run on their own):
+   1. When the run waits at **publish**, the draft is already sealed: read and test it under
+      Releases (files, notes, `sha256sums.txt`). Then approve `publish`: the release goes public
+      seconds later. To stop, reject it or leave it; the draft stays sealed and unpublished.
    2. On the site: review the shelf apps `apps` uploaded (they arrive pending, like any developer's).
    Nothing can sign as you from a branch: the environments admit `v*` and `test-v*` tags only,
-   only the owner can push those (the tag ruleset), nothing publishes without the seal, and no
-   administrator bypasses the seal's reviewer.
+   only the owner can push those (the tag ruleset), nothing publishes without the seal and your
+   `publish` approval, and no administrator bypasses that reviewer.
 5. **A late Mac.** When Apple has not answered within the run's ~5 hours, the run says so,
    drafts without the dmg and does **not** seal. When Apple answers: Actions → notarize → Run
    workflow, **Use workflow from: Tags → vX.Y.Z**, with the release run's id and the tag; approve
    `release`. It attaches the stapled dmg to the draft. Then Actions → release-seal → Run
-   workflow, **Use workflow from: Tags → vX.Y.Z**, tag `vX.Y.Z`; approve `release-signing` for
-   its seal (this publishes), then `site` for its `apps` job, which publishes the raised shelf
-   apps from the published `orb-shelf-vX.Y.Z.zip` (the release run's own `apps` job never ran,
-   since it waits for the in-run seal).
+   workflow, **Use workflow from: Tags → vX.Y.Z**, tag `vX.Y.Z`; it seals on its own and waits
+   at `publish` for your approval, as above; its `apps` job then publishes the raised shelf
+   apps from the published `orb-shelf-vX.Y.Z.zip`.
 
 To rebuild a draft after more commits, move the tag and push it again
 (`git tag -f vX.Y.Z && git push -f origin vX.Y.Z`): the run replaces the earlier draft. A
@@ -178,8 +180,8 @@ goes on working on the submission. To finish it, open Actions → notarize → *
 "Use workflow from" **Tags → the release's tag**, with that release run's id (the number in its
 URL) and the tag, and approve `release`. It waits for Apple again, staples the ticket and
 attaches the .dmg to the **draft**; it never touches `sha256sums.txt`. Then run Actions →
-release-seal from the same tag (Cutting a release, step 5): its approval writes and signs the
-sums over every file, the dmg included, and publishes. If notarize times out too, run it again
+release-seal from the same tag (Cutting a release, step 5): it writes and signs the sums over
+every file, the dmg included, and waits for your `publish` approval. If notarize times out too, run it again
 later.
 
 The Developer ID certificate lasts 5 years. When it expires, replace `MACOS_CERT_P12`.
@@ -241,9 +243,10 @@ not use:
 
 | Environment | Who deploys | Holds | Read by |
 |---|---|---|---|
-| `release-signing` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | `ORB_RELEASE_SIGNING_KEY` | `release-seal.yml` `seal` — like `sign-embeds`, a job that runs nothing but `tools/orbsign.py` (`tools/check_workflows.py` refuses the name in any other job) |
+| `release-signing` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-30: the click is `publish`); no admin bypass | `ORB_RELEASE_SIGNING_KEY` | `release-seal.yml` `seal` — like `sign-embeds`, a job that runs nothing but `tools/orbsign.py` (`tools/check_workflows.py` refuses the name in any other job) |
 | `release-embeds` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | `ORB_RELEASE_SIGNING_KEY` (the same key) | `release.yml` `sign-embeds` |
 | `release` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | the Apple and Azure secrets below | `windows`, `macos`, `notarize` |
+| `publish` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | nothing | `release-seal.yml` `publish` (the only job that may flip a draft: `tools/check_workflows.py`) |
 | `site` | tags `v*`; no reviewer (owner 2026-11-30: the site's own app review is the one approval) | `ORB_SITE_TOKEN` | `release.yml` `apps` |
 | `vendor` | branch `main`; reviewer the owner | `ORB_APPS_READ` | `vendor.yml` `fetch` |
 
@@ -254,12 +257,13 @@ the command line:
 
 ```sh
 # 1. environments (Settings → Environments → New environment, or):
-gh api -X PUT repos/gregtakacs/gorb-os/environments/release-signing \
+gh api -X PUT repos/gregtakacs/gorb-os/environments/publish \
   -F 'reviewers[][type]=User' -F "reviewers[][id]=$(gh api users/gregtakacs -q .id)" \
   -F prevent_self_review=false -F can_admins_bypass=false -F 'deployment_branch_policy[protected_branches]=false' \
   -F 'deployment_branch_policy[custom_branch_policies]=true'
-gh api -X POST repos/gregtakacs/gorb-os/environments/release-signing/deployment-branch-policies -f name='v*' -f type=tag
-gh api -X POST repos/gregtakacs/gorb-os/environments/release-signing/deployment-branch-policies -f name='test-v*' -f type=tag
+gh api -X POST repos/gregtakacs/gorb-os/environments/publish/deployment-branch-policies -f name='v*' -f type=tag
+gh api -X POST repos/gregtakacs/gorb-os/environments/publish/deployment-branch-policies -f name='test-v*' -f type=tag
+#    `release-signing` the same tag rules with no reviewer: --input with {"reviewers":[], ...} as JSON;
 #    the same for `site` (tags v* only) and `vendor` (branch main only: -f name=main -f type=branch),
 #    and narrow `release` to tags v* and test-v* with can_admins_bypass=false
 # 2. secrets
@@ -273,7 +277,7 @@ gh secret set -R gregtakacs/orb-apps ORB_SITE_TOKEN
 gh variable set -R gregtakacs/orb-apps ORB_SITE --body test.theorb.studio
 ```
 
-UI equivalents: Settings → Environments → `release-signing` → Required reviewers: gregtakacs;
+UI equivalents: Settings → Environments → `publish` → Required reviewers: gregtakacs;
 "Allow administrators to bypass configured protection rules": **off**; Deployment branches and
 tags: "Selected branches and tags" → Add rule → Tag → `v*`, then `test-v*`. The same for `site`
 (tag `v*`) and `vendor` (branch `main`). The `release` environment keeps its Apple and Azure
@@ -392,7 +396,7 @@ The id is the sha256 hex of the DER public key — 64 lowercase hex characters, 
 **Storing the secret.** Base64 the PEM and set it as the **`release-signing`**-environment
 secret `ORB_RELEASE_SIGNING_KEY` (`base64 -w0 release.pem | gh secret set --env
 release-signing ORB_RELEASE_SIGNING_KEY`). Only `release.yml`'s `sign-embeds` and
-`release-seal.yml`'s `seal` read it, and only behind your approval on a `v*` or `test-v*` tag.
+`release-seal.yml`'s `seal` read it, and only on a `v*` or `test-v*` tag, which only you can push.
 Those two jobs run in the ESP-IDF image pinned by digest (its venv carries the `cryptography`
 `orbsign.py` needs, so nothing is installed), check out with no credentials, use no action but
 checkout, download-artifact and upload-artifact, and run nothing but `orbsign.py`,
@@ -443,8 +447,8 @@ trusted ones. A test key that enters `keys/` has stopped being a test key.
 
 ## Publishing the shelf apps to the site
 
-The `apps` job of the release workflow runs once the release is published (after `go-live`),
-in the `site` environment, which you approve. It posts each **in-tree** shelf app (clock,
+The `apps` job of `release-seal.yml` runs once the release is published (after your `publish`
+click), in the `site` environment (no reviewer: the site's own app review is the approval). It posts each **in-tree** shelf app (clock,
 flights, news) **whose `apps/<slug>/version.txt` went up since the previous release tag** to
 the site's CI door through `apps/sdk/orbsdk.py publish` — the same client an outside developer
 uses — from this run's signed files (`publish_shelf.py --shelf`), and reports the site's answer

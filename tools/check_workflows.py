@@ -593,6 +593,12 @@ def check_doc(name, doc, out):
         if not isinstance(steps, list):
             out.append("%s: steps is not a list" % where)
             continue
+        if PUBLISH_FLIP.search(" ".join(st.get("run", "") for st in steps
+                                        if isinstance(st, dict) and isinstance(st.get("run"), str))):
+            env = job.get("environment")
+            if (env.get("name") if isinstance(env, dict) else env) != PUBLISH_ENV:
+                out.append("%s: makes a release public outside the %s environment (the owner's one click)"
+                           % (where, PUBLISH_ENV))
         for k, step in enumerate(steps, 1):
             if not isinstance(step, dict):
                 out.append("%s: step %d is not a mapping" % (where, k))
@@ -605,10 +611,14 @@ def check_doc(name, doc, out):
             check_signing(where, job, steps, out)
 
 
-# Each signing job's environment (owner 2026-11-29: one click per release, the seal). sign-embeds
-# signs in `release-embeds`, which holds the key with no reviewer and admits v*/test-v* tags only;
-# seal publishes, so it keeps `release-signing` and its reviewer.
+# Each signing job's environment. sign-embeds signs in `release-embeds` and seal in
+# `release-signing`; both hold the key, admit v*/test-v* tags only and have no reviewer.
 SIGNING_ENVS = {"sign-embeds": "release-embeds", "seal": "release-signing"}
+
+# The one click (owner 2026-11-30): a release goes public only from a job in the `publish`
+# environment, whose reviewer is the owner. Any run: text that flips a draft to published counts.
+PUBLISH_ENV = "publish"
+PUBLISH_FLIP = re.compile(r"--draft[= ]false\b|-[Ff] +draft=false\b|\"draft\" *: *false")
 
 
 def check_signing(where, job, steps, out):

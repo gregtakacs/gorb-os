@@ -20,8 +20,9 @@
 #   build         the hub around the signed embeds; Linux, SDK, runtimes, orb-shelf
 #   windows/macos [release] Azure / Apple signing, unchanged
 #   draft         every file onto a DRAFT release, no sums yet; then STARTS release-seal.yml as its own
-#                 run (collect -> seal [release-signing: approving it publishes] -> go-live -> apps
-#                 [site]): a called workflow never saw the environment's key (v1.9.14)
+#                 run (collect -> seal [release-signing, no click] -> attach -> publish [publish:
+#                 THE one click] -> apps [site]): a called workflow never saw the environment's
+#                 key (v1.9.14)
 name: release
 
 on:

@@ -164,6 +164,20 @@ def case_key(s):
     refused(s, "a signing job outside release-signing is refused",
             [("release-seal.yml", "    environment: release-signing\n", "    environment: release\n")],
             "release-seal.yml: job seal: a signing job runs in the release-signing environment, not 'release'")
+    # The one click (owner 2026-11-30): only the `publish` job, in the `publish` environment, flips a draft.
+    refused(s, "the publish job outside the publish environment is refused",
+            [("release-seal.yml", "    environment: publish\n", "")],
+            "release-seal.yml: job publish: makes a release public outside the publish environment")
+    refused(s, "a draft flipped from attach (no click) is refused",
+            [("release-seal.yml",
+              '          gh release upload "$TAG" sums/sha256sums.txt sums/sha256sums.txt.sig --clobber\n',
+              '          gh release upload "$TAG" sums/sha256sums.txt sums/sha256sums.txt.sig --clobber\n'
+              '          gh release edit "$TAG" --draft=false\n')],
+            "release-seal.yml: job attach: makes a release public outside the publish environment")
+    refused(s, "a draft flipped through the API from release.yml's draft job is refused",
+            [("release.yml", 'gh workflow run release-seal.yml --ref "$TAG" -f tag="$TAG"',
+              'gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/1" -F draft=false')],
+            "release.yml: job draft: makes a release public outside the publish environment")
     refused(s, "a signing job without the digest-pinned container is refused",
             [("release-seal.yml",
               "    container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84 # v5.5.6\n    env:\n      # The image's IDF venv; set",

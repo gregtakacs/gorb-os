@@ -243,6 +243,16 @@ The IDF container's Python is called as `"$IDF_PYTHON_ENV_PATH/bin/python"` dire
 
 ### 2.6 `build`, platforms, `draft`, `seal`, `go-live`
 
+> **Owner amendment, 2026-11-30 (one click, and it means "publish").** The seal no longer waits for
+> a reviewer: `release-signing` keeps the key and its tag rules, with no reviewer. `go-live` is
+> split in two: `attach` (no environment, no click) uploads the sums and `.sig` and holds the draft
+> to them, so the draft is sealed and downloadable; `publish` (environment `publish`, reviewer the
+> owner, tags `v*`/`test-v*`) is the one click: it holds the draft to the sums again, flips it,
+> re-checks the published release and starts `release-check`. For a `test-v*` tag the click
+> deletes the sealed draft instead (so a test build can be downloaded and tried first). `apps`
+> needs `publish`. `tools/check_workflows.py` refuses a draft flip in any job outside `publish`.
+> Where this section and §2.7/§8 say "approving the seal publishes" or name `go-live`, read this.
+
 - **`build`** (`ubuntu-24.04`, no environment): downloads `signed-embeds` (or, in `dry` mode,
   the unsigned ones with today's `::notice::`) into the embed paths, re-verifies them (with the
   pinned keys, using a venv — this job holds no secret, so a pip install here is acceptable),

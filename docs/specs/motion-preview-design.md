@@ -145,9 +145,14 @@ scripted scene, drawn through Panel in the design's own look, from fixture data 
 Not in scope: HSB and Gallery (no editor, no themes).
 
 Open before building:
-- **Length.** R2's 4 s / 48 frames is too short for a scene of three pages. A longer scene needs R2
-  amended for these apps and the site's validator (`frames <= 48`) raised. A vertical strip also
-  stops at WebP's 16,383 px side (35 frames at 466 px), so a longer one is laid out as a grid.
+- **Length (owner 2026-11-30): the 48-frame cap stays; frames may hold for different times.**
+  An app whose scene is more a slide show than motion records a few key frames, each held for
+  its own time (a page held, a story opening, the next page). The strip's metadata gains an
+  optional per-frame `holds` list (ms per frame, one per frame; `ms` is their sum). The site's
+  validator accepts it within set bounds (each hold and the total capped, numbers finite and
+  whole), and playback steps by the listed holds instead of an even rate. A strip without
+  `holds` plays at its even rate as today, so the clock's strips are untouched. A vertical strip
+  still stops at WebP's 16,383 px side (35 frames at 466 px, PNG past that), as for the clock.
 - **Where it plays.** Per design (every theme of the app shows the scene in its own look, as the
   clock's do, and the rebake runner fills in every design, R4), and the app's page shows the strip
   of its default theme.

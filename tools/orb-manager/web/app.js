@@ -897,6 +897,11 @@ function fpOpen() {
   $("#ob-steps").hidden = true;
   $("#ob-steps").textContent = "";
   $("#ob-bar").classList.remove("sweep");
+  // The wizard's list rides with the panel only while a setup owns this window: the panel opens
+  // for a theme and an update alike, and a row marking "Install" on those is a lie about a job
+  // that has no steps (owner 2026-11-30: one step list, both windows).
+  $("#ob-setupsteps").hidden = !setupPanel;
+  if (setupPanel) renderSetupSteps($("#ob-setupsteps"), setupPanel);
 }
 function fpClose() { if (!fpBusy) $("#ob-flashmask").hidden = true; }
 // fpHide puts the panel AND its mask away for the join dialog's exits (Open orb, Done): hiding the
@@ -1153,7 +1158,10 @@ async function loadOrb(returned) {
 // flashes nothing; yes sends the same flash again with confirm.
 async function cableFlash(wipe) {
   const port = current.port;
-  if (!port) return;
+  // A door with no cable behind it is the wizard's first step, not a silent return: say what to
+  // plug in, and leave the flash door here for when a cable does answer.
+  if (!port) { showConnectStep(); return; }
+  setupGo("install");        // the write this is the wizard's Install step, in both windows
   fpOpen();
   let { mac, ok, ask } = await streamFlash("/api/flash",
     { port, mode: "full", wipe: !!wipe }, fpUI());
@@ -1178,6 +1186,11 @@ async function cableFlash(wipe) {
     // nothing made a finished update read as one that had not finished.
     if (!wipe && await flashJoinedAgain(port, mac)) return;
     openJoinDialog(port, mac || current.mac, "");
+  } else {
+    // A write that stopped before its end is not a setup in progress, and the panel that says
+    // so is nobody's wizard until the next one opens it.
+    setupPanel = "";
+    $("#ob-setupsteps").hidden = true;
   }
 }
 
@@ -1695,6 +1708,101 @@ const JOURNEY = [
 let journey = null;
 function journeyAt(id) { if (journey) journey.enter(id); }
 
+// ---- the setup wizard's steps ---------------------------------------------------------------
+// Six steps, one list, two windows (owner 2026-11-30: the hub's setup should read like the
+// design site's /setup). The join dialog carries the step the owner stands in; the flash panel
+// is this flow's window on two of them, Install's write and Done's run, and marks the same row
+// the dialog would. Nothing else draws the list, and nothing but setupGo moves the wizard.
+const SETUP_STEPS = [
+  { name: "connect", word: "hub.setup.step.connect" },
+  { name: "install", word: "hub.setup.step.install" },
+  { name: "wifi", word: "hub.setup.step.wifi" },
+  { name: "location", word: "hub.setup.step.location" },
+  { name: "name", word: "hub.setup.step.name" },
+  { name: "done", word: "hub.setup.step.done" },
+];
+// The step the flash panel's wizard list marks, or "" when that panel is not part of a setup.
+let setupPanel = "";
+// The wizard's two answers to the Wi-Fi step: joinWritten says the owner pressed Connect (so a
+// LAN answer is the write landing, and the flow moves on), and joinReady is that answer kept for
+// the run — the pair, the home, the name and the clock go to the address the watch named, and
+// nothing runs until the two optional steps have had their turn.
+let joinWritten = false;
+let joinReady = null;
+
+// renderSetupSteps draws the six names once: a numbered row each, the current one bold and said
+// so to a screen reader. Both windows call it, so "3. Wi-Fi" is the same row in either.
+function renderSetupSteps(el, active) {
+  el.textContent = "";
+  SETUP_STEPS.forEach((step, i) => {
+    const li = document.createElement("li");
+    li.textContent = (i + 1) + ". " + W(step.word);
+    if (step.name === active) {
+      li.className = "is-current";
+      li.setAttribute("aria-current", "step");
+    }
+    el.appendChild(li);
+  });
+}
+
+// setupStep reads where the wizard stands. The dialog's own attribute is the answer, and the
+// markup's default is the flow's first step.
+function setupStep() {
+  const dlg = $("#wj-mask").firstElementChild;
+  return (dlg && dlg.getAttribute("data-step")) || SETUP_STEPS[0].name;
+}
+
+// setupGo is the wizard's only mover: it names the step on the dialog, shows that ONE body and
+// hides the rest, redraws both windows' lists from the same name, and hands the flash panel its
+// step when the flow is standing in one the panel belongs to.
+function setupGo(name) {
+  if (!SETUP_STEPS.some((step) => step.name === name)) return;
+  $("#wj-mask").firstElementChild.setAttribute("data-step", name);
+  $$("#wj-mask .wj-body").forEach((body) => {
+    body.hidden = body.getAttribute("data-step") !== name;
+  });
+  // The home and name fields are join fields like the other two, and they are the wizard's
+  // questions now: they are up whenever the flow has reached the asking.
+  if (name === "wifi" || name === "location" || name === "name") showWhereRow(true);
+  renderSetupSteps($("#wj-setupsteps"), name);
+  // The site's wizard drops its Start over / I'm done foot on Done (flow.tsx: phase.at !== "done"):
+  // the step has its own exits (Open this orb, Done), and a second "done" beside them reads as two.
+  $("#wj-foot").hidden = name === "done";
+  setupPanel = (name === "install" || name === "done") ? name : "";
+  $("#ob-setupsteps").hidden = !setupPanel;
+  if (setupPanel) renderSetupSteps($("#ob-setupsteps"), setupPanel);
+}
+
+// joinLanded is the wizard's one answer to "this board is on the LAN": it keeps the address for
+// the run, and then obeys the flow's own order. A board this wizard wrote walks on to the two
+// optional questions, because the run sends what they answer. A board that was on the LAN when
+// the wizard met it is offered the skip instead of a second write to a radio that works. A wizard
+// already standing on its Done step is past its questions, so it runs.
+function joinLanded(ip, st) {
+  joinReady = { ip: ip, st: st };
+  if (!joinWritten) {
+    $("#wj-wifikept").hidden = false;
+    $("#wj-skipwifi").hidden = false;
+    return;
+  }
+  if (setupStep() === "done") { joinRun(); return; }
+  setupGo("location");
+}
+
+// showConnectStep puts the wizard on the one step it cannot talk its way out of: no cable
+// answers, so there is nothing to write to. It says what to plug in and carries the door that
+// flashes the board when a cable does answer.
+function showConnectStep(why) {
+  const line = why || W("hub.setup.connect-gone");
+  // The status line is where the step speaks: it is the dialog's one live sentence, and the
+  // wait's words over a plug-it-in step read as the wait (owner 2026-11-30). The step's own
+  // line then carries only what the hub actually said, so the standing sentence is never
+  // written twice on one screen.
+  $("#ob-watch").textContent = line;
+  $("#wj-cable").textContent = why ? why : "";
+  setupGo("connect");
+}
+
 function openJoinDialog(port, mac, skipAp) {
   provPort = port;
   provMac = mac || "";
@@ -1730,6 +1838,13 @@ function openJoinDialog(port, mac, skipAp) {
   $("#sp-log").textContent = "";
   $("#sp-log").hidden = true;
   $("#sp-name").value = "";                          // each setup names its own orb
+  // The wizard starts its own walk-over: no answer kept, no skip offered, nothing on the
+  // Connect step's cable line (owner 2026-11-30: one flow, six steps, both windows).
+  joinWritten = false;
+  joinReady = null;
+  $("#wj-wifikept").hidden = true;
+  $("#wj-skipwifi").hidden = true;
+  $("#wj-cable").textContent = "";
   showWhereRow(false);
   joinLock(true);
   $("#wj-lock-msg").textContent = lockIntro;
@@ -1738,15 +1853,16 @@ function openJoinDialog(port, mac, skipAp) {
   streamWatch(gen, port, mac, skipAp, "");
 }
 
-// joinLock is the boot phase of the join dialog. Until the orb's own scan is in
-// there is nothing honest to show — an empty picker is the bug this replaces —
-// so the dialog carries a spinner instead of a form, and the spinner is gone
-// the moment the form has an answer. The wait keeps its exits: backdrop click
-// and Escape, since Cancel lives inside the form.
+// joinLock is the Install step's spinner, and nothing more. Until the orb's own scan is in
+// there is nothing honest to show — an empty picker is the bug this replaces — so the dialog
+// carries a spinner instead of a form, and the spinner is gone the moment the form has an
+// answer. That wait is a step of the wizard now, so this lever moves the wizard rather than
+// swapping two divs by hand, and the Cancel that used to live inside the form lives in the
+// dialog's foot on every step: the wait keeps its exits, and so does every other step.
 function joinLock(on, msg) {
-  $("#wj-lock").hidden = !on;
-  $("#ob-join").hidden = on;
-  if (!on) showWhereRow(true);
+  const lock = $("#wj-lock");
+  if (on) setupGo("install");
+  else if (lock && !lock.hidden && setupStep() === "install") setupGo("wifi");
   if (on && msg) $("#wj-lock-msg").textContent = msg;
 }
 
@@ -1759,6 +1875,10 @@ function closeJoinDialog() {
   // nobody is looking at, and the orb keeps booting without an audience.
   watchGen++;
   $("#wj-mask").hidden = true;
+  // The flash panel is nobody's wizard once this dialog is gone: an unrelated write that opens
+  // it later must not inherit a step from a setup that ended.
+  setupPanel = "";
+  $("#ob-setupsteps").hidden = true;
 }
 
 async function streamWatch(gen, port, mac, skipAp, ip) {
@@ -1786,7 +1906,7 @@ function onWatchResult(res) {
   if (res.mode === "lan") {
     if (res.status && res.status.state === "connected") {
       watch.textContent = W("hub.join.orb-is-on-the-lan-at-ip-already", { ip: res.ip });
-      joinDone(res.ip, res.status);
+      joinLanded(res.ip, res.status);
       return;
     } else {
       // Reachable but NOT connected — wrong passphrase after a router change —
@@ -1822,7 +1942,13 @@ function onWatchResult(res) {
           : W("hub.join.orb-manager-paired-with-it-over-the"));
       });
     } else {
-      watch.textContent = W("hub.join.orb-did-not-announce-itself-reason", { reason: said(res, "reason") || W("hub.join.it-is-flashed-and-holding-add-it-by") });
+      const stuck = W("hub.join.orb-did-not-announce-itself-reason", { reason: said(res, "reason") || W("hub.join.it-is-flashed-and-holding-add-it-by") });
+      watch.textContent = stuck;
+      // No cable and no address is the one state the wizard cannot phrase its way past, and it
+      // is stuck only when the flow never got off its boot wait: an owner already reading the
+      // form's own answers (typed name, AP mode) keeps the form (owner 2026-11-30). The step
+      // carries the hub's reason, so it never shrinks to the generic line on this road.
+      if (setupStep() === "install") showConnectStep(stuck);
     }
   }
 }
@@ -1881,7 +2007,8 @@ function joinDone(ip, st) {
   if (!provMac && st && st.mac) provMac = String(st.mac).replace(/[^0-9a-fA-F]/g, "").toLowerCase();
   $("#ob-done-msg").textContent =
     W("hub.join.connected-at-ip-rssi-dbm-fw-fw", { ip: ip, rssi: st.rssi || "?", fw: st.fw || "?" });
-  $("#ob-join").hidden = true;
+  // The Wi-Fi step is behind the run: setupGo("done") already put it away, and no step body's
+  // `hidden` is written anywhere but there (owner 2026-11-30).
   $("#ob-done").hidden = false;
   // The panel's headline says "Bring it onto Wi-Fi" right up until the moment the orb is
   // on Wi-Fi; after that it is a stale sign over a different job, and an operator reading
@@ -2460,9 +2587,13 @@ function describeStep(j) {
 }
 
 
+// "Change network" on a finished setup is the wizard's Wi-Fi step again, not a bare form: the
+// board this dialog holds is on the LAN, so the skip stays offered and the run re-answers when
+// the write lands (or when the owner skips it).
 $("#ob-rejoin").onclick = () => {
   $("#ob-done").hidden = true;
-  $("#ob-join").hidden = false;
+  joinWritten = false;                       // this walk has not written anything yet
+  setupGo("wifi");
   $("#ob-watch").textContent = W("hub.join.pick-a-network-and-connect-again-the");
 };
 $("#ob-manage").onclick = async () => {
@@ -2659,6 +2790,74 @@ async function setJoinHome(ip) {
 // joins it — and the next flash reopens this same frame for it or for any
 // other. The boot wait keeps its exits through the backdrop and Escape.
 $("#wj-cancel").onclick = closeJoinDialog;
+
+// ---- the wizard's doors -----------------------------------------------------------------
+// The foot carries the two standing exits on every step, as the site's /setup does: "Start over"
+// ends this setup and hands back the door that begins one, "I'm done" is today's Cancel through
+// today's door, so the seed guard still outranks it and a seed crossing the room is never walked
+// out of. #wj-cancel keeps its id because every route that closes this dialog names it.
+$("#wj-startover").onclick = async () => {
+  if (seedGuard()) return;
+  const stop = $("#ob-cancel");
+  if (!stop.hidden && !stop.disabled) {
+    // Bytes in the air: stopping is allowed, but it is said as what it costs.
+    if (!await askConfirm({ title: W("hub.setup.start-over"), body: W("hub.setup.start-over-flashing"),
+      detail: W("hub.setup.install-intro"), yes: W("hub.setup.stop-and-start-over"),
+      no: W("hub.setup.keep-installing") })) return;
+    stop.click();
+  }
+  closeJoinDialog();
+  fpHide();
+  pullFound();
+  openNewOrbDialog();
+};
+// The Connect step's one door: a cable is on, so write the firmware and let the flow walk from
+// its Install step. A board nobody flashed is a board with no steps to take.
+$("#wj-reflash").onclick = () => {
+  if (seedGuard()) return;
+  closeJoinDialog();
+  fpHide();
+  cableFlash(true);
+};
+
+// joinRun is where the wizard stops asking and the hub's own list takes over: the Done step, and
+// today's run against the address the watch named. The order the run keeps (the pair over the
+// cable, the home, the name, then the clock and its face) is joinDone's and the hub's, not this
+// door's.
+function joinRun() {
+  if (!joinReady) {
+    // Nothing answered on the LAN, so there is no address to run against: the press belongs on
+    // the step that gets one.
+    setupGo("wifi");
+    $("#ob-watch").textContent = W("hub.join.pick-a-network-and-connect-again-the");
+    return;
+  }
+  setupGo("done");
+  joinDone(joinReady.ip, joinReady.st);
+}
+
+// The Wi-Fi step's skip, for the board the watch found on the LAN already: it says the radio was
+// left alone and walks on to the two optional questions. The run those lead to still pairs, sets
+// the home and seeds — the skip is about credentials, not about the setup.
+$("#wj-skipwifi").onclick = () => {
+  if (!joinReady) return;
+  joinWritten = true;
+  $("#ob-watch").textContent += " " + W("hub.setup.wifi-skipped");
+  setupGo("location");
+};
+// Location (optional): Continue keeps the answer and asks the next question, and refuses only an
+// owner who meant to answer and typed nothing — the clock's zone comes from the home, so that is
+// worth saying before the run says it. "Not now" walks on with no home, and setJoinHome is the
+// line that reports it.
+$("#wj-loccont").onclick = () => {
+  if (!joinHome) { joinWhereShow(W("hub.setup.no-home")); return; }
+  setupGo("name");
+};
+$("#wj-locskip").onclick = () => setupGo("name");
+// Name (optional): both doors run. Blank keeps the name made from the serial, which the orb's own
+// settings can change later.
+$("#wj-namecont").onclick = joinRun;
+$("#wj-nameskip").onclick = joinRun;
 $("#wj-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#wj-mask"))) closeJoinDialog(); });
 document.addEventListener("keydown", (e) => {
   // Escape from inside a field (closing a field's suggestions, or a reflex mid-typing) does not
@@ -2692,12 +2891,18 @@ $("#sp-go").onclick = async () => {
   if (!ssid) { jlog.textContent = W("hub.join.pick-a-network-or-type-its-name"); return; }
   if (!provPort) { jlog.textContent = W("hub.join.no-bound-serial-port-flash-first"); return; }
   if (!joinHome) {
+    // The ruling stands (owner 2026-11-01): no home, no zone, and the seed's reboot brings a UTC
+    // clock up on the glass. The wizard just asks that question in its own order now, so the
+    // press walks the owner to the step that answers it instead of writing a join the run will
+    // only half do (owner 2026-11-30).
     jlog.textContent = W("hub.join.say-where-the-orb-lives-first-the");
+    setupGo("location");
     $("#sp-where").focus();
     return;
   }
   const go = $("#sp-go");
   go.disabled = true;
+  joinWritten = true;                       // a LAN answer from here is this write landing
   jlog.textContent = "";
   journeyAt("join");
   try {
@@ -2846,8 +3051,11 @@ $("#j-go").onclick = async () => {
         log.textContent += ("\n" + W("hub.wifi.connected-the-orb-is-on-ssid-at-ip", { ssid: ssid, ip: ip }));
         // This door serves the join dialog when it is the one that knocked, and
         // the orb view's own card otherwise; the branch reads the open frame,
-        // not the caller, so both roads land on the same sentence.
-        if (!$("#wj-mask").hidden) joinDone(ip, s);
+        // not the caller, so both roads land on the same sentence. The wizard
+        // is walked, not skipped: this press wrote the radio, so its answer
+        // belongs to the run the wizard starts (owner 2026-11-30).
+        joinWritten = true;
+        if (!$("#wj-mask").hidden) joinLanded(ip, s);
         orbIP = ip;
         pullFound();
         return;

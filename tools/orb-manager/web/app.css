@@ -65,6 +65,26 @@ button.danger:disabled{opacity:.45;cursor:not-allowed}
 .bar>div{height:100%;width:0;background:var(--acc);transition:width .2s}
 .join{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
 .hint{color:var(--mut);font-size:13px}
+/* The setup wizard's six steps, drawn once and shown in both windows: a wrapping row of short
+   names, not a plan — it says where the owner is and nothing about bytes. Only the current row is
+   bold, and it says so to a screen reader (aria-current="step"), the way the site's /setup draws it
+   (owner 2026-11-30: the hub's setup should read like the site's). */
+.setup-steps{display:flex;flex-wrap:wrap;gap:3px 14px;list-style:none;margin:8px 0 2px;padding:0;
+  font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.setup-steps[hidden]{display:none}
+.setup-steps li.is-current{font-weight:600;color:var(--fg)}
+/* The step bodies: setupGo shows exactly one, and it does it with the `hidden` attribute, so this
+   rule asks nothing of the layout. It is here so the class the markup invented is one the
+   stylesheet answers, and so a step body that carries a display of its own (.wjlock's flex) is
+   never the one left standing outside its step. */
+.wj-body[hidden]{display:none}
+/* A step's own heading, under the step list: the question's name, one shade below the dialog's
+   own title, and tight enough that the field is the first thing an owner reads. */
+.wj-body h4{margin:10px 0 2px;font-size:14px}
+/* The wizard's foot: today's Cancel and today's Done under every step, over a rule, so the two
+   doors that end a setup read as the flow's own rather than as this step's buttons. */
+.wj-foot{display:flex;flex-wrap:wrap;gap:6px 20px;margin:16px 0 0;padding-top:10px;border-top:1px solid var(--line)}
+.wj-foot[hidden]{display:none}
 .orbs{display:flex;flex-direction:column;gap:14px;margin-top:14px}
 .orb{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
 .orb header{border:none;padding:0;margin-bottom:8px;align-items:center}
@@ -310,8 +330,11 @@ body:has(.mask:not([hidden])){overflow:hidden}
 .ssidline{display:flex;gap:8px;align-items:center;min-width:0}
 .ssidline select,.ssidline input{flex:1 1 auto;min-width:0}
 .ssidline button{flex:0 0 auto}
-/* Time zone and its location button take the whole row, not half a grid cell. */
-#sp-whererow{grid-column:1/-1}
+/* The home field, and the name field beside it in the wizard's steps, take their step's whole
+   row: a label with one control in it wants the width. They are grid children no longer — the
+   wizard gave each its own step — so the grid-column request is gone and the flex is what makes
+   the field fill. */
+#sp-whererow,#sp-namerow{display:flex;width:100%}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}}
 /* A door in the middle of a sentence, for the one path that leaves this page

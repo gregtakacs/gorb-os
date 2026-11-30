@@ -1161,3 +1161,243 @@ func TestSetupNamesTheOrb(t *testing.T) {
 		t.Error("the name is reported before it is sent")
 	}
 }
+
+// The setup wizard is six steps drawn by ONE function in both of this hub's windows (owner
+// 2026-11-30: the hub's setup should read like the design site's /setup). The names live in one
+// array so a step cannot be renamed in one window and left behind in the other, and the renderer
+// is called by the flash panel as well as by the wizard's mover: nothing else draws the list.
+func TestSetupWizardDrawsOneStepListInBothWindows(t *testing.T) {
+	js, page := readAppJS(t), readWebFile(t, "index.html")
+	at := strings.Index(js, "const SETUP_STEPS = [")
+	if at < 0 {
+		t.Fatal("app.js has no SETUP_STEPS: the wizard's steps are not one list anymore")
+	}
+	tail := js[at:]
+	list := tail[:strings.Index(tail, "];")]
+	names := []string{"connect", "install", "wifi", "location", "name", "done"}
+	last := -1
+	for i, name := range names {
+		e := strings.Index(list, `{ name: "`+name+`", word: "hub.setup.step.`+name+`" }`)
+		if e < 0 {
+			t.Fatalf("step %d of the wizard is not %q with its own entry of words:hub@en: %s", i+1, name, list)
+		}
+		if e < last {
+			t.Errorf("step %d (%s) is out of the wizard's order", i+1, name)
+		}
+		last = e
+	}
+	if n := strings.Count(js, "function renderSetupSteps("); n != 1 {
+		t.Errorf("%d step-list renderers; the two windows must share one", n)
+	}
+	draw := jsFuncBody(t, js, "function renderSetupSteps(el, active)")
+	for _, want := range []string{`document.createElement("li")`, "W(step.word)", `"is-current"`, `"aria-current", "step"`} {
+		if !strings.Contains(draw, want) {
+			t.Errorf("the step list loses %s: a row that is not numbered, worded, and current to a screen reader", want)
+		}
+	}
+	for _, host := range []string{`renderSetupSteps($("#ob-setupsteps")`, `renderSetupSteps($("#wj-setupsteps")`} {
+		if !strings.Contains(js, host) {
+			t.Errorf("app.js never draws the wizard's list for %s", host)
+		}
+	}
+	for _, id := range []string{"ob-setupsteps", "wj-setupsteps"} {
+		if !strings.Contains(page, `id="`+id+`" class="setup-steps"`) {
+			t.Errorf(`index.html has no wizard step list at #%s`, id)
+		}
+	}
+}
+
+// wjBodyRe finds the join dialog's step bodies: each is a div whose class names it a step body,
+// whose data-step says which step, and whose remaining attributes must include `hidden` so the
+// page opens on no body at all and lets setupGo decide which one the owner sees.
+var wjBodyRe = regexp.MustCompile(`class="[^"]*wj-body[^"]*" data-step="([a-z]+)"([^>]*)`)
+
+// The join dialog asks ONE question at a time (owner 2026-11-30: the old frame stacked a boot
+// spinner, a join form and a done panel in one column, so an owner could not tell which of the
+// three was being answered). The page carries exactly one body per step; setupGo is the only line
+// that hands `hidden` to one; and the dialog's own data-step says where the wizard stands, so a
+// repaint never has to be told.
+func TestSetupDialogShowsOneStepBodyAtATime(t *testing.T) {
+	js, page := readAppJS(t), readWebFile(t, "index.html")
+	move := jsFuncBody(t, js, "function setupGo(name)")
+	if !strings.Contains(move, `body.hidden = body.getAttribute("data-step") !== name;`) {
+		t.Error("setupGo no longer shows exactly the step it names")
+	}
+	if !strings.Contains(move, `setAttribute("data-step", name)`) {
+		t.Error("the dialog no longer carries its step, so nothing says where the wizard stands")
+	}
+	bodies := wjBodyRe.FindAllStringSubmatch(page, -1)
+	if len(bodies) != 6 {
+		t.Fatalf("%d step bodies in the join dialog, want one per wizard step", len(bodies))
+	}
+	seen := map[string]bool{}
+	for _, m := range bodies {
+		seen[m[1]] = true
+		if !strings.Contains(m[2], "hidden") {
+			t.Errorf("the %s step body is not hidden in the page: two bodies would open together", m[1])
+		}
+	}
+	for _, name := range []string{"connect", "install", "wifi", "location", "name", "done"} {
+		if !seen[name] {
+			t.Errorf("the join dialog has no %s step body", name)
+		}
+	}
+	// No other line may hide or show a step body: the wizard's mover owns that lever, and a
+	// second writer is how a form came back over the panel that answered it.
+	for _, id := range []string{"wj-body-connect", "wj-lock", "ob-join", "wj-body-location", "wj-body-name", "wj-body-done"} {
+		if n := strings.Count(js, `$("#`+id+`").hidden =`); n != 0 {
+			t.Errorf(`app.js writes $("#%s").hidden in %d place(s); only setupGo moves a step body`, id, n)
+		}
+	}
+	// The boot wait is a step now, so the lever that used to swap the spinner for the form moves
+	// the wizard instead, and it keeps reading the body it stands for.
+	lock := jsFuncBody(t, js, "function joinLock(on, msg)")
+	for _, want := range []string{`$("#wj-lock")`, `setupGo("install")`, `setupGo("wifi")`} {
+		if !strings.Contains(lock, want) {
+			t.Errorf("joinLock lost %q: the Install step's spinner is the step, not a second face", want)
+		}
+	}
+}
+
+// setupBody reads one step body's own markup out of the page: from its id to the next step body,
+// or to the wizard's foot when it is the last one. A pin on the whole page would let a door drift
+// into another step and still read as present.
+func setupBody(t *testing.T, page, id string) string {
+	t.Helper()
+	at := strings.Index(page, `id="`+id+`"`)
+	if at < 0 {
+		t.Fatalf("index.html has no setup step body #%s", id)
+	}
+	end := strings.Index(page[at:], `class="wj-foot"`)
+	if end < 0 {
+		t.Fatal("the join dialog has no foot to stop its last step body at")
+	}
+	body := page[at : at+end]
+	if m := wjBodyRe.FindAllStringIndex(body[1:], 3); len(m) > 1 {
+		body = body[:m[1][0]+1] // the NEXT step body, not this one's own class
+	}
+	return body
+}
+
+// Each step of the wizard carries its own question and its own answer doors (owner 2026-11-30,
+// the site's flow): Wi-Fi has the picker, its Connect and the skip for a board that is on the LAN
+// already; Location and Name are optional and each says so with its own "Not now" beside its
+// "Continue"; Install is the spinner; Done is the run's list and the ready panel.
+func TestSetupStepsCarryTheirOwnDoors(t *testing.T) {
+	js, page := readAppJS(t), readWebFile(t, "index.html")
+	for _, want := range []struct {
+		id    string
+		marks []string
+	}{
+		{"wj-body-connect", []string{`id="wj-cable"`, `id="wj-reflash"`, "hub.setup.connect-intro"}},
+		{"wj-lock", []string{`class="spinner"`, `id="wj-lock-msg"`}},
+		{"ob-join", []string{`id="sp-ssid"`, `id="sp-pass"`, `id="sp-go"`, `id="wj-skipwifi"`,
+			"hub.setup.skip-wifi", `id="wj-wifikept"`}},
+		{"wj-body-location", []string{`id="sp-whererow"`, `id="sp-where"`, `id="sp-loc"`, `id="sp-hits"`,
+			`id="wj-loccont"`, `id="wj-locskip"`, "hub.setup.continue", "hub.setup.not-now"}},
+		{"wj-body-name", []string{`id="sp-namerow"`, `id="sp-name"`,
+			`id="wj-namecont"`, `id="wj-nameskip"`, "hub.setup.continue", "hub.setup.not-now"}},
+		{"wj-body-done", []string{`id="wj-steps"`, `id="wj-bar"`, `id="ob-done"`, `id="ob-manage"`}},
+	} {
+		body := setupBody(t, page, want.id)
+		for _, mark := range want.marks {
+			if !strings.Contains(body, mark) {
+				t.Errorf("step body #%s is missing %s", want.id, mark)
+			}
+		}
+	}
+	// The optional steps refuse, and refusing is walking on rather than closing: Location's
+	// "Not now" lands on Name, and both of Name's doors start the run.
+	for _, want := range []string{
+		`$("#wj-locskip").onclick = () => setupGo("name");`,
+		`$("#wj-namecont").onclick = joinRun;`,
+		`$("#wj-nameskip").onclick = joinRun;`,
+		`$("#wj-skipwifi").onclick`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("the wizard's step doors lost %q", want)
+		}
+	}
+	// A skip says what it did, in the words the owner reads: the radio was left alone, and the
+	// run that follows still pairs, sets the home and seeds.
+	if !strings.Contains(js, "the orb kept the Wi-Fi it already had") {
+		t.Error("skipping the Wi-Fi step is silent about the credentials it did not write")
+	}
+	// The wizard's mover is the only way onto its steps, so no call site can skip one quietly.
+	if n := strings.Count(js, "setupGo("); n < 9 {
+		t.Errorf("%d mentions of setupGo: the wizard's own doors are moving somewhere else", n)
+	}
+}
+
+// The run this setup exists for is the wizard's last step and keeps today's order (owner
+// 2026-11-30): the pair over the cable, the home, the name, then the clock and its face, on the
+// Done heading, against the address the hub's watch named. The wizard collects Location and Name
+// first and sends them once, which is what joinDone already did.
+func TestSetupRunIsTheDoneStepInTodaysOrder(t *testing.T) {
+	js := readAppJS(t)
+	run := jsFuncBody(t, js, "function joinRun()")
+	for _, want := range []string{`setupGo("done")`, "joinDone(joinReady.ip, joinReady.st)"} {
+		if !strings.Contains(run, want) {
+			t.Errorf("the wizard's last door lost %q", want)
+		}
+	}
+	if strings.Index(run, `setupGo("done")`) > strings.Index(run, "joinDone(") {
+		t.Error("the run starts before the wizard says which step it is")
+	}
+	done := jsFuncBody(t, js, "function joinDone(ip, st)")
+	p, h, n, a := strings.Index(done, "joinPair(ip)"), strings.Index(done, "setJoinHome(ip)"),
+		strings.Index(done, "setJoinName(ip)"), strings.Index(done, "autoInstall(ip)")
+	if p < 0 || h < 0 || n < 0 || a < 0 || !(p < h && h < n && n < a) {
+		t.Errorf("the run is out of order: pair %d, home %d, name %d, seed %d", p, h, n, a)
+	}
+	// The answers the wizard gathered travel to that address and nowhere else: the run has two
+	// mentions in the client, its definition and the one door that starts it, and every LAN
+	// answer reaches that door through the wizard's own seam.
+	if n := strings.Count(js, "joinDone("); n != 2 {
+		t.Errorf("%d mentions of joinDone: the run has one door, and the wizard holds it", n)
+	}
+	if n := strings.Count(js, "joinLanded("); n != 3 {
+		t.Errorf("%d mentions of joinLanded: every answer that says the board is on the LAN walks the wizard", n)
+	}
+	// The two questions stand between the join and the run: the Wi-Fi step's answer goes to
+	// Location, and only the Name step's doors reach joinRun.
+	watch := jsFuncBody(t, js, "function onWatchResult(res)")
+	if !strings.Contains(watch, "joinLanded(res.ip, res.status)") {
+		t.Error("a board the watch found on the LAN is run without asking the wizard's optional questions first")
+	}
+}
+
+// The wizard's foot carries its two standing exits on every step, over a rule, as the site's
+// /setup does (owner 2026-11-30): "Start over" ends this setup and hands back the door that
+// begins one, and "I'm done" is today's Cancel. Neither outranks a seed crossing the room, and
+// Start over asks before it stops a write because a board stopped half-way needs a full install.
+func TestSetupFootCarriesItsTwoStandingDoors(t *testing.T) {
+	js, page := readAppJS(t), readWebFile(t, "index.html")
+	for _, want := range []string{`id="wj-startover"`, `data-w="hub.setup.start-over"`,
+		`id="wj-cancel"`, `data-w="hub.setup.im-done"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the join dialog's foot is missing %s", want)
+		}
+	}
+	over := jsFuncBody(t, js, `$("#wj-startover").onclick = async () => {`)
+	for _, want := range []string{"if (seedGuard()) return;", "The write would stop half-way",
+		"Stop and start over", "Keep installing",
+		"closeJoinDialog();", "fpHide();", "openNewOrbDialog();"} {
+		if !strings.Contains(over, want) {
+			t.Errorf("Start over lost %q", want)
+		}
+	}
+	// "I'm done" is today's door: the same id and the same close, so the backdrop, Escape and the
+	// seed guard all keep answering it.
+	if !strings.Contains(js, `$("#wj-cancel").onclick = closeJoinDialog;`) {
+		t.Error(`"I'm done" is no longer closeJoinDialog`)
+	}
+}
+
+// The Done step has no Start over / I'm done foot, as the site's wizard (flow.tsx) has none there:
+// its own exits (Open this orb, Done) are the way out (review 2026-11-30: two closes on one screen).
+func TestSetupDoneStepHasNoFoot(t *testing.T) {
+	if !strings.Contains(readAppJS(t), `$("#wj-foot").hidden = name === "done";`) {
+		t.Error("the Done step shows the Start over / I'm done foot again")
+	}
+}

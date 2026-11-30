@@ -586,6 +586,10 @@
        done, what is running (a bar for bytes, a timer for a wait only the orb can end),
        what is left. A cable flash has no plan and keeps the list hidden. -->
   <ol id="ob-steps" class="fp-steps" hidden></ol>
+  <!-- The setup wizard's six steps, the same list the join dialog draws and from the same function:
+       this window lives in Connect and Install, so Install is the row it marks while it writes
+       (owner 2026-11-30: one step list for the whole setup, in both windows). -->
+  <ol id="ob-setupsteps" class="setup-steps" data-w-aria-label="hub.setup.steps" hidden></ol>
   <details id="ob-logdetails">
     <summary class="hint" data-w="hub.page.the-bytes-behind-the-bar"></summary>
     <pre id="ob-log" class="log" aria-live="polite"></pre>
@@ -604,27 +608,42 @@
      refused the credentials comes back to this same form rather than to a dead
      end. -->
 <div id="wj-mask" class="mask" hidden>
-  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="wj-title">
+  <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="wj-title" data-step="connect">
     <h3 id="wj-title" data-w="hub.page.setting-up-your-orb"></h3>
-    <!-- The New Orb journey, flash to clock: one row per stage, the same list the install
-         panel draws, so "step 7 of 11" means the same thing in both. The hub's seed plan
-         replaces its last placeholder row when it arrives. -->
-    <b id="wj-stephead" class="wj-stephead"></b>
-    <div id="wj-bar" class="bar" hidden><div></div></div>
-    <ol id="wj-steps" class="fp-steps" hidden></ol>
-    <div id="wj-ready" class="wj-ready" hidden>
-      <span class="wj-ready-mark" aria-hidden="true" data-w="hub.page.text"></span>
-      <div><b data-w="hub.page.your-orb-is-ready"></b><div class="hint" id="wj-ready-msg"></div></div>
-    </div>
+    <!-- The setup wizard's six steps, drawn by the same function the flash panel draws with, so one
+         flow reads the same in both windows. Under it is ONE step body: the dialog carries the
+         step's name in its own data-step, and setupGo is the only line that moves it
+         (owner 2026-11-30: the /setup wizard, in the hub). -->
+    <ol id="wj-setupsteps" class="setup-steps" data-w-aria-label="hub.setup.steps"></ol>
     <div id="ob-watch" class="hint" data-w="hub.page.waiting-for-the-orb-to-boot"></div>
 
-    <div id="wj-lock" class="wjlock">
+    <!-- Connect: the cable this setup runs down. The wizard reaches it when no port answers any
+         more, which is the one state a setup cannot talk its way out of. -->
+    <div id="wj-body-connect" class="wj-body" data-step="connect" hidden>
+      <p class="hint" data-w="hub.setup.connect-intro"></p>
+      <p class="hint" id="wj-cable"></p>
+      <div class="row"><button id="wj-reflash" class="ghost" type="button" data-w="hub.orb.flash-over-the-cable"></button></div>
+    </div>
+
+    <!-- Install: the wait for the board to come up and read its radio. The join dialog's boot phase
+         is this step, so the form is not worth showing until the orb's own scan is in: an empty
+         picker on a board that has not come up yet is the bug the spinner exists to kill. The
+         [hidden] rule is not decoration: .wjlock's own display:flex beats the UA rule for the
+         attribute, so without it the spinner outlives the wait it stands for. -->
+    <div id="wj-lock" class="wjlock wj-body" data-step="install" hidden>
       <div class="spinner" aria-hidden="true"></div>
       <p class="hint" id="wj-lock-msg" data-w="hub.page.the-orb-is-rebooting-into-its-new"></p>
     </div>
 
-    <div id="ob-join" hidden>
-      <p class="hint" data-w="hub.page.select-the-wi-fi-you-want-the-orb-to"></p>
+    <!-- Wi-Fi: the form a freshly flashed board meets, behind the Install step's spinner and in
+         front of the screen the moment the orb's answer is in. The dropdown carries every answer the
+         firmware has: a scanned network, a typed name, or AP mode with one line about finishing on
+         a phone. Writes go down the cable the board already lies on; success is the orb answering on
+         the LAN, and an orb that refused the credentials comes back to this same form rather than to
+         a dead end. A board that answers on the LAN already, on a rejoin, is offered the skip. -->
+    <div id="ob-join" class="wj-body" data-step="wifi" hidden>
+      <p class="hint" data-w="hub.setup.wifi-intro"></p>
+      <p class="hint" id="wj-wifikept" data-w="hub.setup.wifi-kept" hidden></p>
       <div class="grid">
         <label id="wj-ssidpick" data-w="hub.page.network-ssid">
           <span data-w-slot="field" class="ssidline">
@@ -640,41 +659,83 @@
             <button id="sp-pass-show" class="ghost pw-toggle" type="button" data-w-aria-label="hub.page.show-the-passphrase" data-w="hub.page.show"></button>
           </span>
         </label>
-        <!-- Where the orb lives: its home location, which sets the clock's zone and
-             every app that needs a position. There is no zone picker (owner ruling
-             2026-11-01): the hub sets the home over the LAN once the orb has joined
-             (setJoinHome), before the seed, and the zone comes with it. -->
-        <label id="sp-whererow" hidden data-w="hub.page.where-is-this-orb">
-          <span data-w-slot="field" class="whereline">
-            <input id="sp-where" data-w-placeholder="hub.page.a-city-or-33-4484-112-074" autocomplete="off"
-                   data-w-aria-label="hub.page.find-a-city-or-type-coordinates" aria-controls="sp-hits">
-            <button id="sp-loc" class="ghost" type="button" data-w-title="hub.page.ask-this-browser-where-it-is" data-w="hub.page.use-my-location"></button>
-          </span>
-        </label>
-        <!-- The orb's name (owner 2026-11-30): set once at setup, sent with the home after the
-             join (setJoinName); blank keeps orb-XXXXXX; renaming later is the orb's settings page. -->
-        <label id="sp-namerow" hidden data-w="hub.page.name-this-orb">
-          <span data-w-slot="field"><input id="sp-name" maxlength="32" autocomplete="off"
-                 data-w-placeholder="hub.page.name-this-orb-placeholder"></span>
-        </label>
       </div>
-      <div id="sp-hits" class="tzlist" role="listbox" hidden></div>
-      <div class="row"><span id="sp-wherestate" class="hint" data-w="hub.page.the-clock-s-time-zone-comes-from"></span></div>
       <p class="hint" id="wj-apmsg" hidden></p>
       <pre id="sp-log" class="log" hidden aria-live="polite"></pre>
       <div class="row">
         <button id="sp-go" class="primary" data-w="hub.page.connect"></button>
-        <button id="wj-cancel" class="ghost" data-w="hub.page.cancel"></button>
+        <button id="wj-skipwifi" class="ghost" type="button" data-w="hub.setup.skip-wifi" hidden></button>
+      </div>
+    </div>
+    <!-- Location (optional): where the orb lives, which sets the clock's zone and every app that
+         needs a position. There is no zone picker (owner ruling 2026-11-01): the hub sets the home
+         over the LAN once the orb has joined (setJoinHome), before the seed, and the zone comes with
+         it. The field moved here out of the join form, so the wizard asks for it on its own step and
+         skips it on its own step (owner 2026-11-30: the site's order). -->
+    <div id="wj-body-location" class="wj-body" data-step="location" hidden>
+      <h4 id="wj-lochead" data-w="hub.setup.location-title"></h4>
+      <p class="hint" data-w="hub.setup.location-intro"></p>
+      <label id="sp-whererow" hidden data-w="hub.page.where-is-this-orb">
+        <span data-w-slot="field" class="whereline">
+          <input id="sp-where" data-w-placeholder="hub.page.a-city-or-33-4484-112-074" autocomplete="off"
+                 data-w-aria-label="hub.page.find-a-city-or-type-coordinates" aria-controls="sp-hits">
+          <button id="sp-loc" class="ghost" type="button" data-w-title="hub.page.ask-this-browser-where-it-is" data-w="hub.page.use-my-location"></button>
+        </span>
+      </label>
+      <div id="sp-hits" class="tzlist" role="listbox" hidden></div>
+      <div class="row"><span id="sp-wherestate" class="hint" data-w="hub.page.the-clock-s-time-zone-comes-from"></span></div>
+      <p class="hint" data-w="hub.setup.location-where"></p>
+      <div class="row">
+        <button id="wj-loccont" class="primary" type="button" data-w="hub.setup.continue"></button>
+        <button id="wj-locskip" class="ghost" type="button" data-w="hub.setup.not-now"></button>
       </div>
     </div>
 
-    <div id="ob-done" hidden>
-      <p class="hint" id="ob-done-msg"></p>
+    <!-- Name (optional): the orb's name (owner 2026-11-30), set once at setup and sent with the home
+         at the end of the run (setJoinName). Blank keeps orb-XXXXXX; renaming later is the orb's own
+         settings page. It is a step of its own now, where the owner is actually asked for it. -->
+    <div id="wj-body-name" class="wj-body" data-step="name" hidden>
+      <h4 id="wj-namehead" data-w="hub.setup.name-title"></h4>
+      <p class="hint" data-w="hub.setup.name-intro"></p>
+      <label id="sp-namerow" hidden data-w="hub.page.name-this-orb">
+        <span data-w-slot="field"><input id="sp-name" maxlength="32" autocomplete="off"
+               data-w-placeholder="hub.page.name-this-orb-placeholder"></span>
+      </label>
       <div class="row">
-        <button id="ob-manage" class="primary" data-w="hub.page.open-this-orb"></button>
-        <button id="ob-rejoin" class="ghost" data-w="hub.page.change-network"></button>
-        <button id="ob-close" class="ghost" data-w-title="hub.page.finish-here-and-stay-on-the-hub-the" data-w="hub.page.done"></button>
+        <button id="wj-namecont" class="primary" type="button" data-w="hub.setup.continue"></button>
+        <button id="wj-nameskip" class="ghost" type="button" data-w="hub.setup.not-now"></button>
       </div>
+    </div>
+
+    <!-- Done: the run this setup came for, in the hub's own order (pair over the cable, then the
+         home, then the name, then the clock and its face), on the New Orb journey's list the install
+         panel draws too, so "step 7 of 11" means the same thing in both. The hub's seed plan replaces
+         the list's last placeholder row when it arrives. The panel underneath is the finish the
+         three buttons belong to. -->
+    <div id="wj-body-done" class="wj-body" data-step="done" hidden>
+      <b id="wj-stephead" class="wj-stephead"></b>
+      <div id="wj-bar" class="bar" hidden><div></div></div>
+      <ol id="wj-steps" class="fp-steps" hidden></ol>
+      <div id="wj-ready" class="wj-ready" hidden>
+        <span class="wj-ready-mark" aria-hidden="true" data-w="hub.page.text"></span>
+        <div><b data-w="hub.page.your-orb-is-ready"></b><div class="hint" id="wj-ready-msg"></div></div>
+      </div>
+      <div id="ob-done" hidden>
+        <p class="hint" id="ob-done-msg"></p>
+        <div class="row">
+          <button id="ob-manage" class="primary" data-w="hub.page.open-this-orb"></button>
+          <button id="ob-rejoin" class="ghost" data-w="hub.page.change-network"></button>
+          <button id="ob-close" class="ghost" data-w-title="hub.page.finish-here-and-stay-on-the-hub-the" data-w="hub.page.done"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- The wizard's foot, under every step: today's Cancel and today's Done over a rule, the way
+         the site's /setup carries them. They are the dialog's standing exits; the backdrop and
+         Escape keep answering them, and a seed still crossing the room outranks both. -->
+    <div class="wj-foot" id="wj-foot">
+      <button id="wj-startover" class="linkish" type="button" data-w="hub.setup.start-over"></button>
+      <button id="wj-cancel" class="linkish" type="button" data-w="hub.setup.im-done"></button>
     </div>
 
     <details class="hint" id="wj-consoledetails" hidden><summary data-w="hub.page.the-orb-s-console"></summary>

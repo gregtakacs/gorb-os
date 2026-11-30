@@ -22,6 +22,7 @@ under test copied in, a stand-in vendored app written by tools/orbapp.py, no in-
 (tools/host_vendored_shelf_test.py holds the vendored-row cases across the apps split.)
 """
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -282,6 +283,57 @@ def cases(work):
     passes("and passes once version.txt is raised", check(d))
     commit(d, "v1.0.1 sources")
     passes("committed, it still passes against the reference", check(d))
+
+    # 5. the toolchain (test-v1.9.15-1, 2026-11-30): a build with another clang is refused as a
+    #    toolchain difference, never reported as changed apps
+    toolchain(work)
+
+
+def toolchain(work):
+    spec = importlib.util.spec_from_file_location("cav_under_test", os.path.join(HERE, "check_app_versions.py"))
+    cav = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cav)
+    fakes = {}
+    for name, says in (("c18", "Ubuntu clang version 18.1.3 (1ubuntu1)"), ("c21", "Ubuntu clang version 21.1.8"),
+                       ("cjunk", "not a compiler")):
+        p = os.path.join(work, name)
+        with open(p, "w") as fh:
+            fh.write("#!/bin/sh\necho '%s'\n" % says)
+        os.chmod(p, 0o755)
+        fakes[name] = p
+    ok("clang --version is read for its major", cav.clang_major(fakes["c18"]) == 18 and cav.clang_major(fakes["c21"]) == 21)
+    ok("an unreadable or missing clang has no major",
+       cav.clang_major(fakes["cjunk"]) is None and cav.clang_major(os.path.join(work, "nope")) is None)
+    sdk = cav.make_factory_apps.orbsdk
+    was = sdk.CLANG
+    try:
+        for name, want in (("c18", "here is clang 18"), ("cjunk", "here is not a readable clang")):
+            sdk.CLANG = fakes[name]
+            try:
+                cav.require_shelf_clang()
+                ok("%s is refused" % name, False, "no refusal")
+            except cav.Refusal as e:
+                ok("%s is refused as a toolchain, not as changed apps" % name,
+                   want in str(e) and "clang 21" in str(e) and "changed since" not in str(e), e)
+        sdk.CLANG = fakes["c21"]
+        cav.require_shelf_clang()
+        ok("clang 21 is the shelf's clang", True)
+        # and the refusal stands in front of the build: HEAD's apps are never built with another clang
+        sdk.CLANG = fakes["c18"]
+        called = []
+        real = cav.make_factory_apps.containers
+        cav.make_factory_apps.containers = lambda: called.append(1) or []
+        try:
+            cav.Head().built("clock")
+            ok("the build is refused before it runs", False, "no refusal")
+        except cav.Refusal:
+            ok("the build is refused before it runs", not called)
+        except Exception as e:      # the build ran with the wrong clang (here: the stub, no apps)
+            ok("the build is refused before it runs", False, "the build ran: %r" % e)
+        finally:
+            cav.make_factory_apps.containers = real
+    finally:
+        sdk.CLANG = was
 
 
 if __name__ == "__main__":

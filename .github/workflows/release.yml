@@ -191,6 +191,13 @@ jobs:
           fi
           echo "reference ${ref:-none}, its shelf: $shelf"
           { echo "ref=$ref"; echo "shelf=$shelf"; } >> "$GITHUB_OUTPUT"
+      # The in-tree apps' bytes are compared as the shelf job builds them: clang 21 (another clang
+      # makes other bytes from the same source; check_app_versions refuses one by name).
+      - name: Toolchain (clang 21)
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
+          sudo apt-get install -y lld-21
+          echo "ORB_CLANG=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
       - name: Ruling 39 (bytes moved, version higher)
         env:
           REF_SHELF: ${{ steps.ref.outputs.shelf }}

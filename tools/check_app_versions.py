@@ -154,6 +154,34 @@ def body_sha(data):
 
 # ---- the two sides ----------------------------------------------------------------------------
 
+# The clang the shelf is built with (BUILDING.md, the CI and release `shelf` jobs). Another major
+# version compiles the same source to other bytes, so comparing its build with a released shelf
+# would call every in-tree app "changed" (test-v1.9.15-1's preflight, 2026-11-30, the runner's own
+# clang): a toolchain difference is refused as one, never reported as an app change.
+SHELF_CLANG_MAJOR = 21
+
+
+def clang_major(clang):
+    """The major version `clang --version` names, or None when it cannot be run or read."""
+    try:
+        out = subprocess.run([clang, "--version"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"clang version (\d+)\.", out)
+    return int(m.group(1)) if m else None
+
+
+def require_shelf_clang():
+    clang = make_factory_apps.orbsdk.CLANG
+    major = clang_major(clang)
+    if major != SHELF_CLANG_MAJOR:
+        raise Refusal("the shelf apps are compared as clang %d builds them, and %s here is %s: another "
+                      "clang makes other bytes from the same source, so no app is judged (install clang %d "
+                      "and set ORB_CLANG, as the shelf job does)"
+                      % (SHELF_CLANG_MAJOR, clang, "clang %d" % major if major else "not a readable clang",
+                         SHELF_CLANG_MAJOR))
+
+
 class Head:
     """This tree's side: every shelf app's (label, slug, version, body sha256, vendored)."""
 
@@ -162,6 +190,7 @@ class Head:
 
     def built(self, slug):
         if self._built is None:
+            require_shelf_clang()
             try:
                 self._built = {s: b for s, _m, b in make_factory_apps.containers()}
             except SystemExit as e:

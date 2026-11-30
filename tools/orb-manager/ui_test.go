@@ -1878,6 +1878,18 @@ func TestThePageHasNoSiteDoor(t *testing.T) {
 	}
 }
 
+// Owner ruling 2026-11-30: the theme library pane is gone from the home view. The library
+// is read by the orb's Themes and Apps faces, never listed on the fleet page.
+func TestHomeViewHasNoThemeLibraryPane(t *testing.T) {
+	for _, w := range []string{"mn-lib-", "mn-libthemes", "loadLibThemes", "hub.page.theme-library"} {
+		for _, name := range []string{"index.html", "app.css", "app.js", "tabs.js", "words.en.js"} {
+			if strings.Contains(readWebFile(t, name), w) {
+				t.Errorf("web/%s says %q: the home view has no theme library pane", name, w)
+			}
+		}
+	}
+}
+
 // v1.9.2 §9 (docs/specs/v192-fw-design.md, ruling 10): a pairing refusal is one honest sentence
 // on every hub surface, and a final answer to every retry ladder. The bench read the old shape
 // as `pairing needed` plus the loc card's mid-boot excuse plus a homeWake ladder still dialing

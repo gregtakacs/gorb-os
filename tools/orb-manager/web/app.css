@@ -434,12 +434,6 @@ button.upd:hover{border-color:var(--fg)}
   .acts{grid-template-columns:repeat(auto-fill,minmax(11.75em,1fr));justify-content:stretch}
   .acts>.slot{display:none}
 }
-/* The home view's library rows have no plane and no press, so the theme row's three
-   columns would spend 44px plus four empty press cells on nothing. One column, and the
-   info cell named along with it: .tinfo is placed in column 2 above, which an unheld
-   column would make the implicit second one and draw every name flush right. */
-#mn-lib-list li.trow{grid-template-columns:minmax(0,1fr)}
-#mn-lib-list li.trow>.tinfo{grid-column:1}
 .applist .sep{margin:16px 0 2px}
 .filelist{list-style:none;padding:0;margin:6px 0;display:flex;flex-direction:column;gap:2px}
 .filerow{display:flex;gap:10px;align-items:baseline;border:1px solid var(--line);border-radius:var(--r);padding:5px 10px}

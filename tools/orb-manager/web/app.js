@@ -198,10 +198,6 @@ function show(view) {
   if (view && !document.getElementById(view)) return false;
   $$(".view").forEach((v) => (v.hidden = v.id !== view));
   if (view) location.hash = view;
-  // The home view's Theme library is the hub's own directory, and an orb's Install
-  // or a keep from a Themes tab can both have changed the shelf since the last
-  // look, so the view that shows it re-reads it on the way in.
-  if (view === "manage") loadLibThemes();
   // The Orb settings face frames a live page on the orb, so it goes blank whenever the orb
   // view is not on screen, and comes back for the same board when the view does (tabs.js).
   if (typeof settingsViewShown === "function") settingsViewShown(view === "orb");
@@ -5363,28 +5359,6 @@ $("#mn-up-btn").onclick = () => {
   $("#mn-fw-file").click();
 };
 
-// ---- The Theme library on the home view ------------------------------------------
-//
-// Orb Manager's own shelf of themes, listed under the fleet (orb-os-net design ruling
-// 32). The shelf belongs to the hub rather than to a board, so this is the one place
-// themes are read with no orb in hand. The shelf is filled by an orb's Install press
-// and by keeping one from a board's Themes tab, and none of that ever needed a
-// network: getting a theme ONTO a board stays that board's Themes tab's Install,
-// and every byte the shelf holds was baked by the hub's own copy of the app's editor.
-//
-// libApps is the same listing's app rows, kept for two answers this view needs and has
-// no orb to ask: what an app is called, and whether Orb Manager carries an editor for it.
-let libApps = [];
-
-function libAppTitle(slug) {
-  const row = libApps.find((a) => a.slug === slug);
-  if (row && row.title) return row.title;
-  return String(slug == null ? "" : slug);
-}
-
-// loadLibThemes draws the shelf. A read that fails leaves the rows on screen standing —
-// they were the truth a moment ago and are better than a blank list — and says so in
-// the state line, which is the same rule every other read on this page keeps.
 // #21: one line naming where a library is, in startup's own words (LibStatusLines, so the
 // screen and the log cannot disagree), and where the hub writes when that is elsewhere (a
 // read-only resolved directory falls back to the user config dir). kind: "themes" | "apps".
@@ -5396,70 +5370,6 @@ function libWhere(el, data, kind) {
   el.textContent = (writes && writes !== dir ? W("hub.library.replace-writes-to-writes", { replace: line.replace(/^library: /, ""), writes: writes }) : W("hub.library.replace", { replace: line.replace(/^library: /, "") }));
   el.hidden = !el.textContent;
 }
-
-async function loadLibThemes() {
-  const list = $("#mn-lib-list"), state = $("#mn-lib-state");
-  let data = null;
-  try {
-    const r = await hubFetch("/api/library");
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j || j.ok !== true) throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
-    data = j.data || {};
-  } catch (e) {
-    if (state) state.textContent = W("hub.library.the-library-could-not-be-read", { message: e.message });
-    return;
-  }
-  libApps = Array.isArray(data.apps) ? data.apps : [];
-  libWhere($("#mn-lib-where"), data, "themes");
-  const themes = (Array.isArray(data.themes) ? data.themes.slice() : []).sort((a, b) => {
-    // App first, then theme, both case-insensitive: the shelf is scanned for a name
-    // inside an app, and a shelf of one app must still read alphabetically.
-    const ka = [libAppTitle(a.app).toLowerCase(), String(a.title || a.file || "").toLowerCase()];
-    const kb = [libAppTitle(b.app).toLowerCase(), String(b.title || b.file || "").toLowerCase()];
-    if (ka[0] !== kb[0]) return ka[0] < kb[0] ? -1 : 1;
-    if (ka[1] !== kb[1]) return ka[1] < kb[1] ? -1 : 1;
-    return 0;
-  });
-  if (list) {
-    list.textContent = "";
-    if (!themes.length) {
-      const li = document.createElement("li");
-      li.className = "hint";
-      li.textContent = W("hub.library.no-themes-yet-keep-one-from-an-orb-s");
-      list.appendChild(li);
-    }
-    for (const t of themes) {
-      const li = document.createElement("li");
-      li.className = "trow";
-      li.dataset.file = String(t.file || "");
-      const info = document.createElement("div");
-      info.className = "tinfo";
-      const tags = document.createElement("div");
-      tags.className = "ttags";
-      const name = document.createElement("b");
-      name.textContent = t.title || t.file || "";
-      // The same builder the Themes tab's library rows use, for the same reason: the
-      // name and the host are bytes off disk, so they go in through the DOM and never
-      // as markup.
-      const tag = (text, cls, tip) => {
-        const el = document.createElement("span");
-        el.className = "tag" + (cls ? " " + cls : "");
-        el.textContent = text;
-        if (tip) el.title = tip;
-        tags.appendChild(el);
-      };
-      tag(libAppTitle(t.app), "mut", W("hub.library.a-theme-for-the-libapptitle-app", { libapptitle: libAppTitle(t.app) }));
-      info.append(name, tags);
-      li.appendChild(info);
-      list.appendChild(li);
-    }
-  }
-  if (state) {
-    const n = themes.length;
-    state.textContent = W("hub.library.n-themes", { n: n });
-  }
-}
-
 
 function watchSendState(ip, st, f) {
   stopSendWatch();
@@ -5819,7 +5729,6 @@ fillConsolePorts();
 refreshPorts();
 refreshBuild();
 watchOrbs();
-loadLibThemes();
 setInterval(() => { refreshPorts(); }, 5000);
 
 // The Close button is the frame's only chrome. An editor that wants to be dismissed

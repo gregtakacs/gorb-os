@@ -309,26 +309,23 @@ function renderBlankGate() {
   gateFlashButton();
 }
 
-// gateFlashButton is the name requirement made physical: no word, no flash.
-// The hub enforces the same rule server-side; this is the same truth at zero
-// cost, and the button's title says so.
+// gateFlashButton: no blank board, nothing to flash. The name is not asked here: it is the
+// wizard's Name step, after the Wi-Fi, asked once (owner report on v1.9.15, 2026-11-30).
 function gateFlashButton() {
-  $("#ob-go").disabled = blanks.length === 0 || !($("#ob-name").value || "").trim();
+  $("#ob-go").disabled = blanks.length === 0;
 }
-$("#ob-name").addEventListener("input", gateFlashButton);
 
 // openNewOrbDialog is the whole New Orb flow now: a frame on the page that is
-// already showing the fleet, not a second page about the same bench. The name
-// box is always empty on open — the last orb's name is a fact about the last
-// orb, and pre-filling it is how two boards end up called "Gold".
+// already showing the fleet, not a second page about the same bench. It is the
+// wizard's Connect step: which board, then Flash. Every question after the write is
+// the wizard's, each asked once.
 function openNewOrbDialog() {
   renderBlankGate();
-  $("#ob-name").value = "";
   $("#ob-blankstate").textContent = "";
   $("#nf-steps").hidden = true;
   newOrbStep("form");
   $("#no-mask").hidden = false;
-  $("#ob-name").focus();
+  if (!$("#ob-go").disabled) $("#ob-go").focus();
 }
 $("#mn-add").onclick = (e) => { e.preventDefault(); openNewOrbDialog(); };
 $("#no-close").onclick = closeNewOrbDialog;
@@ -1160,7 +1157,11 @@ async function cableFlash(wipe) {
   // A door with no cable behind it is the wizard's first step, not a silent return: say what to
   // plug in, and leave the flash door here for when a cable does answer.
   if (!port) { showConnectStep(); return; }
-  setupGo("install");        // the write this is the wizard's Install step, in both windows
+  // A write that keeps the settings is not a setup: the orb keeps its Wi-Fi, name, pairing,
+  // apps and themes, so it gets no wizard list and no question. A wipe is a setup from its
+  // Install step on, and its Name step offers the name this card knew (owner 2026-11-30).
+  const was = wipe ? (current.name || "") : "";
+  if (wipe) setupGo("install");
   fpOpen();
   let { mac, ok, ask } = await streamFlash("/api/flash",
     { port, mode: "full", wipe: !!wipe }, fpUI());
@@ -1184,7 +1185,7 @@ async function cableFlash(wipe) {
     // give a board a network; asking for one again after an update that lost
     // nothing made a finished update read as one that had not finished.
     if (!wipe && await flashJoinedAgain(port, mac)) return;
-    openJoinDialog(port, mac || current.mac, "");
+    openJoinDialog(port, mac || current.mac, "", { keep: !wipe, name: was });
   } else {
     // A write that stopped before its end is not a setup in progress, and the panel that says
     // so is nobody's wizard until the next one opens it.
@@ -1349,12 +1350,10 @@ async function updAllRotation(ip, form) {
 
 // ---- New Orb: the one flash a blank board gets -------------------------------
 // A fresh flash is the one flash with nothing to preserve: full manifest, NVS
-// cleared, exactly as a board leaves the factory. The name is mandatory — the
-// hub refuses a nameless fresh flash in the request itself, so no client is
-// trusted with that rule — and the hub writes it over the cable the moment the
-// app boots, before the stream reports done. The dialog stays open with its
-// bar live through the whole write; when done lands, the dialog closes and the
-// join dialog opens. The converged path for every flash door runs through
+// cleared, exactly as a board leaves the factory. It carries no name: the board
+// boots as orb-XXXXXX and the wizard's Name step names it over the LAN, once. The
+// dialog stays open with its bar live through the whole write; when done lands, the
+// dialog closes and the join dialog opens. The converged path for every flash door runs through
 // openJoinDialog, and nothing else navigates.
 $("#ob-go").onclick = async () => {
   const port = blanks.length === 1 ? blanks[0].port : $("#ob-port").value;
@@ -1362,8 +1361,6 @@ $("#ob-go").onclick = async () => {
     $("#ob-blankstate").textContent = W("hub.flash.that-cable-no-longer-reads-as-a");
     return;
   }
-  const name = ($("#ob-name").value || "").trim();
-  if (!name) { $("#ob-blankstate").textContent = W("hub.flash.the-orb-needs-a-name-before-it-can"); return; }
   newOrbStep("run");
   $("#ob-blankstate").textContent = "";
   const go = $("#ob-go"), close = $("#no-close");
@@ -1378,7 +1375,7 @@ $("#ob-go").onclick = async () => {
   nfSteps.set(JOURNEY);
   nfSteps.enter("flash");
   try {
-    const r = await streamFlash("/api/flash", { port, mode: "full", wipe: true, name, fresh: true }, ui);
+    const r = await streamFlash("/api/flash", { port, mode: "full", wipe: true, fresh: true }, ui);
     mac = r.mac; ok = r.ok;
     if (ok) {
       await refreshPorts();
@@ -1728,6 +1725,17 @@ let setupPanel = "";
 // nothing runs until the two optional steps have had their turn.
 let joinWritten = false;
 let joinReady = null;
+// joinRan says the run (pair, home, name, the starter apps, the maps) has started for this
+// setup: it runs once, and a later LAN answer for the same board (a re-announce, a reboot, a
+// second watch) walks no question and starts nothing again. joinKeep marks a join dialog opened
+// after a firmware write that kept the settings: it is there only to find the board again, so
+// it asks nothing beyond the Wi-Fi a board that lost its network needs, and sends nothing.
+// joinConfirm is how many more LAN confirms an acknowledged Wi-Fi write gets before the Wi-Fi
+// step is the owner's again: the orb took the network, and a board restarting onto it is not
+// a question to ask twice.
+let joinRan = false;
+let joinKeep = false;
+let joinConfirm = 0;
 
 // renderSetupSteps draws the six names once: a numbered row each, the current one bold and said
 // so to a screen reader. Both windows call it, so "3. Wi-Fi" is the same row in either.
@@ -1779,13 +1787,39 @@ function setupGo(name) {
 // already standing on its Done step is past its questions, so it runs.
 function joinLanded(ip, st) {
   joinReady = { ip: ip, st: st };
+  joinConfirm = 0;
+  // The run has its answers already: a second answer from the same board (a re-announce after a
+  // reboot, a "Change network" write landing) goes back to the run and starts nothing again.
+  if (joinRan) { joinBackToRun(); return; }
+  if (joinKeep) { joinKept(ip); return; }
   if (!joinWritten) {
     $("#wj-wifikept").hidden = false;
     $("#wj-skipwifi").hidden = false;
     return;
   }
-  if (setupStep() === "done") { joinRun(); return; }
+  // Already past the Wi-Fi step: the owner is answering Location or Name, and a repeat answer
+  // from the LAN must not walk them back to a question they answered (owner report, v1.9.15).
+  const at = setupStep();
+  if (at === "location" || at === "name" || at === "done") return;
   setupGo("location");
+}
+
+// joinBackToRun returns a finished (or running) setup to its Done step after a LAN answer, with
+// the run's own panel as it stood: nothing is asked and nothing is sent again.
+function joinBackToRun() {
+  if (setupStep() !== "done") setupGo("done");
+  $("#ob-done").hidden = false;
+}
+
+// joinKept ends a join dialog that a firmware write keeping the settings had to open: the board
+// is back on the LAN with everything it had, so it is the same ending flashJoinedAgain gives,
+// and the card stays the orb it was.
+function joinKept(ip) {
+  $("#ob-doing").textContent = W("hub.orb.back-on-wi-fi-at-ip", { ip: ip });
+  $("#mn-curfw").textContent = W("hub.orb.flashed-over-the-cable-back-on-wi-fi", { ip: ip });
+  closeJoinDialog();
+  fpClose();
+  pullFound();
 }
 
 // showConnectStep puts the wizard on the one step it cannot talk its way out of: no cable
@@ -1802,7 +1836,8 @@ function showConnectStep(why) {
   setupGo("connect");
 }
 
-function openJoinDialog(port, mac, skipAp) {
+function openJoinDialog(port, mac, skipAp, opts) {
+  const plan = opts || {};
   provPort = port;
   provMac = mac || "";
   orbIP = "";
@@ -1837,10 +1872,15 @@ function openJoinDialog(port, mac, skipAp) {
   $("#sp-log").textContent = "";
   $("#sp-log").hidden = true;
   $("#sp-name").value = "";                          // each setup names its own orb
+  // A wipe offers the name the card knew; the owner keeps it with Continue (owner 2026-11-30).
+  if (plan.name) $("#sp-name").value = plan.name;
   // The wizard starts its own walk-over: no answer kept, no skip offered, nothing on the
   // Connect step's cable line (owner 2026-11-30: one flow, six steps, both windows).
   joinWritten = false;
   joinReady = null;
+  joinRan = false;
+  joinKeep = !!plan.keep;
+  joinConfirm = 0;
   $("#wj-wifikept").hidden = true;
   $("#wj-skipwifi").hidden = true;
   $("#wj-cable").textContent = "";
@@ -1881,6 +1921,7 @@ function closeJoinDialog() {
 }
 
 async function streamWatch(gen, port, mac, skipAp, ip) {
+  let again = false;
   await streamPost("/api/watch", { port, mac, skip_ap: !!skipAp, ip: ip || "" }, (ev) => {
     if (gen !== watchGen) return;
     if (ev.log) watchLog(said(ev, "log"));
@@ -1893,13 +1934,27 @@ async function streamWatch(gen, port, mac, skipAp, ip) {
       joinLock(false);
       journeyAt("choose");
     }
-    else if (ev.result) onWatchResult(ev.result);
+    else if (ev.result) again = onWatchResult(ev.result) === "again";
   });
+  // A Wi-Fi write the orb acknowledged with a lease is confirmed again, not asked again.
+  if (again && gen === watchGen) await streamWatch(gen, port, mac, true, ip);
 }
 
 function onWatchResult(res) {
-  joinLock(false);
   const watch = $("#ob-watch");
+  // The orb took the network and read a lease, and the confirm missed it: a board restarting onto
+  // its new network (owner report, v1.9.15: Wi-Fi asked again over a write that had landed). The
+  // Wi-Fi step stays answered and the hub looks again; only when the retries run out is the form
+  // the owner's again, with the reason.
+  if (joinConfirm > 0 && !(res.mode === "lan" && res.status && res.status.state === "connected")) {
+    joinConfirm--;
+    watch.textContent = W("hub.setup.wifi-restarting");
+    return "again";
+  }
+  // A keep write's board found joined ends the dialog from its boot wait: no Wi-Fi form flashes up
+  // in front of an owner who is asked nothing.
+  const joined = res.mode === "lan" && res.status && res.status.state === "connected";
+  if (!(joined && joinKeep)) joinLock(false);
   // Every answer but a joined board puts the form in front of the owner: their turn.
   if (!(res.mode === "lan" && res.status && res.status.state === "connected")) journeyAt("choose");
   if (res.mode === "lan") {
@@ -2617,11 +2672,11 @@ $("#ob-manage").onclick = async () => {
   // Pass the name this join was just given as the row, so the headline reads
   // "Kitchen" on the first frame rather than a mac until the status reply
   // arrives a beat later. loadOrb confirms it against the board regardless.
-  // The # matters: querySelector("ob-name") looks for a TAG, finds none, and the
+  // The # matters: querySelector("sp-name") looks for a TAG, finds none, and the
   // throw killed this press AFTER the dialog had closed — the operator landed on
   // the fleet list with the button they pressed never having navigated anywhere
   // (owner report, 2026-10-29 PM, symptom three).
-  openOrbByIP(ip, provMac, { name: ($("#ob-name").value || "").trim() });
+  openOrbByIP(ip, provMac, { name: ($("#sp-name").value || "").trim() });
 };
 // The third answer on a finished flash: stay here. A cable flash that worked and
 // joined is a completed job, and the two buttons beside this one both move the
@@ -2831,6 +2886,9 @@ function joinRun() {
     $("#ob-watch").textContent = W("hub.join.pick-a-network-and-connect-again-the");
     return;
   }
+  // The run happens once per setup: a second press, or a door reached again, is the same run.
+  if (joinRan) { joinBackToRun(); return; }
+  joinRan = true;
   setupGo("done");
   joinDone(joinReady.ip, joinReady.st);
 }
@@ -2842,6 +2900,8 @@ $("#wj-skipwifi").onclick = () => {
   if (!joinReady) return;
   joinWritten = true;
   $("#ob-watch").textContent += " " + W("hub.setup.wifi-skipped");
+  // A finished setup's "Change network" skipped back is the run it was, not two more questions.
+  if (joinRan) { joinBackToRun(); return; }
   setupGo("location");
 };
 // Location (optional): Continue keeps the answer and asks the next question, and refuses only an
@@ -2889,21 +2949,15 @@ $("#sp-go").onclick = async () => {
   const ssid = (picked === "__manual__" ? $("#sp-manual").value.trim() : picked).trim();
   if (!ssid) { jlog.textContent = W("hub.join.pick-a-network-or-type-its-name"); return; }
   if (!provPort) { jlog.textContent = W("hub.join.no-bound-serial-port-flash-first"); return; }
-  if (!joinHome) {
-    // The ruling stands (owner 2026-11-01): no home, no zone, and the seed's reboot brings a UTC
-    // clock up on the glass. The wizard just asks that question in its own order now, so the
-    // press walks the owner to the step that answers it instead of writing a join the run will
-    // only half do (owner 2026-11-30).
-    jlog.textContent = W("hub.join.say-where-the-orb-lives-first-the");
-    setupGo("location");
-    $("#sp-where").focus();
-    return;
-  }
+  // No home gate here: the home is the Location step's question, the next one after this write
+  // lands. Sending the owner there before the write and back here after it is how v1.9.15 asked
+  // Wi-Fi and the name twice (owner report, 2026-11-30); the run still says when no home was set.
   const go = $("#sp-go");
   go.disabled = true;
   joinWritten = true;                       // a LAN answer from here is this write landing
   jlog.textContent = "";
   journeyAt("join");
+  let confirm = null;
   try {
     await streamPost("/api/provision", { port: provPort, ssid, pass: $("#sp-pass").value }, (ev) => {
       if (ev.log) watchLog(said(ev, "log"));
@@ -2915,12 +2969,20 @@ $("#sp-go").onclick = async () => {
         } else {
           jlog.textContent += (n.ack ? (W("hub.join.accepted-ssid-the-hub-read-no-lease", { ssid: ssid }) + "\n") : (W("hub.join.no-prov-ack-for-ssid-check-the", { ssid: ssid }) + "\n"));
         }
-        if (n.ack) streamWatch(watchGen, provPort, provMac, true, n.ip || ""); // confirm the USB lease, else re-probe the LAN
-        else journeyAt("choose");
+        if (n.ack) {
+          // confirm the USB lease, else re-probe the LAN; a lease read is the orb's word that it
+          // joined, so a confirm that misses it (a reboot onto the network) looks again
+          joinConfirm = n.ip ? 2 : 0;
+          confirm = streamWatch(watchGen, provPort, provMac, true, n.ip || "");
+        } else journeyAt("choose");
       }
       jlog.scrollTop = jlog.scrollHeight;
     });
+    // Connect stays pressed until the hub says where the board is: a second press while the
+    // confirm runs would write the same answer twice.
+    if (confirm) await confirm;
   } finally {
+    joinConfirm = 0;
     go.disabled = false;
   }
 };

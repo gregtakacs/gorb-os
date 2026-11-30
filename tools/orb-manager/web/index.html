@@ -59,10 +59,11 @@
      leaving the fleet list. Ports enumerate themselves on their own, so there
      is no refresh door here. One board: a line of text names it — a dropdown
      with one option asks nothing. Several boards, pick the cable. None, the
-     dialog says so. The name is not optional and not pre-filled with the last
-     orb's word. Flashing happens inside this same dialog, with the bar live,
-     so progress is something you watch and not something you discover
-     afterwards. -->
+     dialog says so. It is the setup wizard's Connect step and nothing more: the
+     name is the wizard's Name step, asked once after the Wi-Fi (owner report on
+     v1.9.15, 2026-11-30: a name here and again in the wizard was a question asked
+     twice). Flashing happens inside this same dialog, with the bar live, so
+     progress is something you watch and not something you discover afterwards. -->
 <div id="no-mask" class="mask" hidden>
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="no-title">
     <h3 id="no-title" data-w="hub.page.new-orb-2"></h3>
@@ -71,9 +72,6 @@
         <p class="hint" id="ob-blankone" hidden></p>
         <label id="ob-blankpick" hidden data-w="hub.page.which-board">
           <select data-w-slot="field" id="ob-port"></select>
-        </label>
-        <label data-w="hub.page.name-the-orb">
-          <input data-w-slot="field" id="ob-name" size="18" maxlength="32" data-w-placeholder="hub.page.kitchen" autocomplete="off">
         </label>
       </div>
       <p class="hint" id="ob-blanknone" hidden data-w="hub.page.no-orb-is-plugged-in-plug-an-esp32"></p>
@@ -92,7 +90,7 @@
     </div>
     <p class="hint" id="ob-blankstate"></p>
     <div class="row" id="no-foot">
-      <button id="ob-go" class="primary" disabled data-w-title="hub.page.a-name-is-required-the-orb-must-be" data-w="hub.page.flash-this-orb"></button>
+      <button id="ob-go" class="primary" disabled data-w="hub.page.flash-this-orb"></button>
       <button id="no-close" class="ghost" data-w="hub.page.cancel"></button>
     </div>
   </div>

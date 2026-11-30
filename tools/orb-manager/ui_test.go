@@ -865,8 +865,9 @@ func TestJoinDialogIsNeverOpenedWithANameInTheSkipFlag(t *testing.T) {
 		}
 		calls++
 		args := strings.Split(m[1], ",")
-		if len(args) != 3 {
-			t.Errorf("openJoinDialog wants three arguments, skip flag last: %q", trimmed)
+		// A fourth argument is the setup's plan ({keep, name}), after the skip flag.
+		if len(args) != 3 && !(len(args) >= 4 && strings.HasPrefix(strings.TrimSpace(args[3]), "{")) {
+			t.Errorf("openJoinDialog wants three arguments, skip flag third, then an optional plan: %q", trimmed)
 			continue
 		}
 		if flag := strings.TrimSpace(args[2]); !allowed[flag] {

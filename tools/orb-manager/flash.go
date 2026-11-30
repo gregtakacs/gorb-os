@@ -32,9 +32,11 @@ type flashRequest struct {
 	// is still on the provisioning AP. Empty means leave the name alone, which
 	// only a reflash of a board that already has one may do.
 	Name string `json:"name"`
-	// Fresh marks the New Orb flow's request: a blank board's first flash. The
-	// name is mandatory on exactly this request, and this is where that rule is
-	// enforced — a client-side gate alone is a gate a second tab walks around.
+	// Fresh marks the New Orb flow's request: a blank board's first flash. It
+	// carries no name: the setup wizard's Name step names the orb over the LAN,
+	// once (owner report on v1.9.15, 2026-11-30: a name asked before the flash and
+	// again in the wizard was one question asked twice). Fresh still skips the
+	// same-version question, since a blank board has nothing to compare.
 	Fresh bool `json:"fresh"`
 	// Confirm is the operator's yes to flashing a board that already runs this
 	// firmware, or a newer one (F11). Without it such a flash is refused before
@@ -124,16 +126,10 @@ func (s *Server) handleFlash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A blank board's first flash must name it. Enforced here, before any lock
-	// is claimed or wire is touched, so the refusal costs nothing and cannot be
-	// bypassed by any client — the button on the page is courtesy, this is the
-	// rule. A name sent on any flash is checked against the DEVICE's rules
-	// first, so an orb never accepts a word the page then cannot display.
+	// A name sent on any flash is checked against the DEVICE's rules first, before
+	// any lock is claimed or wire is touched, so an orb never accepts a word the page
+	// then cannot display. None is required: a fresh board is named by the wizard.
 	req.Name = strings.TrimSpace(req.Name)
-	if req.Fresh && req.Name == "" {
-		say(sayFrame("error", "hub.line.flash.new-orb-needs-a-name"))
-		return
-	}
 	if req.Name != "" {
 		clean, nerr := orbfleet.CleanName(req.Name)
 		if nerr == nil {

@@ -406,10 +406,11 @@ func TestNoElementLookupsLoseTheirHash(t *testing.T) {
 		}
 	}
 	// And the press itself must still navigate: the handler opens the board by
-	// address after reading the name field the right way.
+	// address after reading the name field the right way: the wizard's Name step's field
+	// since the New Orb dialog stopped asking for a name (owner report, v1.9.15).
 	app := readFile(t, "web/app.js")
 	press := blockOf(t, app, `$("#ob-manage").onclick`)
-	for _, want := range []string{`$("#ob-name")`, "openOrbByIP(ip, provMac"} {
+	for _, want := range []string{`$("#sp-name")`, "openOrbByIP(ip, provMac"} {
 		if !strings.Contains(press, want) {
 			t.Errorf("the Open-orb press lost %q: it is back to dying before it navigates", want)
 		}

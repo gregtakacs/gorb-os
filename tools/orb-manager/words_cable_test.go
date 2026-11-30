@@ -59,8 +59,11 @@ func TestTheFlashStreamSpeaksInWords(t *testing.T) {
 	}
 	spoken(t, ev[0], "error", "hub.refuse.no-serial-port-selected", "no serial port selected")
 
-	ev = run(`{"port":"/dev/ttyACM9","fresh":true}`)
-	spoken(t, ev[0], "error", "hub.line.flash.new-orb-needs-a-name", "a new orb must be named before it is flashed")
+	// a fresh flash carries no name (the wizard's Name step names it): a bad one is still refused
+	ev = run(`{"port":"/dev/ttyACM9","fresh":true,"name":"Café"}`)
+	if len(ev) == 0 || ev[0]["code"] != "hub.line.flash.name-refused" {
+		t.Errorf("a fresh flash with a name the orb cannot hold: %v", ev)
+	}
 
 	// the same-version question: its versions ride as vars and as the page's fields
 	ask := cableFlashAsk("v1.8.5+7ae576b", "v1.8.4+51652e0", false)

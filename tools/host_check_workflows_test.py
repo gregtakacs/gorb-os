@@ -128,7 +128,7 @@ def case_pins(s):
     refused(s, "a container by tag is refused",
             [("ci.yml", "espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84",
               "espressif/idf:v5.5.6")],
-            "ci.yml: job firmware: container espressif/idf:v5.5.6 is not pinned by @sha256 digest")
+            "ci.yml: job fw-build: container espressif/idf:v5.5.6 is not pinned by @sha256 digest")
     refused(s, "a docker:// action without a digest is refused",
             [("ci.yml", "      - run: python3 tools/check_workflows.py\n",
               "      - run: python3 tools/check_workflows.py\n      - uses: docker://alpine:3.20\n")],
@@ -237,9 +237,9 @@ def case_everywhere(s):
               "    uses: ./.github/workflows/release-seal.yml\n    secrets: inherit\n")],
             "release.yml: job seal: secrets: inherit")
     refused(s, "a job without its own permissions is refused",
-            [("ci.yml", "    name: theme editor\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n",
-              "    name: theme editor\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n")],
-            "ci.yml: job editor: declares no permissions of its own")
+            [("ci.yml", "    name: apps and SDK\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n",
+              "    name: apps and SDK\n    needs: [shelf]\n    runs-on: ubuntu-24.04\n")],
+            "ci.yml: job apps: declares no permissions of its own")
     refused(s, "write permissions at the workflow level are refused",
             [("vendor.yml", "permissions:\n  contents: read\n\n# One mirror", "permissions:\n  contents: write\n\n# One mirror")],
             "vendor.yml: write permissions at the workflow level")

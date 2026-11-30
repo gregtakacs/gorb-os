@@ -9,7 +9,14 @@ pomodoro, color_picker) are built into Orb Manager and never handed out as files
 `<user config>/orb-manager/apps`. After this step a closed app is never written into the user
 library; it is listed, installed onto an orb (SD card + install) and opened in its editor straight
 from the copy compiled into the binary. Copies an earlier version seeded and nobody touched are
-removed at launch. Open apps (clock, news, flights) keep today's behaviour exactly.
+removed at launch.
+
+Added by the owner the same day (§11 on main: "Shipped apps cannot be removed from Orb Manager's
+library"): EVERY app Orb Manager ships, the default apps clock, news and flights as well as the
+closed ones, lives in the program and is always listed; the hub offers no "Remove from hub
+library" for any of them and refuses one at the route. Apps an operator added keep their Remove.
+Uninstalling an app from an orb is unchanged. The default apps are still seeded as files into
+the user library as today (the closed ones never are).
 
 ## Read first
 
@@ -71,17 +78,22 @@ removed at launch. Open apps (clock, news, flights) keep today's behaviour exact
    the directory copy `AppsDir/<slug>.orbapp` when present; for a closed slug with a built-in
    copy, the built-in copy when there is no directory copy, or when both parse and the built-in
    version is strictly higher (`orbnet.AppVersionCompare`); otherwise the directory copy.
-   Absent everywhere: `(nil, false, nil)`. An open slug never comes from the built-in layer.
+   Absent everywhere: `(nil, false, nil)`. The same rule holds for an OPEN shipped slug (one
+   whose `apps/<slug>.orbapp` is in the built-in layer): the directory copy unless it is missing
+   or the built-in version is strictly higher. A slug the built-in layer does not carry (an
+   operator's app) only ever comes from the directory.
 5. **Listing.** `func (l *Library) listApps(out *LibraryPayload)` = `listAppLibrary(l.AppsDir,
-   out)` when `AppsDir != ""`, then for each closed slug with a built-in copy: if the directory
+   out)` when `AppsDir != ""`, then for each shipped slug (every `apps/*.orbapp` in the built-in layer, open or closed): if the directory
    row exists and `appBytes` picks the directory copy, keep it; if `appBytes` picks the built-in
    copy, replace or add the row built from the built-in bytes (same fields as a directory row,
    `File: "<slug>.orbapp"`) with the new field `Builtin bool \`json:"builtin,omitempty"\`` true.
+   Every row of a shipped slug (built-in or directory) also carries
+   `Shipped bool \`json:"shipped,omitempty"\`` true; an operator's app does not.
    Rows stay sorted by slug. Every former `listAppLibrary(lib.AppsDir, p)` caller (h_library,
-   installflow.go's four, seed.go's `restoreShippedApps`) calls `lib.listApps(p)` instead, and a
+   installflow.go's four) calls `lib.listApps(p)` instead, and a
    guard `if lib.AppsDir == ""` in front of one of these, or in front of a `Container` call in
    installflow.go/editor.go/runtime.go, must not hide a built-in app (call through; `Container`
-   answers nil for an open slug when there is no directory).
+   answers nil for a slug no layer carries).
 6. **Bytes.** `Container(slug)` returns `appBytes`'s body. `ContainerStamp(slug)` for a built-in
    answer is `"builtin@" + first 12 hex of its sha256` (stable for the process).
 7. **No route hands out a closed container.** Audit every route in `main.go`'s mux that can
@@ -94,15 +106,22 @@ removed at launch. Open apps (clock, news, flights) keep today's behaviour exact
    request every GET route registered in the mux with plausible query strings (`slug=`/`app=`/
    `name=` set to the fixture slug) and assert no response body contains the marker. Record the
    audit result (route list) as a comment above the test.
-8. **Removing and restoring.** `Drop("app", slug)` for a slug with no directory file but a
-   built-in copy refuses with the new word key `hub.refuse.drop-built-in-app`, text:
-   `{name} is built into Orb Manager, so there is no file to delete` (a directory copy of a closed
-   slug can still be deleted, after which the built-in row shows). `restorableApps` and
-   `restoreShippedApps` skip closed slugs entirely.
-9. **The page.** In `tabs.js`, an Apps row whose library entry has `builtin: true` gets no
-   "Remove from hub library" button; its slot shows a muted label with the new word
-   `hub.apps.built-into-orb-manager`, text `built into Orb Manager`. Nothing in the page offers
-   to save, download or export an app file (confirm by grep; there is none today).
+8. **No removing a shipped app; Restore retires.** `Drop("app", slug)` for ANY shipped slug
+   (in the built-in layer, open or closed, whether or not a directory file exists) refuses with
+   the new word key `hub.refuse.drop-shipped-app`, text:
+   `{name} ships with Orb Manager and stays in its library; uninstall it from an orb instead`,
+   and touches no file. An operator's app (not shipped) deletes exactly as today.
+   Since every shipped app is now always listed at the newest of its two copies, "Restore bundled
+   apps" can never offer anything: remove `POST /api/library/restore` (route, handler),
+   `restorableApps`, `restoreShippedApps`, the payload's `Restorable` field, the page's Restore
+   button and its words, and their tests. Seeding: drop the ledger's "deleted, never put back"
+   case for OPEN shipped apps only (a missing seeded default-app file is written again at
+   launch); themes keep the rule; closed apps are never written.
+9. **The page.** In `tabs.js`, an Apps row whose library entry has `shipped: true` gets no
+   "Remove from hub library" button (`removeFromLibraryButton` is never built for it); its slot
+   shows a muted label with the new word `hub.apps.ships-with-orb-manager`, text
+   `ships with Orb Manager`. Operator-added rows keep the button. Nothing in the page offers to
+   save, download or export an app file (confirm by grep; there is none today).
 10. **Install.** An install (per-row press, Update everything, the automatic arm, the SD card
     path) of a closed app sends the built-in bytes exactly as it sends a directory file today.
 
@@ -122,7 +141,14 @@ removed at launch. Open apps (clock, news, flights) keep today's behaviour exact
 - `Container("radar")` with no directory copy → the built-in bytes; `Container("clock")` with
   clock only in the built-in layer → nil (open apps never come from it).
 - `POST /api/library/rm?kind=app&name=radar` with only a built-in copy → the refusal above, no
-  file touched. `POST /api/library/restore` never writes a closed slug.
+  file touched; the same for `name=clock` with a seeded `clock.orbapp` in the directory (the file
+  stays). `POST /api/library/rm?kind=app&name=myapp` for an operator's `myapp.orbapp` → deleted,
+  as today. `POST /api/library/restore` → 404 (gone).
+- The owner deleted the seeded `clock.orbapp` by hand: `/api/library` still lists clock
+  (`builtin: true`, `shipped: true`), and the next launch's seed writes the file again.
+- UI (`ui_test.go`, the way it tests other rows): a shipped row renders no Remove from hub
+  library button and shows the `ships with Orb Manager` label; an operator row renders the
+  button.
 - A library with `AppsDir == ""` and a `Builtin` layer still lists and installs the closed apps.
 - The vendored tests in `vendored_test.go` that check "the library lists it like any other app"
   now use the built-in layer; they must still pass with the real embed (`make embeds` filled).

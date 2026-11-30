@@ -1356,7 +1356,9 @@ func TestSetupRunIsTheDoneStepInTodaysOrder(t *testing.T) {
 	if n := strings.Count(js, "joinDone("); n != 2 {
 		t.Errorf("%d mentions of joinDone: the run has one door, and the wizard holds it", n)
 	}
-	if n := strings.Count(js, "joinLanded("); n != 3 {
+	// Two: its definition and the watch's call. The Wi-Fi tab's Join button was the third until
+	// om-settings removed the tab (the orb's own settings page joins networks now).
+	if n := strings.Count(js, "joinLanded("); n != 2 {
 		t.Errorf("%d mentions of joinLanded: every answer that says the board is on the LAN walks the wizard", n)
 	}
 	// The two questions stand between the join and the run: the Wi-Fi step's answer goes to
@@ -1401,6 +1403,7 @@ func TestSetupDoneStepHasNoFoot(t *testing.T) {
 		t.Error("the Done step shows the Start over / I'm done foot again")
 	}
 }
+
 // om-settings §5 / H3: the hub page now frames a page on another origin, and that page can
 // post messages here as easily as the theme editor can. The settings face hears exactly one
 // window on exactly one origin, checks both before it reads anything of the message, and

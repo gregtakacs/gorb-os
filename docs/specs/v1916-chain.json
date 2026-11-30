@@ -1,0 +1,140 @@
+{
+  "name": "v1916-shelf",
+  "repo": "../..",
+  "base": "v1916-shelf",
+  "gate": "ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox",
+  "step_gate": "make check-host",
+  "read": [
+    "/home/greg/scratch/claude/v1916/closed-mirror"
+  ],
+  "retries": 2,
+  "timeout": 5400,
+  "worker": "auto",
+  "steps": [
+    {
+      "name": "v1916-1-motion-holds",
+      "spec": "docs/specs/v1916-1-motion-holds.md",
+      "hard": false,
+      "scope": [
+        "tools/orb-manager/web/runtime/theme@1/motion.js",
+        "apps/clock/editor/_selftest/headless-motion.test.js",
+        "docs/specs/motion-preview-design.md"
+      ],
+      "verify": "set -o pipefail && (cd apps/clock/editor/_selftest && node headless-motion.test.js | tail -3) && (. \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && idf.py build >/tmp/v1916-idf.log 2>&1 || { tail -20 /tmp/v1916-idf.log; exit 1; }) && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make embeds | tail -3 && make check-editor-clock | tail -3 && make check-editor-rest | tail -3 && make check-host"
+    },
+    {
+      "name": "v1916-2-closed-embed-only",
+      "spec": "docs/specs/v1916-2-closed-embed-only.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/seed.go",
+        "tools/orb-manager/library.go",
+        "tools/orb-manager/installflow.go",
+        "tools/orb-manager/editor.go",
+        "tools/orb-manager/runtime.go",
+        "tools/orb-manager/main.go",
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/seed_test.go",
+        "tools/orb-manager/library_test.go",
+        "tools/orb-manager/vendored_test.go",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/builtin_test.go"
+      ],
+      "verify": "set -o pipefail && (cd tools/orb-manager && GOFLAGS=-buildvcs=false go test -count=1 -run 'Seed|Restor|Builtin|Closed|Library|Vendored|NoRoute' . | tail -3) && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox"
+    },
+    {
+      "name": "v1916-3-starter-arm",
+      "spec": "docs/specs/v1916-3-starter-arm.md",
+      "hard": true,
+      "scope": [
+        "tools/orb-manager/installflow.go",
+        "tools/orb-manager/library.go",
+        "tools/orb-manager/seedverify.go",
+        "tools/orb-manager/seed.go",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/installflow_test.go",
+        "tools/orb-manager/seedverify_test.go",
+        "tools/orb-manager/library_test.go",
+        "tools/orb-manager/seed_test.go",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/starter_test.go"
+      ],
+      "verify": "set -o pipefail && (cd tools/orb-manager && GOFLAGS=-buildvcs=false go test -count=1 -run 'Starter|Seed|AutoInstall|Automatic|SecondTheme' . | tail -3) && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox"
+    },
+    {
+      "name": "v1916-4-private-closed-source",
+      "spec": "docs/specs/v1916-4-private-closed-source.md",
+      "hard": true,
+      "scope": [
+        "tools/vendor_app.py",
+        "tools/vendored_apps.py",
+        "tools/make_embeds.py",
+        "Makefile",
+        "tools/host_vendored_shelf_test.py",
+        "tools/host_make_embeds_test.py",
+        "tools/host_vendor_private_test.py",
+        "tools/orb-manager/vendored_test.go",
+        "tools/orb-manager/extract_test.go",
+        "tools/orb-manager/editor_gate_test.go",
+        "tools/orb-manager/editor_hosted_test.go",
+        "tools/orb-manager/editororigin_test.go",
+        "tools/orb-manager/theme_test.go",
+        "tools/orb-manager/installflow_test.go",
+        "tools/orb-manager/seed_test.go",
+        "tools/orb-manager/ui_test.go",
+        "tools/orb-manager/device_contract_test.go",
+        "tools/orb-manager/maps_test.go",
+        "tools/orb-manager/glass_busy_test.go",
+        "tools/orb-manager/pairing_test.go",
+        "tools/orb-manager/sa1_import_test.go",
+        "tools/orb-manager/seedverify_test.go",
+        "tools/rebake_shelf.py",
+        "tools/make_factory_apps.py",
+        "docs/specs/v1916-absent-gate.sh"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_vendor_private_test.py | tail -3 && python3 tools/host_vendored_shelf_test.py | tail -2 && python3 tools/host_make_embeds_test.py | tail -2 && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox && bash docs/specs/v1916-absent-gate.sh"
+    },
+    {
+      "name": "v1916-5-shelf-zip-and-versions",
+      "spec": "docs/specs/v1916-5-shelf-zip-and-versions.md",
+      "hard": false,
+      "scope": [
+        "tools/orb-manager/packaging/orb-shelf.py",
+        "tools/host_orb_shelf_test.py",
+        "tools/orb-manager/packaging/orb-web.sh",
+        "tools/release_assets_check.py",
+        "tools/host_release_assets_test.py",
+        "tools/check_app_versions.py",
+        "tools/host_check_app_versions_test.py",
+        "tools/make_embeds.py",
+        "tools/host_make_embeds_test.py",
+        "tools/orb-manager/Makefile",
+        "tools/orb-manager/web/runtime/_selftest/editors-smoke.js"
+      ],
+      "verify": "set -o pipefail && python3 tools/host_orb_shelf_test.py | tail -2 && python3 tools/host_release_assets_test.py | tail -2 && python3 tools/host_check_app_versions_test.py | tail -2 && python3 tools/host_make_embeds_test.py | tail -2 && (. \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && idf.py build >/tmp/v1916-idf.log 2>&1 || { tail -20 /tmp/v1916-idf.log; exit 1; }) && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make embeds | tail -3 && make check-host"
+    },
+    {
+      "name": "v1916-6-workflows",
+      "spec": "docs/specs/v1916-6-workflows.md",
+      "hard": true,
+      "scope": [
+        ".github/workflows/release.yml",
+        ".github/workflows/release-seal.yml",
+        ".github/workflows/vendor.yml",
+        ".github/workflows/ci.yml",
+        "tools/check_workflows.py",
+        "tools/host_check_workflows_test.py",
+        "tools/publish_shelf.py",
+        "tools/host_publish_shelf_test.py",
+        "tools/host_publish_test.py",
+        "tools/vendored_apps.py",
+        "tools/ci_wait_artifact.py",
+        "tools/host_ci_wait_artifact_test.py"
+      ],
+      "verify": "set -o pipefail && python3 tools/check_workflows.py && python3 tools/host_check_workflows_test.py | tail -2 && python3 tools/host_ci_wait_artifact_test.py | tail -2 && python3 tools/host_publish_test.py | tail -2 && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox"
+    }
+  ],
+  "notes": "v1916-shelf: vendored-shelf-design \u00a711 and app-platform-plan \u00a772 (owner 2026-11-30). Closed builds for verifies come from the read-only mirror dir."
+}

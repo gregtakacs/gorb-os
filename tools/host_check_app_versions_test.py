@@ -35,7 +35,11 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import orbapp                       # noqa: E402
 
-TOOLS = ("check_app_versions.py", "make_factory_apps.py", "vendored_apps.py", "orbapp.py", "release_bundle_check.py")
+TOOLS = ("check_app_versions.py", "make_factory_apps.py", "vendored_apps.py", "orbapp.py", "release_bundle_check.py",
+         "make_embeds.py", "vendor_app.py", "orbsign.py")
+KEYS = os.path.join(ROOT, "tests", "fixtures", "keys")
+PRIV_A = os.path.join(KEYS, "private", "TEST-ONLY-release-a.pem")
+PRIV_UNTRUSTED = os.path.join(KEYS, "private", "TEST-ONLY-untrusted-release.pem")
 SLUG = "standin"
 COMMIT = "ab" * 20
 GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
@@ -54,8 +58,9 @@ def ok(case, cond, detail=""):
     print("ok    %s" % case)
 
 
-def run(cmd, cwd):
-    r = subprocess.run(cmd, cwd=cwd, env=GIT_ENV, capture_output=True, text=True, timeout=300)
+def run(cmd, cwd, env=None):
+    e = dict(GIT_ENV, **{k: v for k, v in (env or {}).items() if k == "ORB_RELEASE_DOWNLOAD"})
+    r = subprocess.run(cmd, cwd=cwd, env=e, capture_output=True, text=True, timeout=300)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -64,8 +69,36 @@ def git(d, *args):
     assert rc == 0, out
 
 
-def check(d, *args):
-    return run([sys.executable, "tools/check_app_versions.py"] + list(args), d)
+def check(d, *args, env=None):
+    return run([sys.executable, "tools/check_app_versions.py"] + list(args), d, env=env)
+
+
+def shelf_zip(work, name, tag, data):
+    """orb-shelf-<tag>.zip carrying `data` as the stand-in, by the real packer (its bytes)."""
+    src = os.path.join(work, name + "-src")
+    put(src, "apps/%s.orbapp" % SLUG, data)
+    put(src, "themes/x-scope.orbtheme", b"theme")
+    out = os.path.join(work, name + "-zip")
+    rc, txt = run([sys.executable, os.path.join(HERE, "orb-manager", "packaging", "orb-shelf.py"), tag, out,
+                   os.path.join(src, "apps"), os.path.join(src, "themes")], ROOT)
+    assert rc == 0, txt
+    with open(os.path.join(out, "orb-shelf-%s.zip" % tag), "rb") as f:
+        return f.read()
+
+
+def flow_release(d, tag, zipb, key):
+    """A local published release <d>/<tag>/ with the shelf zip and signed sums; the env that serves it."""
+    r = os.path.join(d, tag)
+    os.makedirs(r, exist_ok=True)
+    name = "orb-shelf-%s.zip" % tag
+    with open(os.path.join(r, name), "wb") as f:
+        f.write(zipb)
+    with open(os.path.join(r, "sha256sums.txt"), "w") as f:
+        f.write("%s  %s\n" % (hashlib.sha256(zipb).hexdigest(), name))
+    subprocess.run([sys.executable, os.path.join(HERE, "orbsign.py"), "sign-sums", "--key", key, "--tag", tag,
+                    os.path.join(r, "sha256sums.txt"), os.path.join(r, "sha256sums.txt.sig")], check=True,
+                   capture_output=True)
+    return dict(os.environ, ORB_RELEASE_DOWNLOAD=d)
 
 
 def passes(case, rc_out, needle=""):
@@ -195,6 +228,35 @@ def cases(work):
             check(d, "--shelf-ref", ref), "is the shelf of v1.0.0, and the reference release is v1.0.1")
     refused("--ref that is not a vX.Y.Z tag", check(d, "--ref", "v1.0.0-2"), "is not a vX.Y.Z release tag")
     refused("--ref with a trailing newline", check(d, "--ref", "v1.0.0\n"), "is not a vX.Y.Z release tag")
+
+    # 2c. a release-flow tag (from v1.9.14, here v2.0.0): no shelf in git; its published, signed
+    #     orb-shelf zip is the reference, and one that was never published is no reference at all
+    d = make_root(work, "flow")
+    pin(d, a, "v1.0.0")
+    commit(d, "v1.0.0, the git-history era", "v1.0.0")
+    pin(d, c, "v1.0.1")
+    commit(d, "v2.0.0, cut by the release flow", "v2.0.0")
+    pin(d, c, "v1.0.1")
+    put(d, "docs/after.md", "work after the release\n")
+    commit(d, "after v2.0.0")
+    rel = os.path.join(work, "flow-releases")
+    env_ok = flow_release(rel, "v2.0.0", shelf_zip(work, "flowzip", "v2.0.0", c), PRIV_A)
+    passes("a published release-flow tag is measured by its signed orb-shelf zip",
+           check(d, "--keys-dir", os.path.join(KEYS, "trusted"), env=env_ok), "orb-shelf-v2.0.0.zip")
+    pin(d, b, "v1.0.1")
+    refused("…and bytes changed under its version are refused against that zip",
+            check(d, "--keys-dir", os.path.join(KEYS, "trusted"), env=env_ok), "changed since v2.0.0")
+    pin(d, c, "v1.0.1")
+    env_none = dict(os.environ, ORB_RELEASE_DOWNLOAD=os.path.join(work, "flow-none"))
+    os.makedirs(os.path.join(work, "flow-none", "v2.0.0"), exist_ok=True)
+    passes("an unpublished release-flow tag is skipped for the release before it",
+           check(d, "--keys-dir", os.path.join(KEYS, "trusted"), env=env_none), "v2.0.0 was never published")
+    refused("…but not when --ref names it", check(d, "--ref", "v2.0.0", "--keys-dir", os.path.join(KEYS, "trusted"),
+            env=env_none), "--ref v2.0.0 was never published")
+    rel_bad = os.path.join(work, "flow-untrusted")
+    env_bad = flow_release(rel_bad, "v2.0.0", shelf_zip(work, "flowzip2", "v2.0.0", c), PRIV_UNTRUSTED)
+    refused("a release-flow zip whose sums a key keys/ does not pin is refused, not skipped",
+            check(d, "--keys-dir", os.path.join(KEYS, "trusted"), env=env_bad), "does not verify")
 
     # 3. via git history: a tag of the committed-file era (container + format 1 row)
     d = make_root(work, "history")

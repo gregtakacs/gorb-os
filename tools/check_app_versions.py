@@ -46,6 +46,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -90,6 +91,42 @@ def newest_release_tag():
         if best_key is None or key > best_key:
             best, best_key = name, key
     return best
+
+
+# The first release cut by the release flow: from here on a tag commits no shelf files (CI builds
+# them into the release's orb-shelf-<tag>.zip), so git history cannot be its reference; the
+# published, signed zip is (host_release_bundle_test.py holds the same boundary for the bundle).
+FLOW_FROM = (1, 9, 14)
+
+
+def release_tags():
+    """Every reachable vX.Y.Z tag, newest first."""
+    r = subprocess.run(["git", "tag", "--merged", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    tags = [n for n in r.stdout.split() if RELEASE_RE.match(n)] if r.returncode == 0 else []
+    return sorted(tags, key=lambda n: tuple(int(g) for g in RELEASE_RE.match(n).groups()), reverse=True)
+
+
+class Unpublished(Exception):
+    """A release-flow tag with no published orb-shelf zip: it never shipped, so it is no reference."""
+
+
+def published_shelf(tag, keys_dir, work):
+    """The release-flow tag's published orb-shelf-<tag>.zip, its sha256 held to the release's signed
+    sums (make_embeds.release_file), unpacked under `work`; Unpublished when the release has no zip."""
+    import zipfile
+    import make_embeds                  # noqa: E402  (only for a release-flow reference)
+    name = "orb-shelf-%s.zip" % tag
+    try:
+        data = make_embeds.release_file(tag, name, keys_dir)
+    except make_embeds.EmbedError as e:
+        if str(e).startswith("the release %s has no " % tag):
+            raise Unpublished(str(e))
+        raise Refusal("%s: %s" % (tag, e))
+    d = os.path.join(work, tag)
+    import io
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        z.extractall(d)
+    return d
 
 
 def parse_version(v):
@@ -230,11 +267,19 @@ def main(argv=None):
     ap.add_argument("--ref", metavar="TAG",
                     help="the reference release to measure against (release.yml passes its `ref` step's pick, "
                          "which skips the tag being cut); default: the newest reachable vX.Y.Z tag")
+    ap.add_argument("--keys-dir", default=os.path.join(ROOT, "keys"),
+                    help="the trusted keys a release-flow reference's signed sums verify against (default keys/)")
     a = ap.parse_args(argv)
     if a.ref is not None and (not RELEASE_RE.match(a.ref) or a.ref != a.ref.strip()):
         sys.stderr.write("check_app_versions: --ref %r is not a vX.Y.Z release tag\n" % a.ref)
         return 1
-    tag = a.ref or newest_release_tag()
+    if a.ref:
+        tags = [a.ref]
+    else:
+        newest = newest_release_tag()
+        tags = [n for n in release_tags() if newest is None or
+                tuple(int(g) for g in RELEASE_RE.match(n).groups()) <= tuple(int(g) for g in RELEASE_RE.match(newest).groups())]
+    tag = tags[0] if tags else None
     if tag is None:
         sys.stderr.write(
             "check_app_versions: no vX.Y.Z release tag is reachable from HEAD; ruling 39 "
@@ -243,7 +288,24 @@ def main(argv=None):
         return 1
     fails, apps = [], []
     try:
-        ref = ShelfRef(a.shelf_ref, tag) if a.shelf_ref else GitRef(tag)
+        if a.shelf_ref:
+            ref = ShelfRef(a.shelf_ref, tag)
+        else:
+            ref, work = None, tempfile.mkdtemp(prefix="app-versions-ref-")
+            for tag in tags:
+                if tuple(int(g) for g in RELEASE_RE.match(tag).groups()) < FLOW_FROM:
+                    ref = GitRef(tag)
+                    break
+                try:
+                    ref = ShelfRef(published_shelf(tag, a.keys_dir, work), tag)
+                    break
+                except Unpublished as e:
+                    if a.ref:
+                        raise Refusal("--ref %s was never published: %s" % (tag, e))
+                    print("app versions: %s was never published (%s); measuring against the release before it"
+                          % (tag, e))
+            if ref is None:
+                raise Refusal("no published release is reachable from HEAD to measure against")
         apps = Head().apps()
         for label, slug, cur, sha, vendored in apps:
             tag_v, tag_sha = ref.app(slug, vendored)

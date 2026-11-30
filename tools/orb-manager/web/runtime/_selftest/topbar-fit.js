@@ -10,9 +10,9 @@
 // answers: a source runtime@ tree before a built one checks a change without a rebuild) and
 // <editors> an `orb-manager extract-editors` tree, as editors-smoke.js takes them. Every editor
 // on the theme runtime is opened in headless Chromium at each width, light and dark, as the hub
-// opens it; the probe presses New (the four ways to start) so the bar carries everything a
-// design being edited carries, types a theme name as long as a real one, waits, and then
-// measures the bar the way a reader sees it:
+// opens it; the probe presses New (the four ways to start; on the sheet, the Recommended card)
+// so the bar carries everything a design being edited carries, types a theme name as long as
+// a real one, waits, and then measures the bar the way a reader sees it:
 //   * every run of text in it (each text node's own line boxes, not its element's box, because
 //     the bug was text painted outside the element that held it) and every input;
 //   * two of those from different elements that intersect: overlap;
@@ -79,7 +79,9 @@ const fakeHub = require(path.join(__dirname, 'fake-hub.js'));
 // bar and post what it found. It runs inside the page, so it is a string.
 const PROBE = "(function(){"
   + "function start(){var c=document.querySelectorAll('button.st-choice');"
-  + "for(var i=0;i<c.length;i++){var b=c[i].getElementsByTagName('b')[0];if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}return false;}"
+  + "for(var i=0;i<c.length;i++){var b=c[i].getElementsByTagName('b')[0];if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}"
+  // an app whose start is the sheet (the clock, flights, news) opens its recommended card
+  + "var r=document.querySelector('.st-starts > :first-child');if(r){r.click();return true;}return false;}"
   + "function shown(el){for(var e=el;e&&e.nodeType===1;e=e.parentElement){var s=getComputedStyle(e);if(s.display==='none'||s.visibility==='hidden'||+s.opacity===0)return false;}return true;}"
   + "function clipper(el,top){for(var e=el.parentElement;e&&e!==top.parentElement;e=e.parentElement){var s=getComputedStyle(e);if(s.overflowX!=='visible'&&e.tagName!=='INPUT')return e;}return null;}"
   + "function measure(){var top=document.querySelector('header.st-top');if(!top)return{bar:false};"
@@ -105,8 +107,24 @@ const PROBE = "(function(){"
   // the owner's design carried a name; type one as long as a real one, as a person would
   + "function name(){var i=document.querySelector('header.st-top input.st-name');if(!i)return;var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;"
   + "set.call(i,'Sectional chart at dusk');i.dispatchEvent(new Event('input',{bubbles:true}));}"
-  + "window.addEventListener('load',function(){setTimeout(function(){var went=start();setTimeout(function(){try{name();}catch(x){}},1200);setTimeout(function(){var m;try{m=measure();}catch(x){m={bar:false,err:String(x)};}"
+  + "window.__topbar={start:start,name:name,measure:measure};"
+  // framed (the resize case below), the frame page drives the probe instead
+  + "if(window.parent===window)window.addEventListener('load',function(){setTimeout(function(){var went=start();setTimeout(function(){try{name();}catch(x){}},1200);setTimeout(function(){var m;try{m=measure();}catch(x){m={bar:false,err:String(x)};}"
   + "m.started=went;fetch('/__fit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(m)});},3500);},5000);});})();";
+
+// The resize case: Orb Manager frames an editor, and a window made narrower or wider after the
+// editor opened only resizes that frame. The frame page opens the editor at 1650, presses New,
+// then sets the frame to 800 and back to 1650, measuring after each: the bar must step down
+// cleanly and come back up to the rows it had.
+const SEQ = [1650, 800, 1650];
+const framePage = (slug) => '<!doctype html><meta charset="utf-8"><body style="margin:0">'
+  + '<iframe id="f" src="/editor/' + IP + '/' + slug + '/?ui=light" style="border:0;width:' + SEQ[0] + 'px;height:860px"></iframe><script>'
+  + "var f=document.getElementById('f'),seq=" + JSON.stringify(SEQ) + ",out=[];"
+  + "function step(i){if(i>=seq.length){fetch('/__fit',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({bar:true,seq:out})});return;}"
+  + "f.style.width=seq[i]+'px';setTimeout(function(){var m;try{m=f.contentWindow.__topbar.measure();}catch(x){m={bar:false,err:String(x)};}m.width=seq[i];out.push(m);step(i+1);},600);}"
+  + "f.addEventListener('load',function(){setTimeout(function(){var T=f.contentWindow.__topbar;var went=T&&T.start();"
+  + "setTimeout(function(){try{T.name();}catch(x){}},1200);setTimeout(function(){out.started=went;step(0);},3500);},5000);});"
+  + '</script>';
 
 let load = null;
 let bySlug = {};
@@ -131,6 +149,8 @@ const server = http.createServer((req, res) => {
     req.on('end', () => { try { load.report = JSON.parse(text); } catch (e) { load.report = { bar: false, err: 'unreadable: ' + text.slice(0, 80) }; } });
     return json(res, 204, { ok: true });
   }
+  const fr = /^\/__frame\/([a-z0-9_-]{1,23})$/.exec(p);
+  if (fr && bySlug[fr[1]]) return send(res, 200, 'text/html; charset=utf-8', framePage(fr[1]));
   if (p.startsWith('/runtime/')) {
     for (const r of RUNTIMES) {
       const f = readTree(r, p.slice('/runtime/'.length));
@@ -217,6 +237,23 @@ const rows = (report.apps || []).filter((a) => a.status === 'ok' && (a.editor.ru
         ok(bytes > 10000, at + ': a picture (' + bytes + ' B)', file);
         if (process.env.VERBOSE) console.log('  ' + at + ': ' + m.words.join(' | '));
       }
+    }
+  }
+  for (const row of rows) {
+    load = { report: null, hub: null };
+    const file = path.join(shotDir, row.slug + '-resized.png');
+    await run('http://127.0.0.1:' + server.address().port + '/__frame/' + row.slug, SEQ[0] + 50, file);
+    const r = await reported(), seq = (r && r.seq) || [];
+    ok(seq.length === SEQ.length, row.slug + ' resized: the framed editor was measured after each resize', r ? r.err || '' : 'no report');
+    seq.forEach((m, i) => {
+      const at = row.slug + ' resized to ' + m.width;
+      ok(m.bar && !m.overlap.length && !m.clipped.length && !m.outside.length && !m.scroll.length && m.acts.length && m.acts.every((a) => a.ok),
+        at + ': nothing overlaps, is cut or is out of view, Save, Send and Download whole (' + m.cls + ')',
+        m.err || [].concat(m.overlap || [], m.clipped || [], m.outside || [], m.scroll || []).slice(0, 6).join(' | '));
+    });
+    if (seq.length === 3) {
+      ok(seq[1].cls !== seq[0].cls, row.slug + ' resized: at 800 the bar took more rows than at 1650 (' + seq[0].cls + ' -> ' + seq[1].cls + ')');
+      ok(seq[2].cls === seq[0].cls, row.slug + ' resized: back at 1650 it came back to the rows it had (' + seq[2].cls + ')');
     }
   }
   server.close();

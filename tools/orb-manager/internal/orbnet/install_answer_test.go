@@ -186,8 +186,8 @@ func TestAppRefusalLeavesEverythingElseAlone(t *testing.T) {
 // and with a hand-built DeviceError that names no path.
 func TestAppRefusalAcceptsEveryCodeAtEveryRefusalStatus(t *testing.T) {
 	codes := AppRefusalCodes()
-	if len(codes) != 12 { // i6-1 §2's 11, plus F13's changed_while_asking
-		t.Fatalf("AppRefusalCodes() = %v, want the 12 codes of i6-1 §2 and F13", codes)
+	if len(codes) != 13 { // i6-1 §2's 11, plus F13's changed_while_asking, plus M1f's licence
+		t.Fatalf("AppRefusalCodes() = %v, want the 13 codes of i6-1 §2, F13 and M1f", codes)
 	}
 	for _, code := range codes {
 		for _, st := range []int{403, 404, 409, 422, 500, 503, 507} {

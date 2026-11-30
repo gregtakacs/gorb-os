@@ -259,6 +259,7 @@ var appRefusalCodes = map[string]bool{
 	"same_version": true, "signature": true, "no_room": true, "install_failed": true,
 	"confirm_busy": true, "downgrade_not_confirmed": true, "flash": true,
 	"changed_while_asking": true, // F13: only ever try_error, behind a confirming reply
+	"licence":              true, // M1f: a paid-signed app with no licence for the orb's holder
 }
 
 // AppRefusalCodes lists the codes AppRefusal accepts, sorted.

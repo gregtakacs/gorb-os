@@ -579,6 +579,11 @@ def theme_cases(s, a_path, c_path):
     s.ok("every source app lists two defaults, the worn one first",
          all(isinstance(v, list) and len(v) == 2 for v in rebake_shelf.DEFAULTS.values())
          and rebake_shelf.DEFAULTS["clock"][0] == "skeleton.orbtheme", json.dumps(rebake_shelf.DEFAULTS))
+    import make_default_theme       # noqa: E402  (the clock's gate names the same two files)
+    s.ok("make_default_theme.py's SHIPPED is the clock's DEFAULTS, in order",
+         list(make_default_theme.SHIPPED.values()) == rebake_shelf.DEFAULTS["clock"]
+         and make_default_theme.SHIPPED[make_default_theme.THEME_NAME] == rebake_shelf.DEFAULTS["clock"][0],
+         json.dumps(make_default_theme.SHIPPED))
     second = rebake_shelf.DEFAULTS["clock"][1]
     d3 = theme_root()
     os.remove(os.path.join(d3, THEMES, second))

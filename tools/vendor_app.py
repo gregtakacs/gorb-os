@@ -218,7 +218,7 @@ def plan_theme(root, path, app_rows, theme_rows, defaults):
     if app in va.tree_slugs(root) or app in defaults:
         raise va.VendorError("%s themes %s, a source app of this tree: its default is baked here "
                              "(tools/rebake_shelf.py), never vendored" % (fname, app))
-    if fname in defaults.values():
+    if fname in va.default_files(defaults):
         raise va.VendorError("%s is a source app's default: one file, one home" % fname)
     if not os.path.isdir(os.path.join(root, va.THEMES_REL)):
         raise va.VendorError("%s has no %s: --root must be a gorb-os checkout" % (root, va.THEMES_REL))

@@ -522,8 +522,9 @@ def theme_root(in_tree=()):
     os.makedirs(os.path.join(d, THEMES))
     with open(os.path.join(d, TMANIFEST), "w") as f:
         f.write('{"format": 2, "themes": []}\n')
-    for slug, f in rebake_shelf.DEFAULTS.items():
-        shutil.copyfile(os.path.join(ROOT, THEMES, f), os.path.join(d, THEMES, f))
+    for slug, files in rebake_shelf.DEFAULTS.items():
+        for f in files:
+            shutil.copyfile(os.path.join(ROOT, THEMES, f), os.path.join(d, THEMES, f))
         os.makedirs(os.path.join(d, "apps", slug), exist_ok=True)
         shutil.copyfile(os.path.join(ROOT, "apps", slug, "version.txt"), os.path.join(d, "apps", slug, "version.txt"))
     return d
@@ -572,6 +573,21 @@ def theme_cases(s, a_path, c_path):
     rc, out = run([sys.executable, "tools/rebake_shelf.py", SLUG], d)
     s.ok("rebake_shelf.py <a vendored app> sends you to orb-apps (exit 2)",
          rc == 2 and "%s's default is vendored: re-bake it in gregtakacs/orb-apps" % SLUG in out, out)
+
+    # 13b. two defaults per source app (app-platform-plan §72): --check holds the second as it
+    # holds the first, and the second is a source default the helper never vendors
+    s.ok("every source app lists two defaults, the worn one first",
+         all(isinstance(v, list) and len(v) == 2 for v in rebake_shelf.DEFAULTS.values())
+         and rebake_shelf.DEFAULTS["clock"][0] == "skeleton.orbtheme", json.dumps(rebake_shelf.DEFAULTS))
+    second = rebake_shelf.DEFAULTS["clock"][1]
+    d3 = theme_root()
+    os.remove(os.path.join(d3, THEMES, second))
+    s.refused("rebake_shelf.py --check refuses an app whose second default is missing", rebake_check(d3),
+              "%s/%s is missing" % (THEMES, second))
+    as_second = os.path.join(tempfile.mkdtemp(prefix="vshelf-second."), second)
+    shutil.copyfile(t_path, as_second)
+    s.refused("the helper refuses a theme filed under a source app's second default", vendor(d, "--theme", as_second),
+              "%s is a source app's default: one file, one home" % second)
 
     # 14. made with another editor: the app moves on and its default does not
     s.refused("an app pinned past its default, with no theme, is refused by the helper", vendor(d, c_path),
@@ -652,13 +668,13 @@ def theme_cases(s, a_path, c_path):
         json.dump({"slug": SLUG, "title": "x", "shelf": False}, f)
     s.refused("a vendored theme for an in-tree app (apps/<app>/app.json)", rebake_check(d),
               "which is a source app of this tree")
-    d = vendored_root()
-    srcfile = rebake_shelf.DEFAULTS[src]
-    r = dict(trows(d)[0], file=srcfile)
-    os.remove(theme_file(d))
-    set_trows(d, [r])
-    s.refused("a vendored row over a source app's default file", rebake_check(d),
-              "lists %s, a source app's default: one file, one home" % srcfile)
+    for srcfile in rebake_shelf.DEFAULTS[src]:   # the worn default and the second (§72) alike
+        d = vendored_root()
+        r = dict(trows(d)[0], file=srcfile)
+        os.remove(theme_file(d))
+        set_trows(d, [r])
+        s.refused("a vendored row over a source app's default file (%s)" % srcfile, rebake_check(d),
+                  "lists %s, a source app's default: one file, one home" % srcfile)
     d = vendored_root()
     shutil.copyfile(t_path, theme_file(d, "stray.orbtheme"))
     s.refused("an orphan theme on the shelf", rebake_check(d),

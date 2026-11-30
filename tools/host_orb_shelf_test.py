@@ -105,17 +105,19 @@ def cases(work):
         b_signed = b
     with open(os.path.join(apps, "vendored.json"), "w") as f:
         f.write('{"format": 2, "apps": []}\n')
-    for n in ("alpha-scope.orbtheme", "skeleton.orbtheme"):
+    # an app ships two themes (app-platform-plan §72): both are packed, by name
+    for n in ("alpha-scope.orbtheme", "alpha-paper.orbtheme", "skeleton.orbtheme"):
         with open(os.path.join(themes, n), "wb") as f:
             f.write(b"theme bytes of " + n.encode())
 
     out = os.path.join(work, "out")
     rc, txt = run("v9.9.9", out, apps, themes)
     zpath = os.path.join(out, "orb-shelf-v9.9.9.zip")
-    ok("the build writes orb-shelf-<tag>.zip", rc == 0 and os.path.isfile(zpath) and "2 apps, 2 themes" in txt, txt)
+    ok("the build writes orb-shelf-<tag>.zip", rc == 0 and os.path.isfile(zpath) and "2 apps, 3 themes" in txt, txt)
     zf = zipfile.ZipFile(zpath)
     ok("shelf.json first, then the apps and themes by name, vendored.json left out",
-       zf.namelist() == ["shelf.json", "alpha.orbapp", "beta.orbapp", "alpha-scope.orbtheme", "skeleton.orbtheme"],
+       zf.namelist() == ["shelf.json", "alpha.orbapp", "beta.orbapp", "alpha-paper.orbtheme", "alpha-scope.orbtheme",
+                         "skeleton.orbtheme"],
        zf.namelist())
     doc = json.loads(zf.read("shelf.json"))
     be = doc["apps"][1]

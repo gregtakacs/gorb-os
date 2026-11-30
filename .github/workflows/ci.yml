@@ -124,7 +124,7 @@ jobs:
           mkdir -p "$d/shelf" "$d/themes"
           unzip -q "$d/orb-shelf-$ref.zip" -d "$d/shelf"
           find "$d/shelf" -type f -name '*.orbtheme' -exec cp {} "$d/themes/" \;
-          python3 tools/bake/bake_drift.py "$d/themes" tools/orb-manager/themes
+          python3 tools/bake/bake_drift.py --allow-new "$d/themes" tools/orb-manager/themes
       - name: The shelf gate inside the baker, offline
         run: make rebake-shelf-check
       # The fetch and the bakes write files only into the embed paths; the pins they read

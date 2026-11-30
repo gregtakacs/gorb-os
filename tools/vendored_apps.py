@@ -616,10 +616,16 @@ def check_theme_row(row, data, name, app_rows):
     return slug
 
 
+def default_files(source_defaults):
+    """Every file rebake_shelf.DEFAULTS names, flat (an app maps to a list of its defaults)."""
+    return {f for v in source_defaults.values() for f in ([v] if isinstance(v, str) else v)}
+
+
 def verify_themes(root, source_defaults):
     """Every refusal for the vendored half of the shelf's default themes, as sentences (empty
-    when it holds). `source_defaults` maps each source-built app to its default's file
-    (rebake_shelf.DEFAULTS), which rebake_shelf judges against the app's version.txt."""
+    when it holds). `source_defaults` maps each source-built app to its defaults' files
+    (rebake_shelf.DEFAULTS, two per app since §72), which rebake_shelf judges against the app's
+    version.txt."""
     try:
         rows = load_themes(root)
         app_rows = load(root)
@@ -628,10 +634,11 @@ def verify_themes(root, source_defaults):
     errs = []
     in_tree = tree_slugs(root)
     named = {r["file"] for r in rows}
+    source_files = default_files(source_defaults)
     shelf = os.path.join(root, THEMES_REL)
     files = sorted(f for f in (os.listdir(shelf) if os.path.isdir(shelf) else []) if f.endswith(THEME_EXT))
     for f in files:
-        if f not in named and f not in source_defaults.values():
+        if f not in named and f not in source_files:
             errs.append("%s/%s is no source app's default and has no row in themes/vendored.json: "
                         "vendor it with tools/vendor_app.py --theme, or delete it" % (THEMES_REL, f))
     for r in rows:
@@ -640,7 +647,7 @@ def verify_themes(root, source_defaults):
             errs.append("themes/vendored.json lists %s for %s, which is a source app of this tree: one "
                         "slug, one home — its default is baked here (rebake_shelf.py)" % (r["file"], r["app"]))
             continue
-        if r["file"] in source_defaults.values():
+        if r["file"] in source_files:
             errs.append("themes/vendored.json lists %s, a source app's default: one file, one home" % r["file"])
             continue
         path = os.path.join(root, name)

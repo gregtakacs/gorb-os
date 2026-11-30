@@ -233,17 +233,20 @@ def vendored(mirror):
 def in_tree_themes(src, keys_dir, docker=None):
     import rebake_shelf                 # noqa: E402  (DEFAULTS and the staleness rule)
     lines, need = [], []
-    for slug, fname in sorted(rebake_shelf.DEFAULTS.items()):
-        rel = os.path.join(va.THEMES_REL, fname)
-        given = from_files(src, "themes", fname)
-        if given:
-            with open(given[0], "rb") as f:
-                _write(rel, f.read())
-            lines.append("theme: %s (from %s)" % (rel, given[0]))
-        elif rebake_shelf.stale(slug):
+    for slug, files in sorted(rebake_shelf.DEFAULTS.items()):
+        given = {f: from_files(src, "themes", f) for f in files}
+        if all(given.values()):
+            for fname in files:
+                rel = os.path.join(va.THEMES_REL, fname)
+                with open(given[fname][0], "rb") as f:
+                    _write(rel, f.read())
+                lines.append("theme: %s (from %s)" % (rel, given[fname][0]))
+        elif rebake_shelf.stale(slug) or any(given.values()):
+            # an app's defaults bake together, so a --from that carries only some of them is baked
             need.append(slug)
         else:
-            lines.append("theme: %s kept (made with %s %s)" % (rel, slug, rebake_shelf.app_version(slug)))
+            lines += ["theme: %s kept (made with %s %s)" % (os.path.join(va.THEMES_REL, f), slug, rebake_shelf.app_version(slug))
+                      for f in files]
     if not need:
         return lines
     if docker is None:
@@ -252,7 +255,7 @@ def in_tree_themes(src, keys_dir, docker=None):
         r = subprocess.run(["make", "--no-print-directory", "-C", ROOT, "rebake-shelf", "APPS=" + " ".join(need)])
         if r.returncode:
             raise EmbedError("make rebake-shelf APPS='%s' failed" % " ".join(need))
-        return lines + ["theme: %s baked in the pinned baker" % ", ".join(rebake_shelf.DEFAULTS[s] for s in need)]
+        return lines + ["theme: %s baked in the pinned baker" % ", ".join(f for s in need for f in rebake_shelf.DEFAULTS[s])]
     # No Docker (a toolchain container, such as the delegate worker's): bake with this machine's
     # own Chrome or Chromium, as `make rebake` always could. These are dev bakes for the local
     # gates and a local hub; the release bakes in the pinned baker (CI's shelf job) whatever is here.
@@ -265,7 +268,7 @@ def in_tree_themes(src, keys_dir, docker=None):
             if r.returncode:
                 raise EmbedError("python3 tools/rebake_shelf.py %s failed (with %s)" % (slug, chrome))
         return lines + ["theme: %s baked with %s (no Docker here for the pinned baker: a dev bake; the "
-                        "release bakes in the baker)" % (", ".join(rebake_shelf.DEFAULTS[s] for s in need), chrome)]
+                        "release bakes in the baker)" % (", ".join(f for s in need for f in rebake_shelf.DEFAULTS[s]), chrome)]
     tag = reference_tag()
     if tag is None:
         raise EmbedError("no baker for %s: no Docker (make rebake-shelf), no --from DIR/themes, and no release tag "
@@ -274,13 +277,13 @@ def in_tree_themes(src, keys_dir, docker=None):
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
         for slug in need:
-            fname = rebake_shelf.DEFAULTS[slug]
-            _write(os.path.join(va.THEMES_REL, fname), zf.read(fname))
+            for fname in rebake_shelf.DEFAULTS[slug]:
+                _write(os.path.join(va.THEMES_REL, fname), zf.read(fname))
     except (zipfile.BadZipFile, KeyError) as e:
         raise EmbedError("orb-shelf-%s.zip does not carry the theme: %s" % (tag, e))
     lines.append("theme: %s from orb-shelf-%s.zip — the RELEASED bakes (no Docker here to bake them); "
                  "make rebake-shelf where Docker is to bake this tree's"
-                 % (", ".join(rebake_shelf.DEFAULTS[s] for s in need), tag))
+                 % (", ".join(f for s in need for f in rebake_shelf.DEFAULTS[s]), tag))
     return lines
 
 

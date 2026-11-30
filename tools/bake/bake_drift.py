@@ -10,11 +10,15 @@ says so in its own docstring — so `git diff` can never be the drift gate acros
 This is. It compares two shelf trees file by file and allows ONLY those bytes to differ:
 a re-bake that moved a pixel, a label, a bank or a font fails here, loudly, per theme.
 
-    python3 tools/bake/bake_drift.py <old-tree> <new-tree>
+    python3 tools/bake/bake_drift.py [--allow-new] <old-tree> <new-tree>
 
 <old-tree> is normally the commit's tools/orb-manager/themes/ and <new-tree> a forced
 re-bake of it (the Makefile's rebake-shelf-check and CI's bake-drift job make exactly
 that pair). Exits 0 with one line per theme, 1 on any drift, 2 on a tree/file mismatch.
+--allow-new passes a theme the old tree does not carry, saying it is new (CI's check against the
+reference release: a theme added since that release, as each app's second default was for
+app-platform-plan §72, has no released bake to equal; release.yml's bake-or-reuse ships its
+fresh bake the same way). Without it, a missing old file fails.
 """
 import os
 import re
@@ -61,10 +65,13 @@ def compare(old_path, new_path):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.stderr.write("usage: bake_drift.py <old-tree> <new-tree>\n")
+    args = sys.argv[1:]
+    allow_new = args[:1] == ["--allow-new"]
+    args = args[1:] if allow_new else args
+    if len(args) != 2:
+        sys.stderr.write("usage: bake_drift.py [--allow-new] <old-tree> <new-tree>\n")
         return 2
-    old, new = sys.argv[1], sys.argv[2]
+    old, new = args
     if not (os.path.isdir(old) and os.path.isdir(new)):
         sys.stderr.write("both arguments must be directories\n")
         return 2
@@ -75,6 +82,9 @@ def main():
     bad = 0
     for name in names:
         o, n = os.path.join(old, name), os.path.join(new, name)
+        if not os.path.exists(o) and allow_new:
+            print("%s: new since the old tree, nothing to compare (the fresh bake ships)" % name)
+            continue
         if not os.path.exists(o):
             sys.stderr.write("%s: not in the old tree, cannot compare\n" % name)
             bad += 1

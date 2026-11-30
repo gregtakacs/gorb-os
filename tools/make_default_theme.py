@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""make_default_theme.py — install and verify the theme the hub ships as its default (D37).
+"""make_default_theme.py — install and verify the clock themes the hub ships (D37; two since §72).
 
 The default theme is what `installTheme` sends onto a board with no face, so it is the
 first theme an owner ever sees and the one row the Themes face must picture. The Aviator
@@ -23,7 +23,7 @@ exactly as the firmware bundle under `internal/firmware/bundle/` is.
     # lift the B64: line out of the dumped <pre id="out"> into one file, then:
     python3 tools/make_default_theme.py /tmp/skeleton.orbtheme   # verify, then install (the file's
                                                                  # stem must be the theme's name)
-    python3 tools/make_default_theme.py --check                  # verify the committed copy
+    python3 tools/make_default_theme.py --check                  # verify the shipped copies (every SHIPPED)
 
 Each check is a promise the shelf depends on: FORMAT 3 with one `clock` section, the
 embedded name equal to the expected default (the device files a theme under a stem derived
@@ -51,12 +51,16 @@ import orbtheme as _ot          # noqa: E402
 import theme_schema as ts       # noqa: E402
 
 ROOT = os.path.join(HERE, os.pardir)
-OUT = os.path.join(ROOT, "tools", "orb-manager", "themes", "skeleton.orbtheme")
+SHELF = os.path.join(ROOT, "tools", "orb-manager", "themes")
 
-# The default theme's identity, spelled once. The shelf filename, the container's own name
-# field and these constants must agree, and check() enforces that instead of trusting the
-# bake that produced them.
-THEME_NAME = "Skeleton"
+# The clock's shipped themes, each one's identity spelled once (app-platform-plan §72: every
+# new orb gets two clock themes, the first worn and the second waiting on the card). The shelf
+# filename, the container's own name field and this table must agree, and check() enforces that
+# instead of trusting the bake that produced them. Skeleton keeps its plain file name (D37); a
+# later one takes the shelf's <slug>-<name> pattern. tools/rebake_shelf.py's DEFAULTS lists the
+# same files in the same order.
+SHIPPED = {"Skeleton": "skeleton.orbtheme", "Phase": "clock-phase.orbtheme"}
+THEME_NAME = "Skeleton"           # the one the clock wears
 THEME_SECTION = "clock"
 PANEL_PX = 466                    # the glass, so the preview's ceiling is its half
 PREVIEW_MAX_PX = PANEL_PX         # §60: a preview is at most the glass itself
@@ -104,9 +108,12 @@ def check(path):
                      % (" and ".join(str(a) for a in FIRMWARE_ABIS), h["abi"])), ""
     if len(secs) != 1:
         return _fail("a theme file carries exactly one section, this carries %d" % len(secs)), ""
-    if h["name"] != THEME_NAME:
-        return _fail("the shipped default must carry the name %r, it carries %r"
-                     % (THEME_NAME, h["name"]),
+    want_name = next((n for n, f in SHIPPED.items() if f == os.path.basename(path)), None)
+    if want_name is None and h["name"] in SHIPPED:
+        want_name = h["name"]                    # a fresh bake, before it is installed
+    if h["name"] != want_name:
+        return _fail("a shipped clock theme must carry one of the names %s, it carries %r"
+                     % (", ".join(repr(n) for n in SHIPPED), h["name"]),
                      "the device files the card copy under the NAME, so a file that "
                      "disagrees is a row the Themes face can never match"), ""
     if len(recs) != 1 or blobs[0]["slug"] != THEME_SECTION:
@@ -178,10 +185,10 @@ def check(path):
     want_snd = (1 if snd.get("tick") else 0) + len(snd.get("slots") or {})
     have_snd = sum(1 for e in els if e["class"] == ts.CLASS_SOUND)
     # and a page with no engine also writes a design naming no sounds, so the two agreeing is
-    # not enough: the shipped default is Skeleton, whose preset ticks and chimes
+    # not enough: every shipped clock theme is a preset that ticks and chimes
     if not have_snd:
         return _fail("the shipped default carries no sound",
-                     "Skeleton's preset has a tick and chimes; bake it from a page that loads "
+                     "its preset has a tick and chimes; bake it from a page that loads "
                      "sound-engine.js (bank3-drive.html does)"), ""
     if have_snd < want_snd:
         return _fail("the default's design names %d sound%s and its bank carries %d"
@@ -189,8 +196,10 @@ def check(path):
                      "bake it from a page that loads sound-engine.js (bank3-drive.html does), "
                      "or the dial ships without its tick and chimes"), ""
 
+    # the stem is the name (skeleton, D37) or the shelf's <slug>-<name> (clock-phase); a fresh
+    # bake's own file is named for the theme
     shelf = os.path.splitext(os.path.basename(path))[0]
-    if shelf.lower() != h["name"].lower():
+    if shelf.lower() not in (h["name"].lower(), "%s-%s" % (THEME_SECTION, _ot.name_token(h["name"]))):
         return _fail("the shelf file is %r and the theme is named %r" % (shelf, h["name"]),
                      "the card stem is %s, and the Themes face lines the row up on the name"
                      % _ot.card_stem(blobs[0]["slug"], h["name"])), ""
@@ -204,10 +213,13 @@ def check(path):
 def main():
     args = [a for a in sys.argv[1:] if a != "--check"]
     if "--check" in sys.argv[1:]:
-        rc, report = check(OUT)
-        if rc == 0:
-            print("default theme shippable — " + report)
-        return rc
+        worst = 0
+        for f in SHIPPED.values():
+            rc, report = check(os.path.join(SHELF, f))
+            if rc == 0:
+                print("default theme shippable — " + report)
+            worst = worst or rc
+        return worst
     if len(args) > 1:
         sys.stderr.write("usage: make_default_theme.py [--check | BAKED.orbtheme]\n")
         return 2
@@ -215,12 +227,14 @@ def main():
     rc, report = check(src)
     if rc:
         return rc
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    # the file it installs to is the one SHIPPED names for the theme's own name
+    out = os.path.join(SHELF, SHIPPED[ob.read_bundle(src)[0]["name"]])
+    os.makedirs(SHELF, exist_ok=True)
     # Copied whole rather than streamed: a half-written default is the one library file a
     # fresh board reaches for mid-provisioning, and a torn copy seeds a refusal.
-    shutil.copyfile(src, OUT)
+    shutil.copyfile(src, out)
     print("installed " + report)
-    print("wrote %s (%d B) from %s" % (os.path.relpath(OUT, ROOT), os.path.getsize(OUT), src))
+    print("wrote %s (%d B) from %s" % (os.path.relpath(out, ROOT), os.path.getsize(out), src))
     return 0
 
 

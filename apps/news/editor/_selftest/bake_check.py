@@ -15,7 +15,7 @@ a folder Chrome can read, runs it headless, and checks every theme it prints:
   - the design region is carried, stamped with news' version.txt;
 and prints each one's size and the PSRAM its label planes take while the app shows. A design
 refused must be refused for its reason. NEWS_BAKE_KEEP=<dir> keeps the themes (rebake_shelf.py
-keeps Scope from it for the shelf).
+keeps Scope and Paper from it for the shelf, the two news defaults).
 """
 import base64
 import importlib.util

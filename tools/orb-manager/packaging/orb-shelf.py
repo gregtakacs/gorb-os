@@ -5,7 +5,8 @@
     orb-shelf.py --check <zip>...
 
 `orb-shelf-<tag>.zip` is the public, signed record of what a release's Orb Manager embeds: the
-seven release-signed `.orbapp` and the six `.orbtheme` of its shelf, flat at the zip's root, and a
+seven release-signed `.orbapp` and every `.orbtheme` of its shelf (two for each source app since
+app-platform-plan §72), flat at the zip's root, and a
 manifest `shelf.json` first:
 
     {"format": 1, "tag": "v1.9.14",

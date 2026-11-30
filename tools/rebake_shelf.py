@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """rebake_shelf.py — keep each app's shipped default theme baked by the app's own version.
 
-The hub ships one default theme per themeable app (tools/orb-manager/themes/): Skeleton for
-the clock, Scope for flights and for news. Every bump of an app's version.txt re-bakes its default with
+The hub ships two default themes for each source app (tools/orb-manager/themes/; app-platform-plan
+§72: every new orb gets Clock, News and Flights with two themes each): Skeleton and Phase for the
+clock, Scope and Paper for flights and for news. The first of each pair is the one the app wears;
+the second waits on the card. Every bump of an app's version.txt re-bakes its default with
 that release's editor (owner, 2026-11-05), so the shelf never offers a theme "made with" an
 older editor than the app it themes. A stale shelf copy is how flights' Scope read "made with v1.2.4"
 beside flights v1.2.6 and offered an Update that changed nothing.
 
     python3 tools/rebake_shelf.py            # re-bake every stale default (any Chrome/Chromium)
-    python3 tools/rebake_shelf.py clock      # re-bake one app's default, stale or not
+    python3 tools/rebake_shelf.py clock      # re-bake one app's defaults, stale or not
     python3 tools/rebake_shelf.py --check    # no browser: each default's design names the
                                              # release in its app's version.txt, every
                                              # vendored default holds to its row, and the
@@ -22,7 +24,7 @@ engine, D39), flights' and news' through their editors' _selftest/bake_check.py.
 repo's own sheet — the hub's vendor/fonts.css, staged one level above the page as fonts.css — and
 says which faces it drew, so a bake with no network cannot ship fallback metrics by accident
 (bake_clock refuses the dial that does not report them). Each new copy passes its gate before
-it replaces the old one: make_default_theme.py's for Skeleton, bake_check.py's for flights and news.
+it replaces the old one: make_default_theme.py's for the clock's, bake_check.py's for flights and news.
 
 A vendored app (tools/orb-manager/apps/vendored.json) is baked in its own repository by the editor
 inside its container, and its default ships as a vendored theme held to
@@ -49,8 +51,13 @@ SHELF = os.path.join(ROOT, "tools", "orb-manager", "themes")
 BAKE_TIMEOUT_S = 180
 CLOCK_STAGE_NAME, CLOCK_PROFILE_NAME = "rebake-shelf-clock", "rebake-shelf-profile"
 
-# app slug -> the shelf file of its default theme
-DEFAULTS = {"clock": "skeleton.orbtheme", "flights": "flights-scope.orbtheme", "news": "news-scope.orbtheme"}
+# app slug -> the shelf files of its default themes, the one the app wears first (§72)
+DEFAULTS = {"clock": ["skeleton.orbtheme", "clock-phase.orbtheme"], "flights": ["flights-scope.orbtheme", "flights-paper.orbtheme"], "news": ["news-scope.orbtheme", "news-paper.orbtheme"]}
+# each shelf file -> what its app's bake calls it: the clock's preset and the name it is baked
+# under (bank3-drive.html's ?dial= and ?name=), flights' kept file (its preset key), news' kept file
+BAKED_AS = {"skeleton.orbtheme": ("skeleton", "Skeleton"), "clock-phase.orbtheme": ("phase", "Phase"),
+            "flights-scope.orbtheme": "modern.orbtheme", "flights-paper.orbtheme": "paper.orbtheme",
+            "news-scope.orbtheme": "news-scope.orbtheme", "news-paper.orbtheme": "news-paper.orbtheme"}
 # the apps whose bake needs no browser (none: since news has its editor, every default bakes in Chrome)
 NO_BROWSER = set()
 
@@ -71,15 +78,24 @@ def made_with(path):
     return str(v).split("+")[0] if v else None
 
 
+def shelf_files():
+    """Every source app's default files, flat, in DEFAULTS' order."""
+    return [f for slug in DEFAULTS for f in DEFAULTS[slug]]
+
+
 def stale(slug):
-    """Why the app's shelf default needs a re-bake, or '' when it names the app's release."""
-    path = os.path.join(SHELF, DEFAULTS[slug])
-    if not os.path.exists(path):
-        return "%s is missing" % os.path.relpath(path, ROOT)
-    have, want = made_with(path), app_version(slug)
-    if have != want:
-        return "%s was made with %s %s, and %s is %s" % (DEFAULTS[slug], slug, have or "no release", slug, want)
-    return ""
+    """Why the app's shelf defaults need a re-bake, or '' when each names the app's release."""
+    why = []
+    want = app_version(slug)
+    for f in DEFAULTS[slug]:
+        path = os.path.join(SHELF, f)
+        if not os.path.exists(path):
+            why.append("%s is missing" % os.path.relpath(path, ROOT))
+            continue
+        have = made_with(path)
+        if have != want:
+            why.append("%s was made with %s %s, and %s is %s" % (f, slug, have or "no release", slug, want))
+    return "; ".join(why)
 
 
 def shelf_fonts(text):
@@ -105,9 +121,9 @@ def shelf_fonts(text):
 
 
 def bake_clock(v):
-    """Skeleton through bank3-drive.html, staged by the selftest deployer (which carries the
-    editor's own clock-logic.js, so the stage is the editor as it stands), then installed by
-    make_default_theme.py, whose gate it must pass."""
+    """Each clock default through bank3-drive.html (its preset, under its name), staged by the
+    selftest deployer (which carries the editor's own clock-logic.js, so the stage is the editor
+    as it stands), then installed by make_default_theme.py, whose gate each must pass."""
     ed = os.path.join(ROOT, "apps", "clock", "editor")
     sys.path.insert(0, os.path.join(ed, "_selftest"))
     import deploy_test_folder as dep          # noqa: E402
@@ -121,8 +137,16 @@ def bake_clock(v):
     # ?fonts= is the staged sheet (Do it 3): the page's own default names the in-repo path, which is
     # right for a reviewer opening the file from a checkout and wrong for a bake folder. The page sits
     # in <stage>/_selftest/, so the sheet it must load is ../fonts.css.
-    url = dep.drive_url(stage, chrome) + "?dial=skeleton&name=Skeleton&appv=" + v + "&fonts=../fonts.css"
     profile = oc.profile_dir(CLOCK_PROFILE_NAME, chrome)
+    for f in DEFAULTS["clock"]:
+        dial, name = BAKED_AS[f]
+        url = dep.drive_url(stage, chrome) + "?dial=%s&name=%s&appv=%s&fonts=../fonts.css" % (dial, name, v)
+        if not _bake_clock_one(chrome, url, profile, name):
+            return False
+    return True
+
+
+def _bake_clock_one(chrome, url, profile, name):
     try:
         r = oc.run_headless(chrome, url, profile, BAKE_TIMEOUT_S,
                             extra=["--autoplay-policy=no-user-gesture-required", "--virtual-time-budget=600000"])
@@ -140,14 +164,14 @@ def bake_clock(v):
         print("  the bake failed:\n    " + re.sub(r"^B64:\S+", "", text, flags=re.M).strip()[-1500:].replace("\n", "\n    "))
         return False
     with tempfile.TemporaryDirectory(prefix="rebake.") as td:
-        tmp = os.path.join(td, "Skeleton.orbtheme")
+        tmp = os.path.join(td, name + ".orbtheme")
         open(tmp, "wb").write(base64.b64decode(b64.group(1)))
         return subprocess.run([sys.executable, os.path.join(HERE, "make_default_theme.py"), tmp]).returncode == 0
 
 
 def bake_flights(v):
     """Every flights theme through bake_check.py (which stamps flights' version.txt and gates
-    each one), keeping flights' Scope."""
+    each one), keeping flights' defaults."""
     with tempfile.TemporaryDirectory(prefix="rebake.") as keep:
         return _bake_flights(v, keep)
 
@@ -155,36 +179,41 @@ def bake_flights(v):
 def _bake_flights(v, keep):
     r = subprocess.run([sys.executable, os.path.join(ROOT, "apps", "flights", "editor", "_selftest", "bake_check.py")],
                        env=dict(os.environ, FLIGHTS_BAKE_KEEP=keep), capture_output=True, text=True)
-    # flights' bake keeps its default under the bake's own name (modern.orbtheme, the look
-    # titled Scope); the shelf files it as flights-scope since ae048c4
-    got = os.path.join(keep, "modern.orbtheme")
-    if r.returncode or not os.path.exists(got):
+    # flights' bake keeps each look under its preset key (modern.orbtheme, the look titled
+    # Scope); the shelf files it as flights-<name> since ae048c4
+    if r.returncode:
         print("  the bake failed:\n    " + (r.stdout + r.stderr).strip()[-1500:].replace("\n", "\n    "))
         return False
-    if made_with(got) != v:
-        print("  the bake names flights %s, not %s" % (made_with(got), v))
-        return False
-    shutil.copyfile(got, os.path.join(SHELF, DEFAULTS["flights"]))
+    return _keep_all(keep, "flights", v)
+
+
+def _keep_all(keep, slug, v):
+    """Every default of the app out of its bake's keep folder, each held to the release, then
+    copied onto the shelf (none is copied unless all of them hold)."""
+    got = [(os.path.join(keep, BAKED_AS[f]), f) for f in DEFAULTS[slug]]
+    for src, f in got:
+        if not os.path.exists(src):
+            print("  the bake kept no %s (for %s)" % (BAKED_AS[f], f))
+            return False
+        if made_with(src) != v:
+            print("  the bake names %s %s, not %s (%s)" % (slug, made_with(src), v, f))
+            return False
+    for src, f in got:
+        shutil.copyfile(src, os.path.join(SHELF, f))
     return True
 
 
 def bake_news(v):
     """Every news theme through the editor's bake_check.py (which stamps news' version.txt into
     each design and gates each one: Scope and Paper the hand-baked looks row for row, the dial's
-    reader, main.c's binding), keeping Scope, the shelf default (one default per app:
-    vendored_apps.verify_themes); Paper reaches owners from the editor's start sheet."""
+    reader, main.c's binding), keeping Scope and Paper, the shelf's two (§72)."""
     with tempfile.TemporaryDirectory(prefix="rebake.") as keep:
         r = subprocess.run([sys.executable, os.path.join(ROOT, "apps", "news", "editor", "_selftest", "bake_check.py")],
                            env=dict(os.environ, NEWS_BAKE_KEEP=keep), capture_output=True, text=True)
-        got = os.path.join(keep, "news-scope.orbtheme")
-        if r.returncode or not os.path.exists(got):
+        if r.returncode:
             print("  the bake failed:\n    " + (r.stdout + r.stderr).strip()[-1500:].replace("\n", "\n    "))
             return False
-        if made_with(got) != v:
-            print("  the bake names news %s, not %s" % (made_with(got), v))
-            return False
-        shutil.copyfile(got, os.path.join(SHELF, DEFAULTS["news"]))
-    return True
+        return _keep_all(keep, "news", v)
 
 
 BAKE = {"clock": bake_clock, "flights": bake_flights, "news": bake_news}
@@ -235,7 +264,7 @@ def main():
             sys.stderr.write("refused: %s\n" % lrefuse)
         if not bad and not vbad and not lrefuse:
             rows = va.load_themes(ROOT)
-            print("shelf defaults current — " + ", ".join("%s %s" % (DEFAULTS[s], app_version(s)) for s in DEFAULTS)
+            print("shelf defaults current — " + ", ".join("%s %s" % (f, app_version(s)) for s in DEFAULTS for f in DEFAULTS[s])
                   + "; vendored %d%s" % (len(rows), ": " * bool(rows) + ", ".join(
                       "%s %s" % (r["file"], r["app_version"]) for r in rows))
                   + "; " + lnote)
@@ -267,9 +296,10 @@ def main():
     fails = 0
     for slug in todo:
         v = app_version(slug)
-        print("re-baking %s for %s %s…" % (DEFAULTS[slug], slug, v))
+        print("re-baking %s for %s %s…" % (", ".join(DEFAULTS[slug]), slug, v))
         ok = BAKE[slug](v)
-        print(("  ok: " if ok else "  FAILED: ") + DEFAULTS[slug] + (" made with %s" % made_with(os.path.join(SHELF, DEFAULTS[slug])) if ok else ""))
+        for f in DEFAULTS[slug]:
+            print(("  ok: " if ok else "  FAILED: ") + f + (" made with %s" % made_with(os.path.join(SHELF, f)) if ok else ""))
         fails += not ok
     return 1 if fails else 0
 

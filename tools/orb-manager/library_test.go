@@ -289,8 +289,10 @@ func TestLibraryListingMatchesTheShippedArtifacts(t *testing.T) {
 				"or the Themes face can never line the row up with the card stem the device derives",
 				th.File, th.Title)
 		}
-		if th.App == "clock" && !strings.EqualFold(th.Title, "Skeleton") {
-			t.Errorf("the clock's shipped theme is titled %q; the shelf default is the Composer bake Skeleton", th.Title)
+		// two shipped defaults per app since app-platform-plan §72: the clock's are the Composer
+		// bakes Skeleton (worn) and Phase
+		if th.App == "clock" && !strings.EqualFold(th.Title, "Skeleton") && !strings.EqualFold(th.Title, "Phase") {
+			t.Errorf("the clock's shipped theme is titled %q; the shelf defaults are the Composer bakes Skeleton and Phase", th.Title)
 		}
 		// Whether that shipped default CARRIES a preview row is a ship-gate question, and
 		// tools/make_default_theme.py --check answers it by walking the container's own
@@ -1525,5 +1527,35 @@ func TestALegacyThemeSidecarGoesOnReplaceAndDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
 		t.Errorf("a keep wrote a sidecar at %s: %v", sidecar, err)
+	}
+}
+
+// TestWornThemeIsEachAppsFirstDefault: the file an install seeds for each app is the first of
+// that app's list in tools/rebake_shelf.py's DEFAULTS (app-platform-plan §72), and with both
+// shipped clock themes on the shelf the clock still seeds Skeleton, not clock-phase (which
+// sorts first by name).
+func TestWornThemeIsEachAppsFirstDefault(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "rebake_shelf.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(`(?m)^DEFAULTS = \{(.*)\}$`).FindSubmatch(src)
+	if line == nil {
+		t.Fatal("tools/rebake_shelf.py has no one-line DEFAULTS = {...}")
+	}
+	firsts := regexp.MustCompile(`"([a-z_]+)": \["([^"]+)"`).FindAllSubmatch(line[1], -1)
+	got := map[string]string{}
+	for _, m := range firsts {
+		got[string(m[1])] = string(m[2])
+	}
+	if fmt.Sprint(got) != fmt.Sprint(wornTheme) {
+		t.Errorf("rebake_shelf.py's worn defaults are %v; library.go's wornTheme is %v", got, wornTheme)
+	}
+	if _, err := os.Stat(filepath.Join("themes", "clock-phase.orbtheme")); err != nil {
+		t.Skipf("no shipped second clock theme: %v", err)
+	}
+	name, _, err := (&Library{ThemesDir: "themes"}).appTheme("clock")
+	if err != nil || name != "Skeleton" {
+		t.Errorf("the clock seeds %q (%v); want Skeleton, its worn default", name, err)
 	}
 }

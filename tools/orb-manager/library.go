@@ -884,14 +884,30 @@ func dirWritable(dir string) bool {
 // the seed's job is to clothe a bare dial, and a broken file sitting beside a good one is
 // not a reason to leave the board naked. The Library pane names the refusal, so the skip
 // is never the only place the truth could be found.
-// appTheme is the theme an install seeds for one app: the first shelf theme, by file name,
-// whose container belongs to that app and that an orb on this firmware reads. The clock's is
-// skeleton.orbtheme, the flight tracker's flights-scope.orbtheme.
+// wornTheme names, for each app that ships two default themes (app-platform-plan §72), the
+// shelf file it wears: the first of tools/rebake_shelf.py's DEFAULTS list for that app
+// (library_test holds the two together). The second waits on the card, so it must never be
+// the one an install seeds just because its file name sorts first (clock-phase before skeleton).
+var wornTheme = map[string]string{
+	"clock":   "skeleton.orbtheme",
+	"flights": "flights-scope.orbtheme",
+	"news":    "news-scope.orbtheme",
+}
+
+// appTheme is the theme an install seeds for one app: the app's worn default (wornTheme) when
+// the shelf holds it fresh and it themes that app; otherwise the first shelf theme, by file
+// name, whose container belongs to that app and that an orb on this firmware reads.
 func (l *Library) appTheme(slug string) (string, []byte, error) {
 	if l == nil || l.ThemesDir == "" {
 		return "", nil, refuse("hub.refuse.no-theme-library-to-seed")
 	}
 	name, path := "", ""
+	worn := wornTheme[slug]
+	shelfThemes(l.ThemesDir, func(p string, _ os.FileInfo, t *orbnet.ShelfThemeInfo) {
+		if worn != "" && strings.EqualFold(filepath.Base(p), worn) && t.Stale == "" && shelfApp(t) == slug {
+			name, path = t.Name, p
+		}
+	})
 	shelfThemes(l.ThemesDir, func(p string, _ os.FileInfo, t *orbnet.ShelfThemeInfo) {
 		if path == "" && t.Stale == "" && shelfApp(t) == slug {
 			name, path = t.Name, p

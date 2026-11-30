@@ -261,7 +261,8 @@ check-pictures:
 
 ## check-web: the release's own web file, opened as a site would open it — unpack the
 ## archive, extract-editors the shelf out of it, and smoke every editor it unpacked in
-## headless Chromium (no GorbHost, hub host, web host). Then the L1 gate on the same trees:
+## headless Chromium (no GorbHost, hub host, web host), and hold every editor's top bar to
+## no overlap, nothing cut or out of view at 1650, 1366, 1024 and 800 px (topbar-fit.js). Then the L1 gate on the same trees:
 ## library-live.js drives the studio's library pickers under the site's GorbHost, on a
 ## stand-in site that answers /studio-api/assets the way orb-os-net does. Deliberately NOT
 ## part of `check`: it needs the Go toolchain, a Chromium on PATH and a few minutes, none of
@@ -277,6 +278,7 @@ check-web: web
 	  root=$$(find "$$tmp" -mindepth 1 -maxdepth 1 -type d | head -1); \
 	  tools/orb-manager/bin/orb-manager extract-editors "$$root/apps" "$$tmp/editors" && \
 	    $(NODE) tools/orb-manager/web/runtime/_selftest/editors-smoke.js --runtime "$$root/runtime" --editors "$$tmp/editors" && \
+	    $(NODE) tools/orb-manager/web/runtime/_selftest/topbar-fit.js --runtime "$$root/runtime" --editors "$$tmp/editors" && \
 	    $(NODE) tools/orb-manager/web/runtime/_selftest/library-live.js --runtime "$$root/runtime" --editors "$$tmp/editors"; \
 	  rc=$$?; rm -rf "$$tmp"; exit $$rc
 

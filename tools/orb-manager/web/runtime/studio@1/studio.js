@@ -149,35 +149,123 @@
       p.unlock ? h('button', { className: 'st-sm', onClick: p.unlock.on }, p.unlock.label) : null,
       p.close ? h('button', { className: 'ui-ghost st-lockx', onClick: p.close.on, 'aria-label': p.close.label, title: p.close.label }, '×') : null);
   };
-  S.TopBar = function (p) {
-    var nm = p.name || null, fit = p.fit || null, pr = p.primary || null, sv = p.save || null;
-    return h('header', { className: 'st-top' },
-      h('div', { className: 'st-crumb' },
-        p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
-        h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
-        nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange, 'aria-label': nm.label || nm.placeholder }) : null,
-        p.lock ? h('span', { className: 'st-lockchip', title: p.lock.tip || '' }, p.lock.label) : null,
-        p.state ? h(S.SaveState, p.state) : null),
-      // N1 (v1.9.4, owner): no Go to menu of the steps any more: parts are added in the left pane
-      // and edited in the right one. An app with no list of its own keeps its step tabs here.
-      h('nav', { className: 'st-steps' }, list(p.steps).map(function (t, i) {
-        return h('button', { key: i, className: t.cls || '', onClick: t.pick, title: t.tip || '' }, t.label);
-      })),
-      p.undo ? h('button', { className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null,
-      p.redo ? h('button', { className: 'ui-ghost st-sm', onClick: p.redo.on, title: p.redo.tip, style: { opacity: p.redo.op } }, '↷') : null,
-      list(p.extra).map(function (x, i) { return h('button', { key: 'x' + i, className: 'ui-ghost st-sm', onClick: x.on, title: x.title || '' }, x.label); }),
-      // the journal's word on unsaved work (clock-bench-phase1 §3.6): pressing a failing one retries
-      p.saved ? h('button', { className: 'ui-ghost st-sm st-saved', onClick: p.saved.on || undefined, title: p.saved.text + (p.saved.tip ? ' — ' + p.saved.tip : ''), 'aria-live': 'polite',
-        style: { color: p.saved.warn ? 'var(--warn)' : 'var(--mut)', maxWidth: '24em', overflow: 'hidden', textOverflow: 'ellipsis' } }, p.saved.text) : null,
-      fit ? h(FitButton, { fit: fit }) : null,
-      h(S.ThemeSwitch),
-      // K3 (v1.9.4): the main act's secondary (the hub's Download beside its Send)
-      p.secondary ? h('button', { className: 'ui-ghost st-alt', onClick: p.secondary.on, title: p.secondary.title || '' }, p.secondary.label) : null,
-      // with a Save in the bar (the save flow), Save is the bar's one primary and Send sits beside it
-      pr ? h('button', { className: sv ? 'st-main' : 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null,
-      p.versions ? h('button', { className: 'st-vbtn', onClick: p.versions.on, title: p.versions.tip || '', 'aria-haspopup': 'dialog' }, p.versions.label) : null,
-      sv ? h(SaveSplit, sv) : null);
+  /* The bar's room (v1.9.16, owner: "this gets too crowded when orb manager is windowed"). The
+   * bar was one row whose crumb could shrink to nothing, so in a narrower window the name and the
+   * Draft chip were painted over the step tabs and Save was pushed past the window's right edge.
+   * Owner rule (2026-11-30): nothing in the bar is ever hidden or out of view, no menu, no cut
+   * words, no sideways scroll; the bar takes more rows instead. So it steps down a ladder until
+   * nothing touches, measured after every render and every window resize, before the frame is
+   * painted:
+   *   0  one row, as before
+   *   1  the step tabs on a row of their own under it
+   *   2  the first row keeps the name and the acts (undo, redo, the journal's word, the fit,
+   *      Download, Send, Save); the quiet buttons (the app's extras, Versions, Dark mode) take a
+   *      third row under the tabs
+   *   3  and every row may wrap, the name and its chip on a row of their own: the last step
+   * The DOM follows the rows, so Tab walks the bar in the order it reads. S.topCrowded(header)
+   * is the test the ladder climbs by. */
+  S.TOP_LAST = 3;
+  var seen = function (el) {
+    var r = el && typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    return r && r.width > 0 && r.height > 0 ? r : null;
   };
+  var meets = function (a, b) { return a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5; };
+  // crowded: something past the bar's edge, two of its pieces touching, a piece out of its group,
+  // words cut short (a chip's ellipsis, a button narrower than its words; an input scrolls), or,
+  // below the last step, a row that had to wrap
+  S.topCrowded = function (el) {
+    var box = seen(el), i, j;
+    if (!box || !el.children) return false;
+    if (el.scrollWidth > el.clientWidth + 1) return true;
+    var last = /\bst-top-wrap\b/.test(el.className), items = [], first = null;
+    for (i = 0; i < el.children.length; i++) {
+      var g = el.children[i], gr = seen(g);
+      if (!gr) continue;
+      // the first row is one line: the name and every button but the tabs and the quiet row
+      if (!last && g.tagName !== 'NAV' && !/\bst-quiet\b/.test(g.className)) {
+        if (first === null) first = gr; else if (gr.top >= first.bottom - 2) return true;
+      }
+      if (g.tagName === 'NAV' || !/\bst-(crumb|acts|quiet)\b/.test(g.className)) { items.push({ el: g, r: gr }); continue; }
+      // a group (the crumb, the acts, the quiet row): its pieces stay inside it, on one line
+      var top = null;
+      for (j = 0; j < g.children.length; j++) {
+        var k = g.children[j], kr = seen(k);
+        if (!kr) continue;
+        if (kr.left < gr.left - 1 || kr.right > gr.right + 1) return true;
+        if (!last) { if (top === null) top = kr; else if (kr.top >= top.bottom - 2) return true; }
+        items.push({ el: k, r: kr });
+      }
+    }
+    for (i = 0; i < items.length; i++) {
+      var a = items[i];
+      if (a.r.left < box.left - 1 || a.r.right > box.right + 1) return true;
+      if (a.el.tagName !== 'INPUT' && a.el.tagName !== 'NAV' && a.el.scrollWidth > a.el.clientWidth + 1) return true;
+      var tx = a.el.querySelector && a.el.querySelector('.st-state-txt');
+      if (tx && tx.scrollWidth > tx.clientWidth + 1) return true;
+      for (j = i + 1; j < items.length; j++) if (meets(a.r, items[j].r)) return true;
+    }
+    return false;
+  };
+  S.TopBar = function (p) {
+    var R = root.React, bar = R.useRef(null), lvS = R.useState(0), tickS = R.useState(0);
+    var lv = typeof lvS[0] === 'number' ? lvS[0] : 0;
+    R.useLayoutEffect(function () {
+      if (lv < S.TOP_LAST && S.topCrowded(bar.current)) lvS[1](lv + 1);
+    });
+    R.useEffect(function () {
+      if (typeof root.addEventListener !== 'function') return undefined;
+      // a new window width climbs the ladder again from one row; flushSync keeps the whole climb
+      // inside the frame the resize paints, so no frame shows the bar crowded
+      var wide = root.innerWidth, live = true;
+      var again = function () { if (live) { lvS[1](0); tickS[1](function (n) { return n + 1; }); } };
+      var onSize = function () {
+        if (root.innerWidth === wide) return;
+        wide = root.innerWidth;
+        if (root.ReactDOM && typeof root.ReactDOM.flushSync === 'function') root.ReactDOM.flushSync(again); else again();
+      };
+      root.addEventListener('resize', onSize);
+      // the web fonts landing after the first paint widen the words: measure once more then
+      var fonts = root.document && root.document.fonts;
+      if (fonts && fonts.ready && typeof fonts.ready.then === 'function') fonts.ready.then(again, function () {});
+      return function () { live = false; root.removeEventListener('resize', onSize); };
+    }, []);
+    return topBarAt(p, lv, bar);
+  };
+  function topBarAt(p, lv, bar) {
+    var nm = p.name || null, fit = p.fit || null, pr = p.primary || null, sv = p.save || null;
+    var crumb = h('div', { key: 'crumb', className: 'st-crumb' },
+      p.back ? h('button', { className: 'ui-ghost', onClick: p.back, title: p.backTip || W('studio.back') }, '←') : null,
+      h('span', { className: 'ui-mut' }, p.crumb || ''), nm ? h('span', { className: 'ui-mut' }, '/') : null,
+      nm ? h('input', { className: 'st-name', type: 'text', value: nm.value, placeholder: nm.placeholder, title: nm.title, onChange: nm.onChange, 'aria-label': nm.label || nm.placeholder }) : null,
+      p.lock ? h('span', { className: 'st-lockchip', title: p.lock.tip || '' }, p.lock.label) : null,
+      p.state ? h(S.SaveState, p.state) : null);
+    // N1 (v1.9.4, owner): no Go to menu of the steps any more: parts are added in the left pane
+    // and edited in the right one. An app with no list of its own keeps its step tabs here.
+    var steps = list(p.steps), tabs = h('nav', { key: 'steps', className: 'st-steps' }, steps.map(function (t, i) {
+      return h('button', { key: i, className: t.cls || '', onClick: t.pick, title: t.tip || '' }, t.label);
+    }));
+    var undo = p.undo ? h('button', { key: 'undo', className: 'ui-ghost st-sm', onClick: p.undo.on, title: p.undo.tip, style: { opacity: p.undo.op } }, '↶') : null;
+    var redo = p.redo ? h('button', { key: 'redo', className: 'ui-ghost st-sm', onClick: p.redo.on, title: p.redo.tip, style: { opacity: p.redo.op } }, '↷') : null;
+    var extra = list(p.extra).map(function (x, i) { return h('button', { key: 'x' + i, className: 'ui-ghost st-sm', onClick: x.on, title: x.title || '' }, x.label); });
+    // the journal's word on unsaved work (clock-bench-phase1 §3.6): pressing a failing one retries
+    var saved = p.saved ? h('button', { key: 'saved', className: 'ui-ghost st-sm st-saved', onClick: p.saved.on || undefined, title: p.saved.text + (p.saved.tip ? ' — ' + p.saved.tip : ''), 'aria-live': 'polite',
+      style: { color: p.saved.warn ? 'var(--warn)' : 'var(--mut)', maxWidth: '24em', overflow: 'hidden', textOverflow: 'ellipsis' } }, p.saved.text) : null;
+    var fitB = fit ? h(FitButton, { key: 'fit', fit: fit }) : null, theme = h(S.ThemeSwitch, { key: 'theme' });
+    // K3 (v1.9.4): the main act's secondary (the hub's Download beside its Send)
+    var second = p.secondary ? h('button', { key: 'second', className: 'ui-ghost st-alt', onClick: p.secondary.on, title: p.secondary.title || '' }, p.secondary.label) : null;
+    // with a Save in the bar (the save flow), Save is the bar's one primary and Send sits beside it
+    var main = pr ? h('button', { key: 'main', className: sv ? 'st-main' : 'ui-primary', onClick: pr.on, title: pr.title || '', 'aria-haspopup': pr.popup ? 'dialog' : undefined, 'aria-expanded': pr.popup ? (pr.open ? 'true' : 'false') : undefined }, pr.label) : null;
+    var vers = p.versions ? h('button', { key: 'vers', className: 'st-vbtn', onClick: p.versions.on, title: p.versions.tip || '', 'aria-haspopup': 'dialog' }, p.versions.label) : null;
+    var save = sv ? h(SaveSplit, Object.assign({ key: 'save' }, sv)) : null;
+    // levels 0 and 1: the bar as it always read, the tabs after the crumb or on their own row
+    if (lv < 2) return h('header', { className: lv ? 'st-top st-top-rows' : 'st-top', ref: bar },
+      [crumb].concat(lv ? [] : [tabs], [undo, redo], extra, [saved, fitB, theme, second, main, vers, save], lv && steps.length ? [tabs] : []));
+    // levels 2 and 3: the name and the acts, the tabs, the quiet buttons
+    var quiet = extra.concat([vers, theme]);
+    return h('header', { className: 'st-top st-top-rows st-top-split' + (lv >= 3 ? ' st-top-wrap' : ''), ref: bar },
+      crumb, h('div', { key: 'acts', className: 'st-acts' }, undo, redo, saved, fitB, second, main, save),
+      steps.length ? tabs : null, h('div', { key: 'quiet', className: 'st-quiet' }, quiet));
+  }
 
   S.Pane = function (p) { return h('aside', { className: cx('st-side', p.side === 'right' ? 'st-right' : 'st-left'), onClickCapture: p.onClickCapture }, p.children); };
   S.Stage = function (p) { return h('main', { className: 'st-stage' }, p.children); };

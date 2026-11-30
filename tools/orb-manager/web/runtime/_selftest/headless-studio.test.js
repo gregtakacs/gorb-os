@@ -59,6 +59,33 @@ Object.defineProperty(global, 'fn', { get: mkfn });
   ok(text(by(t, 'div', 'st-fit')[0]) === 'Fits · 15 fps' && btns[btns.length - 1].props.onClick === send && text(btns[btns.length - 1]) === 'Send to orb', 'the fit dot, and the primary action last');
   const bare = render(S.TopBar, { crumb: 'Radar' });
   ok(!by(bare, 'button').length && !by(bare, 'input').length, 'a bare top bar draws only its crumb and steps');
+  // the bar's room (v1.9.16, owner): crowded, it takes rows, never hides a control. A level is the
+  // bar's own state (STATE.next stands in for the measure that climbed to it)
+  const full = { back, crumb: 'Weather', name: { value: 'Sectional', placeholder: 'Untitled', onChange: name },
+    steps: [{ label: 'Start', pick: fn }, { label: 'Ground', cls: 'on', pick: fn }], undo: { on: undo, tip: 'Undo', op: 1 }, redo: { on: fn, tip: 'Redo', op: 1 },
+    extra: [{ label: 'Start over…', on: fn }], fit: { dot: '#3fb950', text: 'Fits', tip: 't' }, secondary: { label: 'Download', on: fn },
+    primary: { label: 'Send', on: send }, versions: { label: 'Versions', on: fn }, save: { label: 'Save', on: fn, menu: [] } };
+  const words = (n) => by(n, 'button').map(text).filter(Boolean).sort().join();
+  const at = (lv) => { STATE.next = lv; const r = render(S.TopBar, full); STATE.next = undefined; return r; };
+  const kids = (n) => n.kids.map((k) => (k.type === 'nav' ? 'tabs' : String(k.props.className || k.type).split(' ')[0]));
+  ok(kids(at(1)).indexOf('tabs') === kids(at(1)).length - 1 && /\bst-top-rows\b/.test(at(1).props.className), 'level 1: the tabs move to their own row, last in the bar', kids(at(1)).join());
+  ok(kids(at(2)).join() === 'st-crumb,st-acts,tabs,st-quiet', 'level 2: the name and the acts, then the tabs, then the quiet buttons', kids(at(2)).join());
+  const acts = by(at(2), 'div', 'st-acts')[0], quiet = by(at(2), 'div', 'st-quiet')[0];
+  ok(['Download', 'Send', 'Save'].every((w) => words(acts).includes(w)) && ['Start over…', 'Versions'].every((w) => words(quiet).includes(w)),
+    'Save, Send and Download stay with the name; the extras and Versions go under the tabs', words(acts) + ' / ' + words(quiet));
+  ok([0, 1, 2, 3].every((lv) => words(at(lv)) === words(at(0))), 'every level draws every control: nothing is hidden or put in a menu');
+  ok(/\bst-top-wrap\b/.test(at(3).props.className) && !/\bst-top-wrap\b/.test(at(2).props.className), 'level 3, the last, lets the rows wrap');
+  ok(at(true).props.className === 'st-top', 'a state that is not a level is level 0');
+  // S.topCrowded reads rects: two pieces that meet, a piece out of the bar, a word cut short
+  const el = (cls, l, r, kidz, more) => Object.assign({ className: cls, tagName: 'DIV', scrollWidth: r - l, clientWidth: r - l, children: kidz || [],
+    getBoundingClientRect: () => ({ left: l, right: r, top: 0, bottom: 30, width: r - l, height: 30 }), querySelector: () => null }, more || {});
+  const barOf = (kidz) => el('st-top', 0, 1000, kidz);
+  ok(S.topCrowded(barOf([el('st-crumb', 0, 300, [el('', 0, 100), el('', 110, 300)]), el('', 320, 400)])) === false, 'apart, the bar is not crowded');
+  ok(S.topCrowded(barOf([el('st-crumb', 0, 300, [el('', 0, 100), el('', 110, 300)]), el('', 290, 400)])) === true, 'a button over the crumb is crowded');
+  ok(S.topCrowded(barOf([el('st-crumb', 0, 300, [el('', 0, 100), el('', 110, 360)]), el('', 380, 400)])) === true, 'a crumb piece spilling out of the crumb is crowded');
+  ok(S.topCrowded(barOf([el('', 0, 100), el('', 900, 1010)])) === true, 'a piece past the bar’s edge is crowded');
+  ok(S.topCrowded(barOf([el('', 0, 100, [], { scrollWidth: 140 })])) === true, 'a word cut short is crowded');
+  ok(S.topCrowded(null) === false, 'no bar, nothing to measure');
   // N1 (v1.9.4, owner): the bar has no Go to menu: a goTo prop draws nothing (the list on the left
   // reaches every step, and its last row is Render)
   const gt = render(S.TopBar, { crumb: 'Clock', goTo: { label: 'Go to', tip: 'Jump', value: 'dial', opts: [{ v: 'dial', label: 'Dial' }], pick: () => {} } });

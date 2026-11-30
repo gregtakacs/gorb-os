@@ -5,8 +5,8 @@
    orb's whatever the page (the literal-colour lint in headless-studio.test.js keeps it that way).
    The classes were the clock editor's (D43 §4.2) before K6 moved them here. */
 html,body{height:100%;overflow:hidden}
-.st{height:100vh;display:grid;grid-template-rows:48px minmax(0,1fr);grid-template-columns:296px minmax(0,1fr) 384px}
-.st-top{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--card);min-width:0}
+.st{height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:296px minmax(0,1fr) 384px}
+.st-top{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:0 12px;min-height:48px;border-bottom:1px solid var(--line);background:var(--card);min-width:0}
 .st-crumb{display:flex;align-items:center;gap:7px;min-width:0;flex:0 1 auto}
 .st-crumb>span{white-space:nowrap}
 .st-name{font:600 15px var(--display)!important;letter-spacing:-.01em;width:180px!important;background:none!important;border-color:transparent!important;padding:3px 6px!important}
@@ -16,6 +16,22 @@ html,body{height:100%;overflow:hidden}
 .st-steps>button:hover{color:var(--fg)}
 .st-steps>button.on{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
 .st-steps>button:focus-visible{outline-offset:-2px}
+/* the bar's room (v1.9.16, studio.js S.TopBar): nothing is hidden, the bar takes rows instead.
+   rows: the tabs on a row of their own under the name and the buttons. split: the name and the
+   acts, then the tabs, then the quiet buttons. wrap: the last step, where any row may wrap. */
+.st-top-rows{flex-wrap:wrap;align-content:flex-start;padding:7px 12px 0;row-gap:7px}
+.st-top-rows>.st-steps{flex:1 1 100%;margin:0 -12px;padding:0 12px;height:36px;border-top:1px solid var(--line);justify-content:center}
+.st-top-rows>.st-crumb{min-height:32px}
+.st-top-rows:not(.st-top-split)>.st-crumb{margin-right:auto}
+.st-acts,.st-quiet{display:flex;align-items:center;gap:10px}
+.st-acts{margin-left:auto;flex:none}
+.st-quiet{flex:1 1 100%;justify-content:flex-end;padding-bottom:7px}
+.st-top-split>.st-steps{border-bottom:1px solid var(--line)}
+.st-top-wrap>.st-crumb{flex:1 1 100%;flex-wrap:wrap;row-gap:6px}
+.st-top-wrap>.st-acts{flex:1 1 auto;flex-wrap:wrap;justify-content:flex-end;row-gap:6px}
+.st-top-wrap>.st-quiet{flex-wrap:wrap;row-gap:6px}
+.st-top-wrap>.st-steps{flex-wrap:wrap;height:auto}
+.st-top-wrap>.st-steps>button{height:34px}
 /* nav 'list': the steps as a compact Go to menu, the list doing the navigating (change 7) */
 .st-fit-go{grid-column:1/-1;margin-top:4px}
 .st-fit{display:flex;align-items:center;gap:6px;color:var(--mut);font-size:12px;white-space:nowrap;cursor:default}

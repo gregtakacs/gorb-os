@@ -135,7 +135,8 @@ jobs:
             tools/orb-manager/internal/firmware/bundle/orb-firmware.zip)
           [ -z "$tracked" ] || { echo "::error::the tree tracks built files in the embed paths: $tracked"; exit 1; }
           shopt -s nullglob
-          left=(tools/orb-manager/apps/*.orbapp tools/orb-manager/themes/*.orbtheme tools/orb-manager/internal/firmware/bundle/orb-firmware.zip)
+          # nullglob drops a pattern that matches nothing, never a plain path: the bundle is a pattern too
+          left=(tools/orb-manager/apps/*.orbapp tools/orb-manager/themes/*.orbtheme tools/orb-manager/internal/firmware/bundle/orb-firmware.zi[p])
           [ "${#left[@]}" -eq 0 ] || { echo "::error::the checkout carries files in the embed paths: ${left[*]}"; exit 1; }
       # make_trusted_keys.py and orbsign.py need cryptography; this job holds no secret.
       - name: A Python with cryptography

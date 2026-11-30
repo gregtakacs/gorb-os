@@ -90,7 +90,6 @@
 {"text":"/api/v1/sd/delete?id=","whole":false},
 {"text":"/api/v1/sd/ls?path=","whole":false},
 {"text":"/api/v1/sd/mkdir?path=","whole":false},
-{"text":"/api/v1/sd/preview","whole":true},
 {"text":"/api/v1/sd/preview?thumb=4&id=","whole":false},
 {"text":"/api/v1/sd/rm?path=","whole":false},
 {"text":"/api/v1/sd/write?overwrite=1&path=","whole":false},

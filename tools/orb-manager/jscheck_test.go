@@ -1096,3 +1096,43 @@ func jsTopLevelName(src string, at int) string {
 	}
 	return name
 }
+
+// A dialog's backdrop closes it only for a press that starts on the backdrop (owner 2026-11-30:
+// the setup dialog closed while he selected into its location field: a mousedown in the field
+// and a mouseup outside reach the backdrop as a click on it). Every backdrop click handler goes
+// through scrimClick, which remembers where the press began; none compares e.target alone.
+func TestBackdropsCloseOnlyOnAPressThatStartsThere(t *testing.T) {
+	js := readAppJS(t)
+	if !strings.Contains(js, "function scrimClick(e, mask) { return e.target === mask && pressStart === mask; }") {
+		t.Fatal("scrimClick is gone or no longer asks where the press began")
+	}
+	bare := regexp.MustCompile(`addEventListener\("click", \(e\) => \{ if \(e\.target === \$\("#[a-z]+-mask"\)\)`)
+	if m := bare.FindAllString(js, -1); len(m) > 0 {
+		t.Errorf("%d backdrop handler(s) close on e.target alone: %q", len(m), m)
+	}
+	if n := strings.Count(js, `-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#`); n < 6 {
+		t.Errorf("%d backdrop handlers go through scrimClick, want every one (6)", n)
+	}
+	if !strings.Contains(js, `!(e.target instanceof HTMLInputElement)) closeJoinDialog()`) {
+		t.Error("Escape typed in a setup field throws the half-filled setup away again")
+	}
+}
+
+// The join dialog's exits put the flash panel away WITH its mask (owner 2026-11-30: after Done on a
+// finished setup the empty mask stayed, greying the page and eating every click). No line hides the
+// panel alone.
+func TestJoinExitsHideTheFlashMaskToo(t *testing.T) {
+	js := readAppJS(t)
+	if !strings.Contains(js, `function fpHide() { $("#ob-flashpanel").hidden = true; $("#ob-flashmask").hidden = true; }`) {
+		t.Fatal("fpHide no longer hides the panel and its mask together")
+	}
+	if strings.Contains(js, `$("#ob-flashpanel").hidden = true;`) && !strings.Contains(js, `function fpHide() { $("#ob-flashpanel").hidden = true;`) {
+		t.Error("a line hides the flash panel without its mask")
+	}
+	if n := strings.Count(js, `$("#ob-flashpanel").hidden = true`); n != 1 {
+		t.Errorf("%d places hide the flash panel; only fpHide may", n)
+	}
+	if !strings.Contains(js, `$("#ob-close").onclick = () => { closeJoinDialog(); fpHide(); pullFound(); };`) {
+		t.Error("Done no longer puts the flash panel and its mask away")
+	}
+}

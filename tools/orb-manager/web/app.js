@@ -329,7 +329,15 @@ function openNewOrbDialog() {
 }
 $("#mn-add").onclick = (e) => { e.preventDefault(); openNewOrbDialog(); };
 $("#no-close").onclick = closeNewOrbDialog;
-$("#no-mask").addEventListener("click", (e) => { if (e.target === $("#no-mask")) closeNewOrbDialog(); });
+// A dialog's backdrop closes it only when the press both starts AND ends on the backdrop. A
+// click whose mousedown was inside the dialog (selecting text in a field, a drag that ends a
+// little outside) reaches the backdrop as a click on it too, and closed the setup dialog
+// mid-typing (owner, 2026-11-30: the location field). pressStart is where the last press began.
+let pressStart = null;
+document.addEventListener("pointerdown", (e) => { pressStart = e.target; }, true);
+function scrimClick(e, mask) { return e.target === mask && pressStart === mask; }
+
+$("#no-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#no-mask"))) closeNewOrbDialog(); });
 function closeNewOrbDialog() {
   // A running flash keeps going even when the dialog closes — the hub owns the
   // wire, not this frame — but Cancel is the door that stops it. Closing while
@@ -661,7 +669,7 @@ let ffUploadOpen = false;
 function ffDismiss() { $("#ff-mask").hidden = true; }
 function ffCancelLabel() { $("#ff-cancel").textContent = (ffUploadOpen ? W("hub.page.close") : W("hub.page.cancel")); }
 $("#ff-cancel").onclick = ffDismiss;
-$("#ff-mask").addEventListener("click", (e) => { if (e.target === $("#ff-mask")) ffDismiss(); });
+$("#ff-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#ff-mask"))) ffDismiss(); });
 $("#ff-pick").onclick = () => $("#ob-fwfile").click();
 document.querySelectorAll('input[name="ff-src"]').forEach((r) => {
   r.onchange = () => {
@@ -891,6 +899,10 @@ function fpOpen() {
   $("#ob-bar").classList.remove("sweep");
 }
 function fpClose() { if (!fpBusy) $("#ob-flashmask").hidden = true; }
+// fpHide puts the panel AND its mask away for the join dialog's exits (Open orb, Done): hiding the
+// panel alone left the empty mask greying the page and eating every click (owner 2026-11-30, after
+// Done on a finished setup), the twin of the 11-06 open that showed only the mask.
+function fpHide() { $("#ob-flashpanel").hidden = true; $("#ob-flashmask").hidden = true; }
 $("#fp-close").onclick = fpClose;
 // fpBusy holds the panel open while an install or a push runs: the run is not over until
 // the orb is back, and a panel closed halfway leaves the owner a page that says nothing
@@ -1403,7 +1415,7 @@ $("#ob-go").onclick = async () => {
 // lets the human walk. rtClose is declared by tabs.js, which classic scripts
 // publish on the global object; the guard is for a page served half-migrated.
 $("#rt-cancel").onclick = () => rtDismissed();
-$("#rt-mask").addEventListener("click", (e) => { if (e.target === $("#rt-mask")) rtDismissed(); });
+$("#rt-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#rt-mask"))) rtDismissed(); });
 function rtDismissed() {
   if (typeof window.rtClose === "function") {
     window.rtClose();
@@ -1505,7 +1517,7 @@ $("#fj-cancel").onclick = closeForgetDialog;
 // The same three exits the join dialog answers to: the named button, the backdrop,
 // and Escape. All three stand down while a write is in flight, which is what
 // closeForgetDialog's own guard is for.
-$("#fj-mask").addEventListener("click", (e) => { if (e.target === $("#fj-mask")) closeForgetDialog(); });
+$("#fj-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#fj-mask"))) closeForgetDialog(); });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#fj-mask").hidden) closeForgetDialog();
 });
@@ -2453,7 +2465,7 @@ $("#ob-rejoin").onclick = () => {
 $("#ob-manage").onclick = async () => {
   if (seedGuard()) return;
   closeJoinDialog();
-  $("#ob-flashpanel").hidden = true;
+  fpHide();
   // The address this join was told about is a lease, not an identity, and the ladder this
   // panel just watched reboots the board twice on the way through (the theme lands with a
   // device reboot, D32). A DHCP renew during that window moves the address and leaves the
@@ -2483,7 +2495,7 @@ $("#ob-manage").onclick = async () => {
 // operator somewhere — onto the orb's page, or back into the network form. The
 // wait and the form keep their backdrop and Escape exits; the done panel covered
 // the whole dialog in buttons, so closing it had to be one of them.
-$("#ob-close").onclick = () => { closeJoinDialog(); $("#ob-flashpanel").hidden = true; pullFound(); };
+$("#ob-close").onclick = () => { closeJoinDialog(); fpHide(); pullFound(); };
 
 // populateSerialNetworks fills the wired-provision door's scan list and the
 // two standing answers that ride beside it in the same dropdown: a typed name
@@ -2622,9 +2634,11 @@ async function setJoinHome(ip) {
 // joins it — and the next flash reopens this same frame for it or for any
 // other. The boot wait keeps its exits through the backdrop and Escape.
 $("#wj-cancel").onclick = closeJoinDialog;
-$("#wj-mask").addEventListener("click", (e) => { if (e.target === $("#wj-mask")) closeJoinDialog(); });
+$("#wj-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#wj-mask"))) closeJoinDialog(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#wj-mask").hidden) closeJoinDialog();
+  // Escape from inside a field (closing a field's suggestions, or a reflex mid-typing) does not
+  // throw away a half-filled setup; from anywhere else in the dialog it still closes it.
+  if (e.key === "Escape" && !$("#wj-mask").hidden && !(e.target instanceof HTMLInputElement)) closeJoinDialog();
 });
 
 // seedGuard answers the one question every exit from the provisioning window now asks: is a
@@ -5541,7 +5555,7 @@ function openDialog() {
 function closeDialog() { $("#ad-mask").hidden = true; }
 $("#ad-open").onclick = openDialog;
 $("#ad-cancel").onclick = closeDialog;
-$("#ad-mask").addEventListener("click", (e) => { if (e.target === $("#ad-mask")) closeDialog(); });
+$("#ad-mask").addEventListener("click", (e) => { if (scrimClick(e, $("#ad-mask"))) closeDialog(); });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#ad-mask").hidden) closeDialog();
 });
@@ -5618,7 +5632,7 @@ function askConfirm(spec) {
         ev.preventDefault(); settle(false);
       }
     }
-    function onScrim(ev) { if (ev.target === mask) settle(false); }
+    function onScrim(ev) { if (scrimClick(ev, mask)) settle(false); }
     askOpen = settle;
     ok.onclick = () => settle(true);
     no.onclick = () => settle(false);

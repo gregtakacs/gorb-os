@@ -576,12 +576,33 @@ Object.defineProperty(global, 'fn', { get: mkfn });
     const win = { document: { documentElement: { setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; } } },
       localStorage: storage, location: { search: o.search || '' }, URLSearchParams,
       addEventListener: (t, f) => { if (t === 'message') listeners.push(f); } };
+    // the computer's setting: o.dark undefined = a browser with no matchMedia (as before)
+    const mql = [], mq = { matches: !!o.dark, addEventListener: (t, f) => { if (t === 'change') mql.push(f); } };
+    if (o.dark !== undefined) win.matchMedia = () => mq;
     win.parent = o.framed ? parent : win;
     vm.runInNewContext(WORDS_JS + '\n' + THEME_JS, { window: win, globalThis: win, URLSearchParams, Intl });
-    return { win, T: win.OrbUI.theme, attrs, store, posted, parent, send: (ev) => listeners.forEach((f) => f(ev)) };
+    return { win, T: win.OrbUI.theme, attrs, store, posted, parent, send: (ev) => listeners.forEach((f) => f(ev)),
+      sys: (d) => { mq.matches = d; mql.forEach((f) => f({ matches: d })); } };
   };
+  // W5 (owner 2026-11-30): System until chosen
+  const sd = page({ dark: true });
+  ok(sd.T.get() === 'dark' && sd.attrs['data-theme'] === 'dark' && !('orb.ui.theme' in sd.store),
+    'theme.js: with nothing chosen it opens as the computer is (dark here) and stores nothing');
+  let sdSeen = [];
+  sd.T.on((t) => sdSeen.push(t));
+  sd.sys(false);
+  ok(sd.T.get() === 'light' && !('data-theme' in sd.attrs) && sdSeen.join() === 'light' && !('orb.ui.theme' in sd.store),
+    'theme.js: following the computer, a change of its setting moves the page and stores nothing');
+  sd.T.toggle();
+  sd.sys(false); sd.sys(true);
+  ok(sd.T.get() === 'dark' && sd.store['orb.ui.theme'] === 'dark' && sdSeen.join() === 'light,dark',
+    'theme.js: once the switch is used, the choice holds and the computer no longer moves it');
+  const sk = page({ dark: true, store: { 'orb.ui.theme': 'light' } });
+  sk.sys(true);
+  ok(sk.T.get() === 'light', 'theme.js: a remembered choice wins over the computer');
+  ok(page({ dark: false }).T.get() === 'light', 'theme.js: a light computer opens light');
   const a = page();
-  ok(a.T.get() === 'light' && !('data-theme' in a.attrs) && a.T.label() === 'Dark mode', 'theme.js: light unless chosen, and the switch offers Dark mode');
+  ok(a.T.get() === 'light' && !('data-theme' in a.attrs) && a.T.label() === 'Dark mode', 'theme.js: with no matchMedia and nothing chosen it shows light, and the switch offers Dark mode');
   a.T.toggle();
   ok(a.T.get() === 'dark' && a.attrs['data-theme'] === 'dark' && a.store['orb.ui.theme'] === 'dark' && a.T.label() === 'Light mode' && !a.posted.length,
     'theme.js: the switch sets data-theme on the root and remembers it per browser; a top-level page posts nothing');

@@ -447,7 +447,11 @@ static void take_wake(const orb_reach_verdict_t *v)
     printf("%s\n", s_line);
     if (x == X_HELD) { bump(&s_st.closes); close_all(); return; }
     if (x != X_DONE) { fail_once("the work fetch after a wake failed"); return; }
-    if (v->reason[0]) snprintf(s_echo, sizeof s_echo, "%s", v->reason);   /* wake 2b: obeyed, echoed */
+    if (v->reason[0]) {                              /* wake 2b: obeyed, echoed (the studio task reads it) */
+        lock();
+        snprintf(s_echo, sizeof s_echo, "%s", v->reason);
+        unlock();
+    }
     if (s_resp.close) close_all();
     /* 204: nothing waits. A 200 that only ends a session (end: true) needs none; any other 200
      * (deliveries, a name, a move) is Studio Mode's to take, on its own connection. */
@@ -661,13 +665,20 @@ void orb_reach_nvs_on_radio(void)
 bool orb_reach_wake_echo(char *out, size_t cap)
 {
     if (!out || !cap) return false;
+    out[0] = '\0';
+    if (!s_mu) return false;
+    lock();
     snprintf(out, cap, "%s", s_echo);
+    unlock();
     return out[0] != '\0';
 }
 
 void orb_reach_wake_echo_sent(const char *word)
 {
-    if (word && !strcmp(word, s_echo)) s_echo[0] = '\0';
+    if (!word || !s_mu) return;
+    lock();
+    if (!strcmp(word, s_echo)) s_echo[0] = '\0';   /* a newer wake since the read stays owed */
+    unlock();
 }
 
 void orb_reach_hold(uint32_t who)

@@ -806,7 +806,13 @@ def lints(files):
     wk = fn_body(glue, "static void take_wake(const orb_reach_verdict_t *v)")
     ck("echo: only a wake the orb obeyed (its work fetch answered) is echoed",
        -1 < wk.find('if (x != X_DONE) { fail_once("the work fetch after a wake failed"); return; }') <
-       wk.find("if (v->reason[0]) snprintf(s_echo, sizeof s_echo, \"%s\", v->reason);"))
+       wk.find("if (v->reason[0]) {"))
+    # The radio task writes the echo and the studio task reads and clears it: all three under s_mu.
+    ck("echo: written, read and cleared under the module's lock (two tasks share it)",
+       "lock();\n        snprintf(s_echo, sizeof s_echo, \"%s\", v->reason);\n        unlock();" in wk and
+       all("lock();" in fn_body(glue, sig) and "unlock();" in fn_body(glue, sig) for sig in (
+           "bool orb_reach_wake_echo(char *out, size_t cap)",
+           "void orb_reach_wake_echo_sent(const char *word)")))
     hof = fn_body(studio, "static void holds_of(orb_studio_holds_t *h, bool themes)")
     ci = fn_body(studio, "static void checkin(void)")
     ck("studio: both bodies get the switch's real value (holds_of, which the session and the check-in gather with)",

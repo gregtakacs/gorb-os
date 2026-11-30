@@ -47,7 +47,7 @@ BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # so every stage of a run shares this one writable dir under the host's uid.
 BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
-.PHONY: embeds dev check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-editor-clock check-editor-hub check-editor-rest check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
+.PHONY: embeds dev check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-editor-clock check-editor-hub check-editor-parity check-editor-text check-editor-rest check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 
 ## check fills the embeds first (build outputs since the release flow: make embeds), then runs
 ## every gate over them; CI's jobs call the same gates on the shelf/firmware jobs' artifacts.
@@ -145,9 +145,9 @@ check-hub:
 	$(MAKE) -C tools/orb-manager check
 
 ## check-editor: the clock editor's and the OS theme runtime's node suites
-check-editor: check-editor-clock check-editor-hub check-editor-rest
+check-editor: check-editor-clock check-editor-hub check-editor-parity check-editor-text check-editor-rest
 
-## check-editor-clock / -hub / -rest: check-editor's three parts, which CI runs as parallel jobs
+## check-editor-clock / -hub / -parity / -text / -rest: check-editor's five parts, which CI runs as parallel jobs (CI timings 2026-11-30: parity ~9.5 min, the runtime suite in rest ~4.5 min, the text snapshots 3+ min)
 check-editor-clock:
 	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
 	cd apps/clock/editor/_selftest && $(NODE) headless-test.js
@@ -157,12 +157,25 @@ check-editor-hub:
 	@# the same clock suite under an explicit host description: kind "hub" must change nothing
 	cd apps/clock/editor/_selftest && GORB_HOST='{"kind":"hub"}' NODE_OPTIONS="--require=$(CURDIR)/tools/orb-manager/web/runtime/_selftest/gorb-host-preload.js" $(NODE) headless-test.js
 
-check-editor-rest:
+check-editor-parity:
 	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
 	@# the bake as the orb shows it, against the editor's own picture: the hosted editor bakes
 	@# through the migration runner, and the theme painted as the orb paints it must match the
 	@# engine's render at 10:10:30 (whole-dial and hand pictures, drawn hands, the shelf's Skeleton)
 	cd apps/clock/editor/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) bake-parity.js --scramble
+
+check-editor-text:
+	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
+	@# the words moved into files without changing a word: every text the kit's and the clock's
+	@# suites drew before the move (the kit list: captured at this line's pre-words merge, 259dc1b1) is drawn identically now
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check kit-text-before.json
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check $(CURDIR)/apps/clock/editor/_selftest/clock-text-before.json
+	@# and the orb's own two pages (words-all): every text settings.html and setup.html could show
+	@# before their words moved into main/net/words.en.json, shown by the pages the build makes
+	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) orb-page-text.js --check orb-page-text-before.json
+
+check-editor-rest:
+	@test -n "$(NODE)" || { echo 'no node on PATH (see BUILDING.md: the editor suites need node 20+)'; exit 1; }
 	@# the glass drawn in code (room, cracked, cracked-top): same seed same pixels, inside the round
 	@# screen, opacity in proportion, drawn within its bound and reused
 	cd apps/clock/editor/_selftest && $(NODE) glass-gen.js
@@ -200,13 +213,6 @@ check-editor-rest:
 	@# or Orb Manager's page (nor the orb's own two pages: {{key}} / W("key")) but the ones
 	@# words-literals-held.json names with their reason
 	$(NODE) tools/orb-manager/web/runtime/_selftest/words-literals.js
-	@# the words moved into files without changing a word: every text the kit's and the clock's
-	@# suites drew before the move (the kit list: captured at this line's pre-words merge, 259dc1b1) is drawn identically now
-	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check kit-text-before.json
-	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) text-snapshot.js --check $(CURDIR)/apps/clock/editor/_selftest/clock-text-before.json
-	@# and the orb's own two pages (words-all): every text settings.html and setup.html could show
-	@# before their words moved into main/net/words.en.json, shown by the pages the build makes
-	cd tools/orb-manager/web/runtime/_selftest && PY=$${PY:-$$(command -v $(PYTHON))} $(NODE) orb-page-text.js --check orb-page-text-before.json
 	@# the token set's lint (Clock Bench §4.5): both themes whole, colours that parse, text at 4.5:1
 	cd tools/orb-manager/web/runtime/_selftest && $(NODE) tokens-lint.js
 	@# the studio kit's own suite, node alone: the SVG rules' byte half, since node has no XML parser

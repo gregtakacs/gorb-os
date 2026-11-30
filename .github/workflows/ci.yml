@@ -233,12 +233,13 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    # check-editor's three parts in parallel (it ran 20 minutes in one job): the clock suite, the
-    # same suite as the hub's host, and the rest (runtime suites, text snapshots, flights, news)
+    # check-editor's five parts in parallel (it ran 20 minutes in one job): the clock suite, the
+    # same suite as the hub's host, the bake parity (~9.5 min alone), the three text snapshots,
+    # and the rest (the runtime suite, flights, news, the lints)
     strategy:
       fail-fast: false
       matrix:
-        part: [clock, hub, rest]
+        part: [clock, hub, parity, text, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

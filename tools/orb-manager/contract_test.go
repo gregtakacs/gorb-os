@@ -584,7 +584,9 @@ var hostUrlCall = regexp.MustCompile(`OrbTheme\.hostUrl\('(/[^'?]+)`)
 // The editor save flow (docs/specs/editor-save-design.md §2.4): the share lock is the site's alone,
 // so a `web` host is asked whether the design open is locked (/design/info) and unlocks it from
 // the editor (/design/lock, orb-os-net editor-save-site §2); a hub has neither door.
-var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true, "/theme/bake": true, "/design/info": true, "/design/lock": true}
+// Animated previews (docs/specs/motion-design.md §5): the motion strips go beside the bake, to
+// /theme/motion, on a `web` host only (session.js postMotion, behind postBake's host check).
+var siteOnly = map[string]bool{"/asset": true, "/assets": true, "/shared/bundle": true, "/theme/bake": true, "/theme/motion": true, "/design/info": true, "/design/lock": true}
 
 func TestEditorAPIContractCoversTheRuntime(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("web", "runtime", "theme@1", "session.js"))

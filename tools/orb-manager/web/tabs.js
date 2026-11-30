@@ -77,6 +77,11 @@ function showTab(name) {
 // previews, the store press, the refusal witnesses. This face only decides WHEN
 // the read happens — on a press, never on the Apps face's coattails.
 function themeOpen() {
+  // The theme library's directory under the list, in startup's own words, as the Apps face
+  // names the app library's (owner 2026-11-30). A hub that will not answer leaves the line off.
+  getJSON("/api/library").then((d) => {
+    if (typeof libWhere === "function") libWhere($("#th-where"), d, "themes");
+  }, () => {});
   return loadThemes(current.ip);
 }
 

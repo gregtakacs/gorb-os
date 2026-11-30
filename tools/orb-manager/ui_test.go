@@ -655,6 +655,12 @@ func TestThemeCardCaptionsSayWhatTheyDo(t *testing.T) {
 func TestThemesFaceFollowsTheAppsPattern(t *testing.T) {
 	app := readAppJS(t)
 	tabs := readWebFile(t, "tabs.js")
+	// owner 2026-11-30: the Themes face names where the theme library is, as Apps does for apps
+	page := readWebFile(t, "index.html")
+	if !strings.Contains(cardMarkup(page, "mn-themecard"), `id="th-where"`) ||
+		!strings.Contains(jsFuncBody(t, tabs, "function themeOpen()"), `libWhere($("#th-where"), d, "themes")`) {
+		t.Error("the Themes face does not say where the theme library is")
+	}
 	row := blockOf(t, app, "function themeRow")
 	for _, want := range []string{`use.textContent = "Activate"`, `del.textContent = "Remove from card"`} {
 		if !strings.Contains(row, want) {

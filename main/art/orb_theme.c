@@ -1353,6 +1353,9 @@ static const orb_file_src_t s_any_themes_src;   /* every app's themes: below */
  * must agree: an app asking about another app's theme is refused here, before the
  * card is touched, and the refusal words match the ones the id3 door uses for the
  * same defect on the clock's path. */
+static int card_open_verified_file3(const char *slug, const char *stem, const char *id,
+                                    orb_bundle3_hdr_t *o, uint32_t *file_size, const char **why);
+
 static int card_open_verified_slug3(const char *app_slug, const char *stem,
                                     orb_bundle3_hdr_t *o, uint32_t *file_size,
                                     const char **why)
@@ -1372,7 +1375,20 @@ static int card_open_verified_slug3(const char *app_slug, const char *stem,
      * it declared one, else the OS's shared one; an app that is not installed has
      * nowhere to wear a theme. */
     if (!orb_app_find_slug(app_slug)) { *why = "no installed app wears that theme"; return -1; }
-    const orb_file_src_t *src = orb_files_src(app_slug, "themes");
+    return card_open_verified_file3(slug, stem, id, o, file_size, why);
+}
+
+/* The file half of the lookup above, with no question about the app: the stem is proven to
+ * name a real, self-consistent file on the card (found by the walk, its header name hashing to
+ * its id), through the app's own source while it is installed and the shared one otherwise.
+ * The delete door stands on this alone (2026-11-30, Bronze): a theme whose app was removed still
+ * sits on the card, and its owner must be able to remove it; refusing it as "no such theme"
+ * left every such theme undeletable. `slug` and `id` are the stem's own halves. */
+static int card_open_verified_file3(const char *slug, const char *stem, const char *id,
+                                    orb_bundle3_hdr_t *o, uint32_t *file_size, const char **why)
+{
+    *why = NULL;
+    const orb_file_src_t *src = orb_app_find_slug(slug) ? orb_files_src(slug, "themes") : NULL;
     if (!src) src = &s_any_themes_src;
     if (orb_sd_ensure_mounted() != ESP_OK) { *why = orb_sd_why(); return -1; }
 
@@ -4207,8 +4223,16 @@ esp_err_t orb_theme_delete(const char *id, const char *next, bool *deactivating)
     if (orb_sd_ensure_mounted() != ESP_OK) return ESP_ERR_NOT_FOUND;
     orb_bundle3_hdr_t b3;
     uint32_t fsz = 0;
-    const int fd = card_open_verified_id3(id, &b3, &fsz, &w);
-    if (fd < 0) return ESP_ERR_NOT_FOUND;
+    /* The file alone, whether or not its app is still installed: an owner removes a removed
+     * app's themes too (2026-11-30). The refusal's reason goes to the log, the door's 404
+     * stays the door's. */
+    char vslug[ORB_BUNDLE_SLUG_MAX + 1], vid[THEME_ID_HEX + 1];
+    if (!theme_id_ok(id) || !theme_stem_split(id, vslug, sizeof vslug, vid, sizeof vid)) return ESP_ERR_NOT_FOUND;
+    const int fd = card_open_verified_file3(vslug, id, vid, &b3, &fsz, &w);
+    if (fd < 0) {
+        ESP_LOGW(TAG, "delete \"%s\": %s", id, w ? w : "refused");
+        return ESP_ERR_NOT_FOUND;
+    }
     card_close(fd);
 
     char path[ORB_SD_PATH_MAX];

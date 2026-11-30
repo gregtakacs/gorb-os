@@ -1089,7 +1089,7 @@ def naming_lint():
             body("theme_stem_split")):
         print("FAIL main/art/orb_theme.c: theme_stem_split() admits non-hex into the tail"); rc = 1
     CONSUMERS = ("scan_entry", "resolve3_entry", "card_open_verified_id3",
-                 "card_open_verified_slug3",
+                 "card_open_verified_slug3", "card_open_verified_file3",
                  "orb_theme_upload_end", "orb_theme_delete")
     for n in CONSUMERS:
         if n not in spans:
@@ -1101,6 +1101,7 @@ def naming_lint():
         if not any(k in seg for k in ("theme_id(", "theme_id_ok(", "theme_stem(",
                                       "theme_stem_split(",
                                       "card_open_verified_id3(", "card_open_verified_slug3(",
+                                      "card_open_verified_file3(",
                                       "card_check3(", "theme_file(")):
             print("FAIL main/art/orb_theme.c:%d: %s() touches a card theme without asking "
                   "theme_id()/theme_id_ok() what its name is" % (spans[n][0] + 1, n))
@@ -1109,15 +1110,20 @@ def naming_lint():
         print("FAIL resolve3_entry() is gone — nothing checks the card header against its id"); rc = 1
     elif "theme_id(" not in calls("resolve3_entry"):
         print("FAIL resolve3_entry() matches an entry without hashing its header name"); rc = 1
+    # 2026-11-30: the file half of the lookup moved into card_open_verified_file3 (the delete door
+    # stands on it alone); slug3 validates the id and hands over, file3 opens and re-hashes.
     if "card_open_verified_slug3" in spans:
-        seg = calls("card_open_verified_slug3")
-        opened = seg.find("card_open")
-        if "theme_id_ok(" not in seg:
+        if "theme_id_ok(" not in calls("card_open_verified_slug3"):
             print("FAIL card_open_verified_slug3() stops validating the id before it walks"); rc = 1
+    if "card_open_verified_file3" not in spans:
+        print("FAIL card_open_verified_file3() is gone — nothing opens and re-hashes a card theme"); rc = 1
+    else:
+        seg = calls("card_open_verified_file3")
+        opened = seg.find("card_open")
         if opened < 0 or seg.find("theme_id(", opened) < 0:
-            print("FAIL card_open_verified_slug3() no longer re-hashes the header AFTER opening"); rc = 1
+            print("FAIL card_open_verified_file3() no longer re-hashes the header AFTER opening"); rc = 1
         if not re.search(r"strcmp\s*\(\s*id2\s*,\s*id\s*\)\s*!=\s*0", seg):
-            print("FAIL card_open_verified_slug3() re-hashes without comparing to the id asked for"); rc = 1
+            print("FAIL card_open_verified_file3() re-hashes without comparing to the id asked for"); rc = 1
     if "scan_entry" in spans:
         if not re.search(r"strcmp\s*\(\s*bid\s*,\s*id\s*\)", calls("scan_entry")):
             print("FAIL scan_entry() lists a theme without checking the filename against the "
@@ -1129,6 +1135,38 @@ def naming_lint():
     if not rc:
         print("ok    card identity is one rule, applied by all %d FORMAT 3 consumers, "
               "verified on the walk and again on the open" % len(CONSUMERS))
+    return rc
+
+
+def delete_any_app_lint():
+    """An owner removes a removed app's themes too (Bronze, 2026-11-30: with Clock removed, every
+    clock theme answered "no such theme on the card", because orb_theme_delete resolved through
+    the lookup that refuses any theme whose app is not installed). Pinned on the text, as
+    naming_lint is (executing it needs FatFs): the delete reaches for the file-only lookup, and
+    that lookup asks nothing about the app, while the picker-side lookup still does."""
+    lines = _code_only(th_src).split("\n")
+    spans = {}
+    for name, a, b in _defs(lines):
+        spans.setdefault(name, (a, b))
+
+    def body(name):
+        a, b = spans.get(name, (0, -1))
+        return "\n".join(lines[a:b + 1])
+    rc = 0
+    dele, file3, slug3 = body("orb_theme_delete"), body("card_open_verified_file3"), body("card_open_verified_slug3")
+    for what, ok in (
+        ("orb_theme_delete resolves through card_open_verified_file3", "card_open_verified_file3(" in dele),
+        ("orb_theme_delete does not resolve through the app-gated lookups",
+         "card_open_verified_id3(" not in dele and "card_open_verified_slug3(" not in dele),
+        ("card_open_verified_file3 exists and never refuses on the app", bool(file3) and "orb_app_find_slug(" not in file3.replace("orb_app_find_slug(slug) ?", "")),
+        ("card_open_verified_file3 still proves the file: the walk and the name hash", "orb_files_walk(" in file3 and "theme_id(" in file3),
+        ("the picker-side lookup still needs the app installed", "orb_app_find_slug(" in slug3 and "card_open_verified_file3(" in slug3),
+    ):
+        if not ok:
+            print("FAIL delete_any_app_lint: %s" % what)
+            rc = 1
+    if rc == 0:
+        print("ok   delete_any_app_lint: the delete removes a removed app's themes; the file is still proven")
     return rc
 
 
@@ -1707,6 +1745,8 @@ if rc == 0:
     rc = naming_lint()
 if rc == 0:
     rc = install_lint()
+if rc == 0:
+    rc = delete_any_app_lint()
 sys.exit(rc)
 
 

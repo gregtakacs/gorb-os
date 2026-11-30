@@ -265,9 +265,9 @@ type setupReport struct {
 	Diag        struct {
 		SetupList bool `json:"setupList"`
 	} `json:"diag"`
-	Title       string   `json:"title"`
-	Watch       string   `json:"watch"`
-	Current     struct {
+	Title   string `json:"title"`
+	Watch   string `json:"watch"`
+	Current struct {
 		Name string `json:"name"`
 		MAC  string `json:"mac"`
 		IP   string `json:"ip"`
@@ -318,7 +318,7 @@ async function start(){
     return;
   }
   started=true;
-  openOrbByIP("127.0.0.1","`+setupTestMAC+`",{name:"Kitchen",ports:["`+setupTestPort+`"],fw:"v1.9.15"});
+  openOrbByIP("127.0.0.1","` + setupTestMAC + `",{name:"Kitchen",ports:["` + setupTestPort + `"],fw:"v1.9.15"});
   await new Promise(function(r){setTimeout(r,1500);});
   $("#mn-flashbtn").click();
   for(var j=0;j<50&&$("#ff-choices").hidden;j++)await new Promise(function(r){setTimeout(r,100);});

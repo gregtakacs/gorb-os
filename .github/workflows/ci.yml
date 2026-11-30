@@ -359,6 +359,13 @@ jobs:
         with:
           go-version-file: tools/orb-manager/go.mod
           cache: false
+      # The host suites that run the orb double (host_bench_sign, host_heap_soak, host_orbsdk_pair)
+      # build ./cmd/orbfake, which embeds the packed bundle (internal/firmware, //go:embed
+      # bundle/orb-firmware.zip, git-ignored): pack this job's own build here too. fw-build packs
+      # its own copy for the hub; this one is not uploaded.
+      - name: Pack the built-in bundle the orb double embeds
+        shell: bash
+        run: make -C tools/orb-manager firmware
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embeds

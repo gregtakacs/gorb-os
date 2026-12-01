@@ -65,6 +65,22 @@ newest published release (today v1.8.3, which predates the release flow and is r
    `skeleton.orbtheme` before `aaa-clock.orbtheme`; the same with `clock-phase.orbtheme`; a
    hand-made zip with `aaa-clock.orbtheme` first is refused by `--check`; DEFAULTS read in both
    the string and the list shape.
+1c. **The site's strict reader stays satisfied.** The Orb Studio site reads the zip with
+   orb-os-net `src/lib/shelf-zip.ts` (read-only in your sandbox at
+   `/home/greg/docker/worktrees/orb-os-net-v1916-lead/src/lib/shelf-zip.ts`; read it). Its
+   rules, which the zip `orb-shelf.py` writes must keep passing: `shelf.json` is the FIRST member;
+   its keys are exactly `format` (= 1), `tag`, `apps`, `themes`; an app entry's keys are exactly
+   `slug, file, version, stamp, sha256, body_sha256, signed`; a theme entry's exactly
+   `file, sha256`; every member is listed and every listed file is present; member names are
+   flat and lowercase, `[a-z0-9][a-z0-9_-]*\.(orbapp|orbtheme)`; a default app ships as
+   `<slug>.orbapp`, release-signed, its `version` equal to `stamp` before any `+`; at most 2
+   themes per app, taken in zip order. So: add NO key to shelf.json (no `worn` flag: order
+   carries it), and make `pack` refuse an app with more than 2 themes
+   (`{app} has {n} themes; the shelf carries at most 2 per app (the worn one first)`).
+   Add `check_site_rules(blob)` to `--check` (or to the test) and a test class in
+   host_orb_shelf_test.py that applies every rule above to the zip `pack` writes from fixtures
+   (two themes per app, worn first), and that each rule refuses a hand-broken zip (shelf.json
+   not first, an extra key, an uppercase name, an unlisted member, a third theme).
 2. **orb-web.sh** copies only the non-closed `.orbapp` files into `apps/` (read the closed slugs
    with one `python3 -c` over `apps/vendored.json`, or a small helper flag of orb-shelf.py; no new
    dependency). Its header comment says `apps/` is the default apps. `make web` still builds and

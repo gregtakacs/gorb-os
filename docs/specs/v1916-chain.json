@@ -5,7 +5,8 @@
   "gate": "ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox",
   "step_gate": "make check-host",
   "read": [
-    "/home/greg/scratch/claude/v1916/closed-mirror"
+    "/home/greg/scratch/claude/v1916/closed-mirror",
+    "/home/greg/docker/worktrees/orb-os-net-v1916-lead"
   ],
   "retries": 2,
   "timeout": 9000,

@@ -52,12 +52,12 @@ func TestStarterWearsMatchRebakeDefaults(t *testing.T) {
 		t.Fatal("rebake_shelf.py's DEFAULTS did not parse, so this test would prove nothing")
 	}
 	for _, a := range starterApps {
-		want, ok := got[a.slug]
-		if !ok {
+		files, ok := got[a.slug]
+		if !ok || len(files) == 0 {
 			t.Errorf("rebake_shelf.py names no default for %s, which the hub's starter set carries", a.slug)
 			continue
 		}
-		if stem := strings.TrimSuffix(want, ".orbtheme"); stem != a.wears {
+		if stem := strings.TrimSuffix(files[0], ".orbtheme"); stem != a.wears {
 			t.Errorf("%s wears %s here and %s on the shelf: a re-baked board and a hub-seeded one "+
 				"have to arrive dressed the same", a.slug, a.wears, stem)
 		}
@@ -69,22 +69,26 @@ func TestStarterWearsMatchRebakeDefaults(t *testing.T) {
 	}
 }
 
-// rebakeDefaults pulls DEFAULTS out of the script's text: every slug paired with an .orbtheme
-// value, in either shape the script may hold them in. Order is not read: the script's own order
-// is its business, and the hub's plan is its table's.
-func rebakeDefaults(t *testing.T, src []byte) map[string]string {
+// rebakeDefaults pulls DEFAULTS out of the script's text: every slug with its theme files, in
+// either shape the script holds them in: one file (`"clock": "skeleton.orbtheme"`) or a list of
+// the app's files with the worn one FIRST (`"clock": ["skeleton.orbtheme", "clock-phase.orbtheme"]`,
+// app-platform-plan §72). Order across apps is not read: the hub's plan is its table's.
+func rebakeDefaults(t *testing.T, src []byte) map[string][]string {
 	t.Helper()
-	body := rebakeBlock(t, src, "DEFAULTS")
-	out := map[string]string{}
+	return parseRebakeDefaults(rebakeBlock(t, src, "DEFAULTS"))
+}
+
+func parseRebakeDefaults(body string) map[string][]string {
+	out := map[string][]string{}
 	for _, m := range regexp.MustCompile(`["']([a-z_]+)["']\s*:\s*["']([^"']+\.orbtheme)["']`).
 		FindAllStringSubmatch(body, -1) {
-		out[m[1]] = m[2]
+		out[m[1]] = []string{m[2]}
 	}
-	// The list form: entries naming an app and the theme it wears, in keys the script may use.
-	for _, m := range regexp.MustCompile(`(?i)(?:app|slug|name)\s*[:=]\s*["']([a-z_]+)["']`+
-		`.{0,90}?(?:theme|wears|default)["']?\s*[:=]\s*["']([^"']+\.orbtheme)["']`).
-		FindAllStringSubmatch(body, -1) {
-		out[m[1]] = m[2]
+	file := regexp.MustCompile(`["']([^"']+\.orbtheme)["']`)
+	for _, m := range regexp.MustCompile(`["']([a-z_]+)["']\s*:\s*\[([^\]]*)\]`).FindAllStringSubmatch(body, -1) {
+		for _, f := range file.FindAllStringSubmatch(m[2], -1) {
+			out[m[1]] = append(out[m[1]], f[1])
+		}
 	}
 	return out
 }
@@ -306,17 +310,41 @@ func TestSecondThemeIsOnlyForTheStarterSetAndItsOwnApp(t *testing.T) {
 	}
 }
 
-// TestTheShelfCarriesOneThemePerAppToday documents what the arm does with the bytes this build
-// ships: one theme per starter app, so no spare exists to file, and the join's run is the
-// clock-only shape it was before. When the shelf grows a second theme for an app this test is
-// the line that says which one the arm chose, so it fails rather than passes quietly.
-func TestTheShelfCarriesOneThemePerAppToday(t *testing.T) {
+// TestTheShippedSecondThemeIsTheShelfsOwnPick pins what the arm does with the bytes this build
+// ships: for each starter app, the spare it files is the second file rebake_shelf.py's DEFAULTS
+// lists for that app (clock-phase, news-paper, flights-paper since §72), or nothing when the
+// shelf ships no second theme for it. A shelf that grows or loses a spare fails here first.
+func TestTheShippedSecondThemeIsTheShelfsOwnPick(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "rebake_shelf.py"))
+	if err != nil {
+		t.Skipf("no tools/rebake_shelf.py to read the shelf's defaults from: %v", err)
+	}
+	defaults := rebakeDefaults(t, src)
 	lib := &Library{Builtin: shippedLib}
 	for _, a := range starterApps {
-		if got := lib.secondTheme(a.slug, a.wears); got != "" {
-			t.Errorf("%s suddenly has a spare %q on the built-in shelf: the arm will file it, and "+
-				"this test is where the choice gets pinned", a.slug, got)
+		want := ""
+		if files := defaults[a.slug]; len(files) > 1 {
+			if _, err := fs.Stat(shippedLib, "themes/"+files[1]); err == nil {
+				want = strings.TrimSuffix(files[1], ".orbtheme")
+			}
 		}
+		if got := lib.secondTheme(a.slug, a.wears); got != want {
+			t.Errorf("%s files %q as its spare from the built-in shelf; rebake_shelf.py's DEFAULTS "+
+				"and the shipped stock say %q", a.slug, got, want)
+		}
+	}
+}
+
+// TestRebakeDefaultsReadsBothShapes: one file per app, and a list per app with the worn file first.
+func TestRebakeDefaultsReadsBothShapes(t *testing.T) {
+	one := parseRebakeDefaults(`{"clock": "skeleton.orbtheme", "news": "news-scope.orbtheme"}`)
+	if fmt.Sprint(one) != "map[clock:[skeleton.orbtheme] news:[news-scope.orbtheme]]" {
+		t.Errorf("the one-file shape read as %v", one)
+	}
+	two := parseRebakeDefaults(`{"clock": ["skeleton.orbtheme", "clock-phase.orbtheme"], ` +
+		`"flights": ["flights-scope.orbtheme", "flights-paper.orbtheme"]}`)
+	if fmt.Sprint(two) != "map[clock:[skeleton.orbtheme clock-phase.orbtheme] flights:[flights-scope.orbtheme flights-paper.orbtheme]]" {
+		t.Errorf("the list shape read as %v", two)
 	}
 }
 

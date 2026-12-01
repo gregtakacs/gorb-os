@@ -111,6 +111,14 @@ head it wraps instead of cutting a long name (owner rule: nothing cut). The Cloc
 (its Reset and ×, and its self-test pins its shape); it can move onto `S.PaneHead` once that head
 takes actions.
 
+### K6. A parts list that wraps (studio@1 `S.Layers` `wrap`)
+
+host@1's parts list wraps a long name, and the head row's Start over, instead of cutting them with
+an ellipsis (at 800 to 1024 px News' Background was cut). A row that cannot move gives its arrows'
+room back to its name. The Clock's own list keeps its one-line rows: at 1024 px and under it still
+cuts Start over, Timing's note and Mechanical check, which predates this branch and is left for the
+owner (adopting `wrap` there is a visible change to the Clock).
+
 ## 3. Layout contract (left, right, nothing in the bar)
 
 - The top bar carries the name, the save chip and the acts; **no part tabs**: an app with a parts
@@ -146,7 +154,12 @@ Each adopts by declaration, no code of the kit's to copy:
 - a `depth(step)` table and words keys on its rows for the three levels;
 - K1 and K2 they get for free from the runtime: the preview row and Panel for a non-layered app.
 
-## 6. Verification
+## 6. Versions
+
+The editor rides in its app's container, so the changed editors change three apps' bytes: Clock
+(its tool row now draws through `S.PreviewControls`), Flights and News go to v1.9.16, once.
+
+## 7. Verification
 
 - `runtime/_selftest/headless-editors.test.js` (new): Flights and News declare pages that name a
   view, keep no step tabs, key every labelled control and open each pane on at most five; the host's

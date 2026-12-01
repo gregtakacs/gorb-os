@@ -305,6 +305,10 @@ func TestThemeStepIsPerApp(t *testing.T) {
 func TestShelfAppsCarryTheirOSFloor(t *testing.T) {
 	for slug, want := range map[string]string{"flights": "v1.9.0", "weather": "v1.9.0", "clock": "v1.9.0",
 		"radar": "v1.9.0", "pomodoro": "v1.9.0"} {
+		if closedRowAbsent(t, slug) {
+			t.Logf("%s: no container in this build (ORB_CLOSED=absent)", slug)
+			continue
+		}
 		body, err := os.ReadFile(filepath.Join("apps", slug+".orbapp"))
 		if err != nil {
 			t.Fatalf("%s: %v", slug, err)
@@ -591,6 +595,7 @@ func TestABatchRestartsTheOrbOnce(t *testing.T) {
 	installPoll, installRebootWait, cycleQuietGrace, installHard = 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 2*time.Second
 	defer func() { installPoll, installRebootWait, cycleQuietGrace, installHard = op, ow, og, oh }()
 	lib := t.TempDir()
+	closedEmbedded(t, "weather") // a build without the closed apps installs the open ones only
 	for _, slug := range []string{"clock", "weather"} {
 		b, err := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp"))
 		if err != nil {
@@ -842,6 +847,7 @@ func TestANewAppsSeedFollowsItsInstall(t *testing.T) {
 		installPoll, installRebootWait, cycleQuietGrace, installHard = op, ow, og, oh
 		themeStorePoll, themeStoreBudget = tp, tb
 	}()
+	closedEmbedded(t, "weather") // a build without the closed apps installs the open ones only
 	for _, c := range []struct {
 		fw      string
 		chooses bool
@@ -1075,9 +1081,10 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 		installPoll, installRebootWait, cycleQuietGrace, installHard = op, ow, og, oh
 		themeStorePoll, themeStoreBudget = tp, tb
 	}()
+	closedEmbedded(t, "weather") // a build without the closed apps installs the open ones only
 	scope, err := fs.ReadFile(shippedLib, path.Join(libThemesSubdir, "weather-scope.orbtheme"))
 	if err != nil {
-		t.Skipf("no shipped weather theme: %v", err)
+		t.Fatalf("the hub embeds no weather-scope.orbtheme: %v", err)
 	}
 	sc, err := orbnet.ContainerName(scope)
 	if err != nil {
@@ -1085,7 +1092,7 @@ func TestAnUpdateBringsTheNewDefaultTheme(t *testing.T) {
 	}
 	app, err := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, "weather.orbapp"))
 	if err != nil {
-		t.Skipf("no shipped weather app: %v", err)
+		t.Fatalf("the hub embeds no weather.orbapp: %v", err)
 	}
 	type row struct{ name, id string }
 	silver := row{"Silver", "weather-silver"}
@@ -1424,6 +1431,7 @@ func TestALiveBatchRestartsNothing(t *testing.T) {
 	installPoll, installRebootWait, cycleQuietGrace, installHard = 10*time.Millisecond, 200*time.Millisecond, 50*time.Millisecond, 3*time.Second
 	defer func() { installPoll, installRebootWait, cycleQuietGrace, installHard = op, ow, og, oh }()
 	lib := t.TempDir()
+	closedEmbedded(t, "weather") // a build without the closed apps installs the open ones only
 	for _, slug := range []string{"clock", "weather"} {
 		b, err := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp"))
 		if err != nil {

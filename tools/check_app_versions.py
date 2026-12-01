@@ -23,9 +23,21 @@ binary, so neither side of the comparison is a committed file:
   * The reference's bytes: with --shelf-ref DIR, an unpacked ``orb-shelf-<ref>.zip`` from that
     release (every file and its shelf.json, tools/orb-manager/packaging/orb-shelf.py: the CI job
     that downloads it verifies the release's signed sums first), versions from its shelf.json;
-    else ``git show <ref>:tools/orb-manager/apps/<slug>.orbapp`` — every tag before the switch
-    still carries its containers — with versions from that tag's version.txt / vendored.json.
+    else ``git show <ref>:tools/orb-manager/apps/<slug>.orbapp``: every tag before the switch
+    still carries its containers, with versions from that tag's version.txt / vendored.json.
     Bodies under trailers are compared, so the release's signature moves nothing.
+  * A CLOSED app's bytes, on both sides: its pin, the row's version and sha256 in the
+    ``vendored.json`` of the tree it measures (HEAD's read from disk, the reference's read from
+    that tag with ``git show``). A closed app ships in no file (docs/specs/vendored-shelf-design.md
+    §11): its container is in no shelf zip and no commit, so its row is the only record of the
+    bytes it released with, and the shelf reading is never asked about one.
+
+With no ``--ref``, the reference is sought backwards: a release-flow tag (``vX.Y.Z`` at or above
+FLOW_FROM) whose release was never published (deleted, left a draft, or shipped no shelf zip)
+is skipped with a notice, and the release before it is measured against. ``--ref`` naming such a
+tag is a refusal, not a fallback: the caller picked it. ``settled_release`` is that walk, and
+``tools/make_embeds.py`` walks it too, so the release ``make embeds`` fetches from and the one
+ruling 39 measures against are never two different releases.
 
 For each app: bytes changed since the reference while its version is not strictly higher is a
 refusal. Same bytes pass whatever the version says; a raised version over still bytes is a
@@ -106,24 +118,71 @@ def release_tags():
     return sorted(tags, key=lambda n: tuple(int(g) for g in RELEASE_RE.match(n).groups()), reverse=True)
 
 
+def key_of(tag):
+    """vX.Y.Z -> (X, Y, Z), for comparing tags (RELEASE_RE has already said it is one)."""
+    return tuple(int(g) for g in RELEASE_RE.match(tag).groups())
+
+
+def reachable_release_tags():
+    """Every reachable vX.Y.Z tag at or below the newest one, newest first: what ruling 39 and
+    `make embeds` walk. A tag above the newest reachable one is nothing either can measure."""
+    newest = newest_release_tag()
+    return [n for n in release_tags() if newest is None or key_of(n) <= key_of(newest)]
+
+
+def settled_release(tags, keys_dir, work, note):
+    """The newest of `tags` (newest first) whose release published, as `(tag, dir)`: for a release-flow
+    tag, its published orb-shelf zip unpacked under `work`; for a tag of the committed era, None for
+    dir, since that release's shelf is its own commit. `(None, None)` when no release published
+    anything. `note(tag, why)` hears each tag whose release never published, in the words it prints,
+    and may raise: --ref naming one is a refusal, not a walk (main).
+
+    The one walk of its kind: tools/make_embeds.py takes the same answer for the release it fetches
+    from, so a release that is gone, was left a draft or shipped no shelf is behind for both."""
+    for tag in tags:
+        if key_of(tag) < FLOW_FROM:
+            return tag, None
+        try:
+            return tag, published_shelf(tag, keys_dir, work)
+        except Unpublished as e:
+            note(tag, str(e))
+    return None, None
+
+
 class Unpublished(Exception):
     """A release-flow tag with no published orb-shelf zip: it never shipped, so it is no reference."""
 
 
+def unpublished_why(msg, tag, name):
+    """Why one release-flow tag counts as never published, read out of make_embeds' own message, or
+    None when the message says something else (a fetch that failed, sums that do not verify, a file
+    whose bytes are not the signed ones) and the run is refused for it. make_embeds asks for the
+    shelf zip first, so a release that was deleted or left a draft answers that for it, and one that
+    published its shelf and no sums has nothing anybody can trust: either way the release shipped no
+    shelf, which is the whole test."""
+    m = re.match(r"^the release %s has no (.+?) \(.+\)$" % re.escape(tag), msg)
+    if not m:
+        return None
+    what = m.group(1)
+    return "no " + ("orb-shelf-%s.zip" % tag if what == name else what)
+
+
 def published_shelf(tag, keys_dir, work):
     """The release-flow tag's published orb-shelf-<tag>.zip, its sha256 held to the release's signed
-    sums (make_embeds.release_file), unpacked under `work`; Unpublished when the release has no zip."""
+    sums (make_embeds.release_file), unpacked under `work`; Unpublished when the release was never
+    published, with the reason the notice prints."""
     import zipfile
+    import io
     import make_embeds                  # noqa: E402  (only for a release-flow reference)
     name = "orb-shelf-%s.zip" % tag
     try:
         data = make_embeds.release_file(tag, name, keys_dir)
     except make_embeds.EmbedError as e:
-        if str(e).startswith("the release %s has no " % tag):
-            raise Unpublished(str(e))
-        raise Refusal("%s: %s" % (tag, e))
+        why = unpublished_why(str(e), tag, name)
+        if why is None:
+            raise Refusal("%s: %s" % (tag, e))
+        raise Unpublished(why)
     d = os.path.join(work, tag)
-    import io
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         z.extractall(d)
     return d
@@ -135,17 +194,16 @@ def parse_version(v):
     return tuple(int(g) for g in m.groups()) if m else None
 
 
-def vendored_version(text, slug):
-    """A vendored app's version in a manifest's text (format 1 or 2), or None (no manifest, no
-    row). A manifest the tag shipped is not re-judged here: one that does not parse names no
-    version."""
+def vendored_row(text, slug):
+    """A vendored app's whole row in a manifest's text (format 1 or 2), or None (no manifest, no
+    row, or one that does not parse)."""
     if text is None:
         return None
     try:
         rows = vendored_apps.parse_manifest(text, formats=vendored_apps.READ_FORMATS)
     except vendored_apps.VendorError:
         return None
-    return next((r["version"] for r in rows if r["slug"] == slug), None)
+    return next((r for r in rows if r["slug"] == slug), None)
 
 
 def body_sha(data):
@@ -228,12 +286,16 @@ class GitRef:
 
     def app(self, slug, vendored):
         """(version, body sha256) at the reference, either None when absent."""
+        if vendored:
+            # a closed app ships in no file (docs/specs/vendored-shelf-design.md §11): no shelf and
+            # no commit carries its bytes, so the row the release pinned is its record. Only where
+            # the manifest names no row at all is a committed container read for it, which is the
+            # apps split (docs/specs/apps-split-design.md §5.3): source-built there, vendored here.
+            row = vendored_row(self.manifest, slug)
+            if row is not None:
+                return row["version"], row["sha256"]
         sha = body_sha(git_show(self.tag, "%s/%s.orbapp" % (SHELF_GIT, slug)))
-        ver = vendored_version(self.manifest, slug) if vendored else None
-        if ver is None:
-            # an in-tree app, or one that was source-built at the tag and is vendored since (the
-            # apps split, docs/specs/apps-split-design.md §5.3): its version there is its version.txt
-            ver = (git_show(self.tag, "apps/%s/version.txt" % slug) or b"").decode("utf-8", "replace").strip() or None
+        ver = (git_show(self.tag, "apps/%s/version.txt" % slug) or b"").decode("utf-8", "replace").strip() or None
         return ver, sha
 
 
@@ -268,6 +330,9 @@ class ShelfRef:
             self.rows[e.get("slug")] = (e.get("version"), sha)
 
     def app(self, slug, vendored):
+        if vendored:
+            raise Refusal("%s is a closed app: it ships in no shelf, and its pin in the reference's "
+                          "vendored.json measures it" % slug)
         return self.rows.get(slug, (None, None))
 
 
@@ -305,9 +370,7 @@ def main(argv=None):
     if a.ref:
         tags = [a.ref]
     else:
-        newest = newest_release_tag()
-        tags = [n for n in release_tags() if newest is None or
-                tuple(int(g) for g in RELEASE_RE.match(n).groups()) <= tuple(int(g) for g in RELEASE_RE.match(newest).groups())]
+        tags = reachable_release_tags()
     tag = tags[0] if tags else None
     if tag is None:
         sys.stderr.write(
@@ -320,24 +383,24 @@ def main(argv=None):
         if a.shelf_ref:
             ref = ShelfRef(a.shelf_ref, tag)
         else:
-            ref, work = None, tempfile.mkdtemp(prefix="app-versions-ref-")
-            for tag in tags:
-                if tuple(int(g) for g in RELEASE_RE.match(tag).groups()) < FLOW_FROM:
-                    ref = GitRef(tag)
-                    break
-                try:
-                    ref = ShelfRef(published_shelf(tag, a.keys_dir, work), tag)
-                    break
-                except Unpublished as e:
-                    if a.ref:
-                        raise Refusal("--ref %s was never published: %s" % (tag, e))
-                    print("app versions: %s was never published (%s); measuring against the release before it"
-                          % (tag, e))
-            if ref is None:
+            work = tempfile.mkdtemp(prefix="app-versions-ref-")
+
+            def note(skipped, why):
+                if a.ref:
+                    raise Refusal("--ref %s was never published: %s" % (skipped, why))
+                print("app versions: %s was never published (%s); measuring against the release before it"
+                      % (skipped, why))
+
+            tag, shelf_dir = settled_release(tags, a.keys_dir, work, note)
+            if tag is None:
                 raise Refusal("no published release is reachable from HEAD to measure against")
+            ref = ShelfRef(shelf_dir, tag) if shelf_dir else GitRef(tag)
         apps = Head().apps()
+        # a closed app is measured by the row the settled release pinned, at that tag: its shelf
+        # never carries one, whatever shape the settled reference itself has
+        pins = ref if isinstance(ref, GitRef) else GitRef(tag)
         for label, slug, cur, sha, vendored in apps:
-            tag_v, tag_sha = ref.app(slug, vendored)
+            tag_v, tag_sha = (pins if vendored else ref).app(slug, vendored)
             if tag_sha is None and tag_v is None:
                 continue                     # the reference never shipped it
             if sha is not None and sha == tag_sha:

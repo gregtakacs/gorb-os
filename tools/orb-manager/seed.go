@@ -6,11 +6,13 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbnet"
@@ -31,17 +33,68 @@ import (
 // records each file the hub placed and the sha256 of the bytes it wrote, so a later launch
 // can tell three cases apart that the directory alone cannot:
 //
-//   - a file the hub placed and the owner deleted: never put back. Deleting from the
-//     library is the owner's decision, and a respawn would overrule it every launch.
 //   - a file the hub placed and nobody touched: a newer release may replace it (an app
 //     only at a higher version, so a release never downgrades; a theme whenever its bytes
 //     moved, since a theme carries no version to compare).
+//   - a file the hub placed and the owner deleted: a THEME is never put back, and a closed
+//     app is never there to put back. A seeded DEFAULT APP is written again: every app Orb
+//     Manager ships is always in its library (owner ruling 2026-11-30, §11), so a deleted
+//     file is a missing file, not a decision about the shelf.
 //   - a file the owner changed, or had before the hub ever seeded: theirs, never touched.
 //
-// Deleting the whole user library, ledger included, is the way back to the shipped shelf.
+// The closed apps (apps/vendored.json's rows) are the shelf's other half: compiled in,
+// copied to no disk, and installed onto an orb straight from the binary. A copy an earlier
+// hub seeded, untouched, is removed at launch by cleanupClosedSeeds. Deleting the whole
+// user library, ledger included, is the way back to the shipped shelf.
 
-//go:embed apps/*.orbapp themes/*.orbtheme
+// The built-in layer (docs/specs/vendored-shelf-design.md §11): the closed apps' containers
+// are compiled in here and exist nowhere else on the operator's disk. The manifest is
+// embedded beside them so the set is read from the same binary that carries the bytes.
+//
+//go:embed apps/*.orbapp apps/vendored.json themes/*.orbtheme
 var shippedLib embed.FS
+
+// vendoredManifest is the closed set's file inside the built-in layer: a tracked row list
+// (format 2, docs/specs/vendored-shelf-design.md §3), never a container and never seeded.
+const vendoredManifest = "apps/vendored.json"
+
+// closedSlugs reads the closed set out of src's vendored manifest: the rows of
+// apps/vendored.json's "apps" array (format 2), keyed by slug. A missing or unreadable
+// manifest is the empty set: a hub that cannot name its closed apps still serves every open
+// one it carries, and main.go says the line once at startup rather than panicking.
+func closedSlugs(src fs.FS) map[string]bool {
+	out := map[string]bool{}
+	raw, err := fs.ReadFile(src, vendoredManifest)
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		Format int `json:"format"`
+		Apps   []struct {
+			Slug string `json:"slug"`
+		} `json:"apps"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return out
+	}
+	for _, a := range doc.Apps {
+		if a.Slug != "" {
+			out[a.Slug] = true
+		}
+	}
+	return out
+}
+
+// containerExt is the extension a shipped file must carry to be library seed stock: an app
+// container under apps/, a theme under themes/. The manifest and any other file that rides
+// in the same folder is the hub's own metadata, not the operator's library.
+func containerExt(kind, name string) bool {
+	want := ".orbapp"
+	if kind == libThemesSubdir {
+		want = ".orbtheme"
+	}
+	return strings.EqualFold(filepath.Ext(name), want)
+}
 
 // seedLedgerName is the ledger's file name inside the user library root.
 const seedLedgerName = ".seeded.json"
@@ -60,13 +113,33 @@ func sha256Hex(b []byte) string {
 // wrote. An unreadable ledger is reported and read as empty, which costs at most one
 // respawn of a deleted file, never an overwrite: an existing file the ledger does not know
 // is still treated as the owner's.
+//
+// Two rules come from the owner's ruling of 2026-11-30 (§11), and both are this function's:
+//
+//   - a closed app is never written here. Its container lives in the binary and the hub
+//     installs it from there, so the user library holds no copy of it at all; the manifest
+//     that names it is the hub's metadata and is not seed stock either. A copy an earlier
+//     hub seeded is removed at launch when nobody touched it (cleanupClosedSeeds).
+//   - an OPEN shipped app the hub seeded and the owner then deleted is written again. Every
+//     app Orb Manager ships is always in its library now, so the row cannot be made to
+//     disappear from the shelf; the delete rule that used to protect an owner's choice about
+//     a shipped app is retired for apps. Themes keep the old rule.
 func seedUserLibrary(src fs.FS, userLib string, kinds []string) ([]string, error) {
 	var did []string
 	led, lerr := loadSeedLedger(userLib)
 	if lerr != nil {
 		did = append(did, lerr.Error())
 	}
+	closed := closedSlugs(src)
 	changed := false
+
+	// A closed app is built-in only whether or not this pass seeds apps: the sweep reclaims
+	// the copies an earlier hub filed even from a launch that carried nothing to seed.
+	if len(closed) > 0 {
+		var cl []string
+		cl, changed = cleanupClosedSeeds(closed, led, userLib)
+		did = append(did, cl...)
+	}
 	for _, kind := range kinds {
 		ents, err := fs.ReadDir(src, kind)
 		if err != nil {
@@ -77,7 +150,10 @@ func seedUserLibrary(src fs.FS, userLib string, kinds []string) ([]string, error
 			return did, fmt.Errorf("the user library %s cannot be made: %w", dst, err)
 		}
 		for _, e := range ents {
-			if e.IsDir() {
+			if e.IsDir() || !containerExt(kind, e.Name()) {
+				continue
+			}
+			if kind == libAppsSubdir && closed[strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))] {
 				continue
 			}
 			key := path.Join(kind, e.Name())
@@ -104,8 +180,13 @@ func seedUserLibrary(src fs.FS, userLib string, kinds []string) ([]string, error
 				} else {
 					led[key], changed = "", true
 				}
+			case !exists && kind == libAppsSubdir && rec != "":
+				// A seeded default app the owner deleted: written again. A shipped app is in
+				// the hub's library always now (§11), and the row is not the owner's to make
+				// disappear. An empty hash is the owner's own file, which stays deleted.
+				write = true
 			case !exists, rec == "", sha256Hex(have) != rec, bytes.Equal(have, body):
-				// deleted, the owner's, changed by the owner, or already current
+				// a deleted theme, the owner's, changed by the owner, or already current
 			case kind == libAppsSubdir:
 				write = appIsNewer(body, have)
 			default:
@@ -141,6 +222,66 @@ func seedUserLibrary(src fs.FS, userLib string, kinds []string) ([]string, error
 	return did, nil
 }
 
+// cleanupClosedSeeds takes down the copies of the closed apps a released hub seeded into
+// userLib before the ruling of 2026-11-30: a closed app is built into the program and is
+// never the user library's content, so a file the hub wrote there and nobody touched since
+// comes out, and its ledger key with it. The ledger is what makes this safe: an empty hash
+// means the owner held the file before the hub ever seeded it, a hash that is not the
+// file's says the owner edited it, and no key at all says the hub never wrote it. Each of
+// those three stays exactly where it is, unnamed.
+//
+// It is idempotent by construction: the run that removes a file removes its key, and a
+// later launch has no key to act on, writes nothing and says nothing.
+func cleanupClosedSeeds(closed map[string]bool, led seedLedger, userLib string) (did []string, changed bool) {
+	slugs := make([]string, 0, len(closed))
+	for slug := range closed {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	for _, slug := range slugs {
+		key := path.Join(libAppsSubdir, slug+".orbapp")
+		rec, known := led[key]
+		if !known {
+			continue
+		}
+		// Nothing was ever written here that the hub owes: drop the key and the row goes quiet
+		// for good, and the file stays exactly where the owner put it.
+		drop := func() {
+			delete(led, key)
+			changed = true
+		}
+		to := filepath.Join(userLib, libAppsSubdir, slug+".orbapp")
+		have, err := os.ReadFile(to)
+		switch {
+		case rec == "": // the owner's own file, named before the hub ever wrote one
+			drop()
+			continue
+		case errors.Is(err, fs.ErrNotExist): // the owner already deleted it: the key is all that is left
+			drop()
+			continue
+		case err != nil: // unreadable, so nothing about it can be judged: leave the row for the next hub
+			continue
+		case sha256Hex(have) != rec: // bytes the hub did not file
+			drop()
+			continue
+		}
+		if err := os.Remove(to); err != nil {
+			did = append(did, fmt.Sprintf("kept %s: %v", key, err))
+			continue
+		}
+		drop()
+		line := fmt.Sprintf("removed %s: ships built in only", key)
+		// The legacy provenance file an older hub's site import left beside it belongs to
+		// the container and to nothing else, so it comes down with it. Having none is the
+		// ordinary case; failing to clear one is worth a line.
+		if err := removeLegacySidecar(to); err != nil {
+			line = fmt.Sprintf("%s with a legacy provenance file standing beside it: %v", line, err)
+		}
+		did = append(did, line)
+	}
+	return did, changed
+}
+
 // loadSeedLedger reads userLib's ledger. A missing one is empty; an unreadable one is
 // empty too, with the error saying so.
 func loadSeedLedger(userLib string) (seedLedger, error) {
@@ -163,100 +304,6 @@ func (led seedLedger) save(userLib string) error {
 		return fmt.Errorf("the seed ledger %s cannot be written: %w", p, err)
 	}
 	return nil
-}
-
-// RestorableApp is a compiled-in app the library lacks, or holds only at an older
-// version: what the Apps face's "Restore bundled apps" press would put back. Have is the
-// library's version, "" when the app is not there at all.
-type RestorableApp struct {
-	Slug    string `json:"slug"`
-	Title   string `json:"title"`
-	Version string `json:"version"`
-	Have    string `json:"have,omitempty"`
-}
-
-// restorableApps compares the shipped apps in src with the library's parsed rows. A file
-// the library refused to parse counts as absent, so a restore replaces a broken copy. A
-// library copy at the same or a newer version, or one that cannot be compared, is the
-// owner's and is not offered.
-func restorableApps(src fs.FS, have []LibraryFile) []RestorableApp {
-	byslug := map[string]LibraryFile{}
-	for _, f := range have {
-		byslug[f.Slug] = f
-	}
-	out := []RestorableApp{}
-	ents, _ := fs.ReadDir(src, libAppsSubdir)
-	for _, e := range ents {
-		body, err := fs.ReadFile(src, path.Join(libAppsSubdir, e.Name()))
-		if err != nil {
-			continue
-		}
-		c, err := orbnet.ParseApp(body)
-		if err != nil {
-			continue
-		}
-		r := RestorableApp{Slug: c.Slug, Title: c.Title, Version: c.Version}
-		if f, ok := byslug[c.Slug]; ok {
-			if cmp, ok := orbnet.AppVersionCompare(c.Version, f.Version); !ok || cmp <= 0 {
-				continue
-			}
-			r.Have = f.Version
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
-// restoreShippedApps files every app restorableApps offers into the library's writable apps
-// dir, replacing a broken or older copy, and answers the slugs it filed. When that dir is
-// the seeded user library (ledgerRoot, "" otherwise), each restored file is recorded as
-// seeded again, so a later release keeps it current like any untouched shipped copy.
-func restoreShippedApps(src fs.FS, lib *Library, ledgerRoot string) ([]string, error) {
-	payload := &LibraryPayload{}
-	if lib.AppsDir != "" {
-		listAppLibrary(lib.AppsDir, payload)
-	}
-	want := map[string]bool{}
-	for _, r := range restorableApps(src, payload.Apps) {
-		want[r.Slug] = true
-	}
-	var led seedLedger
-	if ledgerRoot != "" {
-		led, _ = loadSeedLedger(ledgerRoot)
-	}
-	restored := []string{}
-	ents, _ := fs.ReadDir(src, libAppsSubdir)
-	for _, e := range ents {
-		body, err := fs.ReadFile(src, path.Join(libAppsSubdir, e.Name()))
-		if err != nil {
-			continue
-		}
-		c, err := orbnet.ParseApp(body)
-		if err != nil || !want[c.Slug] {
-			continue
-		}
-		dest, err := lib.KeepOver(c.Slug, body, true)
-		if err != nil {
-			return restored, err
-		}
-		// SA1 step 2: a bundled app is never site-sourced. A legacy `.orbapp.origin.json` the
-		// store left beside a slug this restore just wrote would describe bytes the site did not
-		// send, so it comes down with them — and having none to remove, which is every bundled
-		// app's case, is success.
-		if err := removeLegacySidecar(dest); err != nil {
-			return restored, fmt.Errorf("%s was restored with a legacy provenance file standing beside it: %w", dest, err)
-		}
-		restored = append(restored, c.Slug)
-		if led != nil {
-			led[path.Join(libAppsSubdir, c.Slug+".orbapp")] = sha256Hex(body)
-		}
-	}
-	if led != nil && len(restored) > 0 {
-		if err := led.save(ledgerRoot); err != nil {
-			return restored, err
-		}
-	}
-	return restored, nil
 }
 
 // appIsNewer answers whether container body carries a higher app version than have. An
@@ -303,4 +350,39 @@ func seedKinds(lib *Library) []string {
 		}
 	}
 	return kinds
+}
+
+// The starter set (plan §72): the three apps the automatic install arm sends a new orb, in
+// the order it sends them. It is a fixed table, not the library: a join must never push an
+// operator's experiments onto an owner's board, and the set is exactly what a shelf rebake
+// puts on a display unit's card, so the two paths clothe a new orb the same way.
+//
+// Wears is the file the set designates for the app to wear, by shelf file stem. The
+// designation is load-bearing, not decorative: a second .orbtheme for a starter app sorts
+// before the designated one by file name (clock-phase.orbtheme before skeleton.orbtheme),
+// and an app that wore whichever file sorted first would wear a face the shelf's own bake
+// does not advertise. appTheme reads this table for its two starter slugs.
+//
+// TestStarterWearsMatchRebakeDefaults pins the table against tools/rebake_shelf.py's
+// DEFAULTS, so a theme rotation lands on both paths in one edit or fails a test.
+type starterApp struct {
+	slug  string
+	wears string
+}
+
+var starterApps = []starterApp{
+	{"clock", "skeleton"},
+	{"news", "news-scope"},
+	{"flights", "flights-scope"},
+}
+
+// starterWears is the file stem a starter app is designated to wear, "" for a slug the set
+// does not name.
+func starterWears(slug string) string {
+	for _, a := range starterApps {
+		if a.slug == slug {
+			return a.wears
+		}
+	}
+	return ""
 }

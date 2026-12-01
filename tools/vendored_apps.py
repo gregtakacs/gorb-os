@@ -12,11 +12,12 @@ held to its row in tools/orb-manager/apps/vendored.json (format 2, docs/specs/re
                             "editor_modules", "licence", "os_min"}]}
 
 A row is a PIN, not a description of a committed file: since the release flow the repository commits
-no built binary (release-flow §4), and the bytes a row names are fetched from the public mirror (the
-`vendored-shelf` prerelease, `mirror` is the asset's name there) by tools/vendor_app.py
---fetch-pinned and held to `sha256`, the hash of the UNSIGNED build. `release` is the orb-apps tag
-(`<slug>-vX.Y.Z`) and `commit` the orb-apps commit it names; the human `source` line NOTICE.txt
-prints is derived from those two (source_of). `notices` is the mirror's NOTICES file for that release
+no built binary (release-flow §4), and the bytes a row names are fetched from the closed-app source
+(gregtakacs/orb-apps' private release; `mirror` is the name the row pins its bytes under there) by
+tools/vendor_app.py --fetch-pinned and held to `sha256`, the hash of the UNSIGNED build. `release`
+is the orb-apps tag (`<slug>-vX.Y.Z`) and `commit` the orb-apps commit it names; the human
+`source` line NOTICE.txt prints is derived from those two (source_of). `notices` is the mirror's
+NOTICES file for that release
 ({"mirror", "sha256"}), or null for a release that published none (the v1.9.5 builds predate them).
 `editor_modules` lists the module files the container's editor region carries, so the closed-path
 guard (tools/check_closed_paths.py) knows them with no container in the tree; every fetch holds the
@@ -24,7 +25,7 @@ row to the region's real list. Format 1 rows (`source` in place of release/commi
 editor_modules) are still READ for history (parse_manifest(..., formats=READ_FORMATS)), never written.
 
 This module is the one reader and checker of that file. make_factory_apps.py --check runs
-verify(); check_app_versions.py and publish_shelf.py read rows with parse_manifest(); and
+verify(); check_app_versions.py reads rows with parse_manifest(); and
 tools/vendor_app.py writes rows with inspect() and render(). It reads containers with the tree's
 own reader (tools/orbapp.py, every CRC) and judges a page region by the SDK's own page rules
 (apps/sdk/orbsdk.py), so a vendored file is accepted by exactly what accepts the others.
@@ -92,12 +93,33 @@ class VendorError(ValueError):
     """A refusal, worded for the person who has to fix it."""
 
 
+# The one reading of ORB_CLOSED, the switch a build with no closed apps is made with
+# (docs/specs/v1916-shelf-design.md §4). tools/vendor_app.py and tools/make_embeds.py ask this same
+# function, so one typo cannot buy the mode by accident: unset or empty is today's rules, "absent"
+# is the build that carries only the open apps, and anything else is a refusal.
+ORB_CLOSED = "ORB_CLOSED"
+CLOSED_ABSENT = "absent"
+CLOSED_ABSENT_LINE = ("closed apps: not fetched (ORB_CLOSED=absent; this build carries only the "
+                      "open apps)")
+
+
+def closed_absent():
+    """ORB_CLOSED as this build mode: True when the closed builds stay out of it, False when they
+    are judged as always. Any other value is a refusal."""
+    value = os.environ.get(ORB_CLOSED, "")
+    if value == "":
+        return False
+    if value == CLOSED_ABSENT:
+        return True
+    raise VendorError("%s must be empty or absent, not %s" % (ORB_CLOSED, value))
+
+
 def sha256_hex(b):
     return hashlib.sha256(b).hexdigest()
 
 
 def stamped(hdr_v, ver):
-    """publish_shelf.stamped's rule: the header stamp is the release, or the release plus the
+    """The stamp a release's row is held to: the header stamp is the release, or the release plus the
     SDK's +<hash> build tail."""
     return hdr_v == ver or hdr_v.startswith(ver + "+")
 
@@ -163,8 +185,9 @@ def release_of(slug, version):
 
 
 def mirror_app(slug, version):
-    """The asset names on the `vendored-shelf` prerelease (release-flow §14): app, default
-    theme and notices of one release."""
+    """The closed-app source's asset names for one release (release-flow §14): app, default
+    theme and notices. A row's `mirror` is one of these; tools/vendor_app.py's OrbApps maps it to
+    the orb-apps release and asset it lives as, and the Mirror class reads these names as they are."""
     return "%s-%s.orbapp" % (slug, version)
 
 
@@ -192,7 +215,7 @@ def _check_v2(r, at):
     if not isinstance(r["commit"], str) or not COMMIT_RE.match(r["commit"]):
         raise VendorError("%s: commit is not the full 40-hex orb-apps commit the tag names" % at)
     if r["mirror"] != mirror_app(r["slug"], r["version"]):
-        raise VendorError("%s: mirror %r is not %s, the vendored-shelf asset of %s"
+        raise VendorError("%s: mirror %r is not %s, the closed source's asset name for %s"
                           % (at, r["mirror"], mirror_app(r["slug"], r["version"]), r["release"]))
     n = r["notices"]
     if n is not None:
@@ -214,7 +237,7 @@ def parse_manifest(text, where=MANIFEST_REL, formats=(FORMAT,)):
     """The rows of a manifest's text, each checked on its own; VendorError names the first
     problem. An absent manifest is the caller's business (load() reads it as no rows).
     `formats` is what the caller reads: the working tree's manifest is format 2 only; a reader of
-    an older commit's (ruling 39, publish_shelf, the closed-path guard's history) passes
+    an older commit's (ruling 39, the closed-path guard's history) passes
     READ_FORMATS, and a format 1 row comes back with its own keys (no release, no
     editor_modules: callers use .get)."""
     try:
@@ -422,6 +445,7 @@ def verify(root, built):
     except VendorError as e:
         return [str(e)]
     in_tree = tree_slugs(root)
+    absent = closed_absent()           # ORB_CLOSED=absent: a pinned file that is not here is fine
     named = {r["slug"] for r in rows}
     shelf = os.path.join(root, SHELF_REL)
     files = sorted(f for f in (os.listdir(shelf) if os.path.isdir(shelf) else [])
@@ -438,6 +462,8 @@ def verify(root, built):
                         "one app — a source-built app is never vendored" % (r["slug"], r["slug"]))
             continue
         path = os.path.join(root, name)
+        if not os.path.exists(path) and absent:
+            continue
         if not os.path.exists(path):
             errs.append("vendored.json lists %s, and %s is missing: run make embeds (vendor_app.py "
                         "--fetch-pinned fetches it by its pin)" % (r["slug"], name))
@@ -461,8 +487,9 @@ def verify(root, built):
 #     {"format": 2, "themes": [{"file", "app", "app_version", "sha256", "release", "mirror",
 #                               "source", "licence"}]}
 #
-# Like an app row, a theme row is a pin: `mirror` names the `vendored-shelf` asset
-# (`<app>-<app_version>-scope.orbtheme`) that vendor_app.py --fetch-pinned fetches into the embed path,
+# Like an app row, a theme row is a pin: `mirror` names the asset it is published as in
+# the closed source (`<app>-<app_version>-scope.orbtheme`), which vendor_app.py --fetch-pinned
+# maps to that release's own asset name and writes to the embed path,
 # `release` the orb-apps tag it came with. `source` stays free text: a theme's provenance can say
 # more than its tag (pomodoro's default was re-baked as a design of its own).
 #
@@ -539,7 +566,7 @@ def parse_themes(text, where=THEMES_MANIFEST_REL, formats=(FORMAT,)):
                 raise VendorError("%s: release %r is not %s, the orb-apps tag its design was made with"
                                   % (at, r["release"], release_of(r["app"], r["app_version"])))
             if r["mirror"] != mirror_theme(r["app"], r["app_version"]):
-                raise VendorError("%s: mirror %r is not %s, the vendored-shelf asset of %s"
+                raise VendorError("%s: mirror %r is not %s, the closed source's asset name for %s"
                                   % (at, r["mirror"], mirror_theme(r["app"], r["app_version"]), r["release"]))
         rows.append(dict(r))
     return rows
@@ -633,6 +660,7 @@ def verify_themes(root, source_defaults):
         return [str(e)]
     errs = []
     in_tree = tree_slugs(root)
+    absent = closed_absent()           # ORB_CLOSED=absent: a pinned file that is not here is fine
     named = {r["file"] for r in rows}
     source_files = default_files(source_defaults)
     shelf = os.path.join(root, THEMES_REL)
@@ -651,6 +679,8 @@ def verify_themes(root, source_defaults):
             errs.append("themes/vendored.json lists %s, a source app's default: one file, one home" % r["file"])
             continue
         path = os.path.join(root, name)
+        if absent and not os.path.exists(path):
+            continue
         if not os.path.exists(path):
             errs.append("themes/vendored.json lists %s, and %s is missing: run make embeds (vendor_app.py "
                         "--fetch-pinned fetches it by its pin)" % (r["file"], name))
@@ -690,37 +720,11 @@ def notice(root):
 
 # ---- the pins alone (release-flow preflight) -------------------------------------------------
 
-def mirror_names(rows, trows):
-    """Every vendored-shelf asset name the pins need, as (name, which row) pairs."""
-    out = []
-    for r in rows:
-        out.append((r["mirror"], "apps/vendored.json %s" % r["slug"]))
-        if r.get("notices"):
-            out.append((r["notices"]["mirror"], "apps/vendored.json %s notices" % r["slug"]))
-    for t in trows:
-        out.append((t["mirror"], "themes/vendored.json %s" % t["file"]))
-    return out
-
-
-def asset_names(text, where):
-    """The asset names in a `gh release view vendored-shelf --json assets` dump ({"assets":
-    [{"name": ...}, ...]}), or a bare list of such objects."""
-    try:
-        doc = json.loads(text)
-    except ValueError as e:
-        raise VendorError("%s is not JSON: %s" % (where, e))
-    items = doc.get("assets") if isinstance(doc, dict) else doc
-    if not isinstance(items, list) or not all(isinstance(a, dict) and isinstance(a.get("name"), str)
-                                              for a in items):
-        raise VendorError('%s is not a `gh release view --json assets` dump ({"assets": [{"name": ...}]})' % where)
-    return {a["name"] for a in items}
-
-
-def check_pins(root, assets=None):
+def check_pins(root):
     """Every refusal of the pins alone, no bytes needed (release-flow §2.2 preflight): both
-    manifests parse as format 2, no vendored slug is an in-tree app, every theme row themes a
-    vendored app at that app's version, and — with `assets`, the set of names on the
-    vendored-shelf prerelease — every mirror name a row needs is there."""
+    manifests parse as format 2, no vendored slug is an in-tree app, and every theme row themes a
+    vendored app at that app's version. Whether the closed source has the assets the rows name is
+    the fetching's business (vendor_app.py --fetch-pinned, whose refusals say so)."""
     try:
         rows = load(root)
         trows = load_themes(root)
@@ -741,11 +745,6 @@ def check_pins(root, assets=None):
             errs.append("themes/vendored.json pins %s at %s %s, and apps/vendored.json pins %s %s: "
                         "pin the two together (vendor_app.py --fetch)"
                         % (t["file"], t["app"], t["app_version"], t["app"], a["version"]))
-    if assets is not None:
-        for name, row in mirror_names(rows, trows):
-            if name not in assets:
-                errs.append("vendored-shelf lacks %s (%s): mirror that release first (Actions -> vendor)"
-                            % (name, row))
     return errs
 
 
@@ -758,16 +757,15 @@ def main(argv=None):
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--notice", action="store_true", help="NOTICE and the vendored rows, for NOTICE.txt")
     g.add_argument("--check-pins", action="store_true", help="both manifests well-formed, format %d" % FORMAT)
-    ap.add_argument("--assets", metavar="FILE",
-                    help="with --check-pins: a `gh release view vendored-shelf --json assets` dump; every "
-                         "row's mirror names must be listed in it")
     ap.add_argument("--root", default=os.path.normpath(os.path.join(HERE, os.pardir)),
                     help="the gorb-os checkout (default: this one)")
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
-    if a.assets and not a.check_pins:
-        sys.stderr.write("vendored_apps: --assets goes with --check-pins\n")
-        return 2
+    try:
+        closed_absent()             # a build mode is not something a typo buys, in any mode
+    except VendorError as e:
+        sys.stderr.write("refused: %s\n" % e)
+        return 1
     if a.notice:
         try:
             sys.stdout.write(notice(root))
@@ -775,27 +773,14 @@ def main(argv=None):
             sys.stderr.write("vendored_apps: %s\n" % e)
             return 1
         return 0
-    assets = None
-    if a.assets:
-        try:
-            with open(a.assets, encoding="utf-8") as f:
-                assets = asset_names(f.read(), a.assets)
-        except OSError as e:
-            sys.stderr.write("vendored_apps: %s\n" % e)
-            return 2
-        except VendorError as e:
-            sys.stderr.write("refused: %s\n" % e)
-            return 1
-    errs = check_pins(root, assets)
+    errs = check_pins(root)
     for e in errs:
         sys.stderr.write("refused: %s\n" % e)
     if errs:
         return 1
     rows, trows = load(root), load_themes(root)
-    print("pins: %d app%s, %d theme%s, format %d%s"
-          % (len(rows), "" if len(rows) == 1 else "s", len(trows), "" if len(trows) == 1 else "s", FORMAT,
-             "; every mirror name is on vendored-shelf (%d asset%s listed)"
-             % (len(assets), "" if len(assets) == 1 else "s") if assets is not None else ""))
+    print("pins: %d app%s, %d theme%s, format %d"
+          % (len(rows), "" if len(rows) == 1 else "s", len(trows), "" if len(trows) == 1 else "s", FORMAT))
     return 0
 
 

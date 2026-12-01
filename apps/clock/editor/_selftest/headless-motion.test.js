@@ -284,15 +284,20 @@ global.document.createElement = (t) => {
 /* one run of the recorder: re-require resets the page's one WebP probe, then record. A third
  * argument poses the run: the seconds hand of that face is read, at every date the recorder
  * asks for, through E.handAngle — the same call the dial's own drawing turns its hands with —
- * so item 9 compares the strip's frames with the engine's pose and not with a second opinion. */
+ * so item 9 compares the strip's frames with the engine's pose and not with a second opinion.
+ * A fourth argument adds to the opts, last of all, so a case can pass a scene's `holds` or a
+ * layersFor of its own; a first argument of undefined leaves rates out of the call altogether,
+ * which is how a scene with no hand rate of its own is recorded. */
 let FACE = null, ANG = [];
 const handDeg = (f, date) => { const h = fh(f, 'h1'); return ((deg(E.handAngle(h, date)) % 360) + 360) % 360; };
-const rec = async (rates, opt, posed) => {
+const rec = async (rates, opt, posed, extra) => {
   MODE = opt || {}; BLOBS = []; SCALES = []; FACE = posed || null; ANG = [];
   delete require.cache[require.resolve(MOTION_PATH)];
   require(MOTION_PATH);
-  const r = await global.OrbTheme.stripRecorder({ rates: () => rates, layersFor: (d, s) => { DATES.push(new Date(d.getTime())); GSTEPS.push(s); if (FACE) ANG.push(handDeg(FACE, d)); return LAY; } });
-  if (r && r.meta) RUNS.push({ rates, meta: r.meta });
+  const o = { layersFor: (d, s) => { DATES.push(new Date(d.getTime())); GSTEPS.push(s); if (FACE) ANG.push(handDeg(FACE, d)); return LAY; } };
+  if (rates !== undefined) o.rates = () => rates;
+  const r = await global.OrbTheme.stripRecorder(Object.assign(o, extra || {}));
+  if (r && r.meta && rates !== undefined && !(extra && extra.holds !== undefined)) RUNS.push({ rates, meta: r.meta });
   FACE = null;
   return r;
 };
@@ -465,6 +470,108 @@ const sweepDeg = (hands, k) => 216 + (6 * Math.floor((k * 1000) / hands)) / 1000
   const dv = ANG.slice(1).map((a, i) => a - ANG[i]);
   ok(dv.every((v, i) => (i % 2 ? Math.abs(v - 6) < 1e-9 : Math.abs(v) < 1e-9)),
     'nothing smoothed between the two poses of a second: a hold, then the whole tick', JSON.stringify(dv.map((v) => +v.toFixed(2))));
+}
+/* ---- v1916-1: holds mode (motion-preview-design.md, “Every app records its motion”) ----
+ * A scene that is more a slide show than a movement hands the recorder one hold time per frame
+ * instead of a hand rate: the frames are posed at the running sum of them, the meta carries the
+ * list back, and the bounds are the site validator's. What the recorder refuses is a null and an
+ * untouched layersFor; what it accepts must not move a clock strip by a byte. */
+{
+  // the same clock strip, recorded twice: once with no holds key, once with a key of undefined
+  const a = await rec({ hands: 3, gears: 3 }, { webp: true });
+  const asked = BLOBS.map((u) => [u.type, u.q, u.w, u.h].join(':')).join('|');
+  const b = await rec({ hands: 3, gears: 3 }, { webp: true }, null, { holds: undefined });
+  const asked2 = BLOBS.map((x) => [x.type, x.q, x.w, x.h].join(':')).join('|');
+  ok(!!a && !!b && Buffer.compare(Buffer.from(a.card), Buffer.from(b.card)) === 0
+    && Buffer.compare(Buffer.from(a.page), Buffer.from(b.page)) === 0
+    && JSON.stringify(a.meta) === JSON.stringify(b.meta),
+    'no holds key and a key of undefined: the same bytes, the same meta, the clock stands still');
+  ok(asked === asked2, 'and the encoder was asked for the very same strips in the same order');
+  ok(!('holds' in a.meta) && !('holds' in b.meta) && Object.keys(b.meta).join() === 'frames,fps,ms,card,page',
+    'and neither meta grew a holds key: the order is the one C-4 always had', JSON.stringify(Object.keys(b.meta)));
+}
+{
+  DATES = []; GSTEPS = [];
+  const H = [1200, 800, 2000];
+  const r = await rec(undefined, { webp: true }, null, { holds: H });
+  ok(!!r && r.meta.frames === 3 && r.meta.ms === 4000 && r.meta.fps === 1,
+    'a scene of 1200/800/2000: frames 3, ms the sum, fps rounded down to 1', r && JSON.stringify(r.meta));
+  ok(DATES.length === 3 && DATES[0].getTime() === pose0 && DATES[1].getTime() === pose0 + 1200 && DATES[2].getTime() === pose0 + 2000,
+    'the frames are posed at the running sum of the holds, the first at the picture’s own pose', JSON.stringify(DATES.map((d) => d.getTime() - pose0)));
+  ok(GSTEPS.join() === '0,1,2', 'and every frame is handed its own index: a scene has no gear steps', JSON.stringify(GSTEPS));
+  ok(!!r && r.meta.holds !== H && JSON.stringify(r.meta.holds) === JSON.stringify(H),
+    'and the meta names a copy of the list, never the caller’s array');
+  ok(!!r && Object.keys(r.meta).join() === 'frames,fps,ms,holds,card,page',
+    'and the keys come in the order the site reads them', r && JSON.stringify(Object.keys(r.meta)));
+  ok(!!blobCall(466, 3 * 466)[0] && blobCall(466, 3 * 466)[0].type === 'image/webp'
+    && blobCall(288, 3 * 288)[0].type === 'image/webp', 'a short scene fits WebP’s height ceiling: both strips WebP');
+}
+{
+  // a scene has no hand rate: rates is not asked for, and a given one is not read
+  const r = await rec(undefined, { webp: true }, null, { holds: [1000, 1000], rates: () => { throw new Error('a scene has no hand rate to give'); } });
+  ok(!!r && r.meta.frames === 2 && r.meta.ms === 2000 && r.meta.holds.join() === '1000,1000',
+    'holds mode with no rates and with a rates that would throw: the scene is recorded, the rate unread', r && JSON.stringify(r.meta));
+  const bare = await rec(undefined, { webp: true });
+  ok(bare === null, 'and an even run without its rates is still the refusal it always was');
+}
+{
+  const lo = await rec(undefined, { webp: true }, null, { holds: [40, 40] });
+  ok(!!lo && lo.meta.frames === 2 && lo.meta.ms === 80 && lo.meta.fps === 25,
+    'the floor of the bounds: two holds of 40 ms, ms 80, fps 25 — C-4’s 500 ms wall is the even clock’s', lo && JSON.stringify(lo.meta));
+  const hi = await rec(undefined, { webp: true }, null, { holds: [5000, 5000, 5000] });
+  ok(!!hi && hi.meta.ms === 15000 && hi.meta.fps === 1,
+    'the ceiling of them: three holds of 5000 ride the 15000 total exactly, and the fps floor reads 1', hi && JSON.stringify(hi.meta));
+}
+{
+  DATES = []; GSTEPS = [];
+  const r0 = await rec(undefined, { webp: true }, null, { holds: new Array(48).fill(5000) });
+  ok(r0 === null && DATES.length === 0, '48 holds of 5000 is a 240-second scene: refused, and layersFor never asked');
+  const r = await rec(undefined, { webp: true }, null, { holds: new Array(48).fill(300) });
+  const raw = r && JSON.stringify(r.meta);
+  ok(!!r && r.meta.frames === 48 && r.meta.ms === 14400 && r.meta.fps === 3 && r.meta.holds.length === 48,
+    '48 holds of 300: the whole frame cap, ms 14400, fps 3', r && JSON.stringify([r.meta.frames, r.meta.fps, r.meta.ms]));
+  ok(!!raw && raw.length <= 512, 'and a 48-frame holds meta still fits C-2’s 512 bytes', raw && String(raw.length));
+  // the byte-widest list the bounds are open to: every hold at 4 digits or below (a bigger one
+  // is past HOLD_MAX, and 48 of them past the total), the sum at the 15000 ceiling exactly
+  const worst = [].concat(new Array(11).fill(1000), new Array(36).fill(100), [400]);
+  const w = await rec(undefined, { webp: true }, null, { holds: worst });
+  const wraw = w && JSON.stringify(w.meta);
+  ok(!!w && w.meta.ms === 15000 && !!wraw && wraw.length <= 512,
+    'and so is the widest list the bounds allow: eleven holds of 1000, thirty-six of 100, one of 400', wraw && String(wraw.length));
+}
+{
+  const caps = await rec(undefined, { webp: true, sizes: { card: 1572865 } }, null, { holds: [800, 800] });
+  ok(!!caps && !caps.meta.card && caps.meta.page.type === 'webp' && caps.meta.frames === 2,
+    'a scene whose card is one byte over cap drops that kind alone, the same rule as the even clock');
+  const both = await rec(undefined, { webp: true, sizes: { card: 1572865, page: 4194305 } }, null, { holds: [800, 800] });
+  ok(both === null, 'and a scene whose both kinds are over cap is a null: no motion, and no word about it');
+  let calls = 0;
+  const nl = await rec(undefined, { webp: true }, null, { holds: [1000, 1000], layersFor: () => { calls++; return null; } });
+  ok(nl === null && calls === 1, 'a scene frame with nothing to draw: the recorder answers null');
+  const p = await rec(undefined, { webp: true }, null, { holds: new Array(36).fill(400) });
+  ok(!!p && !!blobCall(466, 36 * 466)[0] && blobCall(466, 36 * 466)[0].type === 'image/png'
+    && blobCall(288, 36 * 288)[0].type === 'image/webp',
+    '36 frames of a scene pass WebP’s 16,383 px side: PNG page, WebP card, as for the clock', p && JSON.stringify([p.meta.card, p.meta.page]));
+}
+{
+  const BAD = [
+    ['a string', 'holds'], ['a number', 42], ['null', null], ['true', true], ['an object', {}],
+    ['an array-like', { length: 2, 0: 100, 1: 100 }], ['none at all', []], ['just one', [1000]],
+    ['forty-nine', new Array(49).fill(40)],
+    ['a fraction', [1200, 800.5, 1000]], ['NaN', [1200, NaN, 1000]], ['Infinity', [1200, Infinity, 1000]],
+    ['a hold as a string', [1200, '800', 1000]], ['a hold as null', [1200, null, 1000]],
+    ['a hold as an array', [[100], [100]]], ['a hole in the list', [1000, , 1000]],
+    ['one ms under the floor', [39, 1000]], ['a negative hold', [-800, 1000]], ['a hold of zero', [0, 1000]],
+    ['one ms over the ceiling', [5001, 1000]], ['a whole second over', [15000, 1000]],
+    ['the total over', [5000, 5000, 5001]], ['the total over at the cap', new Array(48).fill(313)],
+  ];
+  let bad = [];
+  for (const [what, hs] of BAD) {
+    DATES = []; GSTEPS = [];
+    const r = await rec(undefined, { webp: true }, null, { holds: hs });
+    if (r !== null || DATES.length !== 0) bad.push(what + (r === null ? '' : ' (recorded!)'));
+  }
+  ok(bad.length === 0, 'every refusal the bounds name comes back a null, with layersFor never called', bad.join('; '));
 }
 // ---- the runner's C-3 writes (migrate.js), Node-only: a fake Chromium replays the page half ----
 {

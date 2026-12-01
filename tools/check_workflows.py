@@ -20,6 +20,23 @@ per finding, naming the file, the job and the step:
     running tools/orbsign.py, tools/make_trusted_keys.py, tools/release_bundle_check.py,
     tools/release_assets_check.py, tools/orb-manager/packaging/orb-shelf.py or `-m zipfile`;
     and any pip, apt, npm, curl or wget in their run text at all;
+  * `vendored-shelf`, `publish_shelf` or `apps-dry-run` in a step or a job name: the site's byte
+    mirror, the shelf's site upload and the dry run that posted it are retired
+    (docs/specs/vendored-shelf-design.md §11); a closed build reaches the shelf only through the
+    `closed` job of the same run. The design doc's own name, and a comment, are not findings;
+  * ORB_SITE_TOKEN in a workflow at all (the site is published from the seal, not the shelf), and
+    ORB_APPS_READ outside the two jobs that read closed builds: vendor.yml's `fetch` and
+    release.yml's `closed`. In either of them the token belongs in one step's env, never the
+    workflow's or the job's, and the job runs in the environment the design names (`vendor` and
+    `orb-apps`), with permissions of contents: read and nothing else, no container, no services,
+    no called workflow, steps that are only actions/checkout (kept credential-free),
+    actions/upload-artifact or a bash `run:` running nothing but a shell builtin, a plain file
+    tool, `tar` or `python3 tools/vendor_app.py`, and no pip, apt, npm, curl or wget, and no
+    write to GITHUB_ENV or GITHUB_PATH;
+  * `secrets.` in ci.yml, which runs a fork's pull request and has nothing to keep from it;
+  * a `closed-unsigned` or `signed-embeds` upload without `retention-days: 1` (§11.3: the seal can
+    sit hours behind them, waiting on an approval, and these are the two artifacts a closed
+    build's bytes sit in).
   * a `${{ }}` expression inside any `run:` (values reach a script through env, never as
     script text);
   * a pull_request_target or workflow_run trigger, and `secrets: inherit`;
@@ -59,6 +76,29 @@ FILE_TOOLS = {"cp", "mv", "rm", "mkdir", "cat", "ls", "basename", "dirname", "cu
 FORBIDDEN = re.compile(r"\b(pip3?|apt|apt-get|npm|curl|wget)\b")
 SHA_PIN = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-/]+@[0-9a-f]{40}$")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+# The two jobs allowed to spend a closed-apps read token, and the environment that hands it over
+# (design 11.2). The token buys private builds, so the job that holds it is held to the same
+# shape a signing job is: nothing in it could take the download somewhere else.
+READ_SECRET = "ORB_APPS_READ"
+SITE_SECRET = "ORB_SITE_TOKEN"
+READ_JOBS = {("vendor.yml", "fetch"), ("release.yml", "closed")}
+READ_ENVS = {"fetch": "vendor", "closed": "orb-apps"}
+READ_ACTIONS = {"actions/checkout", "actions/upload-artifact"}
+READ_TOOLS = {"tools/vendor_app.py"}
+# The reader that must run nothing but the vendorer: release.yml's `closed` job, the only one
+# that runs unattended as part of a release. vendor.yml's `fetch` job reads the site's own
+# version marker over HTTPS first, so curl is the point of it.
+READ_STRICT = {"closed"}
+# What the reader's shell may run: the signing job's file tools plus the tar it unpacks with
+# (still no sed, awk, find or xargs, which could take a file somewhere the reader did not name).
+READ_FILE_TOOLS = FILE_TOOLS | {"tar"}
+# Artifacts a closed build's bytes sit in (§11.3, and this step's spec): the reader's download and
+# the embeds that hold it. The unsigned shelf is open bytes and stays the runner's default: the
+# seal needs it after the reader's copy has aged out, to rebuild the same run.
+SHORT_LIVED = {"closed-unsigned", "signed-embeds"}
+# The names this step's design retires. `vendored-shelf-design` is the design doc's own name.
+RETIRED = re.compile(r"vendored-shelf(?!-design)|publish_shelf|apps-dry-run")
 
 
 class ParseError(Exception):
@@ -534,6 +574,14 @@ def _image(node):
 def check_text(name, text, out):
     """Line-level rules, read from the raw text so no `uses:` can hide from the reader."""
     for n, line in enumerate(text.split("\n"), 1):
+        if not line.lstrip().startswith("#"):
+            m = RETIRED.search(line)
+            if m:
+                out.append("%s:%d: names %s; the site's byte mirror and the shelf's site upload "
+                           "are retired (design 11.1)" % (name, n, m.group(0)))
+            if SITE_SECRET in line:
+                out.append("%s:%d: names %s; a release run sends nothing to the site (design 11.4)"
+                           % (name, n, SITE_SECRET))
         m = re.match(r"^\s*(?:-\s+)?uses:\s*(\S+)\s*(#.*)?$", line)
         if not m:
             continue
@@ -566,6 +614,12 @@ def check_doc(name, doc, out):
         out.append("%s: write permissions at the workflow level; a job that writes asks for it itself" % name)
     if _mentions(doc.get("env"), SECRET):
         out.append("%s: workflow-level env names %s" % (name, SECRET))
+    if _mentions(doc.get("env"), READ_SECRET):
+        out.append("%s: workflow-level env names %s; the closed-apps token lives in one step's env"
+                   % (name, READ_SECRET))
+    if name == "ci.yml" and _mentions(doc.get("env"), "secrets."):
+        out.append("ci.yml: workflow-level env reads secrets.; CI runs a fork's pull request, "
+                   "which has none to give it (design 11.3)")
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         out.append("%s: no jobs" % name)
@@ -579,6 +633,16 @@ def check_doc(name, doc, out):
             out.append("%s: declares no permissions of its own" % where)
         if job.get("secrets") == "inherit":
             out.append("%s: secrets: inherit hands every secret to the called workflow" % where)
+        if name == "ci.yml" and _mentions(job, "secrets."):
+            out.append("%s: reads secrets.; ci.yml runs a fork's pull request, which has none to "
+                       "give it (design 11.3)" % where)
+        if _mentions(job.get("env"), READ_SECRET):
+            if (name, jid) not in READ_JOBS:
+                out.append("%s: its job env names %s; only vendor.yml's `fetch` and release.yml's "
+                           "`closed` may read a closed-apps token" % (where, READ_SECRET))
+            else:
+                out.append("%s: names %s in the job's env; the token is one step's, so one step "
+                           "can spend it" % (where, READ_SECRET))
         img = _image(job.get("container"))
         if img is not None and not DIGEST.search(str(img)):
             out.append("%s: container %s is not pinned by @sha256 digest" % (where, img))
@@ -607,8 +671,28 @@ def check_doc(name, doc, out):
             if isinstance(run, str) and "${{" in run:
                 out.append("%s: step %d (%s): a ${{ }} expression inside run:; pass it through env" % (
                     where, k, step.get("name") or "unnamed"))
+            if _mentions(step.get("env"), READ_SECRET) and (name, jid) not in READ_JOBS:
+                out.append("%s: step %d holds %s; only vendor.yml's `fetch` and release.yml's "
+                           "`closed` may read a closed-apps token" % (where, k, READ_SECRET))
+            # The secret read anywhere else in a step (its `with:`, its `run:`, its `if:`) hands
+            # the token to an action or a script outside the one place the reader's env is: a
+            # finding in every job, the two readers included. (The env var's NAME in a script is
+            # how the reader spends it, and is fine.)
+            if _mentions({kk: vv for kk, vv in step.items() if kk != "env"}, "secrets." + READ_SECRET):
+                out.append("%s: step %d reads secrets.%s outside its env; the token reaches a "
+                           "step only through that step's env" % (where, k, READ_SECRET))
+            uses = step.get("uses")
+            if isinstance(uses, str) and uses.split("@", 1)[0] == "actions/upload-artifact":
+                w = step.get("with") or {}
+                if w.get("name") in SHORT_LIVED and str(w.get("retention-days")) != "1":
+                    out.append("%s: step %d (%s): its %s artifact is held for %s days; a job that "
+                               "read a closed build keeps it a day (design 11.3)"
+                               % (where, k, step.get("name") or "unnamed", w.get("name"),
+                                  w.get("retention-days", "90")))
         if signing:
             check_signing(where, job, steps, out)
+        if (name, jid) in READ_JOBS:
+            check_read(where, job, steps, out)
 
 
 # Each signing job's environment. sign-embeds signs in `release-embeds` and seal in
@@ -675,6 +759,80 @@ def check_signing(where, job, steps, out):
             continue
         for words in cmds:
             why = command_refusal(words)
+            if why:
+                out.append("%s: %s" % (sw, why))
+
+
+def read_refusal(words):
+    """Why release.yml's `closed` job may not run WORDS, or None if it may."""
+    if not words:
+        return None
+    w = words[0]
+    if w in SHELL_WORDS or w in ("]]", "]"):
+        return None
+    if w in READ_FILE_TOOLS:
+        return None
+    if w in ("python", "python3"):
+        if len(words) > 1 and words[1] in READ_TOOLS:
+            return None
+        return "runs python %s; the closed-builds reader's python runs only %s" % (
+            words[1] if len(words) > 1 else "", ", ".join(sorted(READ_TOOLS)))
+    return "runs `%s`, which a job holding %s may not run" % (w, READ_SECRET)
+
+
+def check_read(where, job, steps, out):
+    """The shape of a job that holds a closed-apps read token (design 11.2)."""
+    env = job.get("environment")
+    env_name = env.get("name") if isinstance(env, dict) else env
+    want = READ_ENVS.get(where.rsplit("job ", 1)[-1])
+    if env_name != want:
+        out.append("%s: a job that reads %s runs in the %s environment, whose reviewers approved "
+                   "the token, not %r" % (where, READ_SECRET, want, env_name))
+    if job.get("container") is not None:
+        out.append("%s: a job that reads %s runs on the runner, in no container: the interpreter "
+                   "it runs is the one the checkout chose" % (where, READ_SECRET))
+    if job.get("services"):
+        out.append("%s: a job that reads %s runs no services" % (where, READ_SECRET))
+    if job.get("permissions") != {"contents": "read"}:
+        out.append("%s: a job that reads %s has permissions of contents: read and nothing else"
+                   % (where, READ_SECRET))
+    if job.get("uses"):
+        out.append("%s: a job that reads %s calls no other workflow" % (where, READ_SECRET))
+    if where.rsplit("job ", 1)[-1] not in READ_STRICT:
+        return              # vendor.yml's fetch is the one reader that must reach the network
+    for k, step in enumerate(steps, 1):
+        if not isinstance(step, dict):
+            continue
+        sw = "%s: step %d (%s)" % (where, k, step.get("name") or step.get("uses") or "unnamed")
+        uses, run = step.get("uses"), step.get("run")
+        if (uses is None) == (run is None):
+            out.append("%s: a step is either an allowed action or a run:" % sw)
+            continue
+        if uses is not None:
+            action = str(uses).split("@", 1)[0]
+            if action not in READ_ACTIONS:
+                out.append("%s: uses %s; a job holding %s uses only %s"
+                           % (sw, action, READ_SECRET, ", ".join(sorted(READ_ACTIONS))))
+            if action == "actions/checkout":
+                w = step.get("with") or {}
+                if str(w.get("persist-credentials")).lower() != "false":
+                    out.append("%s: the reader's checkout sets persist-credentials: false" % sw)
+            continue
+        if step.get("shell") not in (None, "bash"):
+            out.append("%s: shell %s; the reader's steps are bash" % (sw, step.get("shell")))
+        text = str(run)
+        for m in FORBIDDEN.finditer(text):
+            out.append("%s: `%s` in a job holding %s" % (sw, m.group(1), READ_SECRET))
+        for m in re.finditer(r"\bGITHUB_(ENV|PATH)\b", text):
+            out.append("%s: writes GITHUB_%s, which changes what the job's later steps run"
+                       % (sw, m.group(1)))
+        try:
+            cmds = shell_commands(text)
+        except ParseError as e:
+            out.append("%s: its run: text cannot be read (%s)" % (sw, e))
+            continue
+        for words in cmds:
+            why = read_refusal(words)
             if why:
                 out.append("%s: %s" % (sw, why))
 

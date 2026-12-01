@@ -2,8 +2,6 @@ package main
 
 import (
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,18 +101,19 @@ func TestSeedFillsAnEmptyLibraryOnce(t *testing.T) {
 	}
 }
 
-// The owner's question: seeded, then deleted from the library, then the hub restarts.
+// The owner's question: seeded, then deleted from the library, then the hub restarts. For a
+// THEME the answer is still the owner's, and that is the half of the rule §11 left standing:
+// the app half is TestSeedRewritesADeletedShippedApp below, because a shipped app is in the
+// hub's library always now and the row is not the owner's to make disappear.
 func TestSeedNeverRespawnsADeletedFile(t *testing.T) {
 	newer, _ := seedApps(t)
 	user := t.TempDir()
 	seedAll(t, shelf(newer, []byte("skeleton v1")), user)
 	os.Remove(filepath.Join(user, "apps", "clock.orbapp"))
 	os.Remove(filepath.Join(user, "themes", "skeleton.orbtheme"))
-	if lines := seedAll(t, shelf(newer, []byte("skeleton v2")), user); len(lines) != 0 {
-		t.Errorf("a restart respawned deleted files, even across an update: %v", lines)
-	}
-	if _, ok := readUser(user, "apps", "clock.orbapp"); ok {
-		t.Errorf("the deleted app came back")
+	if lines := seedAll(t, shelf(newer, []byte("skeleton v2")), user); len(lines) != 1 ||
+		!strings.Contains(lines[0], "apps/clock.orbapp") {
+		t.Errorf("a restart touched more than the shipped app it always ships: %v", lines)
 	}
 	if _, ok := readUser(user, "themes", "skeleton.orbtheme"); ok {
 		t.Errorf("the deleted theme came back")
@@ -234,112 +233,254 @@ func TestSeedKindsFollowTheLadder(t *testing.T) {
 	}
 }
 
-// The Restore press offers a shipped app the library lacks or holds only older; a copy at
-// the same or a newer version, or one whose version cannot be compared, stays the owner's.
-func TestRestorableAppsOffersOnlyMissingOrOlder(t *testing.T) {
-	newer := shippedClock(t)
-	src := shelf(newer, nil)
-	c0, err := orbnet.ParseApp(newer)
+// The owner's ruling of 2026-11-30 (docs/specs/vendored-shelf-design.md §11): a closed app is
+// built-in only. It is never seed stock, and a copy an earlier hub seeded is reclaimed at the
+// next launch when nobody touched it. These fixtures carry the shipped clock as an OPEN app and
+// the shipped weather container as a CLOSED one named by the shelf's own manifest.
+func closedShelf(t *testing.T, weather []byte) fstest.MapFS {
+	t.Helper()
+	clock, _ := seedApps(t)
+	return fstest.MapFS{
+		"apps/clock.orbapp":        {Data: clock},
+		"apps/weather.orbapp":      {Data: weather},
+		"apps/vendored.json":       {Data: closedManifest(weather)},
+		"apps/BUILD.vendored":      {Data: []byte("make vendored-apps, not a container\n")},
+		"themes/skeleton.orbtheme": {Data: []byte("skeleton v1")},
+	}
+}
+
+// closedManifest is the format 2 shelf manifest with the one closed row these tests need. The
+// hub reads a row's slug and nothing else from it (item 3), so the version and hash say what the
+// shelf they were copied from said.
+func closedManifest(weather []byte) []byte {
+	row := func(slug, sha string) string {
+		return `{"slug":"` + slug + `","version":"v0.11.0","sha256":"` + sha + `"}`
+	}
+	return []byte(`{"format":2,"apps":[` + strings.Join([]string{
+		row("weather", sha256Hex(weather)),
+		row("radar", sha256Hex([]byte("bytes the hub filed"))),
+		row("pomodoro", sha256Hex(weather)),
+	}, ",") + `],"size_bytes":1}`)
+}
+
+func shippedWeather(t *testing.T) []byte {
+	t.Helper()
+	// weather is a closed app: with ORB_CLOSED=absent the shelf carries no such file, and the
+	// tests that stand in with it say so rather than pretending nothing happened.
+	closedEmbedded(t, "weather")
+	b, err := os.ReadFile(filepath.Join("apps", "weather.orbapp"))
+	if err != nil {
+		t.Fatalf("the shelf carries no weather.orbapp: %v", err)
+	}
+	return b
+}
+
+func ledgerOf(t *testing.T, user string) seedLedger {
+	t.Helper()
+	led, err := loadSeedLedger(user)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
-		have []LibraryFile
-		want string // "" = not offered, "-" = offered as missing, else the Have version
-	}{
-		{nil, "-"},
-		{[]LibraryFile{{Slug: "clock", Version: "v1.0.0"}}, "v1.0.0"},
-		{[]LibraryFile{{Slug: "clock", Version: c0.Version}}, ""},
-		{[]LibraryFile{{Slug: "clock", Version: "v9.0.0"}}, ""},
-		{[]LibraryFile{{Slug: "clock", Version: ""}}, ""},
+	return led
+}
+
+// A closed app never reaches the user library at all: no file, no ledger row, and no shelf
+// metadata filed beside it. The open app beside it seeds exactly as it did.
+func TestSeedWritesNoClosedApp(t *testing.T) {
+	user := t.TempDir()
+	lines := seedAll(t, closedShelf(t, shippedWeather(t)), user)
+	if _, ok := readUser(user, "apps", "weather.orbapp"); ok {
+		t.Error("a closed app was seeded into the user library")
+	}
+	for _, p := range [][]string{{"apps", "vendored.json"}, {"apps", "BUILD.vendored"}} {
+		if _, ok := readUser(user, p...); ok {
+			t.Errorf("%s is not library content and was written anyway", filepath.Join(p...))
+		}
+	}
+	if _, ok := readUser(user, "apps", "clock.orbapp"); !ok {
+		t.Error("the open app beside the closed one was not seeded")
+	}
+	led := ledgerOf(t, user)
+	for _, key := range []string{"apps/weather.orbapp", "apps/vendored.json"} {
+		if _, ok := led[key]; ok {
+			t.Errorf("the ledger records %s, which the hub never wrote", key)
+		}
+	}
+	if led["apps/clock.orbapp"] == "" {
+		t.Error("the seeded clock is not recorded")
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "weather") {
+			t.Errorf("the seed said something about the closed app: %s", l)
+		}
+	}
+	// and a second launch says nothing about it either
+	if again := seedAll(t, closedShelf(t, shippedWeather(t)), user); len(again) != 0 {
+		t.Errorf("a second launch did something: %v", again)
+	}
+}
+
+// The owner's stated repro: a hub newer than the weather.orbapp it seeded. The copy is what the
+// hub filed, so the hub takes it back and the library holds no closed file.
+func TestClosedSeedCleanupTakesBackAnUntouchedCopy(t *testing.T) {
+	weather := shippedWeather(t)
+	src := closedShelf(t, weather)
+	user := t.TempDir()
+	seedAll(t, src, user)
+	// an earlier hub, before the shelf closed, filed it and recorded it
+	os.MkdirAll(filepath.Join(user, "apps"), 0o755)
+	if err := os.WriteFile(filepath.Join(user, "apps", "weather.orbapp"), weather, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	led := ledgerOf(t, user)
+	led["apps/weather.orbapp"] = sha256Hex(weather)
+	if err := led.save(user); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := seedAll(t, src, user)
+	if _, ok := readUser(user, "apps", "weather.orbapp"); ok {
+		t.Error("the untouched copy an earlier hub seeded is still on disk")
+	}
+	if _, ok := readUser(user, "apps", "clock.orbapp"); !ok {
+		t.Error("the sweep took the open app with it")
+	}
+	if got := ledgerOf(t, user)["apps/weather.orbapp"]; got != "" {
+		t.Errorf("the ledger still records the closed app: %q", got)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "removed apps/weather.orbapp: ships built in only") {
+		t.Errorf("the sweep did not say what it reclaimed: %v", lines)
+	}
+	// idempotent: the next launch finds nothing left to reclaim and says nothing
+	if again := seedAll(t, src, user); len(again) != 0 {
+		t.Errorf("a second sweep did something: %v", again)
+	}
+}
+
+// Bytes the hub did not file stay put: the empty-hash row (the owner's own file) and a copy whose
+// bytes changed both survive, with only the ledger key dropped. A key whose file is already gone
+// drops quietly.
+func TestClosedSeedCleanupLeavesWhatTheHubDidNotFile(t *testing.T) {
+	weather := shippedWeather(t)
+	user := t.TempDir()
+	apps := filepath.Join(user, "apps")
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ slug, body string }{
+		{"weather", string(weather)},      // the owner's own, recorded with an empty hash
+		{"radar", "the owner's own copy"}, // recorded, then changed on disk
 	} {
-		got := restorableApps(src, c.have)
-		switch {
-		case c.want == "" && len(got) != 0:
-			t.Errorf("have %v: offered %v, want nothing", c.have, got)
-		case c.want == "-" && (len(got) != 1 || got[0].Slug != "clock" || got[0].Have != ""):
-			t.Errorf("have nothing: offered %v, want the clock as missing", got)
-		case c.want != "" && c.want != "-" && (len(got) != 1 || got[0].Have != c.want):
-			t.Errorf("have %v: offered %v, want the clock over %s", c.have, got, c.want)
+		if err := os.WriteFile(filepath.Join(apps, c.slug+".orbapp"), []byte(c.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	led := ledgerOf(t, user)
+	led["apps/weather.orbapp"] = ""
+	led["apps/radar.orbapp"] = sha256Hex([]byte("bytes the hub filed"))
+	led["apps/pomodoro.orbapp"] = sha256Hex(weather) // recorded, and the owner already deleted it
+	if err := led.save(user); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := seedAll(t, closedShelf(t, weather), user)
+	for _, c := range []struct{ slug, want string }{{"weather", string(weather)}, {"radar", "the owner's own copy"}} {
+		if got, _ := readUser(user, "apps", c.slug+".orbapp"); got != c.want {
+			t.Errorf("%s: got %q, want the file left standing", c.slug, got)
+		}
+	}
+	for _, slug := range []string{"weather", "radar", "pomodoro"} {
+		if _, ok := ledgerOf(t, user)["apps/"+slug+".orbapp"]; ok {
+			t.Errorf("the ledger still records the closed %s", slug)
+		}
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "removed") {
+			t.Errorf("the sweep claimed to remove a file it left standing: %s", l)
 		}
 	}
 }
 
-func TestRestoreShippedAppsRefilesAndRecords(t *testing.T) {
-	newer := shippedClock(t)
-	src := shelf(newer, []byte("skeleton"))
+// A file the hub cannot reclaim is said rather than swallowed, and its ledger row stays so the
+// next hub retries the removal.
+func TestClosedSeedCleanupReportsAFailedDelete(t *testing.T) {
+	weather := shippedWeather(t)
 	user := t.TempDir()
-	seedAll(t, src, user)
 	apps := filepath.Join(user, "apps")
-	lib := &Library{AppsDir: apps}
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apps, "weather.orbapp"), weather, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	led := ledgerOf(t, user)
+	led["apps/weather.orbapp"] = sha256Hex(weather)
+	if err := led.save(user); err != nil {
+		t.Fatal(err)
+	}
+	// the apps directory cannot give a file up: the unlink fails, and the hub says so
+	if err := os.Chmod(apps, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(apps, 0o700) })
 
-	// deleted, then restored: the file is back and the ledger knows it is shipped again,
-	// so the next launch neither respawns-on-delete wrongly nor treats it as the owner's
-	os.Remove(filepath.Join(apps, "clock.orbapp"))
-	got, err := restoreShippedApps(src, lib, user)
-	if err != nil || len(got) != 1 || got[0] != "clock" {
-		t.Fatalf("restore = %v, %v; want [clock]", got, err)
+	lines := seedAll(t, closedShelf(t, weather), user)
+	var said string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "kept apps/weather.orbapp:") {
+			said = l
+		}
 	}
-	if b, _ := os.ReadFile(filepath.Join(apps, "clock.orbapp")); string(b) != string(newer) {
-		t.Errorf("the restored file is not the shipped one")
+	if said == "" {
+		t.Fatalf("a failed delete was not reported: %v", lines)
 	}
-	led, _ := loadSeedLedger(user)
-	if led["apps/clock.orbapp"] != sha256Hex(newer) {
-		t.Errorf("the ledger does not record the restored copy as seeded: %q", led["apps/clock.orbapp"])
-	}
-	// nothing left to restore: a second press files nothing
-	if again, _ := restoreShippedApps(src, lib, user); len(again) != 0 {
-		t.Errorf("a second restore filed %v", again)
-	}
-	// a broken copy is replaced
-	os.WriteFile(filepath.Join(apps, "clock.orbapp"), []byte("not a container"), 0o644)
-	if got, _ := restoreShippedApps(src, lib, user); len(got) != 1 {
-		t.Errorf("a broken copy was not replaced: %v", got)
-	}
-	// the restored file is not touched by the next launch's seed
-	if lines := seedAll(t, src, user); len(lines) != 0 {
-		t.Errorf("the seed acted on a restored file: %v", lines)
+	if ledgerOf(t, user)["apps/weather.orbapp"] == "" {
+		t.Error("the ledger forgot a row for a file still on disk; the next hub would not retry")
 	}
 }
 
-func TestLibraryRestoreRouteIsWiredAndGated(t *testing.T) {
-	seedApps(t)
-	s := newHub()
-	dir := t.TempDir()
-	s.lib = &Library{AppsDir: dir}
-	mux := http.NewServeMux()
-	s.routes(mux)
+// The sweep does not need anything to seed: a hub that resolves its apps to a library elsewhere
+// still reclaims closed copies from the user library it seeded once, because that is where the
+// stale bytes live.
+func TestClosedSeedCleanupRunsWithoutASeedPass(t *testing.T) {
+	weather := shippedWeather(t)
+	user := t.TempDir()
+	apps := filepath.Join(user, "apps")
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apps, "weather.orbapp"), weather, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	led := seedLedger{"apps/weather.orbapp": sha256Hex(weather)}
+	if err := led.save(user); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := seedUserLibrary(closedShelf(t, weather), user, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readUser(user, "apps", "weather.orbapp"); ok {
+		t.Error("the sweep skipped a closed file because there was nothing to seed")
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "removed apps/weather.orbapp") {
+		t.Errorf("the sweep was silent: %v", lines)
+	}
+}
 
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library/restore", nil))
-	if rec.Code == http.StatusOK {
-		t.Error("GET restored something; the route is POST-only")
+// Every app the hub ships is always in its library now, so an OPEN shipped app the hub seeded and
+// the owner deleted is written again at launch. Themes keep the old rule.
+func TestSeedRewritesADeletedShippedApp(t *testing.T) {
+	newer, _ := seedApps(t)
+	user := t.TempDir()
+	seedAll(t, shelf(newer, []byte("skeleton v1")), user)
+	os.Remove(filepath.Join(user, "apps", "clock.orbapp"))
+	os.Remove(filepath.Join(user, "themes", "skeleton.orbtheme"))
+	lines := seedAll(t, shelf(newer, []byte("skeleton v1")), user)
+	if _, ok := readUser(user, "apps", "clock.orbapp"); !ok {
+		t.Errorf("a deleted shipped app stayed gone: %v", lines)
 	}
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/library/restore", nil))
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("a tokenless POST = %d, want 403 before the hub writes a file", rec.Code)
-	}
-	// the listing offers every shipped app to an empty library
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
-	if !strings.Contains(rec.Body.String(), `"restorable":[{"slug":"clock"`) {
-		t.Errorf("the listing does not offer the clock: %s", rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/library/restore", nil)
-	req.Header.Set(tokenHeader, s.token)
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"clock"`) {
-		t.Fatalf("restore = %d %s", rec.Code, rec.Body.String())
-	}
-	if _, err := os.Stat(filepath.Join(dir, "clock.orbapp")); err != nil {
-		t.Errorf("the clock was not filed: %v", err)
-	}
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
-	if !strings.Contains(rec.Body.String(), `"restorable":[]`) {
-		t.Errorf("after a restore the listing still offers: %s", rec.Body.String())
+	if _, ok := readUser(user, "themes", "skeleton.orbtheme"); ok {
+		t.Error("a deleted theme came back; §11.6 leaves that rule alone")
 	}
 }

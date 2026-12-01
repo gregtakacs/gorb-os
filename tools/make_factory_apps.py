@@ -213,8 +213,14 @@ def check(files, held):
                              "temporary directory differs (%d B vs %d B)\n" % (slug, len(again[slug]), len(blob)))
             rc = 1
     # the vendored half: every shelf file no source here builds needs its row, and every
-    # row its file, its sha256, its stamp and a clean read (held apps are refused above)
-    bad = vendored_apps.verify(root, set(files) | set(held))
+    # row its file, its sha256, its stamp and a clean read (held apps are refused above). The
+    # verdict also reads ORB_CLOSED (v1916-4): a build mode nobody typed is refused in its words,
+    # not as a traceback out of a check a person runs before committing.
+    try:
+        bad = vendored_apps.verify(root, set(files) | set(held))
+    except vendored_apps.VendorError as e:
+        sys.stderr.write("refused: %s\n" % e)
+        return 1
     for b in bad:
         sys.stderr.write("refused: %s\n" % b)
         rc = 1

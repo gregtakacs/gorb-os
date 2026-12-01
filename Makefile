@@ -362,10 +362,12 @@ apps:
 
 ## embeds: fill Orb Manager's embed paths (tools/make_embeds.py; release-flow-design §11.4) — the
 ## firmware bundle, the in-tree shelf apps (make apps), the vendored apps and themes by their pins
-## (vendor_app.py --fetch-pinned from the public mirror; ORB_VENDOR_MIRROR overrides it) and the
-## in-tree themes (make rebake-shelf where Docker is, else the reference release's). They are
-## gitignored build outputs, never committed. EMBED_FROM=DIR takes DIR's firmware/, apps/ and
-## themes/ files first (make dev writes dist/dev). No token is needed.
+## (vendor_app.py --fetch-pinned, which reads them from the private gregtakacs/orb-apps release with
+## a read-only token: ORB_APPS_READ, GH_TOKEN or `gh auth token`; ORB_VENDOR_MIRROR points it at an
+## https base or a directory instead, and ORB_CLOSED=absent leaves the closed apps out of the build
+## altogether), and the in-tree themes (make rebake-shelf where Docker is, else the reference
+## release's). They are gitignored build outputs, never committed. EMBED_FROM=DIR takes DIR's
+## firmware/, apps/ and themes/ files first (make dev writes dist/dev).
 EMBED_FROM ?=
 embeds:
 	$(PYTHON) tools/make_embeds.py $(if $(EMBED_FROM),--from "$(EMBED_FROM)")

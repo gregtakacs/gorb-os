@@ -4,9 +4,8 @@
 #
 # The repository commits no built binary (docs/specs/release-flow-design.md §4): the shelf
 # apps, the shelf themes and the hub's built-in firmware bundle are build outputs. The
-# `shelf` job makes the shelf once per run (the in-tree apps with clang 21, the vendored
-# apps and themes fetched by pin from the public `vendored-shelf` mirror, the in-tree themes
-# baked in tools/bake's pinned baker) and hands it on as the `embeds` artifact; the
+# `shelf` job makes the open shelf once per run (the in-tree apps with clang 21, the in-tree
+# themes baked in tools/bake's pinned baker) and hands it on as the `embeds` artifact; the
 # `firmware` job packs its own build into the bundle and hands that on as
 # `firmware-bundle`. Nothing here holds a secret or a token beyond the run's read-only one,
 # so a pull request from a fork runs all of it.
@@ -20,6 +19,13 @@ on:
 
 permissions:
   contents: read
+
+# CI holds no secret, so it cannot read the closed builds: it builds and tests without them
+# (docs/specs/vendored-shelf-design.md §11). The release run, which reads them by pin with a
+# read-only token, runs the hub suite with them (release.yml's `build`), and a local
+# `make check` runs everything: a contributor who is logged into orb-apps needs no setting.
+env:
+  ORB_CLOSED: absent
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -63,10 +69,8 @@ jobs:
           echo "ORB_CLANG=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
       - name: The in-tree shelf apps
         run: make apps
-      # Every row of both manifests, downloaded from the public mirror and held to the row's
-      # sha256 and every vendored check; no token, so a fork runs it too.
-      - name: The vendored apps and themes, by pin
-        run: python3 tools/vendor_app.py --fetch-pinned
+      # The closed apps are not fetched here (the workflow's env says ORB_CLOSED=absent): this is
+      # the open shelf, and every check below judges only the files present.
       - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
         id: tag
         run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -89,11 +93,13 @@ jobs:
           rm -rf "$RUNNER_TEMP/bake-1" && cp -a tools/orb-manager/themes "$RUNNER_TEMP/bake-1"
           make rebake-shelf
           python3 tools/bake/bake_drift.py "$RUNNER_TEMP/bake-1" tools/orb-manager/themes
-      # The reference release (the newest vX.Y.Z tag reachable from HEAD, other than one on
-      # HEAD itself) carries orb-shelf-<ref>.zip from the first CI-built release on: then the
-      # fresh bake must equal what shipped, stamps aside, or an untouched theme would re-seed on
-      # every hub for nothing (release-flow §2.4 step 3). Before that release there is nothing
-      # to hold it to, and this says so.
+      # The reference release (the newest PUBLISHED vX.Y.Z release whose tag is reachable from
+      # HEAD, other than one on HEAD itself) carries orb-shelf-<ref>.zip from the first CI-built
+      # release on: then the fresh bake must equal what shipped, stamps aside, or an untouched
+      # theme would re-seed on every hub for nothing (release-flow §2.4 step 3). A tag with no
+      # published release behind it (v1.9.14 and v1.9.15) is passed over, exactly as release.yml's
+      # `ref` step passes it. Before any such release there is nothing to hold it to, and this
+      # says so.
       - name: The fresh bake against the reference release's shelf
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,9 +110,14 @@ jobs:
           for t in $(git tag --merged HEAD --list 'v*' --sort=-v:refname); do
             [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             grep -qxF -- "$t" <<<"$here" && continue
+            # not `false` is a draft, or no release at all (gh's own error, swallowed here)
+            if [ "$(gh release view "$t" --json isDraft -q .isDraft 2>/dev/null || echo none)" != false ]; then
+              echo "::notice::$t was never published: skipped as the reference"
+              continue
+            fi
             ref=$t; break
           done
-          [ -n "$ref" ] || { echo "::notice::no vX.Y.Z tag is reachable from HEAD: no reference shelf"; exit 0; }
+          [ -n "$ref" ] || { echo "::notice::no published vX.Y.Z release has a tag reachable from HEAD: no reference shelf"; exit 0; }
           d="$RUNNER_TEMP/ref"
           mkdir -p "$d"
           if ! gh release download "$ref" --dir "$d" --pattern "orb-shelf-$ref.zip" --pattern 'sha256sums.txt*' 2>/dev/null \
@@ -323,14 +334,23 @@ jobs:
   # only a configured firmware tree has: build/config/sdkconfig.h (host_idle_dim pins the
   # shipped ceiling from it) and ESP-IDF's own NVS generator (host_layout_carry checks the
   # carry against the real format). host_orbapp_install re-runs the shelf check, so it
-  # needs the shelf's clang, as the apps job does; the suites that read the shelf read the
-  # shelf job's `embeds`. The build is packed into the hub's bundle here, for the hub job.
+  # needs the shelf's clang, as the apps job does. The build is packed into the hub's bundle
+  # here, for the hub job.
+  #
+  # It does not wait for the shelf to start (it did until v1.9.16): the proof is the steps
+  # themselves. `Build`, the toolchain step, node, go and the bundle pack
+  # read no file the shelf job makes; only `Host suites` reads the shelf's apps and themes, and
+  # only these suites do (host_news_wasm_test, host_code_boot_test, host_app_fixture_test,
+  # host_orbapp_install_test, host_page_test, host_clock3_test, host_orbelems_test,
+  # host_news_test). So the job runs at once and waits for the artifact right before the one step
+  # that reads it, instead of before a 6-minute build it did not need: on the 2026-11-30 run the
+  # shelf took 6m40s and this job's steps before its suite took 6m28s, so the wait was pure loss.
   firmware:
     name: firmware build and host suites
-    needs: [shelf]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read      # to ask the API whether the shelf's artifact is up yet (ci_wait_artifact.py)
     container: espressif/idf:v5.5.6@sha256:bf72fe7a15c22849a9a94147301165a545fb8905d97c176cf748e3e4614cac84 # v5.5.6 (the CMD59 retry; app-platform-plan §65)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -367,6 +387,14 @@ jobs:
       - name: Pack the built-in bundle the orb double embeds
         shell: bash
         run: make -C tools/orb-manager firmware
+      # The one place this job needs the shelf: the wait is here, after the build, and not a
+      # `needs:` before it. It fails in the same shape the download would: the shelf job ended
+      # something other than success, or its upload never came.
+      - name: Wait for the shelf's embeds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci_wait_artifact.py --name embeds --job-prefix shelf --timeout 2400
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embeds

@@ -35,9 +35,15 @@ type seedFacts struct {
 	Mounted   bool
 }
 
-// verifySeed checks the seeded clock against the device's own answers. It is called only after
-// a run that reported success, and only on the automatic arm, where nothing stood between the
-// hub and a false green.
+// verifySeed checks the seeded starter set against the device's own answers. It is called
+// only after a run that reported success, and only on the automatic arm, where nothing stood
+// between the hub and a false green. The clock's own sentences come first: its row is the one
+// the glass wears, and the fleet's memory of a join refusal names them. The other two starter
+// apps are held to the same three facts a clock row is (a row, an unfailed row, card bytes
+// behind it) as soon as the ledger shows the set landed at all: a run that dressed a clock
+// and a flights row and lost News made a promise it did not keep. On a ledger with no starter
+// row whatever the arm installed nothing, and the clock's own missing row is the sentence.
+// verifySeed is a gate on a claim, not a refill: the owner's own apps are its silence.
 func (s *Server) verifySeed(ctx context.Context, ip string) (seedFacts, error) {
 	var f seedFacts
 	list, err := s.device.AppsList(ip)
@@ -46,16 +52,42 @@ func (s *Server) verifySeed(ctx context.Context, ip string) (seedFacts, error) {
 	}
 	f.Mounted = list.Mounted
 	f.CardCount = s.cardThemeCount(ctx, ip)
+	anyStarter := false
+	// brokenSlay records, per starter app the ledger shows, the sentence its row deserves:
+	// a dial that refused one app and one that lost a card copy must be named in the table's
+	// order, not the row walk's, when several rows are hurt at once.
+	broken := map[string]error{}
 	for _, row := range list.Installed {
+		if starterWears(row.Slug) == "" {
+			continue // the owner's own apps are the owner's business
+		}
+		// A clock row on its own is not this arm's doing: that is what an owner's shelf looks
+		// like, and what the skip arm leaves on a board that already has one app. Once the
+		// ledger shows one of the apps the starter set adds, the run that put it there is
+		// claiming the set, and a missing row for another is a half-set-up dial behind a green
+		// light, which is what this gate exists to refuse.
 		if row.Slug != "clock" {
+			anyStarter = true
+		}
+		if row.Slug == "clock" {
+			f.RowFound = true
+			f.Failed = row.Failed
+			f.OnGlass = row.OnGlass
+			f.CardBytes = !needsCardBytes(row) || cardHolds(list, "clock")
 			continue
 		}
-		f.RowFound = true
-		f.Failed = row.Failed
-		f.OnGlass = row.OnGlass
-		f.CardBytes = !needsCardBytes(row) || cardHolds(list, "clock")
-		break
+		if row.Failed {
+			broken[row.Slug] = errSeed("hub.line.seed.dial-refused", "slug", row.Slug)
+			continue
+		}
+		if needsCardBytes(row) && !cardHolds(list, row.Slug) {
+			broken[row.Slug] = errSeed("hub.line.seed.card-copy-gone")
+			continue
+		}
 	}
+	// The clock's own four facts are answered first, in the sentences the fleet and the
+	// page already quote: a board with no clock row at all installs nothing else off this
+	// arm's green, whatever else its ledger happens to hold.
 	switch {
 	case !f.RowFound:
 		return f, errSeed("hub.line.seed.no-clock-row")
@@ -65,6 +97,33 @@ func (s *Server) verifySeed(ctx context.Context, ip string) (seedFacts, error) {
 		return f, errSeed("hub.line.seed.card-copy-gone")
 	case f.CardCount == 0:
 		return f, errSeed("hub.line.seed.card-holds-no-theme")
+	}
+	// A starter row that failed or lost its card copy is the next question, in the order the
+	// set's table names its apps: the clock's sentence outranks it because the clock is the
+	// face the glass wears, and News' outranks Flights' because the run dressed them in that
+	// order. The row walk can report them out of that order; this one cannot.
+	for _, a := range starterApps {
+		if err := broken[a.slug]; err != nil {
+			return f, err
+		}
+	}
+	if anyStarter {
+		lib := s.library()
+		for _, a := range starterApps {
+			if a.slug == "clock" {
+				continue
+			}
+			if _, ok := installedRow(list, a.slug); ok {
+				continue
+			}
+			// A starter app this hub's shelf does not carry was never in the run's plan, and
+			// its skip line is the run's own report of that. The gate asks for the rows a run
+			// could have dialed, not for a table the operator's shelf never had.
+			if b, err := lib.Container(a.slug); err != nil || len(b) == 0 {
+				continue
+			}
+			return f, errSeed("hub.line.seed.no-row-for", "slug", a.slug)
+		}
 	}
 	return f, nil
 }

@@ -16,7 +16,6 @@
 #             published release to the sums again (a failure turns it back into a draft), starts
 #             release-check. A test-v* tag never publishes: the click deletes its draft. Not
 #             approving leaves the sealed draft as it is.
-#   apps      [site] the published shelf's apps go to the site (the site's own review gates them)
 name: release-seal
 
 on:
@@ -300,40 +299,3 @@ jobs:
             gh release delete "$TAG" --yes
             echo "test draft $TAG deleted (its files: this run's draft-assets artifact)" >> "$GITHUB_STEP_SUMMARY"
           fi
-
-  # The published shelf's apps go to the site: the raised in-tree shelf apps from the published
-  # orb-shelf-<tag>.zip (the same signed bytes, held to the signed sums at the click).
-  apps:
-    needs: [collect, publish]
-    if: needs.collect.outputs.mode == 'release'
-    runs-on: ubuntu-24.04
-    environment: site
-    permissions:
-      contents: read
-    env:
-      TAG: ${{ inputs.tag }}
-      HAS_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN != '' }}
-      ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0          # the previous release is found among the tags
-          persist-credentials: false
-      - name: The published shelf
-        run: |
-          set -eu
-          d="$RUNNER_TEMP/shelf"
-          mkdir -p "$d/zip" "$d/apps"
-          gh release download "$TAG" --dir "$d" --pattern "orb-shelf-$TAG.zip"
-          unzip -q "$d/orb-shelf-$TAG.zip" -d "$d/zip"
-          find "$d/zip" -type f -name '*.orbapp' -exec cp {} "$d/apps/" \;
-          ls -l "$d/apps"
-      - name: No site token
-        if: env.HAS_SITE_TOKEN != 'true'
-        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/shelf/apps" --dry-run && echo "::notice::ORB_SITE_TOKEN is not set in the site environment, so no shelf app was published to $ORB_SITE (RELEASING.md)"
-      - name: Publish the shelf apps
-        if: env.HAS_SITE_TOKEN == 'true'
-        env:
-          ORB_SITE_TOKEN: ${{ secrets.ORB_SITE_TOKEN }}
-        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/shelf/apps"

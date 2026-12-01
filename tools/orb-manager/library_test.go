@@ -1548,8 +1548,12 @@ func TestWornThemeIsEachAppsFirstDefault(t *testing.T) {
 	for _, m := range firsts {
 		got[string(m[1])] = string(m[2])
 	}
-	if fmt.Sprint(got) != fmt.Sprint(wornTheme) {
-		t.Errorf("rebake_shelf.py's worn defaults are %v; library.go's wornTheme is %v", got, wornTheme)
+	want := map[string]string{}
+	for _, a := range starterApps {
+		want[a.slug] = a.wears + ".orbtheme"
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("rebake_shelf.py's worn defaults are %v; seed.go's starterApps wear %v", got, want)
 	}
 	if _, err := os.Stat(filepath.Join("themes", "clock-phase.orbtheme")); err != nil {
 		t.Skipf("no shipped second clock theme: %v", err)

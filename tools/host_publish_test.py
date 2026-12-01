@@ -171,19 +171,25 @@ def sentinel_container(path, slug="clock", stamp="v1.4.0"):
 
 
 def default_site(s):
-    """One production host for the Orb Studio site: orbsdk.DEFAULT_SITE, which the two workflows
-    that publish with an unset ORB_SITE variable spell, and no older host left in either."""
+    """One production host for the Orb Studio site: orbsdk.DEFAULT_SITE, which the workflow that
+    publishes with an unset ORB_SITE variable spells, and no older host left in it. The release
+    run says nothing to the site (design 11.4), so it is not in this list any more."""
     with open(SDK, encoding="utf-8") as f:
         m = re.search(r'^DEFAULT_SITE = "([a-z0-9.-]+)"$', f.read(), re.M)
     s.ok("orbsdk.py names the site's default host", m is not None)
     want = m.group(1)
-    for rel in (".github/workflows/release.yml", "apps/sdk/template/.github/workflows/build.yml"):
+    for rel in ("apps/sdk/template/.github/workflows/build.yml",):
         with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
             text = f.read()
         got = re.findall(r"vars\.ORB_SITE \|\| '([^']*)'", text)
         s.ok("%s defaults ORB_SITE to orbsdk's %s" % (rel, want), got == [want], "found %r" % got)
         old = re.findall(r"orb-os\.net|orb-studio\.net|orb\.takacsfamily\.com", text, re.I)
         s.ok("%s names no host the site had before" % rel, not old, "found %r" % old)
+    # Design 11.4: the release run says nothing to the site, so release.yml names none of its hosts.
+    with open(os.path.join(ROOT, ".github/workflows/release.yml"), encoding="utf-8") as f:
+        rel = f.read()
+    s.ok("release.yml names no site host at all", not re.search(
+        r"theorb\.studio|orb-os\.net|orb-studio\.net|orb\.takacsfamily\.com", rel, re.I))
 
 
 def main():

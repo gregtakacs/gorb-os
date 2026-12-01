@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -674,7 +675,7 @@ func main() {
 	// would send, so a first-party app an operator added is as comparable as the shipped
 	// pair. A hub with no readable library leaves the face saying "cannot compare" rather
 	// than "up to date" — the absence is the answer, not a bug to mask.
-	s.device.Containers = func(slug string) ([]byte, error) { return s.lib.Container(slug) }
+	s.device.Containers = func(slug string) ([]byte, error) { return s.lib.diskContainer(slug) }
 	s.device.LibraryTheme = func(slug string) bool { return s.library().hasAppTheme(slug) }
 	s.ota = orbnet.NewGatedClient(otaTimeout, dial, orbnet.ClassBulk)
 	// The preview client streams ~100 KB planes from a single-task httpd that
@@ -750,14 +751,22 @@ func main() {
 		userCfg = ""
 	}
 	resolve := func() *Library {
-		return resolveLibrary(strings.TrimSpace(libPath), strings.TrimSpace(libApps),
+		lib := resolveLibrary(strings.TrimSpace(libPath), strings.TrimSpace(libApps),
 			strings.TrimSpace(libThemes), exeDir, userCfg, repoDir)
+		// The compiled-in shelf is every library this hub reads, whatever rung answered:
+		// it is what the hub ships, so it lists, it installs, and it is what the seed
+		// copies from. The disk still wins where it holds a copy (library.go's appSource).
+		lib.Builtin = shippedLib
+		return lib
 	}
 	s.lib = resolve()
 	// The compiled-in shelf seeds the user's own library (seed.go) for each kind no flag,
 	// executable-side library or clone answers, and the ladder resolves again so that rung,
-	// now present, is the one the hub reads.
-	if kinds := seedKinds(s.lib); len(kinds) > 0 && userCfg != "" {
+	// now present, is the one the hub reads. The pass also runs when the shelf names closed
+	// apps even if it carries nothing to seed: a hub that got newer than the files it seeded
+	// reclaims them the same startup it said its closed set (§11.4).
+	if kinds := seedKinds(s.lib); userCfg != "" &&
+		(len(kinds) > 0 || len(closedSlugs(shippedLib)) > 0) {
 		lines, err := seedUserLibrary(shippedLib, filepath.Join(userCfg, "orb-manager"), kinds)
 		for _, l := range lines {
 			log.Printf("orb-manager: %s", l)
@@ -778,6 +787,19 @@ func main() {
 	}
 	for _, l := range s.lib.LibStatusLines() {
 		log.Printf("orb-manager: %s", l)
+	}
+	// The built-in layer's closed set, said once (docs/specs/vendored-shelf-design.md §11.3).
+	// An operator who cannot find weather.orbapp on disk should read why in the line the hub
+	// already wrote at startup rather than dig through a manifest.
+	closed := []string{}
+	for slug := range closedSlugs(shippedLib) {
+		closed = append(closed, slug)
+	}
+	slices.Sort(closed)
+	if len(closed) == 0 {
+		log.Printf("orb-manager: the shelf closes no apps, so every app it carries seeds to disk and stays removable")
+	} else {
+		log.Printf("orb-manager: the shelf ships %s built in only: no file on disk, no way to lose them from the library", strings.Join(closed, ", "))
 	}
 
 	// The dial port is validated here rather than at first use, so a typo surfaces as
@@ -1301,7 +1323,6 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// the stable handle, so the page asks the fleet this question instead of trusting the lease.
 	mux.Handle("/api/orb/where", s.requireControl(http.HandlerFunc(s.h_orbWhere)))
 	mux.Handle("/api/library/rm", s.requireControl(http.HandlerFunc(s.h_libraryRm)))
-	mux.Handle("/api/library/restore", s.requireControl(http.HandlerFunc(s.h_libraryRestore)))
 	// D38's filing door: one shelf file onto one card (apps stop at the card; a theme
 	// push is the store the device's own door queues). It writes a board, so the token.
 	mux.Handle("/api/library/push", s.requireControl(http.HandlerFunc(s.h_libraryPush)))

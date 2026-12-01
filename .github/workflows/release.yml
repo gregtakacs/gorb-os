@@ -15,14 +15,15 @@
 #
 #   preflight     every rule that costs seconds: mode, tag, notes, keys, pins, guards, workflows
 #   firmware      one IDF build, no secrets (or, on -N, the base release's signed file)
-#   shelf         the in-tree apps, the vendored apps by pin, the themes in the pinned baker
+#   shelf         the OPEN shelf: the in-tree apps and the themes in the pinned baker
+#   closed        [orb-apps] the closed builds, read by pin from the private orb-apps release; the
+#                 one job of a run that holds the read token (vendored-shelf-design §11)
 #   sign-embeds   [release-embeds, no reviewer] the bundle and every .orbapp, then verified
 #   build         the hub around the signed embeds; Linux, SDK, runtimes, orb-shelf
 #   windows/macos [release] Azure / Apple signing, unchanged
 #   draft         every file onto a DRAFT release, no sums yet; then STARTS release-seal.yml as its own
 #                 run (collect -> seal [release-signing, no click] -> attach -> publish [publish:
-#                 THE one click] -> apps [site]): a called workflow never saw the environment's
-#                 key (v1.9.14)
+#                 THE one click]): a called workflow never saw the environment's key (v1.9.14)
 name: release
 
 on:
@@ -41,11 +42,6 @@ concurrency:
 defaults:
   run:
     shell: bash
-
-env:
-  # the Orb Studio site's production host unless the ORB_SITE variable names another
-  # (orbsdk.py's DEFAULT_SITE; tools/host_publish_test.py holds this line to it)
-  ORB_SITE: ${{ vars.ORB_SITE || 'theorb.studio' }}
 
 jobs:
   preflight:
@@ -149,15 +145,16 @@ jobs:
           set -eu
           "$RUNNER_TEMP/venv/bin/python" tools/make_trusted_keys.py --check
           "$RUNNER_TEMP/venv/bin/python" tools/make_trusted_keys.py --release-check
-      - name: The pins name files the mirror carries
-        run: |
-          set -eu
-          gh release view vendored-shelf --json assets > "$RUNNER_TEMP/mirror.json" \
-            || { echo "::error::this repository has no vendored-shelf prerelease (RELEASING.md, \"Vendoring a closed-app release\")"; exit 1; }
-          python3 tools/vendored_apps.py --check-pins --assets "$RUNNER_TEMP/mirror.json"
-      # The reference release (§4.3): the newest vX.Y.Z tag reachable from HEAD, other than one
-      # on HEAD itself. Its orb-shelf zip, when it carries one, is the bytes that shipped:
-      # verified against its signed sums, then handed to ruling 39 and to the shelf job.
+      # The pins are judged as rows only: whether the private orb-apps release carries the bytes a
+      # row names is the `closed` job's finding, which is the one place the token is
+      # (docs/specs/vendored-shelf-design.md §11).
+      - name: The pins are well formed
+        run: python3 tools/vendored_apps.py --check-pins
+      # The reference release (§4.3): the newest published vX.Y.Z release whose tag is reachable
+      # from HEAD, other than one on HEAD itself. A tag with no published release behind it (a
+      # draft, or none at all: v1.9.14 and v1.9.15) is passed over, so the run measures against the
+      # last release that really shipped. Its orb-shelf zip, when it carries one, is the bytes that
+      # shipped: verified against its signed sums, then handed to ruling 39 and to the shelf job.
       - id: ref
         name: The reference release
         run: |
@@ -167,15 +164,18 @@ jobs:
           for t in $(git tag --merged HEAD --list 'v*' --sort=-v:refname); do
             [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             grep -qxF -- "$t" <<<"$here" && continue
+            # not `false` is a draft, or no release at all (gh's own error, swallowed here)
+            if [ "$(gh release view "$t" --json isDraft -q .isDraft 2>/dev/null || echo none)" != false ]; then
+              echo "::notice::$t was never published: skipped as the reference"
+              continue
+            fi
             ref=$t; break
           done
           shelf=false
           d="$RUNNER_TEMP/reference"
           mkdir -p "$d/shelf"
           if [ -z "$ref" ]; then
-            echo "::notice::no vX.Y.Z tag is reachable from HEAD: no reference release"
-          elif [ "$(gh release view "$ref" --json isDraft -q .isDraft 2>/dev/null || echo none)" != false ]; then
-            echo "::notice::$ref was never published: ruling 39 reads its tree"
+            echo "::notice::no published vX.Y.Z release has a tag reachable from HEAD: no reference release"
           elif ! gh release download "$ref" --dir "$d" --pattern "orb-shelf-$ref.zip" --pattern 'sha256sums.txt*' \
                || [ ! -f "$d/orb-shelf-$ref.zip" ]; then
             echo "::notice::$ref carries no orb-shelf-$ref.zip (released before CI built the shelf): ruling 39 reads its tree"
@@ -349,14 +349,20 @@ jobs:
           path: tools/orb-manager/bin/dist/orb-firmware-*.zip
           if-no-files-found: error
 
-  # The shelf, exactly as ci.yml's shelf job makes it (§2.4), plus bake-or-reuse: an in-tree
+  # The OPEN shelf, exactly as ci.yml's shelf job makes it (§2.4), plus bake-or-reuse: an in-tree
   # theme whose fresh bake equals the reference release's stamps aside ships the released
-  # bytes, so seed.go does not re-seed an untouched theme on every hub for a new stamp.
+  # bytes, so seed.go does not re-seed an untouched theme on every hub for a new stamp. The
+  # closed builds are not here (docs/specs/vendored-shelf-design.md §11): the `closed` job reads
+  # them, and sign-embeds signs both artifacts together.
   shelf:
     needs: [preflight]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      # the open shelf only: every closed name is absent here, so the gates below judge the
+      # files this job made and ask for no other (vendored_apps.py's closed-absent mode)
+      ORB_CLOSED: absent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,8 +374,6 @@ jobs:
           echo "ORB_CLANG=/usr/lib/llvm-21/bin/clang" >> "$GITHUB_ENV"
       - name: The in-tree shelf apps
         run: python3 tools/make_factory_apps.py
-      - name: The vendored apps and themes, by pin
-        run: python3 tools/vendor_app.py --fetch-pinned
       - name: Image tag (hash of Dockerfile and pins, as Makefile's BAKE_HASH does)
         id: tag
         run: echo "value=$(sha256sum tools/bake/Dockerfile tools/bake/pins.txt | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -410,7 +414,8 @@ jobs:
               echo "$name: the bake moved since $REF, the fresh bake ships"
             fi
           done
-      # The shelf gates over the files this job made (§2.4 step 4).
+      # The shelf gates over the files this job made (§2.4 step 4): with ORB_CLOSED=absent they
+      # judge the open apps and themes and name no closed file.
       - name: The shelf gates
         run: |
           set -eu
@@ -426,12 +431,51 @@ jobs:
             tools/orb-manager/themes/*.orbtheme
           if-no-files-found: error
 
+  # The closed builds (vendored-shelf-design §11): read by pin from the private orb-apps release.
+  # The one job of a release run that holds ORB_APPS_READ, in one step's env; it runs nothing but
+  # the checkout, vendor_app.py and the upload. Its artifact lives one day.
+  closed:
+    needs: [preflight]
+    if: needs.preflight.outputs.mode != 'dry'
+    runs-on: ubuntu-24.04
+    environment: orb-apps
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0          # the pins it reads are the tree's
+          persist-credentials: false
+      # Its own step, so an unset or half-removed token fails here, in words.
+      - name: The read token is in the environment
+        env:
+          HAVE: ${{ secrets.ORB_APPS_READ != '' }}
+        run: |
+          if [ "$HAVE" != true ]; then
+            echo "::error::ORB_APPS_READ is not set in the orb-apps environment (RELEASING.md, \"The orb-apps read token\")"
+            exit 1
+          fi
+      # Every row of both manifests, held to its sha256 and to every vendored check, written under
+      # a directory of its own: the artifact's root is the embed path, as the shelf job's is.
+      - name: The closed builds, by pin, from the private orb-apps release
+        env:
+          ORB_APPS_READ: ${{ secrets.ORB_APPS_READ }}
+        run: python3 tools/vendor_app.py --fetch-pinned --dest-root "$RUNNER_TEMP/closed"
+      # One day, not the default 90: this is the only place, besides the signed embeds two jobs
+      # down, that a closed build sits on a run page (§11: no public copy of a closed app).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: closed-unsigned
+          path: ${{ runner.temp }}/closed/tools/orb-manager
+          if-no-files-found: error
+          retention-days: 1
+
   # The first of the two signing jobs. Its environment hands it the key only on a v* or test-v*
   # tag after the owner approves; it runs nothing but tools/orbsign.py in the IDF image (pinned
   # by digest, whose venv carries cryptography), so there is no package install anywhere near
   # the key. tools/check_workflows.py holds this job to that.
   sign-embeds:
-    needs: [preflight, firmware, shelf]
+    needs: [preflight, firmware, shelf, closed]
     if: needs.preflight.outputs.mode != 'dry'
     runs-on: ubuntu-24.04
     environment: release-embeds
@@ -461,6 +505,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: shelf-unsigned
+          path: shelf
+      # The closed builds land beside the open ones, in the same folder of the same path: every
+      # loop below that reads `shelf/apps/*.orbapp` therefore signs and verifies both, and only
+      # this job's artifact ever holds a closed build in signed form (one day, at the end).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: closed-unsigned
           path: shelf
       # Its own step, so an unset or half-removed secret fails here, in words. A test run
       # needs it too: it probes the real key (§7.2).
@@ -602,6 +653,9 @@ jobs:
           name: signed-embeds
           path: out
           if-no-files-found: error
+          # one day: this artifact carries the signed closed builds (§11), the only place after
+          # the closed job's own upload that they sit on a run page
+          retention-days: 1
       # The release file the draft attaches: the very bytes embedded above.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -612,12 +666,14 @@ jobs:
   # The hub around the signed embeds (or, by hand, the unsigned ones), then every file the
   # release carries except the platform installers.
   build:
-    needs: [preflight, firmware, shelf, sign-embeds]
+    needs: [preflight, firmware, shelf, closed, sign-embeds]
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success' && needs.firmware.result == 'success'
       && needs.shelf.result == 'success'
       && (needs.sign-embeds.result == 'success'
-          || (needs.preflight.outputs.mode == 'dry' && needs.sign-embeds.result == 'skipped')) }}
+          || (needs.preflight.outputs.mode == 'dry' && needs.sign-embeds.result == 'skipped'))
+      && (needs.closed.result == 'success'
+          || (needs.preflight.outputs.mode == 'dry' && needs.closed.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -701,10 +757,12 @@ jobs:
         run: ORB_RELEASE_VERSION="$OS" go test -count=1 -v ./internal/firmware/ -run 'BuiltInBundleIsReleasable$'
       # A release embeds the sign-embeds job's release-signed bundle, and A19.1
       # (TestShippedBundleIsSignedWithTheReleaseKey) holds it to that; a test or by-hand run
-      # embeds a TEST-ONLY-signed or unsigned one, where the test skips.
+      # embeds a TEST-ONLY-signed or unsigned one, where the test skips. A by-hand dry run has no
+      # token and embeds no closed app at all: it says so the way every other build does (§11).
       - name: Test
         run: |
           if [ "$MODE" = release ]; then export ORB_RELEASE_SIGNED=1; fi
+          if [ "$MODE" = dry ]; then export ORB_CLOSED=absent; fi
           make test vet crosscheck vendor-check
       - name: Windows icon and version resource
         run: |
@@ -780,6 +838,23 @@ jobs:
           set -eu
           python3 packaging/orb-shelf.py "$VERSION" bin/shelf apps themes
           python3 packaging/orb-shelf.py --check "bin/shelf/orb-shelf-$VERSION.zip"
+      # What the public carries holds no closed app (§11): the shelf file by its own --check, and
+      # the web file against the packer's own list of the names that ship in no archive.
+      - name: No closed app in a public file
+        run: |
+          set -eu
+          python3 packaging/orb-shelf.py --check "bin/shelf/orb-shelf-$VERSION.zip"
+          web=(bin/web/*.tar.gz)
+          [ "${#web[@]}" = 1 ] || { echo "::error::expected one web release file under bin/web, found ${#web[@]}"; exit 1; }
+          members=$(tar -tzf "${web[0]}")
+          closed=$(python3 packaging/orb-shelf.py --closed)
+          [ -n "$closed" ] || { echo "::error::orb-shelf.py --closed named no closed file, so this guard would have checked nothing"; exit 1; }
+          found=$(while IFS= read -r name; do
+                     [ -n "$name" ] || continue
+                     grep -F "/$name" <<<"$members" || true
+                   done <<<"$closed")
+          [ -z "$found" ] || { echo "::error::the web release file carries a closed file: $found"; exit 1; }
+          echo "orb-shelf-$VERSION.zip and ${web[0]} carry none of the $(wc -l <<<"$closed") closed files"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-shelf
@@ -1060,23 +1135,3 @@ jobs:
           set -eu
           gh workflow run release-seal.yml --ref "$TAG" -f tag="$TAG"
           echo "release-seal started for $TAG: approve its seal under Actions > release-seal (that approval publishes)" >> "$GITHUB_STEP_SUMMARY"
-
-  apps-dry-run:
-    needs: [preflight, sign-embeds]
-    if: needs.preflight.outputs.mode == 'test'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    env:
-      TAG: ${{ needs.preflight.outputs.tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed-embeds
-          path: ${{ runner.temp }}/signed
-      - name: Dry-run the shelf publish
-        run: python3 tools/publish_shelf.py --site "$ORB_SITE" --tag "$TAG" --shelf "$RUNNER_TEMP/signed/apps" --dry-run

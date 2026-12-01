@@ -33,6 +33,45 @@ type vendoredRow struct {
 	OSMin   *string `json:"os_min"`
 }
 
+// closedRowAbsent reports whether `slug` is a closed app this build does not carry: its
+// container is not in the embed, apps/vendored.json still pins it, and ORB_CLOSED=absent says
+// the build was made without the closed apps. A test that walks the whole shelf uses this to
+// pass over that row and judge the open ones; a test that is about that app alone says it
+// through closedEmbedded, which skips the run in words.
+func closedRowAbsent(t *testing.T, slug string) bool {
+	t.Helper()
+	if os.Getenv("ORB_CLOSED") != "absent" {
+		return false
+	}
+	if _, err := fs.Stat(shippedLib, path.Join(libAppsSubdir, slug+".orbapp")); err == nil {
+		return false
+	}
+	for _, r := range vendoredRows(t) {
+		if r.Slug == slug {
+			return true
+		}
+	}
+	return false
+}
+
+// closedEmbedded reports whether this build's hub carries the closed app `slug`'s container. A
+// build made with ORB_CLOSED=absent carries none of them (docs/specs/v1916-shelf-design.md §4), and
+// a test that would read one says so and stands down; a build that pins the app in vendored.json
+// and carries no bytes for it never ran `make embeds`, which is a failure and not a skip. Every
+// test here that reads a closed app out of the real embed goes through this.
+func closedEmbedded(t *testing.T, slug string) bool {
+	t.Helper()
+	if _, err := fs.Stat(shippedLib, path.Join(libAppsSubdir, slug+".orbapp")); err == nil {
+		return true
+	}
+	if closedRowAbsent(t, slug) {
+		t.Skipf("%s is not embedded: ORB_CLOSED=absent (a build without the closed apps)", slug)
+	}
+	t.Fatalf("%s is pinned in apps/vendored.json and the hub embeds no apps/%s.orbapp: run make embeds",
+		slug, slug)
+	return false
+}
+
 // vendoredRows reads the shipped manifest. It must exist: the repo's NOTICE names it.
 func vendoredRows(t *testing.T) []vendoredRow {
 	t.Helper()
@@ -57,6 +96,7 @@ func vendoredRows(t *testing.T) []vendoredRow {
 // app whose region is an editor, "no-editor" for none or a page (extract.go says which).
 func vendoredStatus(t *testing.T, slug string) string {
 	t.Helper()
+	closedEmbedded(t, slug)
 	b, err := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, slug+".orbapp"))
 	if err != nil {
 		t.Fatalf("the vendored %s is not embedded: %v", slug, err)
@@ -103,6 +143,11 @@ func TestShippedShelfIsSourceBuiltOrVendored(t *testing.T) {
 	}
 	embedded := map[string]bool{}
 	for _, e := range ents {
+		// The widened embed carries the closed set's manifest in the same folder. It is the
+		// hub's metadata, not a shelf row, and it is not a container either.
+		if !strings.HasSuffix(e.Name(), ".orbapp") {
+			continue
+		}
 		slug := strings.TrimSuffix(e.Name(), ".orbapp")
 		embedded[slug] = true
 		_, src := os.Stat(filepath.Join("..", "..", "apps", slug, "app.json"))
@@ -115,8 +160,7 @@ func TestShippedShelfIsSourceBuiltOrVendored(t *testing.T) {
 		}
 	}
 	for _, r := range rows {
-		if !embedded[r.Slug] {
-			t.Errorf("vendored.json lists %s, and the hub embeds no apps/%s.orbapp", r.Slug, r.Slug)
+		if !closedEmbedded(t, r.Slug) {
 			continue
 		}
 		b, _ := fs.ReadFile(shippedLib, path.Join(libAppsSubdir, r.Slug+".orbapp"))
@@ -158,6 +202,9 @@ func TestVendoredAppsListLikeTheRest(t *testing.T) {
 		listed[a.Slug] = a
 	}
 	for _, r := range rows {
+		if !closedEmbedded(t, r.Slug) {
+			continue
+		}
 		a, ok := listed[r.Slug]
 		if !ok {
 			t.Errorf("the library lists no %s; refused: %+v", r.Slug, p.Refused)
@@ -274,6 +321,9 @@ func TestShippedThemesAreBakedHereOrVendored(t *testing.T) {
 		}
 	}
 	for _, r := range rows {
+		if !closedEmbedded(t, r.App) {
+			continue
+		}
 		if !embedded[r.File] {
 			t.Errorf("themes/vendored.json lists %s, and the hub embeds no themes/%s", r.File, r.File)
 		}

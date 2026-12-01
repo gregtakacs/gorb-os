@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """release_assets_check.py — a release's files and its sha256sums.txt, held to each other (SH1 step 2).
 
-    release_assets_check.py --dist DIR [--require NAME]... [--require-sig]
-    release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]... [--require-sig]
+    release_assets_check.py --dist DIR [--require NAME]... [--require-sig] [--root DIR]
+    release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]... [--require-sig] [--root DIR]
     release_assets_check.py --help
 
 A release carries `sha256sums.txt`: one line per file the run attached, written once, at draft
@@ -32,6 +32,15 @@ sha256sums.txt.sig — the detached signature over sha256sums.txt (orbsign.py si
 5) — is the one file a release may carry that sha256sums.txt does not list, in both modes: it is
 the signature over the list, and a list cannot name its own signature. --require-sig says the
 release must carry it: an unsigned release is a finding, not a warning, wherever the flag is set.
+
+--root DIR names the checkout whose two vendored manifests say which apps are closed (default:
+the tree this program lives in). A closed app is built into Orb Manager and ships in no file
+(docs/specs/vendored-shelf-design.md §11), so none of the names its manifests own — each closed
+app's `<slug>.orbapp` and each closed app's default theme's file — is ever a release file: one in
+`dist/`, attached to a release, or listed in `sha256sums.txt` is a finding in both modes, whatever
+its digest. A tree with no vendored manifest has no closed apps, which is what an open-source-only
+checkout looks like; a manifest that is there and does not parse is a usage error, because the set
+it names is what the answer rests on.
 
 Every problem found is printed, one per line, as a GitHub `::error::` annotation, and the exit
 code is 1. A clean release prints one line and exits 0. A wrong command line, or a file named on
@@ -67,12 +76,58 @@ SUM_LINE = re.compile(r"^([0-9a-f]{64}) [ *]([^/\\\s][^/\\]*)$")
 # computed none — an asset in state starter is being scanned and carries neither.
 GITHUB_SHA256 = re.compile(r"^sha256:([0-9a-f]{64})$")
 
-USAGE = "usage: release_assets_check.py --dist DIR [--require NAME]... [--require-sig]\n" \
-        "       release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]... [--require-sig]\n"
+USAGE = "usage: release_assets_check.py --dist DIR [--require NAME]... [--require-sig] [--root DIR]\n" \
+        "       release_assets_check.py --release ASSETS.json --sums FILE [--require NAME]... " \
+        "[--require-sig] [--root DIR]\n"
 
 
 class UsageExit(Exception):
     """The command line, or a file it names: main turns this into exit 2, not into annotations."""
+
+
+# The tree's two vendored manifests, by their paths. Read here with json alone rather than by
+# importing tools/vendored_apps.py: that reads the hub's SDK, and this program's own rule is that
+# it needs nothing but the standard library.
+APPS_MANIFEST = os.path.join("tools", "orb-manager", "apps", "vendored.json")
+THEMES_MANIFEST = os.path.join("tools", "orb-manager", "themes", "vendored.json")
+ROOT_DEFAULT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CLOSED_NEVER = "%s: a closed app's file is never a release file (vendored-shelf-design §11)"
+
+
+def closed_files(root):
+    """Every file name a closed app owns in the tree at `root`: each closed app's `<slug>.orbapp`
+    and each closed app's default theme's file name, out of the two vendored manifests. No manifest
+    is no closed app; a manifest that does not parse is a usage error, since the set it names is
+    what the answer rests on."""
+    out = set()
+    for rel, key, field, ext in ((APPS_MANIFEST, "apps", "slug", ".orbapp"),
+                                 (THEMES_MANIFEST, "themes", "file", "")):
+        path = os.path.join(root, rel)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, "rb") as handle:
+                doc = json.loads(handle.read().decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            sys.stderr.write("%s: %s does not read as a vendored manifest: %s\n" % (PROG, path, exc))
+            sys.stderr.write(USAGE)
+            raise UsageExit
+        rows = doc.get(key) if isinstance(doc, dict) else None
+        if not isinstance(rows, list):
+            sys.stderr.write("%s: %s has no %s list\n" % (PROG, path, key))
+            sys.stderr.write(USAGE)
+            raise UsageExit
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get(field), str) and row[field]:
+                out.add(row[field] + ext)
+    return out
+
+
+def check_closed(names, closed, problems):
+    """None of the names a release carries or lists is one a closed app owns. One line per name,
+    from the two listings and the checksums file together."""
+    for name in sorted(set(names) & set(closed)):
+        problems.append(CLOSED_NEVER % name)
 
 
 def sha256_of(path):
@@ -170,7 +225,7 @@ def digest_of(path, name, problems):
         return None
 
 
-def check_dist(directory, requires, problems, require_sig=False):
+def check_dist(directory, requires, problems, require_sig=False, closed=frozenset()):
     """The merged artifact directory: its files and its checksums agree, counting both ways."""
     sums_path = os.path.join(directory, SUMS)
     if not os.path.exists(sums_path):
@@ -188,6 +243,7 @@ def check_dist(directory, requires, problems, require_sig=False):
         entries = sorted(os.listdir(directory))
     except OSError as exc:
         cannot_read(directory, exc)
+    check_closed(set(entries) | set(want), closed, problems)
 
     for name in entries:
         if name == SUMS:
@@ -254,7 +310,7 @@ def assets_of(blob, problems):
     return out
 
 
-def check_release(assets_path, sums_path, requires, problems, require_sig=False):
+def check_release(assets_path, sums_path, requires, problems, require_sig=False, closed=frozenset()):
     """The draft or published release, as GitHub reports it, against the checksums file."""
     assets = assets_of(read_named(assets_path), problems)
     if assets is None:
@@ -264,6 +320,7 @@ def check_release(assets_path, sums_path, requires, problems, require_sig=False)
         return None
     check_requires(listed, requires, problems)
     want = dict(listed)
+    check_closed(set(assets) | set(want), closed, problems)
 
     if SUMS not in assets:
         problems.append("%s is not attached to the release, and it is the release's own list of "
@@ -304,7 +361,7 @@ def check_release(assets_path, sums_path, requires, problems, require_sig=False)
 
 def main(argv):
     mode, directory, assets_path, sums_path, requires = None, None, None, None, []
-    require_sig = False
+    require_sig, root = False, ROOT_DEFAULT
     args = list(argv[1:])
     while args:
         a = args.pop(0)
@@ -313,6 +370,11 @@ def main(argv):
             return 0
         elif a == "--require-sig":
             require_sig = True
+        elif a == "--root":
+            if not args:
+                sys.stderr.write(USAGE)
+                return 2
+            root = args.pop(0)
         elif a == "--dist":
             if mode or not args:
                 sys.stderr.write(USAGE)
@@ -347,10 +409,11 @@ def main(argv):
 
     problems = []
     try:
+        closed = closed_files(root)
         if mode == "dist":
-            count = check_dist(directory, requires, problems, require_sig)
+            count = check_dist(directory, requires, problems, require_sig, closed)
         else:
-            count = check_release(assets_path, sums_path, requires, problems, require_sig)
+            count = check_release(assets_path, sums_path, requires, problems, require_sig, closed)
     except UsageExit:
         return 2
 

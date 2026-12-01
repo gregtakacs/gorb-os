@@ -20,19 +20,19 @@ developers take:
 | `orb-sdk-<os version>.tar.gz` | app developers ([apps/README.md](apps/README.md)); it carries the editor runtime and the migration runner, so `orbsdk.py check-migrations` works outside this repo | none |
 | `orb-firmware-<os version>.zip` | flashing a board over USB or Wi-Fi; the images and their flash plan ([docs/firmware-release-file.md](docs/firmware-release-file.md)) | the release key (`sign-bundle`) |
 | `orb-runtimes-<tag>.zip` | a site that hosts the editors: every runtime id, the migration runner and the editor API contract, with the `orb-runtimes.json` manifest the Orb Studio site's release pull reads (SH1) | none (the signed sha256sums cover it) |
-| `orb-shelf-<tag>.zip` | the public, signed record of the shelf that shipped: every `.orbapp` (release-signed), every `.orbtheme`, and `shelf.json`; ruling 39's and the next release's bake-or-reuse reference | the release key (each `.orbapp`) |
+| `orb-shelf-<tag>.zip` | the public, signed record of the DEFAULT apps that shipped (Clock, News, Flights: each `.orbapp` release-signed) and their themes, each app's worn theme first, and `shelf.json`; the Orb Studio site seeds new orbs from it, and it is ruling 39's and the next release's bake-or-reuse reference. A closed app is built into Orb Manager and is in no release file (vendored-shelf-design §11) | the release key (each `.orbapp`) |
 | `sha256sums.txt` + `sha256sums.txt.sig` | every file above, and the signature over the list, bound to the tag | the release key (`sign-sums --tag`) |
 
 ## The workflows
 
 | Workflow | When | What |
 |---|---|---|
-| `release.yml` | a pushed tag `vX.Y.Z` / `vX.Y.Z-N` (mode `release`), `test-vX.Y.Z-N` (mode `test`), or Run workflow (mode `dry`) | preflight → firmware, shelf → sign-embeds → build → windows, macos → draft → seal (release-seal.yml) → apps |
-| `release-seal.yml` | started by `release.yml`'s `draft` (its own run, so its `seal` job gets the `release-signing` key; a called workflow did not, v1.9.14); by hand after a late Mac | collect → seal → attach → **publish** (your click) → apps |
+| `release.yml` | a pushed tag `vX.Y.Z` / `vX.Y.Z-N` (mode `release`), `test-vX.Y.Z-N` (mode `test`), or Run workflow (mode `dry`) | preflight → firmware, shelf, closed → sign-embeds → build → windows, macos → draft → seal (release-seal.yml) |
+| `release-seal.yml` | started by `release.yml`'s `draft` (its own run, so its `seal` job gets the `release-signing` key; a called workflow did not, v1.9.14); by hand after a late Mac | collect → seal → attach → **publish** (your click) |
 | `notarize.yml` | by hand, when Apple answered after the release run stopped waiting | attaches the stapled dmg to the **draft** |
 | `release-check.yml` | every published `v*` release (prereleases skipped), or by hand | the files against their sums and `.sig`; the firmware's signature and stamp |
-| `vendor.yml` | by hand, from `main`, per orb-apps release | mirrors one closed-app release onto the `vendored-shelf` prerelease |
-| `ci.yml` | every pull request and push to `main` | the whole tree, the shelf made as the release makes it; no secrets |
+| `vendor.yml` | by hand, from `main`, per orb-apps release | checks one closed-app release against every vendored rule and prints the pin rows; it uploads nothing |
+| `ci.yml` | every push to `main` | the whole tree and the open shelf, made as the release makes it; no secrets, so no closed app (`ORB_CLOSED=absent`) |
 
 What a tag release runs, job by job:
 
@@ -42,8 +42,10 @@ What a tag release runs, job by job:
   (every action pinned to a commit, the key only in the two signing jobs, those jobs running
   only the signer); the closed-path and no-binaries guards, and the embed paths empty in the
   checkout; `make_trusted_keys.py --check` and `--release-check`; the pins against the
-  `vendored-shelf` mirror; ruling 39 against the reference release (the newest `vX.Y.Z` tag
-  reachable from the commit, its `orb-shelf` zip when it has one); and, on a `-N` tag, the
+  manifests (`vendored_apps.py --check-pins`: rows only; the bytes are the `closed` job's); ruling 39
+  against the reference release (the newest PUBLISHED `vX.Y.Z` release whose tag is reachable from
+  the commit: a draft or a deleted release, v1.9.14's and v1.9.15's case, is passed over; its
+  `orb-shelf` zip when it has one), closed apps measured by their pins; and, on a `-N` tag, the
   published base release whose firmware it reuses.
 - **`firmware`** (IDF container pinned by digest, no environment, no secret): the one IDF build
   and `orb-firmware.sh`, unsigned. The `firmware` job runs first among the build jobs and is the
@@ -51,16 +53,23 @@ What a tag release runs, job by job:
   builds nothing: it takes that release's signed `orb-firmware-<os>.zip`, checks its
   `sha256sums.txt.sig` against `keys/` and its digest, and passes it on (ruling 39: one version,
   one set of bytes; there is no rebuild fallback).
-- **`shelf`** (no secret): the in-tree apps with clang 21, the vendored apps and themes fetched by
-  pin from the public mirror (sha256 held to the pin), the in-tree themes baked in the pinned
-  baker; an in-tree theme whose bake equals the reference release's stamps aside ships the
+- **`shelf`** (no secret, `ORB_CLOSED=absent`): the OPEN shelf: the in-tree apps with clang 21, the
+  in-tree themes baked in the pinned baker; an in-tree theme whose bake equals the reference release's stamps aside ships the
   released bytes (so hubs do not re-seed an untouched theme).
+- **`closed`** (environment `orb-apps`: `ORB_APPS_READ`, no reviewer, `v*`/`test-v*` tags only;
+  skipped on a by-hand dry run): the one job of a release that holds the orb-apps read token, in
+  one step's env. `vendor_app.py --fetch-pinned` reads every closed build and its theme by pin from
+  the private gregtakacs/orb-apps release (sha256 held to the pin, every vendored check) and hands
+  them to `sign-embeds` as `closed-unsigned`, kept one day, as is `signed-embeds` (the only two
+  places a closed build sits on a run page). `tools/check_workflows.py` refuses the token anywhere
+  else.
 - **`sign-embeds`** (environment `release-embeds`: the key, no reviewer, `v*`/`test-v*` tags only): only `tools/orbsign.py`,
   in the IDF container, no install. `sign-bundle` on the firmware (unless reused), `sign-app` on
-  every `.orbapp`, both verified against `keys/`.
+  every `.orbapp`, open and closed, both verified against `keys/`.
 - **`build`**: re-verifies the signed embeds, embeds them (the bundle's digest held to the
   release file's), runs the hub's suite, cross-compiles, packs Linux, the SDK, the runtimes and
-  `orb-shelf-<tag>.zip`.
+  `orb-shelf-<tag>.zip` (the default apps only; the build holds it and the web file to carrying no
+  closed file).
 - **`windows` / `macos`** (environment `release`: no reviewer, `v*`/`test-v*` tags only): Azure and Apple signing.
 - **`draft`**: every file onto a **draft** release. No `sha256sums.txt` yet.
 - **`seal`** → `release-seal.yml`, started by `draft` as its own run under Actions → release-seal: `collect` downloads the draft's files; **`seal`**
@@ -73,7 +82,6 @@ What a tag release runs, job by job:
   (a failure after the flip turns it back into a draft), then starts `release-check.yml` on it
   by name (a release published with the run's own token raises no `published` run). Not
   approving leaves the sealed draft unpublished.
-- **`apps`** (in `release-seal.yml`, environment `site`): the raised in-tree shelf apps to the site, where they wait for the site's own app review.
 
 `release-check.yml` then runs on the `published` event: the files against `sha256sums.txt`,
 `verify-sums` against `keys/`, and the firmware's `verify-bundle` plus its stamp commit equal to
@@ -100,7 +108,7 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    signs the word "probe" under the tag `probe-<run id>`, which nothing accepts), the draft is
    named `TEST …` and is sealed with the TEST-ONLY key, then **waits at `publish`**: download
    and test from the draft under Releases, then approve `publish`, which for a test tag only
-   **deletes** the draft (it never publishes). `apps` is a dry run. Its files also stay on the
+   **deletes** the draft (it never publishes). Its files also stay on the
    run page for 3 days as `draft-assets`. Push `test-vX.Y.Z-2` for a second rehearsal.
 3. **Tag and push.**
    ```sh
@@ -113,7 +121,6 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    1. When the run waits at **publish**, the draft is already sealed: read and test it under
       Releases (files, notes, `sha256sums.txt`). Then approve `publish`: the release goes public
       seconds later. To stop, reject it or leave it; the draft stays sealed and unpublished.
-   2. On the site: review the shelf apps `apps` uploaded (they arrive pending, like any developer's).
    Nothing can sign as you from a branch: the environments admit `v*` and `test-v*` tags only,
    only the owner can push those (the tag ruleset), nothing publishes without the seal and your
    `publish` approval, and no administrator bypasses that reviewer.
@@ -122,8 +129,7 @@ the tag's (or, on a `-N` tag, to the base release's). Every refusal is an `::err
    workflow, **Use workflow from: Tags → vX.Y.Z**, with the release run's id and the tag; approve
    `release`. It attaches the stapled dmg to the draft. Then Actions → release-seal → Run
    workflow, **Use workflow from: Tags → vX.Y.Z**, tag `vX.Y.Z`; it seals on its own and waits
-   at `publish` for your approval, as above; its `apps` job then publishes the raised shelf
-   apps from the published `orb-shelf-vX.Y.Z.zip`.
+   at `publish` for your approval, as above.
 
 To rebuild a draft after more commits, move the tag and push it again
 (`git tag -f vX.Y.Z && git push -f origin vX.Y.Z`): the run replaces the earlier draft. A
@@ -253,10 +259,12 @@ not use:
 | `release-embeds` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | `ORB_RELEASE_SIGNING_KEY` (the same key) | `release.yml` `sign-embeds` |
 | `release` | tags `v*`, `test-v*`; no reviewer (owner 2026-11-29) | the Apple and Azure secrets below | `windows`, `macos`, `notarize` |
 | `publish` | tags `v*`, `test-v*`; reviewer the owner; no admin bypass | nothing | `release-seal.yml` `publish` (the only job that may flip a draft: `tools/check_workflows.py`) |
-| `site` | tags `v*`; no reviewer (owner 2026-11-30: the site's own app review is the one approval) | `ORB_SITE_TOKEN` | `release.yml` `apps` |
-| `vendor` | branch `main`; reviewer the owner | `ORB_APPS_READ` | `vendor.yml` `fetch` |
+| `orb-apps` | tags `v*`, `test-v*`; no reviewer; no admin bypass | `ORB_APPS_READ` | `release.yml` `closed` (the release's one reader of the closed builds) |
+| `vendor` | branch `main`; reviewer the owner | `ORB_APPS_READ` (the same token) | `vendor.yml` `fetch` |
 
-The variable `ORB_SITE` (repository variable) names the Orb Studio site's host.
+The `site` environment and its `ORB_SITE_TOKEN` are retired with the release-seal `apps` job
+(vendored-shelf-design §11): the site takes the default apps from its release pull, and the closed
+apps through its developer pages. Delete both when you like; nothing reads them.
 
 Run from a gorb-os checkout; `gh` reads each value from stdin or a hidden prompt, never from
 the command line:
@@ -270,13 +278,12 @@ gh api -X PUT repos/gregtakacs/gorb-os/environments/publish \
 gh api -X POST repos/gregtakacs/gorb-os/environments/publish/deployment-branch-policies -f name='v*' -f type=tag
 gh api -X POST repos/gregtakacs/gorb-os/environments/publish/deployment-branch-policies -f name='test-v*' -f type=tag
 #    `release-signing` the same tag rules with no reviewer: --input with {"reviewers":[], ...} as JSON;
-#    the same for `site` (tags v* only) and `vendor` (branch main only: -f name=main -f type=branch),
+#    the same for `orb-apps` (tags v* and test-v*) and `vendor` (branch main only: -f name=main -f type=branch),
 #    and narrow `release` to tags v* and test-v* with can_admins_bypass=false
 # 2. secrets
 base64 -w0 release.pem | gh secret set --env release-signing ORB_RELEASE_SIGNING_KEY
 gh secret set --env vendor ORB_APPS_READ          # paste the fine-grained token
-gh secret set --env site ORB_SITE_TOKEN           # the /dev developer token
-gh variable set ORB_SITE --body test.theorb.studio
+gh secret set --env orb-apps ORB_APPS_READ        # the same token, for release.yml's closed job
 # orb-apps (private, GitHub Free: no environment rules there): a plain repository secret; its
 # publish job stays tags-only by its own if:
 gh secret set -R gregtakacs/orb-apps ORB_SITE_TOKEN
@@ -285,12 +292,13 @@ gh variable set -R gregtakacs/orb-apps ORB_SITE --body test.theorb.studio
 
 UI equivalents: Settings → Environments → `publish` → Required reviewers: gregtakacs;
 "Allow administrators to bypass configured protection rules": **off**; Deployment branches and
-tags: "Selected branches and tags" → Add rule → Tag → `v*`, then `test-v*`. The same for `site`
-(tag `v*`) and `vendor` (branch `main`). The `release` environment keeps its Apple and Azure
+tags: "Selected branches and tags" → Add rule → Tag → `v*`, then `test-v*`. The same for `orb-apps`
+(tags `v*` and `test-v*`, no reviewer) and `vendor` (branch `main`). `~/orb-bench/orb-apps-token-env.sh`
+sets up `orb-apps` and its secret (names only; the token at a hidden prompt). The `release` environment keeps its Apple and Azure
 secrets; turn its admin bypass off and narrow its rules to the tags `v*` and `test-v*` (it no
 longer needs `main`: a by-hand run of `release.yml` signs nothing, and `notarize.yml` runs
 from the release's tag). Settings → Rules → the ruleset "Release tags: owner only": add
-`test-v*` and `vendored-shelf` to its targets. Settings → Actions → General: "Fork pull request
+`test-v*` to its targets. Settings → Actions → General: "Fork pull request
 workflows from outside collaborators: Require approval for all outside collaborators";
 "Workflow permissions: Read repository contents" (every job that writes asks for it itself).
 
@@ -338,40 +346,36 @@ tokens, with an expiry of at most a year, and set it with
 |---|---|
 | — | — |
 
-It is read by exactly one job (`vendor.yml` `fetch`) and never reaches `release.yml`, `ci.yml`
-or a pull request. Leaked, it reads closed source and writes nothing. When it expires or is
-revoked the vendor run fails in words at its first request (HTTP 401: "the token has expired
+It is set in two environments, `vendor` and `orb-apps`, and read by exactly two jobs:
+`vendor.yml` `fetch` and `release.yml` `closed`, each in one step's env
+(`tools/check_workflows.py` refuses it anywhere else). It never reaches `ci.yml` or any other
+job. On your own machine `vendor_app.py` (and so `make embeds`) reads the same release with
+`ORB_APPS_READ`, else `GH_TOKEN`, else your `gh` login; with none of them, `ORB_CLOSED=absent`
+builds without the closed apps, or `ORB_VENDOR_MIRROR` names a directory holding them. Leaked, it reads closed source and writes nothing. When it expires or is
+revoked the vendor run and the release's `closed` job fail in words at its first request (HTTP 401: "the token has expired
 or was revoked"); make a new one the same way and set it again.
 
 ## Vendoring a closed-app release
 
 The closed shelf apps (radar, weather, pomodoro, color_picker) are built, baked, released and
-published to the site by gregtakacs/orb-apps (its tag `<slug>-vX.Y.Z`). gorb-os takes a version
-in two steps, and never holds an orb-apps token outside the `vendor` job:
+published to the site by gregtakacs/orb-apps (its tag `<slug>-vX.Y.Z`). gorb-os never holds a copy:
+it holds the PIN (a row of `tools/orb-manager/apps/vendored.json`, and of `themes/vendored.json`
+for the app's theme), and every build reads the bytes by that pin from the private release
+(vendored-shelf-design §11: no public copy anywhere). Taking a new version:
 
-1. **Mirror it.** Actions → vendor → Run workflow from `main`, tags `radar-v1.9.6` (or several at once,
-   one per app: `radar-v1.9.6 weather-v1.9.6 pomodoro-v1.9.6 color_picker-v1.9.6`); approve `vendor` once. The run refuses an input that is not `<slug>-vX.Y.Z` before anything else, reads
-   the private release, requires its `<slug>-site.txt` to show the site took the version
-   (`live`, `pending` review or `already published`), runs every vendored check through
-   `tools/vendor_app.py --fetch`, and attaches `<slug>-<ver>.orbapp`,
-   `<slug>-<ver>-scope.orbtheme` and `<slug>-<ver>-NOTICES.txt` to this repository's public
-   prerelease **`vendored-shelf`**. A name already there with other bytes is refused, never
-   replaced. The run's summary shows the pin rows.
-2. **Pin it.** On a branch: `python3 tools/vendor_app.py --fetch radar-v1.9.6` (from the public
-   mirror, no token) writes the two pin rows and no file in a tracked path; open a PR. CI fetches
-   by the new pin and runs every suite. The next gorb-os tag ships it.
+1. **Check it (optional).** Actions → vendor → Run workflow from `main`, tags `radar-v1.9.6` (or
+   several at once, one per app); approve `vendor` once. The run refuses an input that is not
+   `<slug>-vX.Y.Z`, reads the private release, requires its `<slug>-site.txt` to show the site took
+   the version (`live`, `pending` review or `already published`), runs every vendored check
+   through `tools/vendor_app.py --fetch`, and prints the pin rows and each tag's commit in its
+   summary. It uploads nothing.
+2. **Pin it.** On a branch: `python3 tools/vendor_app.py --fetch radar-v1.9.6 --commit <sha>` (it
+   reads the private release with your `gh` login, or `ORB_APPS_READ`) writes the two pin rows and
+   no file in a tracked path; run `make check`, then merge the branch into main. The next gorb-os
+   tag's `closed` job fetches by the new pin.
 
-The `vendored-shelf` prerelease is made once, by the owner, before the first vendor run (the tag
-ruleset reserves the name, so the workflow cannot create it):
-
-```sh
-gh release create vendored-shelf --prerelease --target main --title "Vendored shelf (mirror)" \
-  --notes "Byte mirror of the closed shelf apps' unsigned builds. Not a release: the pins in tools/orb-manager/apps/vendored.json hold each file's sha256."
-```
-
-It is a prerelease so the site's release pull and `release-check.yml` never take it.
-Integrity rests on the sha256 in the reviewed, committed pins, not on who can edit the
-prerelease; preflight refuses a release whose pins name a file the mirror lacks.
+The old public `vendored-shelf` prerelease is retired: delete it once
+(`gh release delete vendored-shelf --yes`; the tag can stay).
 
 ## Signing (K1)
 
@@ -451,51 +455,30 @@ already refuses a private key there, refuses a release-role key that is not RSA-
 e=65537, and refuses the same key twice; `--release-check` refuses a test key's id among the
 trusted ones. A test key that enters `keys/` has stopped being a test key.
 
-## Publishing the shelf apps to the site
+## The shelf apps on the site
 
-The `apps` job of `release-seal.yml` runs once the release is published (after your `publish`
-click), in the `site` environment (no reviewer: the site's own app review is the approval). It posts each **in-tree** shelf app (clock,
-flights, news) **whose `apps/<slug>/version.txt` went up since the previous release tag** to
-the site's CI door through `apps/sdk/orbsdk.py publish` — the same client an outside developer
-uses — from this run's signed files (`publish_shelf.py --shelf`), and reports the site's answer
-per app in the run's summary. Apps that did not move are already on the site under that stamp
-and are named unchanged, not sent. The closed apps are orb-apps' to publish (orb-os-net ruling
-Q1): `publish_shelf.py` names them and never posts them. A refused app fails the job, not the
-release: fix the refusal and re-run the job (the site answers a re-send `already published`). A
-`test-v*` run dry-runs the same command (`apps-dry-run`), with no environment and no token.
-
-**The secret `ORB_SITE_TOKEN`** is one developer token (orb-os-net ruling 57) for the
-in-tree shelf: mint it on the site's `/dev` page with the account that owns the shelf apps — it
-is shown once — and store it in the **`site` environment**
-(`gh secret set --env site ORB_SITE_TOKEN`). The token publishes every app its account owns,
-without review, which is why it sits behind your approval and a tag-only rule. A shelf app that
-is new to the site must be **claimed once on `/dev` first** (apps/README.md, step 5): a
-developer token publishes apps, it cannot create a slug.
-
-**The variable `ORB_SITE`** (Settings → Secrets and variables → Actions → Variables) names the
-Orb Studio site's host. Without it the job publishes to the site's production host,
-`theorb.studio` (`DEFAULT_SITE` in `apps/sdk/orbsdk.py`, the one place this repo names it); set
-it to the beta's host, `test.theorb.studio`, to publish there instead (until the production
-site exists, it must be the beta).
-
-With no secret, the job prints what it would have published and a notice, and passes. The token
-never reaches a fork or a pull request: only a tag pushed to this repository deploys to `site`,
-and only the job's one publish step sees the token. To stop publishing: revoke the token on
-`/dev`, then delete the secret; the job reverts to its notice. To see what a tag would publish
-before pushing it, from a clone with the tags fetched and `make embeds` run:
-`python3 tools/publish_shelf.py --site HOST --tag TAG --shelf tools/orb-manager/apps --dry-run`.
+No release job posts an app to the site any more (vendored-shelf-design §11; the release-seal
+`apps` job and `tools/publish_shelf.py` are retired). The site takes the default apps (Clock, News,
+Flights) and their themes from the verified release pull, out of `orb-shelf-<tag>.zip`, as it
+takes the firmware, and seeds new orbs with them. The closed apps reach the site like any
+developer's: owned by your account, uploaded through the site's developer pages, reviewed and
+signed there.
 
 ## What is in the box
 
 - **The executable, and nothing else to run.** It has the web UI, the editor runtime
   (React, Babel, 36 fonts), the firmware bundle and the shelf compiled in, so it needs
   no network to flash or edit. The shelf is the run's own `tools/orb-manager/apps/*.orbapp`
-  (built, or fetched by pin) and `themes/*.orbtheme` (baked, or fetched by pin). On first run `seed.go` copies it into the user's
-  library: `%AppData%\orb-manager` on Windows, `~/Library/Application Support/orb-manager`
-  on macOS, `~/.config/orb-manager` on Linux. A ledger there (`.seeded.json`) makes the
-  rules hold: a file the owner deleted is never put back; a later release replaces only
-  a copy nobody changed (apps only at a higher version); a file the owner had or edited
-  is never touched. Deleting the folder brings the shipped set back.
+  (built, or fetched by pin) and `themes/*.orbtheme` (baked, or fetched by pin). On first run `seed.go` copies the
+  default apps and every theme into the user's library: `%AppData%\orb-manager` on Windows,
+  `~/Library/Application Support/orb-manager` on macOS, `~/.config/orb-manager` on Linux. The
+  closed apps are never written there: they are listed and installed from the copy compiled into
+  the program, and no door saves one to a file; a copy an earlier version seeded and nobody
+  changed is removed at launch. Every app the hub ships is always listed (at the newer of its
+  library copy and its built-in one) and has no "Remove from hub library"; apps an operator added
+  keep theirs. A ledger (`.seeded.json`) makes the rules hold for files: a later release replaces
+  only a copy nobody changed (apps only at a higher version); a file the owner had or edited is
+  never touched; a theme the owner deleted is never put back.
 - **README.txt.** First-run notes per OS (`tools/orb-manager/packaging/<os>/README.txt`).
 - **LICENSE.txt and THIRD_PARTY_NOTICES.txt.** The second covers everything the
   release redistributes: Go modules, React/ReactDOM/Babel, the fonts (all OFL-1.1),

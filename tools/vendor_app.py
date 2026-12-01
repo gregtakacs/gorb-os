@@ -11,8 +11,9 @@ For an app whose source is not in this tree — the gallery, built in gregtakacs
 licence that is not this repo's MIT (docs/specs/vendored-shelf-design.md). Since the release flow
 (docs/specs/release-flow-design.md §3, §4) the repository commits no built binary: it commits the
 PIN, a format 2 row of tools/orb-manager/apps/vendored.json (and of themes/vendored.json for the
-app's default theme), and the bytes live on the public mirror, gorb-os's `vendored-shelf`
-prerelease, as `<slug>-<ver>.orbapp`, `<slug>-<ver>-scope.orbtheme` and `<slug>-<ver>-NOTICES.txt`.
+app's default theme), and the bytes live in the PRIVATE gregtakacs/orb-apps release as
+`<slug>-<ver>.orbapp`, `<slug>-<ver>-scope.orbtheme` and `<slug>-<ver>-NOTICES.txt`: the release
+`<slug>-<ver>` carries them under their own names, which is what a row's `mirror` name stands for.
 
 --fetch <slug>-vX.Y.Z downloads that release's app (and its theme and notices, when the mirror has
 them) and pins it: every check below, then both manifests' rows are written and the files land in
@@ -22,15 +23,24 @@ names, so --commit says it (the vendor run's job summary prints the pin row); a 
 release a row already pins keeps that row's commit.
 
 --fetch-pinned is what `make embeds` and the release's `shelf` job run: for every row of both
-manifests, the row's mirror asset is downloaded, its sha256 held to the row's (the hash of the
+manifests, the bytes the row pins are downloaded, its sha256 held to the row's (the hash of the
 unsigned build; a mismatch is refused in words before anything is written), every vendored check
-run, and the file written into the embed path (or under --dest-root DIR). The notices asset, when a
-row pins one, is fetched and held to its sha256 too; it is not embedded.
+run, and the file written into the embed path (or under --dest-root DIR). The NOTICES file, when a
+row pins one, is fetched and held to its sha256 too; it is not embedded. Under ORB_CLOSED=absent
+this reads nothing, writes nothing and contacts no host: one line says the build carries only the
+open apps (docs/specs/v1916-shelf-design.md §4).
 
---mirror SRC (or ORB_VENDOR_MIRROR in the environment) is an https base URL or a local directory
-holding the assets under their mirror names (tests, and the bootstrap before the mirror exists);
-the default is the public prerelease, https://github.com/gregtakacs/gorb-os/releases/download/
-vendored-shelf/. Integrity rests on the sha256 in the committed pin, never on the mirror.
+By default the closed builds are read from the private gregtakacs/orb-apps release through GitHub's
+release API, with a read-only token: ORB_APPS_READ, else GH_TOKEN, else `gh auth token` (so a
+developer who is logged in needs no setup). The token is only ever an unredirected Authorization
+header, never printed, logged or written. ORB_APPS_API points at the API for the tests and refuses
+anything but api.github.com and a loopback http URL.
+
+--mirror SRC (or ORB_VENDOR_MIRROR in the environment) reads the pinned bytes from an https base URL
+or a local directory holding the assets under their mirror names instead: tests, `make_embeds.py`
+reading gorb-os's own public releases, and any build that wants a directory; the default, with
+neither given, is the private release. Integrity rests on the sha256 in the committed pin, never on
+where the bytes came from.
 
 The PATH form pins a local build (what vendor.yml runs in a scratch --root before it mirrors the
 files): the slug, stamp, os_min and editor modules are read out of the container itself, release
@@ -62,18 +72,21 @@ themes) is judged before exit 0. It never commits: review the diff and commit bo
 Exit 0 ok, 1 refused, 2 usage.
 """
 import argparse
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import vendored_apps as va          # noqa: E402
 
-DEFAULT_MIRROR = "https://github.com/gregtakacs/gorb-os/releases/download/vendored-shelf/"
 MIRROR_ENV = "ORB_VENDOR_MIRROR"
 TAG_RE = re.compile(r"^([a-z][a-z0-9_]*)-(v[0-9]+\.[0-9]+\.[0-9]+)$")
 FETCH_TIMEOUT_S = 120
@@ -128,9 +141,192 @@ class Mirror:
         return data
 
 
+# ---- the private source -------------------------------------------------------------------------
+#
+# The closed builds are not on any public mirror: since v1.9.6 they are read from the PRIVATE
+# gregtakacs/orb-apps release (docs/specs/v1916-shelf-design.md §4), the same repository that builds
+# them, where a release `<slug>-<ver>` carries `<slug>.orbapp`, `<slug>-scope.orbtheme` and
+# `<slug>-NOTICES.txt`. Reading that release needs a token, so this source is chosen by the
+# environment rather than by a URL default, and it says so in words when nothing reads it. The
+# mirror name a row pins stays `<slug>-<ver>.orbapp` and friends: the release's own asset name is
+# derived from it, and the pin's sha256 still decides whether the bytes are the ones.
+
+API_ENV = "ORB_APPS_API"
+API_DEFAULT = "https://api.github.com"
+API_REPO = "gregtakacs/orb-apps"
+API_VERSION = "2022-11-28"
+API_TOKEN_TIMEOUT_S = 15            # `gh auth token`, which should answer at once
+NO_TOKEN = ("the closed builds are read from the private %s release and no token reads it: set "
+            "ORB_APPS_READ, or log in with gh (gh auth login), or point ORB_VENDOR_MIRROR at a "
+            "directory holding them, or set ORB_CLOSED=absent to build without them" % API_REPO)
+
+
+def api_base():
+    """The release API's base: ORB_APPS_API, or GitHub's. Only the real one or a loopback test
+    server is accepted: a read token travels in every request, so where it goes is not free text."""
+    base = (os.environ.get(API_ENV) or API_DEFAULT).strip().rstrip("/")
+    try:
+        url = urllib.parse.urlsplit(base)
+    except ValueError:
+        url = None
+    # A base is a scheme, a host and a port, and nothing else: a path on it would move the release
+    # lookup somewhere the words above do not describe, and the token would go there anyway.
+    if url is not None and url.path not in ("", "/"):
+        url = None
+    loopback = (url is not None and url.scheme == "http" and url.port is not None
+                and url.hostname in ("127.0.0.1", "localhost", "::1"))
+    real = (url is not None and url.scheme == "https" and url.netloc == "api.github.com")
+    if not ((real or loopback) and not url.query and not url.fragment):
+        raise va.VendorError("%s must be https://api.github.com (or a loopback test server); "
+                             "the read token is sent there" % API_ENV)
+    return base
+
+
+def read_token():
+    """The orb-apps read token: ORB_APPS_READ, then GH_TOKEN, then `gh auth token` (a developer's
+    own login). "" for none. A token is never echoed: no message, log or file this tool writes
+    carries it, and none of them is reached on an exception path either."""
+    for name in ("ORB_APPS_READ", "GH_TOKEN"):
+        token = (os.environ.get(name) or "").strip()
+        if token:
+            return token
+    gh = shutil.which("gh")
+    if gh:
+        try:
+            done = subprocess.run([gh, "auth", "token"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=API_TOKEN_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            return ""               # a gh that will not answer: as good as no gh
+        if done.returncode == 0:
+            return done.stdout.decode("utf-8", "replace").strip()
+    return ""
+
+
+class OrbApps:
+    """The closed builds, read from the private gregtakacs/orb-apps release through GitHub's
+    release API. `get(name)` takes a row's mirror name, looks up the release that name pins (once
+    per release per process) and downloads the asset it is stored as there. The same answer shape
+    as `Mirror`, so `fetch` and `fetch_pinned` use either without knowing which: the bytes, or None
+    when the release exists and has no such asset.
+
+    The token is attached with `add_unredirected_header`, so a 302 (which is how every GitHub
+    asset download starts, to a host the release does not control) carries the download and not
+    the token.
+    """
+
+    def __init__(self):
+        self.base = api_base()
+        self._release = {}          # tag -> {asset name: url}, or None for no such release
+
+    def __str__(self):
+        return "the private %s release" % API_REPO
+
+    @staticmethod
+    def asset_of(name):
+        """(release tag, asset name) a mirror name stands for: `radar-v1.9.6-scope.orbtheme` is
+        release `radar-v1.9.6`'s asset `radar-scope.orbtheme`. Any other name is a VendorError."""
+        m = re.match(r"^([a-z][a-z0-9_]*)-(v\d+\.\d+\.\d+)(\.orbapp|-scope\.orbtheme|-NOTICES\.txt)$",
+                     name)
+        if not m:
+            raise va.VendorError("%r is not a closed-app asset name (a manifest's mirror name)" % name)
+        slug, ver, tail = m.groups()
+        return (slug + "-" + ver, slug + ".orbapp") if tail == ".orbapp" else (slug + "-" + ver, slug + tail)
+
+    def get(self, name):
+        release, asset = self.asset_of(name)
+        assets = self.assets(release)
+        if assets is None or asset not in assets:
+            return None
+        return self.download(assets[asset], name, release)
+
+    def same_host(self, url):
+        """Whether an asset URL the release API listed is on the host the token was given. GitHub's
+        own asset URLs are (they are `/repos/.../assets/<id>` on api.github.com); anything else is a
+        listing that would take the read token somewhere else, and the answer is a refusal."""
+        want, got = urllib.parse.urlsplit(self.base), urllib.parse.urlsplit(url or "")
+        return (got.scheme, got.netloc) == (want.scheme, want.netloc)
+
+    def request(self, path, accept, token=True):
+        """One request: the versioned headers, and the token where a redirect cannot take it."""
+        req = urllib.request.Request(self.base + path if path.startswith("/") else path,
+                                     headers={"Accept": accept,
+                                              "X-GitHub-Api-Version": API_VERSION,
+                                              "User-Agent": "gorb-os-vendor-app"})
+        if token:
+            secret = read_token()
+            if not secret:
+                raise va.VendorError(NO_TOKEN)
+            req.add_unredirected_header("Authorization", "Bearer " + secret)
+        return req
+
+    def answer(self, req, release, missing_ok=False):
+        """(status, body) for a request, with the refusal words for every answer that is neither an
+        ok nor, when `missing_ok` says a 404 is an answer rather than a failure, a 404. No token,
+        and no repository name beyond the release's own, in any of them."""
+        try:
+            with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as r:
+                return r.status, r.read(FETCH_MAX + 1)
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and missing_ok:
+                return 404, b""
+            if e.code == 401:
+                raise va.VendorError("the orb-apps read token was refused (HTTP 401): it has expired "
+                                     "or was revoked (RELEASING.md, \"The orb-apps read token\")")
+            if e.code == 403:
+                raise va.VendorError("the orb-apps read token may not read %s (HTTP 403: missing "
+                                     "Contents: read, or the API rate limit)" % API_REPO)
+            if e.code == 404:
+                raise va.VendorError("%s has no release %s, or the token was not given that "
+                                     "repository (HTTP 404)" % (API_REPO, release))
+            raise va.VendorError("GitHub answered HTTP %d for %s release %s"
+                                 % (e.code, API_REPO, release))
+        except (urllib.error.URLError, OSError) as e:
+            raise va.VendorError("reading %s release %s: %s"
+                                 % (API_REPO, release, getattr(e, "reason", e)))
+
+    def assets(self, release):
+        """The release's assets as {name: url}, read once per release per process; None when there
+        is no such release, which is also what a token without access to this repository sees."""
+        if release not in self._release:
+            status, body = self.answer(self.request("/repos/%s/releases/tags/%s" % (API_REPO, release),
+                                                    "application/json"), release)
+            self._release[release] = None if status != 200 else self.assets_of(body, release)
+        return self._release[release]
+
+    @staticmethod
+    def assets_of(body, release):
+        """The {name: url} of an asset-listing answer: the one part of the release object that says
+        where the pinned bytes are."""
+        try:
+            doc = json.loads(body.decode("utf-8"))
+            out = {a["name"]: a["url"] for a in doc["assets"]}
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError, AttributeError):
+            raise va.VendorError("%s release %s: the API answered something that is not a release's "
+                                 "asset list" % (API_REPO, release))
+        if not out:
+            raise va.VendorError("%s release %s lists no assets at all" % (API_REPO, release))
+        return out
+
+    def download(self, url, name, release):
+        """An asset's bytes, following the redirect GitHub answers with. A 404 here is the listing
+        having gone stale under us: the answer is that the source lacks the name."""
+        if not self.same_host(url):
+            raise va.VendorError("%s release %s lists an asset at a URL that is not on %s: the read "
+                                 "token does not go there"
+                                 % (API_REPO, release, urllib.parse.urlsplit(self.base).netloc))
+        status, data = self.answer(self.request(url, "application/octet-stream"), release,
+                                   missing_ok=True)
+        if status == 404:
+            return None
+        if len(data) > FETCH_MAX:
+            raise va.VendorError("%s is larger than %d bytes, which no shelf file is" % (name, FETCH_MAX))
+        return data
+
+
 def mirror_from(arg):
-    """--mirror, else ORB_VENDOR_MIRROR, else the public prerelease."""
-    return Mirror(arg or os.environ.get(MIRROR_ENV) or DEFAULT_MIRROR)
+    """--mirror, else ORB_VENDOR_MIRROR, else the private orb-apps release."""
+    src = (arg or os.environ.get(MIRROR_ENV) or "").strip()
+    return Mirror(src) if src else OrbApps()
 
 
 # ---- one local build -------------------------------------------------------------------------
@@ -308,7 +504,8 @@ def fetch(root, tag, commit, mirror, scratch):
         commit = old["commit"]
     data = mirror.get(va.mirror_app(slug, ver))
     if data is None:
-        raise va.VendorError("vendored-shelf lacks %s (%s): mirror that release first (Actions -> vendor)"
+        raise va.VendorError("the closed-app source lacks %s (%s): publish that release first "
+                             "(Actions -> vendor)"
                              % (va.mirror_app(slug, ver), mirror))
     app_path = os.path.join(scratch, va.mirror_app(slug, ver))
     with open(app_path, "wb") as f:
@@ -327,9 +524,12 @@ def fetch(root, tag, commit, mirror, scratch):
 
 
 def fetch_pinned(root, mirror, dest):
-    """--fetch-pinned: every row's bytes from the mirror, each held to its pin and checked, then
-    written under `dest`. Returns the lines to print; VendorError (every refusal, one per line)
-    before anything is written."""
+    """--fetch-pinned: every row's bytes from the closed-app source, each held to its pin and
+    checked, then written under `dest`. Returns the lines to print; VendorError (every refusal, one
+    per line) before anything is written. Under ORB_CLOSED=absent it reads nothing, writes nothing
+    and contacts no host: the answer is the one line that says so."""
+    if va.closed_absent():
+        return [va.CLOSED_ABSENT_LINE]
     rows, trows = va.load(root), va.load_themes(root)
     in_tree = va.tree_slugs(root)
     defaults = source_defaults() if trows else {}
@@ -338,7 +538,7 @@ def fetch_pinned(root, mirror, dest):
     def held(name, want):
         data = mirror.get(name)
         if data is None:
-            errs.append("vendored-shelf lacks %s (%s)" % (name, mirror))
+            errs.append("the closed-app source lacks %s (%s)" % (name, mirror))
             return None
         got = va.sha256_hex(data)
         if got != want:
@@ -394,8 +594,9 @@ def main(argv=None):
     ap.add_argument("--fetch", metavar="SLUG-vX.Y.Z", help="fetch that orb-apps release from the mirror and pin it")
     ap.add_argument("--fetch-pinned", action="store_true",
                     help="every pinned row's bytes from the mirror into the embed paths, sha256 held")
-    ap.add_argument("--mirror", metavar="SRC", help="an https base URL or a local directory (default: $%s, else %s)"
-                                                    % (MIRROR_ENV, DEFAULT_MIRROR))
+    ap.add_argument("--mirror", metavar="SRC",
+                    help="read the pinned bytes from an https base URL or a local directory "
+                         "(default: $%s, else the private %s release)" % (MIRROR_ENV, API_REPO))
     ap.add_argument("--dest-root", metavar="DIR", help="with --fetch-pinned: write under DIR instead of --root")
     ap.add_argument("--commit", help="the full orb-apps commit the release tag names")
     ap.add_argument("--release", help="the orb-apps tag of PATH (must be <slug>-<its version>)")
@@ -430,6 +631,9 @@ def main(argv=None):
         return 2
     try:
         if a.fetch_pinned:
+            if va.closed_absent():
+                print(va.CLOSED_ABSENT_LINE)
+                return 0
             for line in fetch_pinned(root, mirror_from(a.mirror), os.path.abspath(a.dest_root or root)):
                 print(line)
             print("vendored shelf: every pin fetched and held to its sha256")

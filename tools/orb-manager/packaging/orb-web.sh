@@ -8,9 +8,11 @@
 # the binary's own export-runtime, so the release's Linux build decides the runtime the
 # release's editors run against), runner/ (the migration runner, which the site drives
 # with --runtime runtime/; export-runtime leaves it out, as _runner is not a runtime id),
-# apps/ (every shelf .orbapp) and contract/ (the hub's editor API fixture, which the
-# site replays), plus version.txt. A site unpacks it, runs `orb-manager extract-editors`
-# over apps/ and serves the editors beside that runtime.
+# apps/ (the default apps' shelf .orbapp files: clock, news and flights, which are the apps the
+# editors are for, and no closed app's — its own code is built into orb-manager itself and its
+# file ships in no distributable archive, docs/vendored-shelf-design.md §11) and contract/ (the
+# hub's editor API fixture, which the site replays), plus version.txt. A site unpacks it, runs
+# `orb-manager extract-editors` over apps/ and serves the editors beside that runtime.
 #
 # The archive is reproducible: sorted names, one fixed mtime, root owner, one mode set,
 # gzip -n. Two runs on the same tree give the same bytes, so a sha256 in a release's
@@ -35,8 +37,20 @@ trap 'rm -rf "$stage"' EXIT INT TERM
 root="$stage/$name"
 mkdir -p "$root/runtime" "$root/runner" "$root/apps" "$root/contract"
 
-set -- "$pkg"/apps/*.orbapp
-[ -f "$1" ] || die "no .orbapp files in $pkg/apps — run make apps first"
+closed=$(python3 "$here/orb-shelf.py" --closed) || die "orb-shelf.py --closed failed: no closed app list"
+set --
+for f in "$pkg"/apps/*.orbapp; do
+    [ -f "$f" ] || continue
+    case "
+$closed
+" in
+        *"
+$(basename "$f")
+"*) continue ;;          # a closed app ships in no file: it is built into the manager
+    esac
+    set -- "$@" "$f"
+done
+[ "$#" -gt 0 ] || die "no open shelf .orbapp files in $pkg/apps — run make apps first"
 cp "$@" "$root/apps/"
 "$bin" export-runtime "$root/runtime" >/dev/null
 # the migration runner rides beside the runtime it serves itself: the site's migration

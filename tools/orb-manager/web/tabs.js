@@ -699,8 +699,12 @@ function appRow(e) {
     slots[2] = addToCardButton(e, txt);
   if (c)
     slots[2] = eraseCardButton(e, txt);
+  // A shipped app's row carries a label where every other row carries Remove. The
+  // sentence on the label is the reason: the hub's library is what a shipped app ships
+  // in, so there is no file here for a press to take away (the design's own words,
+  // docs/specs/vendored-shelf-design.md §11.5).
   if (f)
-    slots[3] = removeFromLibraryButton(f, txt);
+    slots[3] = f.shipped ? shippedInHubLabel() : removeFromLibraryButton(f, txt);
   for (const b of slots) {
     if (b) { acts.appendChild(b); continue; }
     const sp = document.createElement("span");
@@ -713,6 +717,18 @@ function appRow(e) {
 }
 
 
+
+// shippedInHubLabel is what a hub-library row shows where every other row shows Remove from
+// hub library. An app that ships with this hub is in its library for good: taking it out of
+// the library is not a way to uninstall it anywhere, and it leaves nothing to install back.
+// The label is the state; its title is the reason and the verb that does the job (§11.5).
+function shippedInHubLabel() {
+  const s = document.createElement("span");
+  s.className = "mut";
+  s.textContent = W("hub.apps.ships-with-orb-manager");
+  s.title = W("hub.apps.uninstall-it-from-an-orb");
+  return s;
+}
 
 // installButton is the run that puts bytes on the dial: the shared progress
 // panel opens BEFORE the first byte leaves, the hub streams NDJSON into it, and
@@ -975,7 +991,6 @@ async function renderLibrary() {
     row.textContent = "\u2717 " + r.file + " \u2014 " + said(r, "why"); // the hub's words, or the reader's own
     list.appendChild(row);
   }
-  syncRestoreButton();
   if (refused.length) {
     state.hidden = false;
     state.textContent = W("hub.apps.n-files-the-shelf-would-not-read", { n: refused.length });
@@ -1051,62 +1066,6 @@ function libUpdateSuffix(a) {
   if (cmp < 0) return (" · " + W("hub.apps.update-available-version", { version: f.version }));
   if (cmp > 0) return (" · " + W("hub.apps.ahead-of-the-hub-library"));
   return "";
-}
-
-// The Restore press (seed.go): the apps compiled into this hub, filed back into its library
-// where one is missing or only an older copy is there. /api/library names them, so the button
-// is live exactly when there is something to put back and says what that is. An app the
-// library holds at the same or a newer version is the owner's and is never offered.
-function syncRestoreButton() {
-  const btn = $("#lib-restore");
-  if (!btn) return;
-  const want = (libCache && libCache.restorable) || [];
-  btn.disabled = want.length === 0;
-  btn.title = (want.length ? W("hub.apps.put-back-into-the-hub-library-map", { map: want.map(restoreLabel).join(", ") }) : W("hub.apps.every-app-that-ships-with-this-hub"));
-}
-
-function restoreLabel(r) {
-  return (r.have ? W("hub.apps.title-version-the-library-has-have", { title: r.title || r.slug, version: r.version, have: r.have }) : W("hub.apps.title-version", { title: r.title || r.slug, version: r.version }));
-}
-
-function wireLibraryRestore() {
-  const btn = $("#lib-restore"), state = $("#lib-import-state");
-  if (!btn || !state) return;
-  btn.onclick = async () => {
-    const want = (libCache && libCache.restorable) || [];
-    if (!want.length) return;
-    if (!await askConfirm({
-      title: W("hub.apps.restore-the-bundled-apps"),
-      body: W("hub.apps.map-go-back-into-the-hub-library", { n: want.length, map: want.map(restoreLabel).join(", ") }),
-      detail: W("hub.apps.only-missing-or-older-copies-are"),
-      yes: W("hub.apps.restore"),
-      safe: true,
-    })) return;
-    btn.disabled = true;
-    state.textContent = W("hub.apps.restoring");
-    let d = null, r;
-    try {
-      r = await hubFetch("/api/library/restore", { method: "POST" });
-      d = await r.json().catch(() => null);
-    } catch (e) {
-      state.textContent = W("hub.apps.the-hub-did-not-answer-message", { message: e && e.message ? e.message : e });
-      syncRestoreButton();
-      return;
-    }
-    if (!d || !d.ok) {
-      state.textContent = W("hub.apps.the-hub-refused-d", { d: said(d) || (W("hub.apps.http-r", { r: r && r.status })) });
-      syncRestoreButton();
-      return;
-    }
-    const got = (d.data && d.data.restored) || [];
-    const named = got.map((slug) => {
-      const w = want.find((x) => x.slug === slug);
-      return w ? (w.title || slug) + " " + w.version : slug;
-    });
-    state.textContent = (got.length ? W("hub.apps.restored-named-to-the-hub-library", { named: named.join(", ") }) : W("hub.apps.nothing-needed-restoring"));
-    await renderLibrary();
-    if (appList) await loadApps();
-  };
 }
 
 // The browser file door (S6 §4). One picked .orbapp, hub-parsed before anything moves,
@@ -1883,7 +1842,6 @@ $("#mn-pairbar-cable").onclick = pairCablePress;
 // at load rather than per render — a rebind on every render would stack handlers on the one
 // file input and install a picked file twice.
 wireLibraryImport();
-wireLibraryRestore();
 showTab("settings");
 
 

@@ -17,19 +17,26 @@ from the first source that has it:
              sha256sums.txt and the sums' signature verified against keys/ (tools/orbsign.py).
   in-tree    `make apps` (tools/make_factory_apps.py, clang 21), then --from DIR's
   apps       apps/<slug>.orbapp or apps/<slug>-dev-*.orbapp over the fresh build, when given.
-  vendored   tools/vendor_app.py --fetch-pinned from the mirror (--mirror, else $ORB_VENDOR_MIRROR,
-  apps and   else the public vendored-shelf prerelease): every pin's sha256 held. Never from
-  themes     --from: a vendored file is only ever its pin's bytes.
+  vendored   tools/vendor_app.py --fetch-pinned from the closed-app source: the PRIVATE
+  apps and   gregtakacs/orb-apps release by default (a read-only token: $ORB_APPS_READ, else
+  themes     $GH_TOKEN, else `gh auth token`), or --mirror / $ORB_VENDOR_MIRROR's https base or
+             directory; every pin's sha256 held. Never from --from: a vendored file is only ever
+             its pin's bytes. ORB_CLOSED=absent skips it entirely, no host contacted.
   in-tree    --from DIR's themes/<file>; else the file already there when its design names the
   themes     app's release (rebake_shelf.py's own staleness rule); else `make rebake-shelf APPS=...`
              in the pinned baker when Docker is on PATH; else tools/rebake_shelf.py with this
-             machine's Chrome/Chromium (ORB_CHROME, else on PATH: a dev bake); else the reference release's
-             orb-shelf-<tag>.zip (verified as the firmware is), with a note that those are the
-             released bakes.
+             machine's Chrome/Chromium (ORB_CHROME, else on PATH: a dev bake); else the reference
+             release's orb-shelf-<tag>.zip (verified as the firmware is), with a note that those
+             are the released bakes. A reference below the release flow published no shelf zip, and
+             that refusal says so: no released bakes exist to take.
 
-The reference release is ruling 39's: the newest vX.Y.Z tag reachable from HEAD. Its files are
-read from https://github.com/gregtakacs/gorb-os/releases/download/<tag>/ (ORB_RELEASE_DOWNLOAD
-names another https base or a local directory holding <tag>/<file>). Nothing here needs a token.
+The reference release is ruling 39's, by ruling 39's own walk (check_app_versions.settled_release):
+the newest vX.Y.Z release reachable from HEAD that published, a release-flow tag whose release is
+gone, was left a draft or shipped no shelf walked past. So the release `make embeds` fills itself
+from and the one a preflight measures against are never two different releases. Its files are read
+from https://github.com/gregtakacs/gorb-os/releases/download/<tag>/ (ORB_RELEASE_DOWNLOAD names
+another https base or a local directory holding <tag>/<file>). Nothing here needs a token but
+the vendored half, which reads a private release: see the token order above, or ORB_CLOSED=absent.
 
 Exit 0 when every embed path is filled, 1 when one could not be (each refusal in words), 2 for
 bad arguments. Then `make -C tools/orb-manager manager` (or `run`, `check`).
@@ -37,7 +44,6 @@ bad arguments. Then `make -C tools/orb-manager manager` (or `run`, `check`).
 import argparse
 import glob
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -60,10 +66,36 @@ class EmbedError(RuntimeError):
     """A kind that could not be filled, worded for the person running make embeds."""
 
 
-def reference_tag():
-    """Ruling 39's reference: the newest vX.Y.Z tag reachable from HEAD, or None."""
-    import check_app_versions          # noqa: E402  (loads the SDK; only when a release is needed)
-    return check_app_versions.newest_release_tag()
+_SETTLED = []          # the walk's answer, once per run: deciding it means fetching that release's shelf
+
+
+def settled_release(keys_dir):
+    """Ruling 39's walk (``check_app_versions.settled_release``: a release-flow tag whose release is
+    gone, was left a draft or shipped no shelf is no release to take anything from), as
+    ``(tag, dir)``: the reference release's published ``orb-shelf-<tag>.zip`` unpacked under a temp
+    directory, or None for dir where the tag predates the release flow and its shelf is its own
+    commit. ``(None, None)`` with nothing reachable. Read once, and the temp directory goes with the
+    process: the themes below are inside that same zip."""
+    if not _SETTLED:
+        import atexit
+        import tempfile
+        import check_app_versions      # noqa: E402  (loads the SDK; only when a release is needed)
+        work = tempfile.mkdtemp(prefix="orb-embeds-ref-")
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
+        try:
+            out = check_app_versions.settled_release(check_app_versions.reachable_release_tags(),
+                                                    keys_dir, work, lambda tag, why: None)
+        except check_app_versions.Refusal as e:
+            raise EmbedError(str(e))
+        _SETTLED.append(out)
+    return _SETTLED[0]
+
+
+def reference_tag(keys_dir=None):
+    """Ruling 39's reference: the newest vX.Y.Z release that published, reachable from HEAD, or None.
+    Below the release flow a tag's committed tree is the reference; at or above it, the published
+    release is, and one that never published is walked past (``settled_release``)."""
+    return settled_release(keys_dir or os.path.join(ROOT, "keys"))[0]
 
 
 def idf_ready():
@@ -204,16 +236,16 @@ def firmware(src, keys_dir):
     kept = bundle_release(os.path.join(ROOT, BUNDLE_REL))
     if kept is not None and kept == tree:
         return "firmware: %s kept (no build/ and no --from; it is %s, the tree's version)" % (BUNDLE_REL, kept)
-    tag = reference_tag()
+    tag = reference_tag(keys_dir)
     if tag is None:
-        raise EmbedError("no firmware: no --from DIR/firmware, no idf.py build in build/, and no vX.Y.Z release "
-                         "tag reachable from HEAD to fetch one from (git fetch --tags)")
+        raise EmbedError("no firmware: no --from DIR/firmware, no idf.py build in build/, and no published vX.Y.Z "
+                         "release tag reachable from HEAD to fetch one from (git fetch --tags)")
     if release_of_tag(tag) != tree:
-        # the newest release is not this tree's version (a release branch after its bump): its
-        # firmware would put the hub's built-in firmware behind the floor the hub ships
-        raise EmbedError("version.txt says %s and the newest release is %s, so there is no released firmware "
-                         "for this tree%s. Export ESP-IDF (. $IDF_PATH/export.sh) and rerun, so make embeds "
-                         "builds it, or EMBED_FROM=dist/dev after make dev"
+        # the newest published release is not this tree's version (a release branch after its bump):
+        # its firmware would put the hub's built-in firmware behind the floor the hub ships
+        raise EmbedError("version.txt says %s and the newest published release is %s, so there is no released "
+                         "firmware for this tree%s. Export ESP-IDF (. $IDF_PATH/export.sh) and rerun, so make "
+                         "embeds builds it, or EMBED_FROM=dist/dev after make dev"
                          % (tree, tag, "" if kept is None else " (the bundle there is %s)" % kept))
     _write(BUNDLE_REL, release_file(tag, "orb-firmware-%s.zip" % tag, keys_dir))
     return "firmware: %s (the released orb-firmware-%s.zip, its signed sums verified)" % (BUNDLE_REL, tag)
@@ -237,6 +269,8 @@ def in_tree_apps(src):
 
 
 def vendored(mirror):
+    if va.closed_absent():
+        return [va.CLOSED_ABSENT_LINE]    # an absent build names no source, so none is built
     try:
         return vendor_app.fetch_pinned(ROOT, vendor_app.mirror_from(mirror), ROOT)
     except va.VendorError as e:
@@ -282,19 +316,25 @@ def in_tree_themes(src, keys_dir, docker=None):
                 raise EmbedError("python3 tools/rebake_shelf.py %s failed (with %s)" % (slug, chrome))
         return lines + ["theme: %s baked with %s (no Docker here for the pinned baker: a dev bake; the "
                         "release bakes in the baker)" % (", ".join(f for s in need for f in rebake_shelf.DEFAULTS[s]), chrome)]
-    tag = reference_tag()
+    tag, shelf = settled_release(keys_dir)
     if tag is None:
-        raise EmbedError("no baker for %s: no Docker (make rebake-shelf), no --from DIR/themes, and no release tag "
-                         "to take the released bakes from" % ", ".join(need))
-    data = release_file(tag, "orb-shelf-%s.zip" % tag, keys_dir)
+        raise EmbedError("no baker for %s: no Docker (make rebake-shelf), no --from DIR/themes, and no published "
+                         "release to take the released bakes from" % ", ".join(need))
+    if shelf is None:
+        # the newest published release predates the flow (FLOW_FROM), and a pre-flow release carried no
+        # orb-shelf zip: this tree's bakes are in no released file, so there is nothing to take
+        raise EmbedError("no baker for %s: no Docker (make rebake-shelf) and no --from DIR/themes, and the newest "
+                         "published release is %s, before any release carried a shelf zip: no released bakes to "
+                         "take. Run make rebake-shelf where Docker is, or cut a release"
+                         % (", ".join(need), tag))
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
         for slug in need:
             for fname in rebake_shelf.DEFAULTS[slug]:
-                _write(os.path.join(va.THEMES_REL, fname), zf.read(fname))
-    except (zipfile.BadZipFile, KeyError) as e:
+                with open(os.path.join(shelf, fname), "rb") as f:
+                    _write(os.path.join(va.THEMES_REL, fname), f.read())
+    except OSError as e:
         raise EmbedError("orb-shelf-%s.zip does not carry the theme: %s" % (tag, e))
-    lines.append("theme: %s from orb-shelf-%s.zip — the RELEASED bakes (no Docker here to bake them); "
+    lines.append("theme: %s from orb-shelf-%s.zip: the RELEASED bakes (no Docker here to bake them); "
                  "make rebake-shelf where Docker is to bake this tree's"
                  % (", ".join(f for s in need for f in rebake_shelf.DEFAULTS[s]), tag))
     return lines
@@ -304,12 +344,18 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="make_embeds.py", description=__doc__.split("\n\n")[0])
     ap.add_argument("--from", dest="src", metavar="DIR",
                     help="take firmware/, apps/ and themes/ files from DIR first (EMBED_FROM; make dev writes dist/dev)")
-    ap.add_argument("--mirror", metavar="SRC", help="the vendored mirror (default: $ORB_VENDOR_MIRROR, else the public one)")
+    ap.add_argument("--mirror", metavar="SRC", help="read the vendored bytes from this https base or directory "
+                                                    "instead of the private orb-apps release (default: $ORB_VENDOR_MIRROR)")
     ap.add_argument("--keys-dir", default=os.path.join(ROOT, "keys"),
                     help="the pinned keys a fetched release's sums are verified against (default: keys/)")
     a = ap.parse_args(argv)
     if a.src and not os.path.isdir(a.src):
         sys.stderr.write("make_embeds: --from %s is not a directory\n" % a.src)
+        return 2
+    try:
+        va.closed_absent()          # a build mode is not something a typo buys: usage-level refusal
+    except va.VendorError as e:
+        sys.stderr.write("make_embeds: %s\n" % e)
         return 2
     src = os.path.abspath(a.src) if a.src else None
     fails = []

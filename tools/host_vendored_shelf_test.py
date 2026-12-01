@@ -59,7 +59,11 @@ COMMIT = "1234567" + "89abcdef" * 4 + "0"     # a stand-in orb-apps commit: 40 h
 SOURCE = "gregtakacs/orb-apps %s-v1.0.0 (1234567)" % SLUG   # source_of() of the stand-in's v1.0.0 row
 SHELF = os.path.join("tools", "orb-manager", "apps")
 MANIFEST = os.path.join(SHELF, "vendored.json")
-GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+# The suite owns ORB_CLOSED (v1916-4): a case that wants the build without the closed apps says
+# so in its own env, and an ambient one (docs/specs/v1916-absent-gate.sh runs this whole file under
+# the switch) must not reach a case that did not ask for it and quietly pass half of them.
+GIT_ENV = dict(((k, v) for k, v in os.environ.items() if k != "ORB_CLOSED"),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
 D = tempfile.mkdtemp(prefix="vendored-shelf-")
 TOOLS_SRC = os.environ.get("VENDORED_TOOLS_SRC", HERE)    # --mutations points this at a mutant
 
@@ -72,6 +76,9 @@ import vendored_apps                # noqa: E402  (the default theme licence a n
 
 def va_theme_licence():
     return vendored_apps.THEME_LICENCE_DEFAULT
+
+
+ABSENT_LINE = vendored_apps.CLOSED_ABSENT_LINE      # ORB_CLOSED=absent's one answer (v1916-4)
 THEMES = os.path.join("tools", "orb-manager", "themes")
 TMANIFEST = os.path.join(THEMES, "vendored.json")
 TFILE = "standin-scope.orbtheme"
@@ -459,7 +466,7 @@ def cases(s):
             ("an empty licence", [dict(base, licence=" ")], "licence is empty"),
             ("a release that is not <slug>-<version>", [dict(base, release=SLUG + "-v9.9.9")], "the orb-apps tag of"),
             ("a short commit", [dict(base, commit="1234567")], "full 40-hex orb-apps commit"),
-            ("a mirror name of another release", [dict(base, mirror=SLUG + "-v9.9.9.orbapp")], "the vendored-shelf asset of"),
+            ("a mirror name of another release", [dict(base, mirror=SLUG + "-v9.9.9.orbapp")], "the closed source's asset name for"),
             ("notices that are not an object", [dict(base, notices="x")], "notices is neither null nor exactly"),
             ("notices under another name", [dict(base, notices={"mirror": "x.txt", "sha256": "0" * 64})],
              "notices mirror 'x.txt' is not"),
@@ -720,7 +727,7 @@ def theme_cases(s, a_path, c_path):
             ("a bad sha", [dict(base, sha256="ABC")], "64 lower-case hex"),
             ("an empty licence", [dict(base, licence="")], "licence is empty"),
             ("a release of another version", [dict(base, release=SLUG + "-v9.9.9")], "the orb-apps tag its design"),
-            ("a mirror name of another release", [dict(base, mirror="x-scope.orbtheme")], "the vendored-shelf asset of")):
+            ("a mirror name of another release", [dict(base, mirror="x-scope.orbtheme")], "the closed source's asset name for")):
         set_trows(d, bad)
         s.refused("a malformed theme manifest: " + what, rebake_check(d), needle)
     with open(os.path.join(d, TMANIFEST), "w") as f:
@@ -791,7 +798,7 @@ def fetch_cases(s, a_path, b_blob, c_path):
     s.refused("a tag that is not <slug>-vX.Y.Z", fetch(d, "--fetch", "radar-1.9.6", "--mirror", good),
               "is not an orb-apps release tag")
     s.refused("a release the mirror lacks", fetch(d, "--fetch", SLUG + "-v2.0.0", "--commit", COMMIT, "--mirror", good),
-              "vendored-shelf lacks %s-v2.0.0.orbapp" % SLUG)
+              "the closed-app source lacks %s-v2.0.0.orbapp" % SLUG)
     s.refused("a mirror that is neither https nor a directory", fetch(d, "--fetch", SLUG + "-v1.0.0", "--mirror", "http://x"),
               "neither an https base URL nor a local directory")
     s.passes("--fetch of a raised release replaces both rows",
@@ -823,7 +830,7 @@ def fetch_cases(s, a_path, b_blob, c_path):
               "%s: sha256 %s is not the pin's %s" % (app1, hashlib.sha256(b_blob).hexdigest(), hashlib.sha256(a_blob).hexdigest()))
     s.ok("and nothing is written, not even the rows that held", not os.path.exists(out))
     gone = mirror_dir("gone", {app1: a_blob, not1: notices})
-    s.refused("a pinned name the mirror lacks", fetch(d2, "--fetch-pinned", "--mirror", gone), "vendored-shelf lacks %s" % thm1)
+    s.refused("a pinned name the mirror lacks", fetch(d2, "--fetch-pinned", "--mirror", gone), "the closed-app source lacks %s" % thm1)
     badnot = mirror_dir("badnotices", {app1: a_blob, thm1: t_blob, not1: b"changed\n"})
     s.refused("notices whose sha256 is not the pin's", fetch(d2, "--fetch-pinned", "--mirror", badnot),
               "%s: sha256 %s is not the pin's" % (not1, hashlib.sha256(b"changed\n").hexdigest()))
@@ -847,28 +854,93 @@ def fetch_cases(s, a_path, b_blob, c_path):
     s.refused("--dest-root goes with --fetch-pinned only", fetch(d2, "--fetch", SLUG + "-v1.0.0", "--dest-root", out),
               "--dest-root goes with --fetch-pinned")
 
-    # 26. --check-pins: the pins alone, and against a vendored-shelf asset listing
-    def pins(d, *args):
-        return run([sys.executable, "tools/vendored_apps.py", "--check-pins"] + list(args), d)
+    # 26. --check-pins: the pins alone, with no bytes and no mirror listing (v1916-4 retires
+    # `--assets`: the public vendored-shelf prerelease is gone, so the only listing left is the
+    # private release's, which vendor_app.py's OrbApps reads itself, by row).
+    def pins(d, *args, env=None):
+        r = subprocess.run([sys.executable, "tools/vendored_apps.py", "--check-pins"] + list(args),
+                           cwd=d, env=dict(GIT_ENV, **(env or {})), capture_output=True, text=True,
+                           timeout=120)
+        return r.returncode, r.stdout + r.stderr
     s.passes("--check-pins holds sound pins", pins(d2), "pins: 1 app, 1 theme, format 2")
-    listing = os.path.join(D, "assets-all.json")
-    with open(listing, "w") as f:
-        json.dump({"assets": [{"name": n} for n in (app1, thm1, not1, "unrelated.txt")]}, f)
-    s.passes("--assets: every mirror name is listed", pins(d2, "--assets", listing), "every mirror name is on vendored-shelf")
-    with open(listing, "w") as f:
-        json.dump({"assets": [{"name": app1}, {"name": not1}]}, f)
-    s.refused("--assets: a theme name the prerelease lacks", pins(d2, "--assets", listing),
-              "vendored-shelf lacks %s (themes/vendored.json %s)" % (thm1, trows(d2)[0]["file"]))
-    with open(listing, "w") as f:
-        f.write('{"assets": "nope"}')
-    s.refused("--assets that is not a gh listing", pins(d2, "--assets", listing), "is not a `gh release view --json assets` dump")
+    s.refused("--check-pins does not take --assets any more", pins(d2, "--assets", os.path.join(D, "nope.json")),
+              "unrecognized arguments: --assets")
     set_trows(d2, [dict(trows(d2)[0], app_version="v1.0.1", release=SLUG + "-v1.0.1", mirror=thm2)])
     s.refused("--check-pins: a theme pinned at another version than its app", pins(d2), "pin the two together")
     with open(os.path.join(d2, MANIFEST), "w") as f:
         f.write('{"format": 1, "apps": []}')
     s.refused("--check-pins: format 1 in the working tree", pins(d2), "this tree reads format 2")
-    rc, _ = run([sys.executable, "tools/vendored_apps.py", "--assets", listing], d2)
-    s.ok("--assets without --check-pins is a usage error (exit 2)", rc == 2)
+
+    # 27. ORB_CLOSED: the switch that builds without the closed apps (v1916-4). The verdict that
+    # judges them lives in vendored_apps.verify/verify_themes, so these cases go through the two
+    # checks that call it: the shipped words, and no traceback for a typo.
+    def checked(d, env):
+        """make_factory_apps.py --check under an environment the case owns."""
+        r = subprocess.run([sys.executable, "tools/make_factory_apps.py", "--check"], cwd=d,
+                           env=dict(GIT_ENV, **env), capture_output=True, text=True, timeout=180)
+        return r.returncode, r.stdout + r.stderr
+
+    def rebaked(d, env):
+        """rebake_shelf.py --check under an environment the case owns: the theme half of the same
+        rule, which only this check runs."""
+        r = subprocess.run([sys.executable, "tools/rebake_shelf.py", "--check"], cwd=d,
+                           env=dict(GIT_ENV, **env), capture_output=True, text=True, timeout=300)
+        return r.returncode, r.stdout + r.stderr
+
+    d3 = theme_root()
+    s.passes("pin the stand-in app and its theme, to have a closed row to be without",
+             fetch(d3, "--fetch", SLUG + "-v1.0.0", "--commit", COMMIT, "--mirror", good))
+    embed = os.path.join(d3, SHELF, SLUG + ".orbapp")
+    thembed = os.path.join(d3, THEMES, trows(d3)[0]["file"])
+    kept = (open(embed, "rb").read(), open(thembed, "rb").read())
+    os.remove(embed)
+    os.remove(thembed)
+    s.passes("a closed file that is simply absent is fine under ORB_CLOSED=absent",
+             checked(d3, {"ORB_CLOSED": "absent"}))
+    s.passes("and the theme half of the shelf is judged the same way",
+             rebaked(d3, {"ORB_CLOSED": "absent"}))
+    s.refused("without the switch, that same absent file is the refusal it always was",
+              checked(d3, {}), "is missing")
+    with open(embed, "wb") as f:
+        f.write(kept[0])
+    with open(thembed, "wb") as f:
+        f.write(kept[1])
+    s.passes("a build that does carry the closed app is judged in full under the switch too",
+             checked(d3, {"ORB_CLOSED": "absent"}), "vendored 1: %s v1.0.0" % SLUG)
+    s.passes("and so is its theme", rebaked(d3, {"ORB_CLOSED": "absent"}), "vendored 1")
+    with open(embed, "wb") as f:
+        f.write(b"torn")
+    s.refused("ORB_CLOSED=absent excuses an absent file, never a file that is not the pin's",
+              checked(d3, {"ORB_CLOSED": "absent"}), "the bytes moved")
+    with open(embed, "wb") as f:
+        f.write(kept[0])
+    for bad in (lambda: checked(d3, {"ORB_CLOSED": "yes"}), lambda: rebaked(d3, {"ORB_CLOSED": "yes"}),
+                lambda: pins(d3, env={"ORB_CLOSED": "yes"})):
+        rc, out = bad()
+        s.ok("ORB_CLOSED=yes is a typo, and every check that reads the switch says so in words",
+             rc != 0 and "ORB_CLOSED must be empty or absent, not yes" in out and "Traceback" not in out,
+             "rc %d, wanted the refusal in words, not a traceback:\n%s" % (rc, out[-500:]))
+    s.passes("ORB_CLOSED=absent still judges the pins, which are bytes-free either way",
+             pins(d3, env={"ORB_CLOSED": "absent"}), "pins: 1 app, 1 theme, format 2")
+    s.passes("ORB_CLOSED set to nothing is today's rules", checked(d3, {"ORB_CLOSED": ""}),
+             "vendored 1: %s v1.0.0" % SLUG)
+    absent_out = os.path.join(D, "dest-absent")
+    rc, out = fetch(d3, "--fetch-pinned", "--mirror", good, "--dest-root", absent_out,
+                    env={"ORB_CLOSED": "absent"})
+    s.passes("--fetch-pinned under ORB_CLOSED=absent answers the one line, with a mirror to fetch from",
+             (rc, out), ABSENT_LINE)
+    s.ok("and writes nothing, although every name it needs is on that mirror",
+         not os.path.exists(absent_out), "%s exists" % absent_out)
+    s.ok("and does not go on to say it fetched every pin", "every pin fetched" not in out, out[-200:])
+    import vendor_app as vp                          # the same rule, one layer down
+    held_out = os.path.join(D, "dest-absent-direct")
+    os.environ["ORB_CLOSED"] = "absent"
+    try:
+        answer = vp.fetch_pinned(d3, vp.Mirror(good), held_out)
+    finally:
+        del os.environ["ORB_CLOSED"]
+    s.ok("fetch_pinned itself answers the one line, whoever calls it", answer == [ABSENT_LINE], repr(answer)[:200])
+    s.ok("and that call wrote nothing either", not os.path.exists(held_out), "%s exists" % held_out)
 
 
 # ---- the closed-path guard (apps-split-design §4.4) ------------------------------------------
@@ -1134,7 +1206,19 @@ MUTANTS = [
     ("vendor_app.py", "an app pinned without its default", 'if kept is not None and kept["app_version"] != app[0]["version"] and \\',
      'if False and \\'),
     ("vendor_app.py", "--fetch needs a commit", '        if old is None or old["release"] != tag:\n', "        if False:\n"),
-    ("vendored_apps.py", "--check-pins lists the mirror names", "            if name not in assets:\n", "            if False:\n"),
+    ("vendored_apps.py", "ORB_CLOSED=absent excuses a missing vendored app",
+     "        if not os.path.exists(path) and absent:\n            continue\n", "        if False:\n"),
+    ("vendored_apps.py", "ORB_CLOSED=absent excuses a missing vendored theme",
+     "        if absent and not os.path.exists(path):\n            continue\n", "        if False:\n"),
+    ("vendored_apps.py", "ORB_CLOSED is only ever empty or absent",
+     "    if value == CLOSED_ABSENT:\n        return True\n", "    if False:\n"),
+    ("vendored_apps.py", "--check-pins reads the ORB_CLOSED switch before it answers",
+     "        closed_absent()             # a build mode is not something a typo buys, in any mode\n", "        pass\n"),
+    ("vendor_app.py", "ORB_CLOSED=absent fetches nothing",
+     "    if va.closed_absent():\n        return [va.CLOSED_ABSENT_LINE]\n", "    if False:\n"),
+    ("vendor_app.py", "ORB_CLOSED=absent is answered in main, not by the fetch",
+     "            if va.closed_absent():\n                print(va.CLOSED_ABSENT_LINE)\n                return 0\n",
+     "            if False:\n                pass\n"),
     ("vendored_apps.py", "--check-pins theme and app together", '        elif a["version"] != t["app_version"]:\n', "        elif False:\n"),
     ("check_closed_paths.py", "guard: the row's editor_modules",
      '            if isinstance(r.get("editor_modules"), list):\n', "            if False:\n"),

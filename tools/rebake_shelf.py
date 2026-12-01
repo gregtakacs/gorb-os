@@ -237,6 +237,22 @@ def label_battery():
     """
     if not os.path.isfile(os.path.join(ROOT, "main", "art", "orb_elems.c")):
         return None, "label battery skipped: no main/art in this tree"
+    if va.closed_absent():
+        # ORB_CLOSED=absent (v1916-4): the battery's --pre-fix pass asserts the bench's A11.1
+        # tally over the four themes that run names, three of which are closed builds, and it
+        # reads the shelf directory, not the manifests. A build that carries only the open apps
+        # is a smaller shelf, so that tally is not this tree's answer and the run would refuse
+        # a build that is exactly what the switch asked for. Checked against the files, not the
+        # switch alone: an absent-mode build made before the files went is still judged in full.
+        gone = []
+        try:
+            gone = [r["file"] for r in va.load_themes(ROOT)
+                    if not os.path.isfile(os.path.join(ROOT, va.THEMES_REL, r["file"]))]
+        except va.VendorError:
+            pass                     # the manifest's own words come from verify_themes, above
+        if gone:
+            return None, ("label battery skipped: this build carries no closed themes "
+                          "(ORB_CLOSED=absent; %s out)" % ", ".join(gone))
     try:
         r = subprocess.run([sys.executable, os.path.join(HERE, "host_orbelems_test.py"),
                             "--mutations", "--pre-fix"],
@@ -256,7 +272,11 @@ def main():
         bad = [s for s in (stale(slug) for slug in DEFAULTS) if s]
         for b in bad:
             sys.stderr.write("refused: %s — python3 tools/rebake_shelf.py re-bakes it\n" % b)
-        vbad = va.verify_themes(ROOT, DEFAULTS)
+        try:
+            vbad = va.verify_themes(ROOT, DEFAULTS)
+        except va.VendorError as e:          # ORB_CLOSED with a value nobody typed (v1916-4)
+            sys.stderr.write("refused: %s\n" % e)
+            return 1
         for b in vbad:
             sys.stderr.write("refused: %s\n" % b)
         lrefuse, lnote = label_battery()

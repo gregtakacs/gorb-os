@@ -186,7 +186,10 @@ func (s *Server) editorVersions(ip, slug string) editorVersionPair {
 			v.orb = row.Version
 		}
 	}
-	if lib := s.library(); lib != nil && lib.AppsDir != "" {
+	if lib := s.library(); lib != nil {
+		// The hub's own copy, from either layer: an app that ships in memory has a hub
+		// version too, and the editor's "the hub holds X" line would otherwise go blank for
+		// exactly the apps that are always there.
 		if body, err := lib.Container(slug); err == nil {
 			if c, err := orbnet.ParseApp(body); err == nil {
 				v.hub = c.Version

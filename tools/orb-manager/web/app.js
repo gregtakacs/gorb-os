@@ -2153,7 +2153,7 @@ async function autoInstall(ip) {
       seedVerdict = "skipped";
       releaseSeed(watch, W("hub.join.already-seeded-this-session-the-hub"));
     } else {
-      seedVerdict = prior || W("hub.join.the-clock-did-not-install-on-join");
+      seedVerdict = prior || W("hub.join.the-starter-apps-did-not-install-on-join");
       releaseSeed(watch, W("hub.join.the-seed-did-not-finish-seedverdict-2", { seedverdict: seedVerdict }));
     }
     return;
@@ -2172,7 +2172,7 @@ async function autoInstall(ip) {
   // a first flash seeded nothing (bench, 2026-10-29). The hub holds that rule now, in
   // shelfHoldsOwnersContent, next to the adoption mark the page cannot see — and it streams
   // back a `skipped` step when the owner's shelf stands, which this line then shows.
-  if (watch) watch.textContent = W("hub.join.installing-the-clock-from-the-hub");
+  if (watch) watch.textContent = W("hub.join.installing-the-clock-news-and-flights-from-the");
   // The join dialog drives its own bar, the same bar the flash panel uses, from
   // the hub's `uploading` steps (owner ask, 2026-10-29: the seed showed only a
   // wall of KB text). The Library panel's streamSteps owns a frame it does not
@@ -2206,6 +2206,11 @@ async function autoInstall(ip) {
   const frame = journey ? { list: journey, splice: "seed" } : null;
   if (watch) watch.textContent = W("hub.join.keep-this-window-open-it-closes-its");
   let noCard = ""; // the hub's sentence when the orb has no usable SD card
+  // The automatic arm ignores this one-app list: the hub rewrites it from its own
+  // starter table (v1916-shelf §72), so this call answers for Clock, News and Flights
+  // whatever the word in the list says. The page keeps saying "clock" because the
+  // onboarding test pins that exact call, and pinning a page to a sentence the server
+  // no longer obeys beats teaching every join page the server's table.
   const done = await streamInstall(ip, "clock", true, frame, false, false, (j, t) => {
     lastBeatAt = Date.now();
     if (j.action === "nocard") {
@@ -2223,7 +2228,7 @@ async function autoInstall(ip) {
     if (done) installTried.set(ip, true); // the late verdict was a real finish
     return;
   }
-  installTried.set(ip, done ? true : (gLastRefusal || W("hub.join.the-clock-did-not-install-on-join")));
+  installTried.set(ip, done ? true : (gLastRefusal || W("hub.join.the-starter-apps-did-not-install-on-join")));
   // A no-card ending wrote nothing, so the next join of this board runs the seed again: by
   // then the owner may have put a card in.
   if (done && noCard) installTried.delete(ip);
@@ -2244,7 +2249,7 @@ async function autoInstall(ip) {
     seedVerdict = "verified";
     releaseSeed(watch, (gLastVerifyNote ? W("hub.join.clock-seeded-glastverifynote", { glastverifynote: gLastVerifyNote }) : W("hub.join.clock-seeded-and-verified-by-the-hub")));
   } else {
-    seedVerdict = gLastRefusal || W("hub.join.the-clock-did-not-install-on-join");
+    seedVerdict = gLastRefusal || W("hub.join.the-starter-apps-did-not-install-on-join");
     // The hub's own refusal is printed whole when it already names what to do — the seeding
     // arm's sentence says "flick the knob onto the clock" (owner ruling, 2026-10-29: a verdict
     // an operator cannot act on reads as the hub failing). Only a refusal with no lever in it

@@ -152,7 +152,6 @@ func gateControlRoutes(t *testing.T, ip string) []gateRoute {
 		{http.MethodPost, "/api/library/install", gateNoPattern},
 		{http.MethodPost, "/api/library/keep", gateAnswered},
 		{http.MethodPost, "/api/library/push", gateNoPattern},
-		{http.MethodPost, "/api/library/restore", gateNoPattern},
 		{http.MethodPost, "/api/library/rm", gateNoPattern},
 		{http.MethodPost, "/api/lonely", gateNoPattern},
 		{http.MethodGet, "/api/maps/fetch", gateAnswered},
@@ -185,8 +184,8 @@ func gateControlRoutes(t *testing.T, ip string) []gateRoute {
 		{http.MethodPost, "/orb/" + ip + "/api/v1/sd/delete", http.StatusMethodNotAllowed},
 		{http.MethodGet, "/runtime/maps@1/orbmap.js", gateAnswered},
 	}
-	if len(routes) != 49 {
-		t.Fatalf("this table has %d rows for the hub's 48 control routes, want 49 (48 patterns, /orb/ sent twice): %s",
+	if len(routes) != 48 {
+		t.Fatalf("this table has %d rows for the hub's 47 control routes, want 48 (47 patterns, /orb/ sent twice): %s",
 			len(routes), `grep -rh 'mux.Handle("[^"]*", s.requireControl' *.go | wc -l`)
 	}
 	return routes
@@ -367,8 +366,8 @@ func TestEditorListenerServesNoControlRoute(t *testing.T) {
 				c.method, c.path, rec.Code, rec.Body, want)
 		}
 	}
-	if asked != 35 || answered != 14 {
-		t.Errorf("this walk covered %d control routes and passed over %d the port answers itself, want 35 and 14",
+	if asked != 34 || answered != 14 {
+		t.Errorf("this walk covered %d control routes and passed over %d the port answers itself, want 34 and 14",
 			asked, answered)
 	}
 	// The rest of what this port must not answer: the hub page's own files and a device read

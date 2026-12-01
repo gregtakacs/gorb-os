@@ -3,14 +3,20 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +64,189 @@ type Library struct {
 	// expensive to diagnose.
 	AppsSource   string
 	ThemesSource string
+
+	// Builtin is the layer compiled into this binary (main.go sets it to shippedLib): the
+	// apps/shipped shelf the hub carries with it, read as an fs.FS laid out as apps/ and
+	// themes/. nil means no built-in layer, which is how every hand-built Library in the
+	// suite reads, and what a hub running with the layer disabled behaves as.
+	//
+	// It is a SECOND rung, never a replacement for the first: the directory stays the
+	// library, and a file an operator drops in remains what the hub installs. What the
+	// layer adds is that the closed apps (apps/vendored.json's rows) are never written to
+	// the directory at all, and that every app the hub ships is listed whatever the
+	// directory holds (docs/specs/vendored-shelf-design.md §11).
+	Builtin fs.FS
+}
+
+// builtinCarries reports whether the built-in layer holds apps/<slug>.orbapp, and is the
+// one question that makes a slug "shipped": an operator's own app never comes from here,
+// and never carries the shipped flag.
+func (l *Library) builtinCarries(slug string) bool {
+	if l == nil || l.Builtin == nil || !orbnet.AppStemOK(slug) {
+		return false
+	}
+	fi, err := fs.Stat(l.Builtin, path.Join(libAppsSubdir, slug+".orbapp"))
+	return err == nil && !fi.IsDir()
+}
+
+// closedSet is the built-in layer's closed set (seed.go's closedSlugs).
+func (l *Library) closedSet() map[string]bool {
+	if l == nil || l.Builtin == nil {
+		return map[string]bool{}
+	}
+	return closedSlugs(l.Builtin)
+}
+
+// builtinApp reads the built-in layer's copy of a slug; ok is false when the layer carries
+// no such file, which is the same as the slug not being shipped.
+func (l *Library) builtinApp(slug string) ([]byte, bool) {
+	if !l.builtinCarries(slug) {
+		return nil, false
+	}
+	b, err := fs.ReadFile(l.Builtin, path.Join(libAppsSubdir, slug+".orbapp"))
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}
+
+// appSource answers where a slug's bytes come from, which is the one decision the listing,
+// an install and the editor all share. It returns the body, which layer it came from, and
+// whether the DIRECTORY holds a copy at all; (nil, false, false, nil) means the hub has no
+// such app.
+//
+// The directory copy wins when it is there, and the built-in copy answers only over it or
+// instead of it: for a slug the layer carries, when the directory has no copy, or when both
+// parse and the built-in version is strictly higher (orbnet.AppVersionCompare). A pair that
+// cannot be compared is the owner's directory copy: the hub never replaces on a guess, the
+// way the seed already refuses to. An operator's app, which the layer does not carry, is
+// the directory's alone.
+//
+// The same rule for both kinds of shipped slug is what makes a closed app and an open one
+// behave alike on the shelf; the difference between them is that a closed app is never
+// written to the directory (seed.go) and never handed to a caller as a file (Container).
+func (l *Library) appSource(slug string) (body []byte, builtin, fromDir bool, err error) {
+	if l == nil || slug == "" {
+		return nil, false, false, nil
+	}
+	var have []byte
+	if l.AppsDir != "" {
+		have, err = os.ReadFile(filepath.Join(l.AppsDir, slug+".orbapp"))
+		switch {
+		case err == nil:
+			fromDir = true
+		case os.IsNotExist(err):
+			err = nil
+		default:
+			return nil, false, false, err
+		}
+	}
+	built, ok := l.builtinApp(slug)
+	if !ok {
+		return have, false, fromDir, nil
+	}
+	if !fromDir {
+		return built, true, false, nil
+	}
+	bc, berr := orbnet.ParseApp(built)
+	hc, herr := orbnet.ParseApp(have)
+	if berr != nil || herr != nil {
+		return have, false, true, nil
+	}
+	if c, ok := orbnet.AppVersionCompare(bc.Version, hc.Version); ok && c > 0 {
+		return built, true, false, nil
+	}
+	return have, false, true, nil
+}
+
+// appBytes is appSource's answer for a caller that only wants the bytes: the directory
+// copy when there is one to use, the built-in copy when that is the newer shelf, and nil
+// with no error when the hub carries no such app anywhere.
+//
+// No HTTP route serves these bytes raw. The hub's one raw-container door, GET
+// /api/v1/apps/containers, reads AppsDir alone, which is where a closed app never appears
+// (TestNoRouteServesAClosedContainer). These bytes are for the hub's own callers: an
+// install's upload, an update push, an editor's bake.
+func (l *Library) appBytes(slug string) (body []byte, builtin bool, err error) {
+	body, builtin, _, err = l.appSource(slug)
+	return body, builtin, err
+}
+
+// listApps fills out.Apps with every app this hub can install: what the resolved directory
+// holds, plus the built-in containers of the apps that ship inside the hub and are never
+// written to a disk. The rows merge by slug, the directory copy describes its own row, and
+// the list comes back sorted because the Apps face draws it in the order it arrives.
+//
+// A row of a slug the built-in layer carries is marked shipped whether its bytes are a
+// seeded file or memory, and that is the whole reason the merge exists: the face decides
+// whether a row offers Remove from what the hub ships, not from whether a file happens to
+// be there this second.
+func (l *Library) listApps(out *LibraryPayload) {
+	if l == nil || out == nil {
+		return
+	}
+	if l.AppsDir != "" {
+		listAppLibrary(l.AppsDir, out)
+	}
+	shipped := l.builtInApps()
+	if len(shipped) == 0 {
+		return
+	}
+	present := map[string]bool{}
+	for i := range out.Apps {
+		out.Apps[i].Shipped = shipped[out.Apps[i].Slug]
+		present[out.Apps[i].Slug] = true
+	}
+	var added []LibraryFile
+	for _, slug := range slices.Sorted(maps.Keys(shipped)) {
+		if present[slug] {
+			continue
+		}
+		body, ok := l.builtinApp(slug)
+		if !ok {
+			continue
+		}
+		c, err := orbnet.ParseApp(body)
+		if err != nil {
+			// The hub's own memory holds a container that will not parse. That is a build
+			// fault and not a library refusal, so the row is left off and the log names the
+			// file to rebuild rather than the card naming a file an operator cannot fix.
+			log.Printf("library: the built-in %s.orbapp does not parse (%v), so its row is left off the list", slug, err)
+			continue
+		}
+		added = append(added, LibraryFile{
+			File: slug + ".orbapp", Slug: c.Slug, Title: c.Title, Version: c.Version,
+			Caps: c.CapNames(), Themes: c.HasThemes(), HasEditor: c.HasEditor(),
+			Bytes: len(body), OSMin: appOSMin(body), BuiltIn: true, Shipped: true,
+		})
+	}
+	out.Apps = append(out.Apps, added...)
+	sort.Slice(out.Apps, func(i, j int) bool { return out.Apps[i].Slug < out.Apps[j].Slug })
+}
+
+// builtInApps is the slugs the built-in layer carries as apps/ files, which is the one
+// question that makes a row shipped. The layer is a directory of containers and the manifest
+// that names which of them are closed, so this asks the directory: an app the layer holds and
+// the manifest leaves open is still shipped, and a manifest row whose container the layer does
+// not hold is nobody's row.
+func (l *Library) builtInApps() map[string]bool {
+	out := map[string]bool{}
+	if l == nil || l.Builtin == nil {
+		return out
+	}
+	es, err := fs.ReadDir(l.Builtin, libAppsSubdir)
+	if err != nil {
+		return out
+	}
+	for _, e := range es {
+		if e.IsDir() || !strings.EqualFold(path.Ext(e.Name()), ".orbapp") {
+			continue
+		}
+		if slug := strings.TrimSuffix(e.Name(), path.Ext(e.Name())); orbnet.AppStemOK(slug) {
+			out[slug] = true
+		}
+	}
+	return out
 }
 
 // libCandidate is one rung of the ladder: a directory to try, and the words that say
@@ -159,6 +348,14 @@ type LibraryFile struct {
 	// OSMin is the oldest OS release the app runs on, from the stamp in its editor region
 	// (app.json's os_min); empty when the app names none.
 	OSMin string `json:"os_min,omitempty"`
+	// BuiltIn is true of an app the hub carries in its own memory rather than as a file the
+	// seed wrote: a closed app's only row. The Apps face draws no Remove button for one.
+	BuiltIn bool `json:"builtin,omitempty"`
+	// Shipped is true of an app that ships with this hub, whether its bytes are a seeded file
+	// or the built-in container. The Apps face draws no Remove button for either, because
+	// uninstalling a shipped app from the library takes it off every orb and leaves nothing to
+	// install back. A theme never carries it: themes are an owner's files, removable as ever.
+	Shipped bool `json:"shipped,omitempty"`
 	// SA1 step 3: a THEME row's provenance (`origin`, read from the `.orbtheme.origin.json`
 	// sidecar a site import wrote) is gone with the import that wrote it — as app provenance
 	// went in step 2. A library carried forward from an older hub may still hold those sidecar
@@ -341,9 +538,6 @@ type LibraryPayload struct {
 	Apps         []LibraryFile    `json:"apps"`
 	Themes       []LibraryFile    `json:"themes"`
 	Refused      []LibraryRefusal `json:"refused"`
-	// Restorable is what the Apps face's "Restore bundled apps" press would put back:
-	// the compiled-in apps this library lacks or holds only at an older version (seed.go).
-	Restorable []RestorableApp `json:"restorable"`
 	// SA1 step 3: the payload's `site` field said the door onto the design site was open on
 	// this hub. There is no door, so there is nothing to say, and the page has no face that
 	// reads it.
@@ -370,38 +564,11 @@ func (s *Server) h_library(r *http.Request) (any, error) {
 		Apps: []LibraryFile{}, Themes: []LibraryFile{}, Refused: []LibraryRefusal{},
 		WritableAppsDir: lib.writableAppsDir(), WritableThemesDir: lib.writableThemesDir(),
 		Status: lib.LibStatusLines()}
-	if lib.AppsDir != "" {
-		listAppLibrary(lib.AppsDir, out)
-	}
+	lib.listApps(out)
 	if lib.ThemesDir != "" {
 		listThemeLibrary(lib.ThemesDir, out)
 	}
-	out.Restorable = restorableApps(shippedLib, out.Apps)
 	return out, nil
-}
-
-// h_libraryRestore answers POST /api/library/restore: every compiled-in app the library
-// lacks, or holds only at an older version, is filed back into it. Like every library door
-// it touches no dial and no card; the restored rows then offer their own Install.
-func (s *Server) h_libraryRestore(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
-		return
-	}
-	lib := s.library()
-	ledgerRoot := ""
-	if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
-		root := filepath.Join(cfg, "orb-manager")
-		if lib.writableAppsDir() == filepath.Join(root, libAppsSubdir) {
-			ledgerRoot = root
-		}
-	}
-	restored, err := restoreShippedApps(shippedLib, lib, ledgerRoot)
-	if err != nil {
-		s.jsonErrOf(w, err)
-		return
-	}
-	s.jsonOK(w, map[string]any{"restored": restored})
 }
 
 // listAppLibrary parses every .orbapp in dir into out, appending what loads and
@@ -504,17 +671,15 @@ func listThemeLibrary(dir string, out *LibraryPayload) {
 	out.Themes = append(out.Themes, found...)
 }
 
-// Container reads one container's bytes out of the resolved app library by slug, and
-// returns (nil, nil) — "no copy, no opinion" — when the library is absent or the slug is
-// not in it. The Themes face's drift check calls this through the client's Containers
-// hook, and the nil answer is what makes that face say "cannot compare" rather than
-// invent an "up to date".
-//
-// This is what starterContainerFor was, with the hard-coded two-name table deleted: the
-// library's contents are the directory's, so a first-party app an operator added is as
-// comparable as the shipped pair.
-func (l *Library) Container(slug string) ([]byte, error) {
-	if l == nil || l.AppsDir == "" || slug == "" {
+// diskContainer is Container's answer for the one door that must not have the built-in
+// layer: the device route that answers a caller with a container's raw bytes. A closed app
+// ships as one flattened blob inside this binary, and the reason it is not written to disk
+// is that the disk copy would be a copy anyone with a card could read; a route that served
+// what memory holds would put that file back where the ruling took it from (§11.4). It
+// answers the directory alone, so the closed app it never holds is the "no copy" it has
+// always answered, and the Themes face reads that as "cannot compare".
+func (l *Library) diskContainer(slug string) ([]byte, error) {
+	if l == nil || l.AppsDir == "" || !orbnet.AppStemOK(slug) {
 		return nil, nil
 	}
 	body, err := os.ReadFile(filepath.Join(l.AppsDir, slug+".orbapp"))
@@ -524,13 +689,47 @@ func (l *Library) Container(slug string) ([]byte, error) {
 	return body, err
 }
 
-// ContainerStamp names the library copy of one app as the disk has it now: its size and
-// modification time, or "" when there is none. The editor memo keys a library-served region
-// on it, so a rebuilt .orbapp is served the moment it lands rather than after the memo's ten
-// minutes (a bench rebuilding the clock's editor kept getting the old one, 2026-11-08). A
-// stat, not a read: the memo asks on every asset the editor page loads.
+// Container reads one app's container bytes: the directory's file when the hub can use it,
+// otherwise the compiled-in container of an app that ships inside the hub, and (nil, nil)
+// for an app this hub does not carry at all: no copy, and no opinion about why.
+//
+// The Themes face's drift check calls this through the client's Containers hook, and the nil
+// answer is what makes that face say "cannot compare" rather than invent an "up to date".
+// This is what starterContainerFor was, with the hard-coded two-name table deleted: the
+// library's contents are the directory's, so a first-party app an operator added is as
+// comparable as the shipped pair.
+//
+// It is the door an install, an update push or an editor bake walks, and it is what lets a
+// closed app install at all: its bytes never reach a disk, so the hub's own memory is where
+// they come from. No route answers what this returns raw (§11.4); a caller that wants bytes
+// out to a browser must want them as a container it will parse first.
+func (l *Library) Container(slug string) ([]byte, error) {
+	body, _, err := l.appBytes(slug)
+	return body, err
+}
+
+// ContainerStamp names one app's container as the hub holds it now, and the editor memo keys
+// a library-served region on it: the built-in container's content hash for an app the hub
+// carries in its own memory, since a file the binary holds has no modification time and its
+// bytes cannot change underneath a running hub; the disk copy's size and modification time
+// otherwise; "" when there is no such app. A rebuilt .orbapp is therefore served the moment
+// it lands rather than after the memo's ten minutes (a bench rebuilding the clock's editor
+// kept getting the old one, 2026-11-08).
+//
+// A stat where a stat will do, because the memo asks on every asset the editor page loads:
+// only an app whose bytes really come from memory pays for reading them.
 func (l *Library) ContainerStamp(slug string) string {
-	if l == nil || l.AppsDir == "" || slug == "" {
+	if l == nil || !orbnet.AppStemOK(slug) {
+		return ""
+	}
+	if l.builtinCarries(slug) && (l.closedSet()[slug] || !l.diskHas(slug)) {
+		body, ok := l.builtinApp(slug)
+		if !ok {
+			return ""
+		}
+		return builtinStamp(body)
+	}
+	if l.AppsDir == "" {
 		return ""
 	}
 	fi, err := os.Stat(filepath.Join(l.AppsDir, slug+".orbapp"))
@@ -538,6 +737,23 @@ func (l *Library) ContainerStamp(slug string) string {
 		return ""
 	}
 	return strconv.FormatInt(fi.Size(), 10) + "@" + strconv.FormatInt(fi.ModTime().UnixNano(), 10)
+}
+
+// diskHas reports whether the resolved app library holds this slug's file, without reading
+// it. The listing, the stamp and the drop rule all ask, and each asks for a different reason.
+func (l *Library) diskHas(slug string) bool {
+	if l == nil || l.AppsDir == "" || !orbnet.AppStemOK(slug) {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(l.AppsDir, slug+".orbapp"))
+	return err == nil
+}
+
+// builtinStamp is a built-in container's stamp: its content hash, the form a memory file can
+// answer and the form that cannot lie about a rebuild the binary already contains.
+func builtinStamp(body []byte) string {
+	sum := sha256.Sum256(body)
+	return "builtin@" + hex.EncodeToString(sum[:])[:12]
 }
 
 // Import (S6, plan §4): the browser file door, on the hub side.
@@ -753,6 +969,15 @@ func (l *Library) Drop(kind, name string) (string, error) {
 	default:
 		return "", refuse("hub.refuse.drop-kind", "kind", strconv.Quote(kind))
 	}
+	// An app that ships with this hub is in its library for good, and this refusal is the
+	// second answer to a request the face cannot make (§11.5). It comes before the
+	// writable-directory question below: a built-in app is not a file in a directory, so a
+	// hub with no writable app dir still refuses to lose it rather than reporting a
+	// directory problem it did not have. A theme is never shipped, so theming stays a
+	// decision the owner makes about their own files.
+	if kind == "app" && l.builtinCarries(name) {
+		return "", refuse("hub.refuse.drop-shipped-app", "name", strconv.Quote(name))
+	}
 	if dir == "" {
 		return "", refuse("hub.refuse.drop-no-writable-dir", "kind", kind, "apps", strconv.Quote(l.AppsDir), "themes", strconv.Quote(l.ThemesDir))
 	}
@@ -884,35 +1109,46 @@ func dirWritable(dir string) bool {
 // the seed's job is to clothe a bare dial, and a broken file sitting beside a good one is
 // not a reason to leave the board naked. The Library pane names the refusal, so the skip
 // is never the only place the truth could be found.
-// wornTheme names, for each app that ships two default themes (app-platform-plan §72), the
-// shelf file it wears: the first of tools/rebake_shelf.py's DEFAULTS list for that app
-// (library_test holds the two together). The second waits on the card, so it must never be
-// the one an install seeds just because its file name sorts first (clock-phase before skeleton).
-var wornTheme = map[string]string{
-	"clock":   "skeleton.orbtheme",
-	"flights": "flights-scope.orbtheme",
-	"news":    "news-scope.orbtheme",
-}
-
-// appTheme is the theme an install seeds for one app: the app's worn default (wornTheme) when
-// the shelf holds it fresh and it themes that app; otherwise the first shelf theme, by file
-// name, whose container belongs to that app and that an orb on this firmware reads.
+// appTheme is the theme an install seeds for one app: the first shelf theme, by file name,
+// whose container belongs to that app and that an orb on this firmware reads. The clock's is
+// skeleton.orbtheme, the flight tracker's flights-scope.orbtheme.
+//
+// A starter app's designated file (seed.go's starterApps) outranks the name order: the shelf
+// carries a second theme for each of them, and the one an orb is meant to wear is named by
+// the set, not by an alphabetical accident. The designation is a preference, never a gate:
+// a library whose copy of the designated file is stale or unreadable still seeds the app's
+// first good theme, because a dial wearing the wrong face beats a dial wearing no face the
+// shelf could have supplied.
 func (l *Library) appTheme(slug string) (string, []byte, error) {
 	if l == nil || l.ThemesDir == "" {
 		return "", nil, refuse("hub.refuse.no-theme-library-to-seed")
 	}
+	wants := starterWears(slug)
+	stemOf := func(p string) string {
+		return strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+	}
 	name, path := "", ""
-	worn := wornTheme[slug]
 	shelfThemes(l.ThemesDir, func(p string, _ os.FileInfo, t *orbnet.ShelfThemeInfo) {
-		if worn != "" && strings.EqualFold(filepath.Base(p), worn) && t.Stale == "" && shelfApp(t) == slug {
-			name, path = t.Name, p
+		if t.Stale == "" && shelfApp(t) == slug {
+			// The designation is a FILE stem, matched without regard to case: the shelf gives
+			// the clock's file the stem skeleton while the container inside it is titled
+			// Skeleton, and one name per look gives news-scope a theme titled Scope.
+			if wants != "" && path == "" && strings.EqualFold(stemOf(p), wants) {
+				name, path = t.Name, p
+				return
+			}
+			if wants == "" && path == "" {
+				name, path = t.Name, p
+			}
 		}
 	})
-	shelfThemes(l.ThemesDir, func(p string, _ os.FileInfo, t *orbnet.ShelfThemeInfo) {
-		if path == "" && t.Stale == "" && shelfApp(t) == slug {
-			name, path = t.Name, p
-		}
-	})
+	if wants != "" && path == "" {
+		shelfThemes(l.ThemesDir, func(p string, _ os.FileInfo, t *orbnet.ShelfThemeInfo) {
+			if path == "" && t.Stale == "" && shelfApp(t) == slug {
+				name, path = t.Name, p
+			}
+		})
+	}
 	if path == "" {
 		return "", nil, refuse("hub.refuse.theme-library-holds-none-for", "dir", l.ThemesDir, "app", slug)
 	}
@@ -1005,4 +1241,116 @@ func (l *Library) LibStatusLines() []string {
 	}
 	return []string{line(libAppsSubdir, l.AppsDir, l.AppsSource),
 		line(libThemesSubdir, l.ThemesDir, l.ThemesSource)}
+}
+
+// stockThemes is the stock theme shelf as a name-sorted walk: the library's directory when
+// it has one, and the built-in layer otherwise (a hub whose themes never left the binary).
+// The walk yields file stems and bodies; the caller pairs them with orbnet.ShelfTheme and
+// shelfApp the way shelfThemes does, so both rungs of the ladder are read by one code path.
+// fn returning false stops the walk.
+func (l *Library) stockThemes(fn func(stem string, body []byte) bool) {
+	if l == nil {
+		return
+	}
+	src := l.Builtin
+	if src == nil {
+		src = shippedLib
+	}
+	names := []string{}
+	if l.ThemesDir != "" {
+		entries, err := os.ReadDir(l.ThemesDir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".orbtheme") {
+				continue
+			}
+			names = append(names, strings.TrimSuffix(e.Name(), filepath.Ext(e.Name())))
+		}
+	} else {
+		_ = fs.WalkDir(src, libThemesSubdir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.EqualFold(filepath.Ext(p), ".orbtheme") {
+				return nil
+			}
+			names = append(names, strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)))
+			return nil
+		})
+	}
+	sort.Strings(names)
+	for _, stem := range names {
+		var body []byte
+		var err error
+		if l.ThemesDir != "" {
+			body, err = os.ReadFile(filepath.Join(l.ThemesDir, stem+".orbtheme"))
+		} else {
+			body, err = fs.ReadFile(src, path.Join(libThemesSubdir, stem+".orbtheme"))
+		}
+		if err != nil {
+			continue
+		}
+		if !fn(stem, body) {
+			return
+		}
+	}
+}
+
+// secondTheme is the shelf's other theme for one starter app: the second .orbtheme whose
+// section is the app, in stock-shelf name order, once the designated file is set aside. A
+// slug the set does not name, or an app whose shelf holds one theme, has none to file and
+// answers "". A shelf with a third theme files one spare and says so once, in the log: an
+// automatic join clothes a board, it does not reproduce an operator's whole collection.
+func (l *Library) secondTheme(slug, wears string) string {
+	if wears == "" || starterWears(slug) == "" {
+		return ""
+	}
+	seen := 0
+	out := ""
+	l.stockThemes(func(stem string, body []byte) bool {
+		t, err := orbnet.ShelfTheme(body)
+		if err != nil {
+			return true
+		}
+		// The excluded file is the designated one by STEM, matched the way appTheme matches it:
+		// the container inside skeleton.orbtheme is titled Skeleton, and one name per look gives
+		// news-scope.orbtheme a theme titled Scope.
+		if t.Stale != "" || shelfApp(t) != slug || strings.EqualFold(stem, wears) {
+			return true
+		}
+		seen++
+		if out == "" {
+			out = stem
+		}
+		return true
+	})
+	if seen > 1 {
+		log.Printf("orb-manager: the shelf carries %d spare themes for %s; only %s is filed, the rest are left for a press",
+			seen, slug, out)
+	}
+	return out
+}
+
+// starterThemeBytes reads one shelf theme's bytes from the rung the library resolves: the
+// directory's copy where the library is a directory, the built-in layer's otherwise. A file
+// the resolved shelf does not carry answers false, which is the skip line, not an error.
+func (l *Library) starterThemeBytes(stem string) ([]byte, bool) {
+	if stem == "" || !themeFileOK(stem) {
+		return nil, false
+	}
+	if l != nil && l.ThemesDir != "" {
+		t, err := l.namedTheme(stem)
+		if err != nil || len(t.blob) == 0 {
+			return nil, false
+		}
+		return t.blob, true
+	}
+	src := l.Builtin
+	if src == nil {
+		src = shippedLib
+	}
+	b, err := fs.ReadFile(src, path.Join(libThemesSubdir, stem+".orbtheme"))
+	if err != nil || len(b) == 0 {
+		return nil, false
+	}
+	return b, true
 }

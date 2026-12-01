@@ -1,34 +1,35 @@
-# Mirror one closed-app release of gregtakacs/orb-apps onto this repository's public prerelease
-# `vendored-shelf` (docs/specs/release-flow-design.md §3.4). Run it by hand: Actions > vendor >
+# Check one closed-app release of gregtakacs/orb-apps against this repository's pins, and print the
+# rows that pin it (docs/specs/vendored-shelf-design.md §11). Run it by hand: Actions > vendor >
 # Run workflow, from `main`, with the orb-apps release tag (radar-v1.9.6). The owner approves the
 # `vendor` environment; then:
 #
 #   input     the tag is held to <slug>-vX.Y.Z before anything is downloaded or approved;
-#   fetch     (environment vendor, the one job that ever holds ORB_APPS_READ) reads the private
+#   fetch     (environment vendor, the one job here that ever holds ORB_APPS_READ) reads the private
 #             release, requires the site to have taken that version first (<slug>-site.txt),
 #             runs every vendored check over the files through tools/vendor_app.py --fetch with
-#             the downloaded files as the mirror, and hands them on as an artifact;
-#   mirror    (contents: write, no token of the owner's) attaches them to `vendored-shelf` under
-#             their mirror names. A name already there with other bytes is refused, never
-#             replaced; the same bytes again are a no-op.
+#             the downloaded files as the stand-in mirror, and ends by printing the pin rows, each
+#             release's commit and the diff those rows make into its job summary.
 #
-# The pin row this prints goes into a PR on a branch: `python3 tools/vendor_app.py --fetch
-# <tag>` writes it from the public mirror (RELEASING.md, "Vendoring a closed-app release").
+# Nothing is uploaded, and no public copy of a closed build is made (§11): the fetch job's files
+# live in its own runner temp and go with it. The summary tells the owner to run, on a branch,
+# `python3 tools/vendor_app.py --fetch <tag> --commit <commit>`, which reads that private release
+# with their own gh login and writes the rows, and to merge the branch into main (RELEASING.md,
+# "Vendoring a closed-app release").
 name: vendor
-# The run list and the run page show exactly what an approval of `fetch` would read and mirror.
+# The run list and the run page show exactly what an approval of `fetch` would read.
 run-name: "vendor ${{ inputs.tags }}"
 
 on:
   workflow_dispatch:
     inputs:
       tags:
-        description: "The orb-apps releases to mirror, one per app, separated by spaces or commas (radar-v1.9.6 weather-v1.9.6)"
+        description: "The orb-apps releases to check and pin, one per app, separated by spaces or commas (radar-v1.9.6 weather-v1.9.6)"
         required: true
 
 permissions:
   contents: read
 
-# One mirror write at a time: two runs racing on one asset name must not both see it absent.
+# One run at a time: two runs of the same tags ask the owner to approve the same read twice.
 concurrency:
   group: vendor-mirror
   cancel-in-progress: false
@@ -167,11 +168,10 @@ jobs:
           grep -Eq "^publish: $slug( ${ver//./\\.})? -> (live|pending|already published)\$" "$site" \
             || { echo "::error::$slug-site.txt does not say the site took $TAG (live, pending review or already published)"; exit 1; }
           done < "$RUNNER_TEMP/tags.txt"
-      # The files under their mirror names, in a directory that stands in for the mirror, then
-      # the same tool a contributor runs against the public one: every vendored check (unsigned,
-      # parses, header slug and stamp, not an in-tree slug, a higher version when bytes moved),
-      # and the pin rows it would write. The checkout is this job's scratch: nothing here is
-      # committed.
+      # The files under their pin names, in a directory that stands in for the private release's
+      # assets, then the same tool a contributor runs on a branch: every vendored check (unsigned,
+      # parses, header slug and stamp, not an in-tree slug, a higher version when bytes moved), and
+      # the pin rows it would write. The checkout is this job's scratch: nothing here is committed.
       - name: Every vendored check, through vendor_app.py
         run: |
           set -eu
@@ -201,93 +201,27 @@ jobs:
           done < "$RUNNER_TEMP/tags.txt"
           git diff -- tools/orb-manager/apps/vendored.json tools/orb-manager/themes/vendored.json > "$out/pin.diff"
           cat "$out/sha256s.txt"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vendor-files
-          path: ${{ runner.temp }}/mirror
-          if-no-files-found: error
-          retention-days: 3
-
-  mirror:
-    needs: [fetch]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: vendor-files
-          path: mirror
-      # Made once by the owner (RELEASING.md): the tag ruleset reserves the name, so this
-      # creation only runs where no ruleset does, and fails in words where one does.
-      - name: The vendored-shelf prerelease exists
-        run: |
-          if gh release view vendored-shelf -R "$REPO" --json isPrerelease -q .isPrerelease > pre.txt 2>/dev/null; then
-            [ "$(cat pre.txt)" = true ] \
-              || { echo "::error::vendored-shelf is a full release; it must be a prerelease (the site's pull would take it)"; exit 1; }
-          else
-            gh release create vendored-shelf -R "$REPO" --prerelease --target main \
-              --title "Vendored shelf (mirror)" \
-              --notes "Byte mirror of the closed shelf apps' unsigned builds (docs/specs/release-flow-design.md §3.4). Not a release: the pins in tools/orb-manager/apps/vendored.json hold each file's sha256." \
-              || { echo "::error::could not create the vendored-shelf prerelease (the owner creates it once: RELEASING.md)"; exit 1; }
-          fi
-      # Every name is judged before any is attached, so a refusal leaves the mirror as it was.
-      - name: Attach, never replace
+      # The pin rows, the commit each one names, and the diff they make, into this job's summary:
+      # what the owner copies onto a branch. The files themselves stay in this job's runner temp
+      # and go with it: no artifact of a run page holds a closed build (§11).
+      - name: The pin rows
         run: |
           set -eu
-          gh release view vendored-shelf -R "$REPO" --json assets \
-            -q '.assets[] | "\(.name) \(.digest // "")"' > have.txt
-          todo=()
-          while read -r TAG; do
-          slug=${TAG%-v*}
-          ver=${TAG#"$slug"-}
-          for name in "$slug-$ver.orbapp" "$slug-$ver-scope.orbtheme" "$slug-$ver-NOTICES.txt"; do
-            if [ ! -f "mirror/$name" ]; then
-              [ "$name" = "$slug-$ver-scope.orbtheme" ] && continue   # an app with no shelf default
-              echo "::error::the fetch job handed on no $name"; exit 1
-            fi
-            want=$(sha256sum "mirror/$name" | cut -d' ' -f1)
-            if [ -z "$(awk -v n="$name" '$1 == n' have.txt)" ]; then
-              todo+=("mirror/$name")
-              continue
-            fi
-            have=$(awk -v n="$name" '$1 == n { print $2 }' have.txt)
-            if [ -z "$have" ]; then   # an asset GitHub computed no digest for: read its bytes
-              rm -rf got && mkdir got
-              gh release download vendored-shelf -R "$REPO" --pattern "$name" --dir got
-              have="sha256:$(sha256sum "got/$name" | cut -d' ' -f1)"
-            fi
-            if [ "$have" = "sha256:$want" ]; then
-              echo "$name is already mirrored with these bytes"
-            else
-              echo "::error::vendored-shelf already carries $name with other bytes ($have, not sha256:$want): a mirrored file is never replaced; release the change as a new version"
-              exit 1
-            fi
-          done
-          done < mirror/tags.txt
-          for f in ${todo[@]+"${todo[@]}"}; do
-            gh release upload vendored-shelf -R "$REPO" "$f"
-            echo "attached ${f#mirror/} ($(sha256sum "$f" | cut -d' ' -f1))"
-          done
-      - name: The pin row
-        run: |
+          out="$RUNNER_TEMP/mirror"
           {
-            echo "### $(tr '\n' ' ' < mirror/tags.txt)mirrored onto vendored-shelf"
+            echo "### $(tr '\n' ' ' < "$out/tags.txt")checked: the rows below pin these builds"
             echo
             echo '```'
-            cat mirror/sha256s.txt
+            cat "$out/sha256s.txt"
             echo '```'
             echo
-            echo "On a branch, for each line of commits.txt: \`python3 tools/vendor_app.py --fetch <tag> --commit <commit>\` writes these rows; open one PR."
+            echo "On a branch, for each line of commits.txt: \`python3 tools/vendor_app.py --fetch <tag> --commit <commit>\` writes these rows (it reads the private orb-apps release with your own \`gh auth login\`); merge the branch into main (RELEASING.md)."
             echo
             echo '```'
-            cat mirror/commits.txt
+            cat "$out/commits.txt"
             echo '```'
             echo
             echo '```diff'
-            cat mirror/pin.diff
+            cat "$out/pin.diff"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

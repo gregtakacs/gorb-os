@@ -17,7 +17,9 @@ from the real `sha256sum -- *` when the image has one, so the format under test 
 publish job writes) and over `gh release view --json assets` documents it builds by hand. Every
 case asserts the exit code and the phrase; the two-problems case asserts that both lines print,
 because a check that stops at the first finding makes a person fix and re-run to learn about the
-second.
+second. The closed-name cases use this checkout's own manifests, read here rather than copied: a
+closed app's container and its default theme's file are refused in both modes, listed or served,
+and `--root` says which tree's manifests decide that.
 """
 import hashlib
 import json
@@ -508,6 +510,110 @@ def case_release_sig_half_uploaded_still_refused(suite):
     suite.error("a release whose .sig is still being scanned", done.stdout, SUMS + ".sig")
 
 
+# ---- the closed apps' names ---------------------------------------------------------------------
+#
+# The gate refuses these because the tree's two vendored manifests say so, and it reads them with
+# json alone: a name the closed apps own is never a release file, in either mode, listed or served.
+APPS_MANIFEST = os.path.join("tools", "orb-manager", "apps", "vendored.json")
+THEMES_MANIFEST = os.path.join("tools", "orb-manager", "themes", "vendored.json")
+NEVER = "%s: a closed app's file is never a release file (vendored-shelf-design §11)"
+
+
+def manifest_names(path, key, field, ext):
+    with open(path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    return ["%s%s" % (row[field], ext) for row in doc[key]]
+
+
+def closed_here():
+    """(an app's file, a theme's file) of this checkout, read from its own manifests: the closed set
+    the default --root means. A checkout with no closed apps has nothing to refuse, and saying so in
+    a failing case is honest: this tree ships closed apps."""
+    apps = manifest_names(os.path.join(ROOT, APPS_MANIFEST), "apps", "slug", ".orbapp")
+    themes = manifest_names(os.path.join(ROOT, THEMES_MANIFEST), "themes", "file", "")
+    assert apps and themes, "%s: no closed apps, so the closed-name rule cannot be shown" % CHECK
+    return sorted(apps)[0], sorted(themes)[0]
+
+
+def closed_tree(suite, name, pairs):
+    """A tree whose two manifests name `pairs` (app slugs, theme files): the closed set --root means."""
+    d = suite.folder(name)
+    apps = os.path.join(d, *APPS_MANIFEST.split(os.sep))
+    themes = os.path.join(d, *THEMES_MANIFEST.split(os.sep))
+    for path in (apps, themes):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    # the gate reads the names alone (its docstring says so), so the rows carry nothing else here
+    with open(apps, "w") as handle:
+        json.dump({"format": 2, "apps": [{"slug": s} for s in pairs[0]]}, handle)
+    with open(themes, "w") as handle:
+        json.dump({"format": 2, "themes": [{"file": f} for f in pairs[1]]}, handle)
+    return d
+
+
+def case_closed_dist(suite):
+    """A closed app's container, checksummed and in dist/: the release would ship what ships in no
+    file, and this is where it gets caught before anything is drafted."""
+    app, theme = closed_here()
+    d = make_dist(suite, "closed-dist", dict(THREE, **{app: "closed\n", theme: "theme\n"}))
+    done = call(["--dist", d])
+    suite.exits("a dist holding a closed app's file", done.returncode, 1)
+    suite.error("a dist holding a closed app's file", done.stdout, NEVER % app)
+    suite.error("…and its closed theme", done.stdout, NEVER % theme)
+
+
+def case_closed_listed_only(suite):
+    """dist/ has no such file and the checksums name it: the sums are the release's word, and the
+    word itself is the finding."""
+    app, _theme = closed_here()
+    sums = run_sums(dict(THREE, **{app: "closed\n"}))
+    d = make_dist(suite, "closed-listed", THREE, sums=sums)
+    done = call(["--dist", d])
+    suite.exits("a closed app's file in the checksums alone", done.returncode, 1)
+    suite.error("a closed app's file in the checksums alone", done.stdout, NEVER % app)
+
+
+def case_closed_release(suite):
+    """The same file on the published side, attached with a digest that matches: matching bytes are
+    not the point. A closed app's file is no release file at all."""
+    app, theme = closed_here()
+    files = dict(THREE, **{app: "closed\n", theme: "theme\n"})
+    entries = [asset(n, b) for n, b in sorted(files.items())] + [asset(SUMS, run_sums(files))]
+    done = release_case(suite, "closed-release", files, entries)
+    suite.exits("a release carrying a closed app's file", done.returncode, 1)
+    suite.error("a release carrying a closed app's file", done.stdout, NEVER % app)
+    suite.error("…and its closed theme", done.stdout, NEVER % theme)
+
+
+def case_root_selects_the_tree(suite):
+    """--root is the gate's only window onto which checkout's closed apps it means: a stand-in name
+    is refused under the tree that names it and ordinary under the tree that does not."""
+    files = dict(THREE, **{"radar.orbapp": "closed\n"})
+    sums = run_sums(files)
+    d = make_dist(suite, "root-selects", files, sums=sums)
+    mine = closed_tree(suite, "tree-closed", (["radar"], []))
+    done = call(["--dist", d, "--root", mine])
+    suite.exits("a name the rooted tree closes", done.returncode, 1)
+    suite.error("a name the rooted tree closes", done.stdout, NEVER % "radar.orbapp")
+    bare = suite.folder("tree-open")          # no vendored.json: an open-source-only checkout
+    done = call(["--dist", d, "--root", bare])
+    suite.exits("the same name under a tree that closes nothing", done.returncode, 0)
+    suite.line("the same name under a tree that closes nothing", done.stdout, OK + "4 files")
+
+
+def case_root_unparsable(suite):
+    """A manifest that is there and does not parse: the set it names is what the answer rests on, so
+    this is a wrong command line, not a finding about a release."""
+    d = suite.folder("tree-bad")
+    path = os.path.join(d, *APPS_MANIFEST.split(os.sep))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write("not json")
+    done = call(["--dist", make_dist(suite, "root-bad", THREE), "--root", d])
+    suite.exits("a vendored manifest that does not parse", done.returncode, 2)
+    assert "does not read as a vendored manifest" in done.stderr, repr(done.stderr)
+    assert "::error::" not in done.stdout, done.stdout
+
+
 def case_usage(suite):
     for args in ([], ["--dist"], ["--release"], ["--sums", "s"], ["--require", "r"],
                  ["--dist", "d", "--release", "a.json"], ["--release", "a.json"],
@@ -569,6 +675,11 @@ def main():
     suite.run("--release allows and requires the .sig asset", case_release_sig_allowed)
     suite.run("--require-sig refuses a release without the .sig asset", case_release_require_sig_missing)
     suite.run("--release refuses a .sig asset GitHub has not finished scanning", case_release_sig_half_uploaded_still_refused)
+    suite.run("a closed app's file in dist is refused, and its closed theme with it", case_closed_dist)
+    suite.run("a closed app's file named by the checksums alone is refused too", case_closed_listed_only)
+    suite.run("a closed app's file attached to a release is refused with a matching digest", case_closed_release)
+    suite.run("--root says which tree's closed apps the gate means", case_root_selects_the_tree)
+    suite.run("a vendored manifest that does not parse exits 2 with the usage", case_root_unparsable)
     suite.run("usage errors exit 2 with the usage", case_usage)
     suite.run("the check is an executable program", case_executable)
     return suite.close()

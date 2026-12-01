@@ -148,11 +148,19 @@ Open before building:
 - **Length (owner 2026-11-30): the 48-frame cap stays; frames may hold for different times.**
   An app whose scene is more a slide show than motion records a few key frames, each held for
   its own time (a page held, a story opening, the next page). The strip's metadata gains an
-  optional per-frame `holds` list (ms per frame, one per frame; `ms` is their sum). The site's
-  validator accepts it within set bounds (each hold and the total capped, numbers finite and
-  whole), and playback steps by the listed holds instead of an even rate. A strip without
-  `holds` plays at its even rate as today, so the clock's strips are untouched. A vertical strip
-  still stops at WebP's 16,383 px side (35 frames at 466 px, PNG past that), as for the clock.
+  optional per-frame `holds` list (ms per frame, one per frame; `ms` is their sum).
+
+  **Bounds (gorb-os recorder, v1.9.16; the site validator holds the same):** `holds` is optional;
+  when present it is a JSON array of whole numbers, one per frame (its length equals `frames`,
+  2..48), each from 40 to 5000 ms, their sum from 80 to 15000 ms and equal to `ms`; `fps` is
+  `round(1000 * frames / ms)` clamped to 1..60 and is informational only. A strip without `holds`
+  keeps C-4's even-rate bounds (`ms` 500..4001, `fps` 1..60).
+
+  The site's validator accepts it within set bounds (each hold and the total capped, numbers
+  finite and whole), and playback steps by the listed holds instead of an even rate. A strip
+  without `holds` plays at its even rate as today, so the clock's strips are untouched. A vertical
+  strip still stops at WebP's 16,383 px side (35 frames at 466 px, PNG past that), as for the
+  clock.
 - **Where it plays.** Per design (every theme of the app shows the scene in its own look, as the
   clock's do, and the rebake runner fills in every design, R4), and the app's page shows the strip
   of its default theme.

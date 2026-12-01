@@ -33,11 +33,14 @@ import (
 // pulse DTR into a board mid-store, and every step asking the device what it already has
 // before it writes, so a re-press after any partial costs a read and not a second copy.
 //
-// The narrowing is the automatic arm. Only the clock rides it. S5's seed sent the whole
-// pair plus the theme, and it could, because it was a fixed two-file artifact; a library
-// is a directory an operator fills, and a join that refilled a board an owner had just
-// emptied, out of a directory full of experiments, would be the hub overruling the one
-// person whose shelf it is. Everything else in apps/ waits for a press.
+// The starter set is the automatic arm's whole world (plan §72). Only Clock, News and Flights
+// ride a join, in that order, and each wears the face starterApps designates. S5's seed sent
+// the whole pair plus the theme, and it could, because it was a fixed two-file artifact; the
+// arm could equally send everything in apps/, and it does not, because a library is a
+// directory an operator fills and a join that refilled a board an owner had just emptied,
+// out of a directory full of experiments, would be the hub overruling the one person whose
+// shelf it is. Three shipped apps with one designated face each is a promise the hub can
+// keep on any board; the rest of apps/ waits for a press.
 
 // installMinFW is the oldest firmware that reads these containers. The floor is the load-
 // bearing number in this file, and it moved twice on the strength of the wrong evidence, so
@@ -292,7 +295,7 @@ func (p *runPhases) phaseOf(st installStep) string {
 func installPlan(lib *Library, slugs []string, card, chooses, live bool, installed map[string]bool, seeded, keeps map[string]bool) []planStep {
 	titles := map[string]string{}
 	p := &LibraryPayload{}
-	listAppLibrary(lib.AppsDir, p)
+	lib.listApps(p) // both layers: a closed app's title is in the container the hub carries
 	for _, a := range p.Apps {
 		if a.Title != "" {
 			titles[a.Slug] = a.Title
@@ -570,12 +573,30 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Minute)
+	// The automatic arm keeps its own ledger of the run it is watching: which starter apps
+	// reached the dial and which dressed themselves, so the second-theme filing behind the
+	// run answers to the lines the operator watched rather than to a flag the ladder could
+	// forget to set. A hand press is not watched; it files nothing.
+	run2 := (*automaticRunTrack)(nil)
+	if automatic {
+		run2 = newAutomaticRunTrack()
+		raw := send
+		send = func(st installStep) {
+			run2.observe(st)
+			raw(st)
+		}
+	}
+
+	// A join-time run carries three apps and three faces, with a reboot and a verify behind
+	// them: 12 minutes was the clock's leash, and the starter set needs roughly the same
+	// again over and above it. A hand press keeps the old number; it never runs more than a
+	// batch of apps it was asked for.
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(runMinutesFor(automatic))*time.Minute)
 	defer cancel()
 	// The join-time seed ends in a park and a verify after the run, and those are a stage
 	// the owner waits through too: the plan names it, and every line after the run is its.
 	verifying := false
-	if automatic && only == "clock" {
+	if automatic {
 		raw := send
 		send = func(st installStep) {
 			if st.Action == "plan" {
@@ -635,6 +656,21 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The automatic arm answers for the starter set, not for whatever `only` the page
+	// happened to hold: three fixed apps with one designated face each (seed.go's
+	// starterApps), and an operator's library additions wait for a press. A slug the library
+	// cannot install is said as a skip line rather than refused: a hub whose shelf lost
+	// News still clothes a new orb's clock and flights, and the row tells the owner which
+	// one did not go out. Nothing loadable is the one ending that must be loud.
+	if automatic {
+		only = strings.Join(starterAppSlugs(s.library(), send), ",")
+		if only == "" {
+			err := refuse("hub.line.install.no-loadable-app", "dir", s.library().AppsDir)
+			log.Printf("orb-manager: the join seed on %s had no starter app to send: %s", ip, err.Error())
+			send(installStep{Step: "install", Action: "refused"}.sayErr(err))
+			return
+		}
+	}
 	if err := s.installRun(ctx, ip, only, force, card, send); err != nil {
 		// The step goes to the browser AND the log. A run that fails after a reboot
 		// can leave the page before the line does — the whole ladder then disappears
@@ -646,6 +682,12 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 		send(installStep{Step: "install", Action: "refused"}.sayErr(err))
 		return
 	}
+	// Every starter app that reached the dial in this run also files its shelf's second
+	// theme, unworn (plan §72): a new orb arrives with a choice on its card, not a single
+	// face. This sits behind the run rather than inside it because a per-row press must not
+	// file anything it was never asked for, and because the filing owes a step to each app
+	// the run dressed.
+	s.fileStarterSecondThemes(ctx, ip, run2, send)
 	// On the automatic arm the run's `done` is not the end of the story. installRun reports
 	// installed off the ledger row and the theme step, and a row is a promise rather than the
 	// bytes behind it — the bench caught a hub printing installed with nothing on the card
@@ -655,9 +697,9 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 	// done (see cleanslate.go and the retry note below). The gate is NOT conditioned on the
 	// slate mark: a board this hub adopts from a row it cannot map (a lease moved, a grants
 	// row lost) is exactly a board whose green must be earned, and verify reads only.
-	if automatic && only == "clock" {
+	if automatic {
 		verifying = true
-		send(installStep{Step: "verify", Action: "checking"}.say("hub.line.install.reading-back-the-clock"))
+		send(installStep{Step: "verify", Action: "checking"}.say("hub.line.install.reading-back-the-apps-their-faces-and-the-glass"))
 		// The ladder's last steps reboot the board, and the chip may answer at a
 		// different address when it comes back. Verify the CHIP, not the address
 		// the run happened to start on.
@@ -735,14 +777,17 @@ func noCardSentence(why string) *hubRefusal {
 	return refuse("hub.line.install.no-sd-card")
 }
 
-// installRun is the route's body. With only set it sends that one slug and nothing else —
-// the automatic arm's shape, and also what a per-row press asks for. With only empty it
-// walks the library's app listing in slug order. Either way the theme step follows a clock
-// that is live on the dial, and only then (D36's rule: the skeleton theme rides with the
-// clock, so a board whose owner keeps only the picker never takes a theme nobody asked
-// for). The clock arm of that gate is load-bearing: the join-time run asks for exactly
-// `only=clock`, so a theme step reachable only from a full run never fires on the one
-// board that has no face yet. force
+// installRun is the route's body. With only set it sends exactly the comma list it names
+// and nothing else: the automatic arm's shape (the starter set, one list), and also what a
+// per-row press asks for. With only empty it
+// walks the library's app listing in slug order. Either way a theme step follows the app it
+// themes once that app is live on the dial (D36's rule: a theme rides with its app, so a
+// board whose owner keeps only the picker never takes a theme nobody asked for). The rule is
+// written for one app because D36 met one app: its skeleton-riding-clause has stood for the
+// whole seed since. It does not now. The join run asks for the starter list with the clock at
+// its head, and the theme step runs for each dressed app that wears no seed, so News and
+// Flights dress in theirs exactly as the clock dresses in skeleton; the one board with no
+// face yet, the owner's own picker-only press, still reaches no theme step at all. force
 // belongs to a single-slug press only; the full run stays ask-first, because the run is a
 // refill and the refill does not overwrite a shelf the owner curated (D38). card (D38's
 // Install press on a card-resident row) pairs with exactly one only: the ladder runs with
@@ -761,7 +806,7 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 		}
 	} else {
 		p := &LibraryPayload{}
-		listAppLibrary(lib.AppsDir, p)
+		lib.listApps(p)
 		for _, a := range p.Apps {
 			slugs = append(slugs, a.Slug)
 		}
@@ -972,9 +1017,9 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 	if err := restartOwed(); err != nil {
 		return err
 	}
-	// The theme rides the CLOCK, not the full-library run. The join-time install
-	// asks for exactly one slug (`only=clock`), and a clock with no theme on the
-	// card has no face to wear: the shell keeps the glass, the row reports installed
+	// The theme rides the CLOCK, not the full-library run. The join-time install asks for
+	// the starter set (`only=clock,news,flights`), and a clock with no theme on the card has
+	// no face to wear: the shell keeps the glass, the row reports installed
 	// and enabled, and the owner sees no clock on the dial (bench, new board,
 	// 2026-10-29: clean flash plus Wi-Fi setup drew no clock, and the card held zero
 	// themes because this step sat behind a gate the join path never opens). D36's
@@ -1673,6 +1718,186 @@ func (s *Server) installAppLive(ip, slug string) bool {
 	return false
 }
 
+// runMinutesFor is the arm's leash: 25 minutes for a join-time run, which carries three apps
+// and three faces with a reboot, a park and a verify behind them; 12 for a hand press, which
+// never runs more than the batch the operator asked for. 12 was the clock's leash, and the
+// starter set needs roughly the same again over and above it.
+func runMinutesFor(automatic bool) int {
+	if automatic {
+		return 25
+	}
+	return 12
+}
+
+// starterAppSlugs is the automatic arm's list, in starterApps order: the slugs this hub's
+// library can actually install. A starter app the library does not carry is said on its own
+// skipped line and left out, because the other two still deserve to reach the board.
+func starterAppSlugs(lib *Library, send func(installStep)) []string {
+	var out []string
+	for _, a := range starterApps {
+		b, err := lib.Container(a.slug)
+		if err != nil || len(b) == 0 {
+			send(installStep{Step: a.slug, Action: "skipped"}.say("hub.line.install.starter-app-not-in-the-library", "slug", a.slug))
+			continue
+		}
+		out = append(out, a.slug)
+	}
+	return out
+}
+
+// fileStarterSecondThemes files the second shelf theme of every starter app this run put on
+// the dial (plan §72): the card gains a face the owner can choose, and the glass keeps
+// wearing the one starterApps designates. It runs only behind a finished automatic run, so a
+// per-row press never files a theme nobody asked for.
+//
+// The filing is a courtesy, never a verdict: every soft ending (no second theme in the
+// shelf, firmware that cannot file without rebooting, a card already holding the file or
+// holding an owner's shelf the run never dressed) stands down silently, and a door that
+// refuses is said on its own line and logged without failing a run whose apps and faces all
+// landed. The join's verify stays the gate on what the arm promises, and a spare face is not
+// one of them.
+func (s *Server) fileStarterSecondThemes(ctx context.Context, ip string, run *automaticRunTrack, send func(installStep)) {
+	if run == nil {
+		return
+	}
+	for _, a := range starterApps {
+		if !run.filed(a.slug) {
+			continue
+		}
+		s.fileSecondTheme(ctx, ip, a.slug, send)
+	}
+}
+
+// automaticRunTrack reads an automatic run off its own step lines: which starter apps
+// reached the dial with their designated face on (or already wore it), and which were
+// refused. It is a step observer rather than a flag the ladder sets, so the arm's
+// bookkeeping cannot disagree with what the operator watched, and so a re-join over a board
+// the last join already clothed files the spares again rather than skipping them.
+type automaticRunTrack struct {
+	dressed map[string]bool // worn-theme step landed, or was skipped as already on the card
+	off     map[string]bool // the app or its face was refused, or the whole run died
+}
+
+func newAutomaticRunTrack() *automaticRunTrack {
+	return &automaticRunTrack{dressed: map[string]bool{}, off: map[string]bool{}}
+}
+
+// observe records one line of the run. An app's theme lines name their app in their phase
+// ("theme-send:clock"), which is the same pairing the plan's rows use.
+func (t *automaticRunTrack) observe(st installStep) {
+	if st.Step == "install" && st.Action == "refused" {
+		for slug := range t.dressed {
+			t.off[slug] = true
+		}
+		t.dressed = map[string]bool{}
+		return
+	}
+	if st.Step != "theme" {
+		return
+	}
+	slug := strings.TrimPrefix(st.Phase, "theme-send:")
+	if slug == st.Phase || slug == "" {
+		return
+	}
+	switch st.Action {
+	case "refused":
+		t.off[slug] = true
+	case "skipped":
+		// "the card already carries themes for it" and "the card carries the owner's
+		// themes" both leave a dressed row; "the new default stays off the card" (old
+		// firmware with the owner's choice standing) says the shelf's own seed was
+		// withheld, and the spare goes withheld with it.
+		if !strings.Contains(st.Note, "stays off the card") {
+			t.dressed[slug] = true
+		}
+	case "uploaded-theme", "filed", "unchecked":
+		// unchecked is an unread card: the app is on the dial, only the theme question
+		// went unasked.
+		t.dressed[slug] = true
+	}
+}
+
+// filed answers whether one starter app reached the dial with a face, which is the arm's
+// test for owing a second theme.
+func (t *automaticRunTrack) filed(slug string) bool {
+	return t.dressed[slug] && !t.off[slug]
+}
+
+// cardHoldsThemeID asks the card's own list whether it carries one container ID. The spare
+// filing needs the question by ID alone: unlike cardHoldsSeed, it asks about a file the app
+// does not wear, so the app's row proves nothing about it.
+func cardHoldsThemeID(tl *orbnet.ThemeList, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, t := range tl.Themes {
+		if t.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// fileSecondTheme files one starter app's spare theme onto the card without choosing it: the
+// same door installTheme's keep branch uses (POST /api/v1/sd/theme?overwrite=1&keep=1), for
+// the same reason: a file the store files and does not wear.
+func (s *Server) fileSecondTheme(ctx context.Context, ip, slug string, send func(installStep)) {
+	lib := s.library()
+	file := lib.secondTheme(slug, starterWears(slug))
+	if file == "" {
+		return // the shelf holds one theme for this app: there is nothing spare to file
+	}
+	if s.firmwareBefore(ip, removeNoRebootFW) {
+		return // firmware that can only file by choosing would put the spare on the glass
+	}
+	blob, ok := lib.starterThemeBytes(file)
+	if !ok {
+		return // the named file is not in the resolved shelf: the walk saw it, the door cannot read it
+	}
+	// The same card manners installTheme keeps: a card mid-store, unreadable, or holding a
+	// count with no rows is the owner's shelf, and a hub that cannot read it files nothing.
+	tl, err := s.themeListRidingOutLane(ip)
+	if err != nil || tl.Uploading || tl.JobBusy || tl.CardCount == 0 || len(tl.Themes) == 0 {
+		return
+	}
+	id := ""
+	if c, cerr := orbnet.ContainerName(blob); cerr == nil {
+		id = c.ID
+	}
+	if id == "" {
+		return // the shelf's own file does not parse: the Library pane names it, this line would only echo
+	}
+	if cardHoldsThemeID(tl, id) {
+		return // the card already holds this exact file
+	}
+	total, last := len(blob), 0
+	progress := func(sent int64) {
+		pct := int(sent * 100 / int64(total))
+		if pct-last < 10 && int(sent) != total {
+			return
+		}
+		last = pct
+		send(installStep{Step: "theme", Action: "uploading"}.kbLine(sent, int64(total)))
+	}
+	raw, terr := s.ota.ThemeUpgradeProgress(ip, blob, progress)
+	if terr != nil {
+		log.Printf("orb-manager: %s filed no spare theme for %s: %s", ip, slug, terr.Error())
+		send(installStep{Step: "theme", Action: "refused"}.say("hub.line.theme.the-second-theme-was-not-filed",
+			"slug", slug, "name", file, "err", errWords(plainDeviceErr(terr, 0))))
+		return
+	}
+	s.dropThemeCache(ip)
+	var ans struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal(raw, &ans) == nil && ans.State == "stored" {
+		return // the door stored rather than filed: the card wore the spare already, by its own word
+	}
+	log.Printf("orb-manager: %s wears %s; %s is filed on the card beside it", slug, starterWears(slug), file)
+	send(installStep{Step: "theme", Action: "filed"}.say("hub.line.theme.the-second-theme-is-on-the-card",
+		"slug", slug, "name", file))
+}
+
 // installTheme offers the library's first theme onto a dial that has no face. An owner's
 // themes on the card, or an installed theme already in the slot, both stop the step cold:
 // the shelf is the owner's. The store door reboots the board by design (the single-slot
@@ -1987,11 +2212,8 @@ func (s *Server) themeAppMissing(ip string, c *orbnet.ThemeContainer) (string, s
 		}
 	}
 	lib := s.library()
-	if lib.AppsDir == "" {
-		return "", ""
-	}
 	p := &LibraryPayload{}
-	listAppLibrary(lib.AppsDir, p)
+	lib.listApps(p) // both layers, so a closed app is as installable here as any other
 	for _, a := range p.Apps {
 		if a.Slug == app {
 			return app, a.Title

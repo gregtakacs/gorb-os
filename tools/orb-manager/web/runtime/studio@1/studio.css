@@ -100,6 +100,7 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .st-wrap .st-nm{white-space:normal;overflow:visible;overflow-wrap:break-word;padding:4px 0}
 .st-ph.st-wrap>button{max-width:none;white-space:normal;overflow:visible}
+.st-ph.st-wrap{flex-wrap:wrap;gap:4px 0}
 .st-lnum{font:600 11px var(--mono);color:var(--mut);margin-right:5px}
 .st-nm small{color:var(--dim);margin-left:6px;font-size:11px}
 .st-nm .st-warn{color:var(--warn);font-size:inherit}

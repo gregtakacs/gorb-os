@@ -22,7 +22,9 @@
 //     the bar that scrolls sideways, or a menu standing in for controls: hidden (owner rule
 //     2026-11-30: nothing in the bar is ever hidden or out of view; it takes rows instead);
 //   * Save, Send and Download not whole and in view: the acts (owner, 2026-11-30: Save had
-//     rolled off the right edge).
+//     rolled off the right edge);
+//   * and below the bar (v1916-editors): a word in the side panes or the preview's rows cut by a
+//     clipping ancestor, or outside the window, or the page scrolling sideways.
 // Any of them fails. The measure is the test's own, not the kit's S.topCrowded, so the kit
 // cannot pass by agreeing with itself. --shots keeps one PNG per editor, width and theme.
 'use strict';
@@ -103,7 +105,16 @@ const PROBE = "(function(){"
   + "var acts=[];top.querySelectorAll('.st-save,.st-caret,.st-alt,.st-main,.ui-primary').forEach(function(x){var r=x.getBoundingClientRect();acts.push({t:(x.textContent||x.getAttribute('aria-label')||'').trim(),ok:shown(x)&&!x.closest('[role=menu]')&&r.width>0&&r.left>=-e&&r.right<=vw+e});});"
   + "var menus=top.querySelectorAll('[aria-haspopup=menu]:not(.st-caret)').length;"
   + "return{bar:true,outside:out,scroll:scroll,acts:acts,menus:menus,cls:top.className,h:Math.round(hb.height),w:Math.round(hb.width),runs:runs.length,overlap:lap,clipped:cut,"
-  + "steps:top.querySelectorAll('.st-steps button').length,words:runs.map(function(a){return a.t;})};}"
+  + "steps:top.querySelectorAll('.st-steps button').length,words:runs.map(function(a){return a.t;}),panes:panes()};}"
+  + "function panes(){var vw=document.documentElement.clientWidth,e=0.5,cut=[],out=[],n,w;"
+  + "document.querySelectorAll('aside.st-side,.st-tool').forEach(function(box){w=document.createTreeWalker(box,NodeFilter.SHOW_TEXT);"
+  + "while((n=w.nextNode())){var el=n.parentElement;if(!n.nodeValue.trim()||!shown(el)||el.closest('select,[role=menu],.st-modal'))continue;"
+  + "var rg=document.createRange();rg.selectNodeContents(n);var rs=rg.getClientRects();"
+  + "for(var i=0;i<rs.length;i++){var r=rs[i];if(r.width<=0.5)continue;"
+  + "if(r.left<-e||r.right>vw+e){out.push(n.nodeValue.trim().slice(0,30));continue;}"
+  + "for(var a=el;a&&a!==box.parentElement;a=a.parentElement){var cs=getComputedStyle(a);if(cs.overflowX!=='visible'&&a.tagName!=='INPUT'){var cr=a.getBoundingClientRect();"
+  + "if(r.left<cr.left-e||r.right>cr.right+e){cut.push(n.nodeValue.trim().slice(0,30)+' cut by '+(a.className||a.tagName));break;}}}}}});"
+  + "var de=document.documentElement;return{cut:cut,outside:out,scroll:de.scrollWidth>de.clientWidth+1||document.body.scrollWidth>de.clientWidth+1};}"
   // the owner's design carried a name; type one as long as a real one, as a person would
   + "function name(){var i=document.querySelector('header.st-top input.st-name');if(!i)return;var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;"
   + "set.call(i,'Sectional chart at dusk');i.dispatchEvent(new Event('input',{bubbles:true}));}"
@@ -238,6 +249,13 @@ const rows = (report.apps || []).filter((a) => a.status === 'ok' && (a.editor.ru
         ok(m.menus === 0, at + ': no overflow menu hides a control (owner rule 2026-11-30)');
         ok(m.acts.length > 0 && m.acts.every((a) => a.ok), at + ': Save, Send and Download are whole and in view (' + m.acts.map((a) => a.t).join(', ') + ')',
           JSON.stringify(m.acts.filter((a) => !a.ok)));
+        // v1916-editors (owner rule 2026-11-30, the same as the bar's): the panes and the preview's
+        // rows under the glass cut no word, nothing in them is outside the window, the page never
+        // scrolls sideways
+        const P = m.panes || { cut: ['no pane report'], outside: [], scroll: false };
+        ok(P.cut.length === 0, at + ': no word in the panes or the preview rows is cut', P.cut.slice(0, 6).join(' | '));
+        ok(P.outside.length === 0, at + ': nothing in the panes or the preview rows is outside the window', P.outside.slice(0, 6).join(' | '));
+        ok(!P.scroll, at + ': the page does not scroll sideways');
         ok(bytes > 10000, at + ': a picture (' + bytes + ' B)', file);
         if (process.env.VERBOSE) console.log('  ' + at + ': ' + m.words.join(' | '));
       }

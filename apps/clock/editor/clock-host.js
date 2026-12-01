@@ -27,15 +27,15 @@
   var CSS = [
     '.wc-warn{color:var(--warn)}',
     '.wc-switch{display:inline-flex;align-items:center;gap:7px;min-width:0;background:none;border:0;padding:0;color:var(--mut)}',
-    // CE3 (v1.9.2-ED): the switch's own label is a flex child that must shrink and truncate
-    // instead of pushing the dot out of the row — same shape as .wc-ititle's first span.
-    '.wc-switch>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    // CE3 (v1.9.2-ED): the switch's own label is a flex child that shrinks instead of pushing the
+    // dot out of the row; v1916-editors (owner rule: nothing cut) it wraps rather than truncating
+    '.wc-switch>span{min-width:0;white-space:normal;overflow-wrap:break-word;text-align:left}',
     '.wc-switch i{width:26px;height:14px;border-radius:var(--r-pill);background:var(--line-2);position:relative;flex:none}',
     '.wc-switch i::after{content:"";position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:var(--card);box-shadow:0 0 0 1px var(--line-2);transition:left .12s}',
     '.wc-switch.on{color:var(--fg)}.wc-switch.on i{background:var(--prim)}.wc-switch.on i::after{left:14px;background:var(--prim-fg);box-shadow:none}',
     '.wc-ihead{padding:10px 14px 8px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:6px}',
     '.wc-ititle{display:flex;justify-content:space-between;align-items:center;gap:8px;font:600 17px/1.25 var(--display);letter-spacing:-.01em;min-width:0}',
-    '.wc-ititle>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.wc-ititle>span:first-child{min-width:0;white-space:normal;overflow-wrap:break-word}',
     '.wc-iacts{display:flex;gap:4px;flex:none}.wc-sm{padding:3px 8px;font-size:12px}.wc-subs{align-self:flex-start}',
     '.wc-ibody{flex:1;overflow-y:auto;min-height:0;padding:4px 14px 16px;display:flex;flex-direction:column;gap:8px}',
     '.wc-ifoot{padding:10px 14px;border-top:1px solid var(--line);display:flex;gap:8px}.wc-ifoot>button{flex:1}',
@@ -71,8 +71,12 @@
     '.wc-wrow{display:flex;align-items:center;gap:8px;width:100%;padding:5px 6px;border:1px solid transparent;border-radius:var(--r);background:none;color:var(--fg);text-align:left;cursor:pointer}',
     '.wc-wrow:hover{background:var(--hover)}.wc-wrow.on{background:var(--sel);box-shadow:inset 3px 0 0 var(--accent)}',
     '.wc-wnm{display:flex;flex-direction:column;min-width:0}.wc-wnm>b{font-weight:500}',
-    '.wc-wnm>small{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-    '.wc-mech{display:flex;align-items:center;justify-content:space-between;padding:8px 12px}',
+    '.wc-wnm>small{font-size:11px;color:var(--mut);white-space:normal;overflow-wrap:break-word}',
+    '.wc-mech{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;padding:8px 12px}',
+    // the switch keeps its words on one line where they fit; its note wraps under it instead
+    '.wc-mech>.wc-switch{flex:0 1 auto;max-width:100%;flex-wrap:wrap;row-gap:2px}.wc-mech>.wc-switch>span{flex:0 1 auto;min-width:min-content}',
+    '.wc-mech>.wc-switch>small{white-space:normal;overflow-wrap:break-word;min-width:0;text-align:left}',
+    '.wc-mech>.wc-warn{flex:1 1 7em;min-width:0;text-align:right;overflow-wrap:break-word}',
   ].join('\n');
   if (typeof document !== 'undefined' && document.head && !document.getElementById('wc-css')) {
     var st = document.createElement('style'); st.id = 'wc-css'; st.textContent = CSS; document.head.appendChild(st);
@@ -326,7 +330,8 @@
     // are no layer; then the Mechanical switch
     // K2 (v1.9.4): the host's Start over… door at the head of the list, as every app's has; N1:
     // and its Render row at the foot, now that no Go to menu reaches the Render pane
-    return h(S.Layers, Object.assign({}, L, { start: c.startOver || null, render: c.render || null }),
+    // v1916-editors: the kit's wrapping list (owner rule: nothing cut at any width from 800 px)
+    return h(S.Layers, Object.assign({}, L, { start: c.startOver || null, render: c.render || null, wrap: true }),
       h('div', { className: 'wc-foot' },
         list(Rv.wholeOpts).length ? h('section', { className: 'wc-whole', 'aria-label': CW('clock.whole-watch') },
           h('div', { className: 'ui-label' }, CW('clock.whole-watch')),

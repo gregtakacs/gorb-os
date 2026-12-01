@@ -421,8 +421,10 @@ const stepOf = (it) => it.stepNow()[0];
   const sw = (host.match(/'\.wc-switch\{([^']*)'/) || [])[1] || '';
   ok(/min-width:0/.test(sw), 'CE3: .wc-switch carries min-width:0, so the row can shrink the label and never the dot', sw.slice(0, 90));
   const sp = (host.match(/'\.wc-switch>span\{([^']*)'/) || [])[1] || '';
-  ok(/white-space:nowrap/.test(sp) && /overflow:hidden/.test(sp) && /text-overflow:ellipsis/.test(sp),
-     'CE3: the label span carries the ellipsis rule (nowrap, hidden, ellipsis) — the .wc-ititle shape', sp);
+  // v1916-editors (owner rule 2026-11-30: nothing may be cut at any width from 800 px): the label
+  // wraps beside the dot instead of being cut with an ellipsis
+  ok(/min-width:0/.test(sp) && /white-space:normal/.test(sp) && !/text-overflow:ellipsis/.test(sp) && !/overflow:hidden/.test(sp),
+     'CE3: the label span wraps (normal white-space, no ellipsis), so the dot stays and no word is cut', sp);
   ok(/h\('span', null, CW\('clock\.mechanical'\)\)/.test(host),
      'CE3: the mech row wraps its words in a span, so the truncation lands on the label and the tooltip keeps the sentence');
   ok(/title: CW\('clock\.mechanical-warn-when-the-stack-could'\)/.test(host),

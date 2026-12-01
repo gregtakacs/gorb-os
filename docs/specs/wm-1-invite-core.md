@@ -156,6 +156,7 @@ Every row of `wm-design.md` §8 marked "C core" or "C gate", plus:
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix.
 - `orb_auth.c` is pure C compiled by the host suite with the system compiler: no IDF include, no
   `esp_*` call, no allocation.
 - Keep every existing test passing; a test that pinned the exact `orb_auth_t` size or field order

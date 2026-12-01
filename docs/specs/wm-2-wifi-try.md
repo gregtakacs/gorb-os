@@ -148,6 +148,7 @@ Glue text pins (read `orb_net.c` as text, as `host_scan_test.py` lints its glue)
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix.
 - `on_ip` and `on_wifi` run on the default event loop: they may take the mutex and post, never
   call the driver. Only the radio task calls `net_apply_sta_config`.
 - `s_nvs` reads are fine on the radio task (internal stack); never read the password on the httpd

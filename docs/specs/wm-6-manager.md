@@ -134,6 +134,7 @@ and `try: null` for a garbled line; `nak` set for `PROV-NAK trying`.
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix.
 - `current`, `hubFetch`, `streamPost`, `readDeviceJSON`, `W`, `$`, `said` and `openOrbByIP` are
   globals of `app.js` (classic scripts share one global scope); `wifi.js` uses them and declares
   nothing that collides (prefix its own names `wf`/`wifi`).

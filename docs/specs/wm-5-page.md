@@ -167,6 +167,7 @@ QR Code generator library, MIT, the copy LVGL ships at the path above) and its l
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix.
 - The page runs on plain http: no WebCrypto; `OA` is the only crypto.
 - If you need a tool or library the image lacks, stop and ask under QUESTIONS; never vendor or
   download it at runtime as a workaround.

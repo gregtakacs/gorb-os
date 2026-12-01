@@ -101,6 +101,7 @@ card when an invite pairing lands (§3.2), and adds the `orb.glass.*` words with
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix.
 - The glass is an LVGL task: never call into the network stack except through the `orb_net_*`
   accessors; the URL is built into static PSRAM buffers as the reset card's copy is.
 - If you need a tool or library the image lacks, stop and ask under QUESTIONS; never vendor or

@@ -130,6 +130,7 @@ Constant-time compares (`hmac.Equal`).
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix.
 - The relay must never log or keep the invite beyond answering the one request.
 - If you need a tool or library the image lacks, stop and ask under QUESTIONS; never vendor or
   download it at runtime as a workaround.

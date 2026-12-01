@@ -1,4 +1,4 @@
-/* flights-map.js — the map under the tracker's scope (flights-map-plan §2.3).
+/* flights-map.js: the map under the tracker's scope (flights-map-plan §2.3).
  *
  * The design's `map` part, the looks that start it, and the two things the bake makes of
  * it: the theme's values (main.c fl_values_t, layout 1) and the preview's view of the OS's
@@ -20,17 +20,17 @@
     city: 10, airport: 11, runway: 12, road3: 13, road4: 14 };
   var DASH = { solid: 0, short: 1, long: 2, dot: 3, dashdot: 4 };
   var N_RANGES = 4, N_NAMES = 6, NAME_SLOT0 = 32, VALUES_VER = 2, CLIP = 92;   // main.c RING_R / 2
-  // the colour rows the Map step offers, in the order it lists them
-  var INKS = [['water', 'Water'], ['river', 'Rivers'], ['urban', 'Towns, built up'], ['road1', 'Motorways'], ['road2', 'Main roads'],
-    ['airport', 'Airports'], ['runway', 'Runways'], ['town', 'Town dots'], ['border', 'Borders'], ['names', 'Names']];
-  var LINES = [['road1', 'Motorways'], ['road2', 'Main roads'], ['river', 'Rivers'], ['border', 'Borders'], ['runway', 'Runways']];
-  var LOOKS = [['hint', 'Hint', 'One ink, thin and quiet: the land’s lines under the traffic'],
-    ['chart', 'Chart', 'A flight chart’s colours: blue water, yellow towns, magenta airports'],
-    ['drafting', 'Drafting', 'Pen on drafting paper: dashed roads, dotted rivers, outlined marks']];
-  var SYMBOLS = [['diamond', 'Diamond'], ['diamondLine', 'Diamond outline'], ['ring', 'Ring'], ['ticked', 'Ring with ticks'], ['square', 'Square'], ['dot', 'Dot']];
-  var LAKES = [['big', 'Big lakes only'], ['medium', 'Lakes and reservoirs'], ['all', 'Every pond']];
+  // The colour rows the Map step offers, in the order it lists them. The tables carry ids and
+  // geometry only: the words the panels show for these ids are the flights words file's, under
+  // flights.map.* keys, and the editor's step resolves them there. Nothing the bake writes to the
+  // orb reads a name from here.
+  var INKS = ['water', 'river', 'urban', 'road1', 'road2', 'airport', 'runway', 'town', 'border', 'names'];
+  var LINES = ['road1', 'road2', 'river', 'border', 'runway'];
+  var LOOKS = ['hint', 'chart', 'drafting'];
+  var SYMBOLS = ['diamond', 'diamondLine', 'ring', 'ticked', 'square', 'dot'];
+  var LAKES = ['big', 'medium', 'all'];
   var FLOOR = { big: 16, medium: 6, all: 0 };            // dash[LAKE]: a piece under 2x this px both ways is left out
-  var NAMES = [['off', 'None'], ['few', 'A few'], ['normal', 'Some'], ['many', 'Many']];
+  var NAMES = ['off', 'few', 'normal', 'many'];
   var N_OF = { off: 0, few: 2, normal: 4, many: 6 };
   var RIVER_FLOOR = 6;                                    // 8 px steps (OS v1.2.38): 48 px
 

@@ -1,8 +1,8 @@
 // The flights template table (v192-ed-design §FE2): the recommended start and every preset's
-// name and note, in English — the start sheet's copy, so it is words, not engine strings. The
+// name and note, in English: the start sheet's copy, so it is words, not engine strings. The
 // engine still owns the designs; a preset this file leaves out keeps its engine's own title and
 // its ground-and-arm note (flights-editor.js's templates getter). The gallery's order is random,
-// so this table orders nothing. `recommend` is the key the sheet's one card names — the same
+// so this table orders nothing. `recommend` is the key the sheet's one card names, the same
 // preset `start` opens, so the two cannot disagree. Data only: the lint (tools/orb-manager/web/
 // runtime/_selftest/data-lint.js) refuses anything but this one statement.
 (window.OrbData = window.OrbData || {})["templates:flights@en"] = {

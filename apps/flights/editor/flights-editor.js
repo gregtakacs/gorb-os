@@ -1,4 +1,4 @@
-/* flights-editor.js — the flight tracker's part of its theme editor (flight-tracker-design
+/* flights-editor.js: the flight tracker's part of its theme editor (flight-tracker-design
  * §12, §12.5; theme-editor-kit-plan §8, E3).
  *
  * Orb Manager owns the page (host@1): the start step, the library, import, the Render step,
@@ -11,17 +11,140 @@
   var T = root.OrbTheme, B = root.FlightsBake, M = root.FlightsMap;
   var word = function (hub, web) { return T && T.hostText ? T.hostText(hub, web) : hub; };
   var A = function () { return root.FlightsArt; };
+  /* Every word a person can read here is in the flights words file under flights.*: heads,
+   * labels, captions, notes, refusals and the preview's sentence. editor.json loads
+   * flights-words.en.js before this file, so a lookup is safe even in a table built at load.
+   * Nothing here is a sentence, so the plain lookups are the whole adapter (kit-text-in-file
+   * rules 1 and 2), and a key the words file forgot says so out loud (‹flights.x.y›).
+   * FWN() pairs a row's own key with the caption the words file gives it: the ids stay where the
+   * drawing needs them, the words come from the file, and every key is asked for by name so the
+   * file holds no entry this editor never asks for. */
+  /* The words file, read by hand: only for a tool that pulls this file in without the kit, and
+   * only what the kit's own lookup does for these entries (ui@1/words.js) since nothing here is
+   * plural and nothing here carries a site's own text. A key the file forgot says so out loud. */
+  var raw = function (key) {
+    var f = root.OrbData && root.OrbData['words:flights@en'];
+    return f && Object.prototype.hasOwnProperty.call(f, key) ? f[key] : null;
+  };
+  var filled = function (text, vars) {
+    return typeof text !== 'string' || !vars ? text
+      : text.replace(/\{([a-z0-9_]+)\}/g, function (m, n) { return vars[n] == null ? '' : String(vars[n]); });
+  };
+  var saidBy = function (key, vars) {
+    var e = raw(key);
+    return e && typeof e.text === 'string' ? filled(e.text, vars) : '\u2039' + key + '\u203a';
+  };
+  var FW = function (key, vars) {
+    var S = root.OrbStudio;
+    return S && typeof S.words === 'function' ? S.words('flights')(key, vars) : saidBy(key, vars);
+  };
+  var FWh = function (key) {
+    var S = root.OrbStudio, e;
+    if (S && typeof S.words === 'function') return S.words('flights').hint(key);
+    e = raw(key);
+    return e && typeof e.hint === 'string' ? e.hint : '';
+  };
+  // a row's label as the kit takes it: its key, its text, its hint as the row's tip
+  var FWL = function (key) {
+    var S = root.OrbStudio;
+    if (S && typeof S.words === 'function') return S.words('flights').label(key);
+    return { key: key, text: saidBy(key), hint: FWh(key), tag: '' };
+  };
+  // a section head: its key rides along so a translation reaches it, and no tip, which a head
+  // has never worn
+  var FWK = function (key) { return { key: key, text: FW(key), hint: '', tag: '' }; };
+  // a row that keeps its own key while its caption comes from another entry (the ground's two
+  // colours are named for what they are on it, Enamel on brass and Paper on a chart), so the
+  // depth table places the row whatever it is called
+  var FWN = function (key, nameKey) { return { key: key, text: cap(nameKey), hint: '', tag: '' }; };
+  /* The words file is what all those keys name, and with no table every one of them draws as
+   * ‹flights.…›, the kit's mark for a hole. The editor's editor.json always loads
+   * flights-words.en.js before this file, and a browser has no require to reach a sibling of
+   * its own; this is only for the tools that pull this single file in on its own, the kit's
+   * pickers suite, which reads the rows built here against what the kit drew before the words
+   * moved into files (the Makefile's kit text check, Makefile:171). Borrowing the file there
+   * keeps those rows drawing the plain English they always drew; nothing on the page changes,
+   * and a key the words file itself forgot still shows ‹flights.…›, which is the point. */
+  if (typeof require === 'function' && typeof module !== 'undefined' && module &&
+    !(root.OrbData && root.OrbData['words:flights@en'])) {
+    try {
+      // the file's one statement writes window.OrbData, and a node tool that pulls this file in
+      // to read its rows has no window: give it the global under that name for the load
+      if (typeof window === 'undefined') root.window = root;
+      require('./flights-words.en.js');
+    } catch (e) { /* nothing on a disk to borrow */ }
+  }
+
+  /* A table's entry is the words file's key, or the text itself where no key could say it (the
+   * scope's figure sets are letter groups: 'N E S W'). One lookup, at the row: read a caption
+   * twice and the second pass takes the English for a key and draws ‹With the rose›. */
+  function cap(k) { return typeof k === 'string' && k.indexOf('flights.') === 0 ? FW(k) : k; }
+
+  /* The engines' own ids (flights-bake.js, flights-map.js) and the caption the words file gives
+   * each one. A design stores the id, so the tables there stay code; what a person reads is here,
+   * and every key is named so the words file holds nothing this editor never asks for. nm() pairs
+   * an engine's ids with these captions in the engine's order. */
+  var GROUND_NAMES = { scope: 'flights.ground.scope', chart: 'flights.ground.chart',
+    sectional: 'flights.ground.sectional', brass: 'flights.ground.brass',
+    blueprint: 'flights.ground.blueprint', galaxy: 'flights.ground.galaxy',
+    colour: 'flights.ground.colour', image: 'flights.ground.image' };
+  var LOOK_NAMES = { modern: 'flights.start.modern', paper: 'flights.start.paper',
+    brass: 'flights.start.brass', blueprint: 'flights.start.blueprint',
+    station: 'flights.start.station', celestial: 'flights.start.celestial',
+    silver: 'flights.start.silver', sectional: 'flights.start.sectional' };
+  var MAP_LOOKS = { hint: 'flights.map.look-hint', chart: 'flights.map.look-chart',
+    drafting: 'flights.map.look-drafting' };
+  var MAP_LOOK_NOTES = { hint: 'flights.map.look-note-hint', chart: 'flights.map.look-note-chart',
+    drafting: 'flights.map.look-note-drafting' };
+  var MAP_INKS = { water: 'flights.map.ink-water', river: 'flights.map.ink-river',
+    urban: 'flights.map.ink-urban', road1: 'flights.map.ink-road1', road2: 'flights.map.ink-road2',
+    airport: 'flights.map.ink-airport', runway: 'flights.map.ink-runway', town: 'flights.map.ink-town',
+    border: 'flights.map.ink-border', names: 'flights.map.ink-names' };
+  var MAP_LINES = { road1: 'flights.map.line-road1', road2: 'flights.map.line-road2',
+    river: 'flights.map.line-river', border: 'flights.map.line-border', runway: 'flights.map.line-runway' };
+  var MAP_SYMBOLS = { diamond: 'flights.map.symbol-diamond', diamondLine: 'flights.map.symbol-diamond-outline',
+    ring: 'flights.map.symbol-ring', ticked: 'flights.map.symbol-ticked', square: 'flights.map.symbol-square',
+    dot: 'flights.map.symbol-dot' };
+  var MAP_LAKES = { big: 'flights.map.lakes-big', medium: 'flights.map.lakes-medium', all: 'flights.map.lakes-all' };
+  var MAP_NAMES = { off: 'flights.map.names-off', few: 'flights.map.names-few',
+    normal: 'flights.map.names-normal', many: 'flights.map.names-many' };
+  var MAP_WATER = { all: 'flights.map.water-all', lakes: 'flights.map.water-lakes', off: 'flights.opt.none' };
+  var MAP_ROADS = { motorways: 'flights.map.roads-motorways', main: 'flights.map.roads-main', off: 'flights.opt.none' };
+  var MAP_AIRPORTS = { runways: 'flights.map.airports-runways', symbols: 'flights.map.airports-symbols', off: 'flights.opt.none' };
+  var MAP_FIELDS = { airline: 'flights.map.fields-airline', all: 'flights.map.fields-all' };
+  var MAP_WHICH = { cities: 'flights.map.which-cities', towns: 'flights.map.which-towns' };
+  var DASHES = { solid: 'flights.opt.solid', long: 'flights.opt.dashed', short: 'flights.opt.short-dashes',
+    dot: 'flights.opt.dotted', dashdot: 'flights.opt.dash-dot' };
+  var HEADING_CUES = { none: 'flights.opt.none', trail: 'flights.opt.trail', arrow: 'flights.opt.arrow' };
+  var MARK_NAMES = { ring: 'flights.opt.ring', dashed: 'flights.opt.dashed', double: 'flights.opt.double',
+    brackets: 'flights.opt.brackets', crosshair: 'flights.opt.crosshair', diamond: 'flights.opt.diamond' };
+  var FRAME_NAMES = { none: 'flights.frame.none', square: 'flights.frame.square', rounded: 'flights.frame.rounded',
+    pill: 'flights.frame.pill', double: 'flights.frame.double', brass: 'flights.frame.brass',
+    silver: 'flights.frame.silver', bronze: 'flights.frame.bronze', gold: 'flights.frame.gold',
+    drafting: 'flights.frame.drafting', chart: 'flights.frame.chart', picture: 'flights.frame.picture' };
+  var DOT_NAMES = { bands: 'flights.dots.bands', plain: 'flights.dots.plain', off: 'flights.dots.off' };
+  // the altitude bands, in the order flights-art.js lists them: the manifest holds their colours,
+  // the words file their names, and the design stores the seven by index
+  var BAND_NAMES = ['flights.planes.band-ground', 'flights.planes.band-none', 'flights.planes.band-under-3k',
+    'flights.planes.band-under-10k', 'flights.planes.band-under-20k', 'flights.planes.band-under-30k',
+    'flights.planes.band-over-30k'];
+  var TICK_NAMES = { line: 'flights.opt.lines', dot: 'flights.opt.dots', wedge: 'flights.opt.wedges' };
+  var FIGURE_NAMES = { none: 'flights.opt.none', cardinal: 'N E S W', compass: 'N 30 60 E', degrees: '030 060', tens: '3 6 9' };
+  var TOWN_NAMES = { dot: 'flights.opt.dot', ring: 'flights.opt.ring', square: 'flights.opt.square',
+    squareLine: 'flights.opt.square-outline' };
+  var PLACE_NAMES = { auto: 'flights.frames.place-auto', bottom: 'flights.frames.place-bottom', top: 'flights.frames.place-top' };
+  function nm(ids, names) { return ids.map(function (id) { return [id, cap(names[id])]; }); }
   // the rows the tracker poses (arm, planes, rings, labels, the far dots) and, with a map,
   // its six names; an app seats CLK_ROW_MAX of them
   var G = 466, CX = 233, ROW_CAP = 64, CARD_MARGIN = 20;
   var liveRows = function (d) { return 1 + 15 + 2 + 4 + 1 + (d.planes.dots && d.planes.dots.show !== 'off' ? 9 : 0) + (d.map && d.map.on ? 6 : 0); };
   // main.c's ladder, nearest first (radar's four closest zooms, z11 to z8): the ring's reach in
   // km at a latitude (range_km_at); and a unit's km
-  var RANGE_NAMES = ['Close', 'City', 'Area', 'Local'], UNIT_KM = { km: 1, mi: 1.609344, nm: 1.852 };
+  var RANGE_NAMES = [FW('flights.range.close'), FW('flights.range.city'), FW('flights.range.area'), FW('flights.range.local')], UNIT_KM = { km: 1, mi: 1.609344, nm: 1.852 };
   function rangeKm(lat, k) { return 156543.03392 * Math.cos((lat || 0) * Math.PI / 180) / Math.pow(2, 11 - k) * 184 / 1000; }
-  var MODES = [['roam', 'Roam', 'The scope as it roams: the count in the header, the feed in the footer'],
-    ['info', 'Info', 'A contact picked: the header in the accent tone, the info card and the selection ring'],
-    ['alert', 'Alert', 'The feed is down: the footer in the warning tone']];
+  var MODES = [['roam', FW('flights.mode.roam'), FWh('flights.mode.roam')],
+    ['info', FW('flights.mode.info'), FWh('flights.mode.info')],
+    ['alert', FW('flights.mode.alert'), FWh('flights.mode.alert')]];
   var BAND_OF = function (alt) {        // apps/flights/main.c band_of: the seven bands, ground first
     if (alt === 0) return 0; if (alt == null) return 1;
     return alt < 3000 ? 2 : alt < 10000 ? 3 : alt < 20000 ? 4 : alt < 30000 ? 5 : 6;
@@ -39,20 +162,20 @@
   var clone = function (o) { return JSON.parse(JSON.stringify(o)); };
   // a design opened from anywhere: every part present and in range, or why not
   function checkDesign(x) {
-    if (!x || !x.scope || !x.arm || !x.planes || !x.words || !x.frames) return 'that design has no tracker theme in it';
-    if (!x.scope.ticks || !x.scope.labels || !x.scope.rings || !x.scope.home || !x.scope.cross || !x.scope.lubber) return 'that design’s scope is missing a part';
-    if (x.planes.family !== 'custom' && !A().families[x.planes.family]) return 'that design names a plane family this editor does not carry (' + x.planes.family + ')';
-    if (!B.ARMS.some(function (a) { return a[0] === x.arm.kind; })) return 'that design names an arm this editor does not carry';
+    if (!x || !x.scope || !x.arm || !x.planes || !x.words || !x.frames) return FW('flights.check.no-theme');
+    if (!x.scope.ticks || !x.scope.labels || !x.scope.rings || !x.scope.home || !x.scope.cross || !x.scope.lubber) return FW('flights.check.scope-part');
+    if (x.planes.family !== 'custom' && !A().families[x.planes.family]) return FW('flights.check.family') + x.planes.family + ')';
+    if (!B.ARMS.some(function (a) { return a[0] === x.arm.kind; })) return FW('flights.check.arm');
     if (x.arm.picture != null && typeof x.arm.picture !== 'object') return FW('flights.arm.check-picture');
     if (x.arm.picture && x.arm.picture.image != null && (typeof x.arm.picture.image !== 'string' || !/^data:image\//.test(x.arm.picture.image))) return FW('flights.arm.check-picture');
     if (x.arm.picture && x.arm.picture.pivot != null && !(Array.isArray(x.arm.picture.pivot) && x.arm.picture.pivot.length === 2 && x.arm.picture.pivot.every(function (v) { return isFinite(+v); }))) return FW('flights.arm.check-pivot');
-    if (!Array.isArray(x.planes.bands) || x.planes.bands.length !== 7) return 'that design’s planes are not seven altitude bands';
-    if (!x.frames.card) return 'that design has no info card';
+    if (!Array.isArray(x.planes.bands) || x.planes.bands.length !== 7) return FW('flights.check.bands');
+    if (!x.frames.card) return FW('flights.check.card');
     return null;
   }
   // a picture read from a file, at most `max` px on its longer side (never past the 1024 the
-  // shelf keeps art inside). Since S3b an SVG comes back as the text it arrived as — the kit
-  // checks it against the design's rules and refuses the file here if it breaks one — and a
+  // shelf keeps art inside). Since S3b an SVG comes back as the text it arrived as: the kit
+  // checks it against the design's rules and refuses the file here if it breaks one. And a
   // raster is drawn down to pixels. The studio kit does the work when it is on the page.
   function readPicture(f, max) {
     var cap = Math.min(max, 1024);
@@ -61,7 +184,7 @@
     }
     return new Promise(function (ok, bad) {
       var rd = new FileReader();
-      rd.onerror = function () { bad(new Error('the file could not be read')); };
+      rd.onerror = function () { bad(new Error(FW('flights.file.unreadable'))); };
       rd.onload = function () {
         var url = String(rd.result);
         var svg = /svg/.test(f.type) || /^data:image\/svg/i.test(url);
@@ -189,9 +312,10 @@
       lines.forEach(function (s, i) { x.fillText(s, b[0] + b[2] / 2, y0 + i * lh); });
     };
     var c = TRAFFIC[SEL];
-    say('header', [mode === 'roam' ? TRAFFIC.length + ' aircraft' : '1 of ' + TRAFFIC.length], mode === 'roam' ? 'body' : 'accent');
-    say('footer', [mode === 'alert' ? 'feed down 3 min' : 'live  adsb.fi'], mode === 'alert' ? 'warning' : 'quiet');
-    if (mode !== 'roam') say('card', [c[5] + '  ' + c[6], 'DFW → SFO', c[1] + ' ft  ↑ 1800 fpm', '452 kt  trk ' + c[4]], 'body', cardY);
+    say('header', [mode === 'roam' ? FW('flights.preview.roam-count', { n: TRAFFIC.length }) : FW('flights.words.sample-count')], mode === 'roam' ? 'body' : 'accent');
+    say('footer', [mode === 'alert' ? FW('flights.words.sample-down') : FW('flights.words.sample-live')], mode === 'alert' ? 'warning' : 'quiet');
+    if (mode !== 'roam') say('card', [FW('flights.preview.card-line', { callsign: c[5], type: c[6] }), FW('flights.preview.route'),
+      FW('flights.preview.altitude-climb', { alt: c[1], fpm: 1800 }), FW('flights.preview.ground-speed', { gs: 452, track: c[4] })], 'body', cardY);
   }
 
   // one frame of the scope at time t (ms): the plate, the arm turned, the traffic flown along
@@ -241,31 +365,6 @@
   }
 
   /* ---- the Arm step (f1-arms-design §3): every word from the flights words file ---- */
-  var FW = function (key, vars) {
-    var S = root.OrbStudio;
-    return S && typeof S.words === 'function' ? S.words('flights')(key, vars) : key;
-  };
-  var FWh = function (key) {
-    var S = root.OrbStudio;
-    return S && typeof S.words === 'function' ? S.words('flights').hint(key) : '';
-  };
-  // a row's label as the kit takes it: its key, its text, its hint as the row's tip
-  var FWL = function (key) {
-    var S = root.OrbStudio;
-    return S && typeof S.words === 'function' ? S.words('flights').label(key) : key;
-  };
-  /* The words file is what all those keys name, and with no table every one of them draws as
-   * ‹flights.…› — the kit's mark for a hole. The editor's editor.json always loads
-   * flights-words.en.js before this file, and a browser has no require to reach a sibling of
-   * its own; this is only for the tools that pull this single file in on its own — the kit's
-   * pickers suite, which reads the rows built here against what the kit drew before the words
-   * moved into files (the Makefile's kit text check, Makefile:171). Borrowing the file there
-   * keeps those rows drawing the plain English they always drew; nothing on the page changes,
-   * and a key the words file itself forgot still shows ‹flights.…›, which is the point. */
-  if (typeof require === 'function' && typeof module !== 'undefined' && module &&
-    typeof OrbData !== 'undefined' && OrbData && !OrbData['words:flights@en']) {
-    try { require('./flights-words.en.js'); } catch (e) { /* nothing on a disk to borrow */ }
-  }
   // the arm's part key: its picture by length and tail, not its whole data URL, every frame
   function armKey(d) {
     return JSON.stringify(d.arm, function (k, v) { return k === 'image' && typeof v === 'string' ? v.length + ':' + v.slice(-48) : v; });
@@ -314,7 +413,7 @@
     var chips = function (list) {
       return K.mk({ label: ' ', isChips: true, opts: list.map(function (o) { return { label: o[0], bg: 'var(--raise)', bd: 'var(--line-2)', fg: 'var(--fg)', pick: o[1] }; }) });
     };
-    F.push(K.H(FW('flights.arm.head')));
+    F.push(K.H(FWK('flights.arm.head')));
     F.push(K.Ch(FWL('flights.arm.style'), m.kind, opt(B.ARMS.map(function (r) { return [r[0], FW('flights.arm.kind.' + r[0])]; })), function (v) {
       setD(function (o) {
         var n = clone(o), was = o.arm;
@@ -338,7 +437,7 @@
       if (m.kind === 'wedge' || m.kind === 'line') F.push(num(FWL('flights.arm.line-width'), 'arm.width', 1, 12, 0.5, px));
     }
     if (pic) {
-      F.push(K.H(FW('flights.arm.picture-head')));
+      F.push(K.H(FWK('flights.arm.picture-head')));
       F.push(K.Fi(FWL('flights.arm.picture'), function (e) {
         var f = e.target.files && e.target.files[0]; if (!f) return;
         readPicture(f, B.PIC_MAX).then(function (v) {
@@ -378,7 +477,7 @@
         F.push(K.Ch(FWL('flights.arm.cut'), p.cut || 'none', opt(B.CUTS.map(function (k) { return [k, FW('flights.arm.cut.' + k)]; })), function (v) { upd('arm.picture.cut', v); }));
       }
     }
-    F.push(K.H(FW(pic ? 'flights.arm.tail-only-head' : 'flights.arm.tail-head')));
+    F.push(K.H(FWK(pic ? 'flights.arm.tail-only-head' : 'flights.arm.tail-head')));
     F.push(num(FWL('flights.arm.tail'), 'arm.tail', 0, 90, 1, function (v) { return v ? deg(v) : FW('flights.arm.none'); }));
     if (m.tail) {
       F.push(C(FWL('flights.arm.tail-colour'), 'arm.tailColour'));
@@ -389,7 +488,7 @@
       F.push(K.Nt('', FW('flights.arm.halo-note')));
     }
     var hub = m.hub || B.hubOf(m.colour);
-    F.push(K.H(FW('flights.arm.hub-head')));
+    F.push(K.H(FWK('flights.arm.hub-head')));
     F.push(K.Ch(FWL('flights.arm.hub'), hub.on ? 'on' : 'off', opt([['on', FW('flights.arm.hub-on')], ['off', FW('flights.arm.hub-off')]]), function (v) {
       setD(function (o) { var n = clone(o); n.arm.hub = Object.assign(B.hubOf(o.arm.colour), o.arm.hub || {}, { on: v === 'on' }); return n; });
     }));
@@ -399,8 +498,8 @@
       F.push(num(FWL('flights.arm.hub-glow'), 'arm.hub.glow', 0, 30, 0.5, function (v) { return v ? px(v) : FW('flights.arm.none'); }));
       if (+hub.glow) F.push(C(FWL('flights.arm.hub-glow-colour'), 'arm.hub.glowColour'));
     }
-    F.push(K.H(FW('flights.arm.shadow-head')));
-    F.push(h.onOff(FWL('flights.arm.shadow'), 'arm.shadow.on', FW('flights.arm.shadow-on'), FW('flights.arm.shadow-off')));
+    F.push(K.H(FWK('flights.arm.shadow-head')));
+    F.push(h.onOff(FWL('flights.arm.shadow'), 'arm.shadow.on', 'flights.arm.shadow-on', 'flights.arm.shadow-off'));
     if (m.shadow && m.shadow.on) {
       F.push(num(FWL('flights.arm.softness'), 'arm.shadow.blur', 0.5, 6, 0.5, px));
       F.push(num(FWL('flights.arm.strength'), 'arm.shadow.opacity', 0.1, 1, 0.05, pct));
@@ -415,90 +514,95 @@
   function fields(step, c) {
     var a = A(), d = c.d, K = c.K, upd = c.upd, setD = c.set, base = c.base, say = c.say, getIn = c.getIn, home = c.home;
     var opt = function (pairs) { return pairs.map(function (p) { return { v: p[0], label: p[1] }; }); };
+    // An engine table's ids with the caption the words file gives each one: the ids stay where the
+    // drawing needs them (flights-bake.js and flights-map.js are geometry and ids), the names are
+    // here, asked for by key so the words file holds no entry this editor never asks for.
+    var nm = function (ids, names) {
+      var out = [];
+      ids.forEach(function (id) { out.push([id, cap(names[id])]); });
+      return out;
+    };
     // a colour at a path, the preset's own offered first
     var C = function (label, path, X) {
       var v = getIn(d, path);
       return K.Co(label, v == null ? 'none' : v, function (nv) { upd(path, nv === 'none' ? null : nv); }, '', path,
         Object.assign({ noAuto: true, preset: getIn(base, path), addr: path }, X || {}));
     };
-    var onOff = function (label, path, on, off) { return K.Ch(label, getIn(d, path) ? 'on' : 'off', opt([['on', on || 'On'], ['off', off || 'Off']]), function (v) { upd(path, v === 'on'); }); };
+    var onOff = function (label, path, on, off) { return K.Ch(label, getIn(d, path) ? 'on' : 'off', opt([['on', cap(on || 'flights.opt.on')], ['off', cap(off || 'flights.opt.off')]]), function (v) { upd(path, v === 'on'); }); };
     var num = function (label, path, min, max, stp, fmt) { var v = +getIn(d, path); return K.Rg(label, v, min, max, stp, function (nv) { upd(path, nv); }, fmt ? fmt(v) : String(v)); };
     var pick = function (label, path, pairs) { return K.Ch(label, getIn(d, path), opt(pairs), function (v) { upd(path, v); }); };
     var pct = function (v) { return Math.round(v * 100) + '%'; };
     var fields = [], sc = d.scope;
     if (step === 'scope') {
-      // the ground's two colours are named for what they are on it (Enamel on brass, Paper on a
-      // chart), and keep one key each, so the depth table places the row whatever it is called
-      var named = function (key, nameKey) { return { key: key, text: FW(nameKey), hint: '', tag: '' }; };
       var fName = { brass: 'flights.scope.face-enamel', chart: 'flights.scope.face-paper', sectional: 'flights.scope.face-paper', galaxy: 'flights.scope.face-space' }[sc.ground] || 'flights.scope.face-face';
       var dLabel = { scope: 'flights.scope.detail-graticule', chart: 'flights.scope.detail-grid', sectional: 'flights.scope.detail-grid', brass: 'flights.scope.detail-bezel',
         blueprint: 'flights.scope.detail-grid', galaxy: 'flights.scope.detail-nebula' }[sc.ground];
-      fields.push(K.H(FW('flights.scope.head-ground')));
-      fields.push(K.Ch(FWL('flights.scope.ground'), sc.ground, opt(B.GROUNDS.map(function (k) { return [k, B.GROUND_TITLES[k]]; })), function (v) {
+      fields.push(K.H(FWK('flights.scope.head-ground')));
+      fields.push(K.Ch(FWL('flights.scope.ground'), sc.ground, opt(nm(B.GROUNDS, GROUND_NAMES)), function (v) {
         setD(function (o) { var n = clone(o), g = B.SCOPES[v]; n.scope.ground = v; if (g) { n.scope.face = g.face; n.scope.detail = g.detail; n.scope.grid = g.grid; n.scope.gridWidth = g.gridWidth; } return n; });
       }));
-      if (B.SCOPES[sc.ground]) fields.push(K.Ch('', '', [{ v: 'look', label: 'Take this ground’s whole look' }], function () {
-        setD(function (o) { var n = clone(o), im = n.scope.image; n.scope = B.scopeOf(sc.ground); n.scope.image = im; return n; }); say('The scope took the ' + B.GROUND_TITLES[sc.ground] + '’s ticks, figures, cross and rings');
+      if (B.SCOPES[sc.ground]) fields.push(K.Ch('', '', [{ v: 'look', label: FW('flights.scope.take-look') }], function () {
+        setD(function (o) { var n = clone(o), im = n.scope.image; n.scope = B.scopeOf(sc.ground); n.scope.image = im; return n; }); say(FW('flights.scope.took-look', { name: cap(GROUND_NAMES[sc.ground]) }));
       }));
       if (sc.ground === 'image') fields.push(K.Fi(FWL('flights.scope.ground-picture'), function (e) {
         var f = e.target.files && e.target.files[0]; if (!f) return;
-        readPicture(f, 932).then(function (v) { upd('scope.image', v); }, function (er) { say('Not read: ' + er.message); });
-      }, sc.image ? 'cut to fill the glass' : 'none yet', null, function (pk) { upd('scope.image', pk.url); }));
-      if (sc.ground !== 'image') fields.push(C(named('flights.scope.face', fName), 'scope.face'));
-      if (dLabel) fields.push(C(named('flights.scope.detail', dLabel), 'scope.detail'));
-      if (sc.ground === 'galaxy') fields.push(onOff(FWL('flights.scope.ground-stars'), 'scope.grid', 'Dense', 'Sparse'));
+        readPicture(f, 932).then(function (v) { upd('scope.image', v); }, function (er) { say(FW('flights.file.not-read', { why: er.message })); });
+      }, sc.image ? FW('flights.scope.pic-cut') : FW('flights.scope.pic-none'), null, function (pk) { upd('scope.image', pk.url); }));
+      if (sc.ground !== 'image') fields.push(C(FWN('flights.scope.face', fName), 'scope.face'));
+      if (dLabel) fields.push(C(FWN('flights.scope.detail', dLabel), 'scope.detail'));
+      if (sc.ground === 'galaxy') fields.push(onOff(FWL('flights.scope.ground-stars'), 'scope.grid', 'flights.opt.dense', 'flights.opt.sparse'));
       if (sc.ground === 'scope' || sc.ground === 'chart' || sc.ground === 'sectional' || sc.ground === 'blueprint') {
-        fields.push(onOff(FWL('flights.scope.ground-grid'), 'scope.grid', 'Shown', 'Off'));
+        fields.push(onOff(FWL('flights.scope.ground-grid'), 'scope.grid', 'flights.opt.shown', 'flights.opt.off'));
         if (sc.grid) fields.push(num(FWL('flights.scope.ground-grid-weight'), 'scope.gridWidth', 0.3, 4, 0.1, function (v) { return v.toFixed(1) + ' px'; }));
       }
-      fields.push(K.H(FW('flights.scope.head-bezel-ticks')));
-      fields.push(onOff(FWL('flights.scope.ticks'), 'scope.ticks.on', 'Shown', 'Off'));
+      fields.push(K.H(FWK('flights.scope.head-bezel-ticks')));
+      fields.push(onOff(FWL('flights.scope.ticks'), 'scope.ticks.on', 'flights.opt.shown', 'flights.opt.off'));
       if (sc.ticks.on) {
         fields.push(C(FWL('flights.scope.ticks-colour'), 'scope.ticks.colour'));
-        fields.push(pick(FWL('flights.scope.ticks-style'), 'scope.ticks.style', [['line', 'Lines'], ['dot', 'Dots'], ['wedge', 'Wedges']]));
-        fields.push(pick(FWL('flights.scope.bezel-ticks-every'), 'scope.ticks.minor', [[0, 'Majors only'], [1, '1°'], [2, '2°'], [5, '5°'], [10, '10°']]));
+        fields.push(pick(FWL('flights.scope.ticks-style'), 'scope.ticks.style', nm(['line', 'dot', 'wedge'], TICK_NAMES)));
+        fields.push(pick(FWL('flights.scope.bezel-ticks-every'), 'scope.ticks.minor', [[0, FW('flights.opt.majors')], [1, '1°'], [2, '2°'], [5, '5°'], [10, '10°']]));
         fields.push(pick(FWL('flights.scope.bezel-ticks-major-every'), 'scope.ticks.major', [[10, '10°'], [15, '15°'], [30, '30°'], [45, '45°'], [90, '90°']]));
         fields.push(num(FWL('flights.scope.bezel-ticks-length'), 'scope.ticks.len', 4, 24, 1, function (v) { return v + ' px'; }));
         fields.push(num(FWL('flights.scope.bezel-ticks-weight'), 'scope.ticks.width', 0.5, 4, 0.1, function (v) { return v.toFixed(1) + ' px'; }));
         fields.push(num(FWL('flights.scope.bezel-ticks-radius'), 'scope.ticks.r', 150, 228, 1, function (v) { return v + ' px'; }));
-        fields.push(onOff(FWL('flights.scope.bezel-ticks-rim-line'), 'scope.ticks.edge', 'Drawn', 'None'));
+        fields.push(onOff(FWL('flights.scope.bezel-ticks-rim-line'), 'scope.ticks.edge', 'flights.opt.drawn', 'flights.opt.none'));
       }
-      fields.push(K.H(FW('flights.scope.head-bearing-figures')));
-      fields.push(pick(FWL('flights.scope.figures'), 'scope.labels.kind', [['none', 'None'], ['cardinal', 'N E S W'], ['compass', 'N 30 60 E'], ['degrees', '030 060'], ['tens', '3 6 9']]));
+      fields.push(K.H(FWK('flights.scope.head-bearing-figures')));
+      fields.push(pick(FWL('flights.scope.figures'), 'scope.labels.kind', nm(['none', 'cardinal', 'compass', 'degrees', 'tens'], FIGURE_NAMES)));
       if (sc.labels.kind !== 'none') {
         if (sc.labels.kind !== 'cardinal') fields.push(pick(FWL('flights.scope.bearing-figures-every'), 'scope.labels.every', [[30, '30°'], [45, '45°'], [90, '90°']]));
         fields.push(K.Sl(FWL('flights.scope.bearing-figures-typeface'), sc.labels.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('scope.labels.face', v); }));
         fields.push(num(FWL('flights.scope.bearing-figures-size'), 'scope.labels.size', 10, 28, 1, function (v) { return v + ' px'; }));
         fields.push(C(FWL('flights.scope.bearing-figures-colour'), 'scope.labels.colour'));
-        fields.push(pick(FWL('flights.scope.bearing-figures-turn'), 'scope.labels.turn', [['upright', 'Upright'], ['radial', 'With the rose']]));
+        fields.push(pick(FWL('flights.scope.bearing-figures-turn'), 'scope.labels.turn', nm(['upright', 'radial'], { upright: 'flights.opt.upright', radial: 'flights.opt.with-rose' })));
         fields.push(num(FWL('flights.scope.bearing-figures-radius'), 'scope.labels.r', 110, 226, 1, function (v) { return v + ' px'; }));
-        fields.push(onOff(FWL('flights.scope.bearing-figures-north-south'), 'scope.labels.skip', 'Left clear', 'Figured'));
-        fields.push(K.Nt('', 'Left clear: the header sits over north and the info card over south.'));
+        fields.push(onOff(FWL('flights.scope.bearing-figures-north-south'), 'scope.labels.skip', 'flights.opt.left-clear', 'flights.opt.figured'));
+        fields.push(K.Nt('', FW('flights.scope.note-left-clear')));
       }
-      fields.push(K.H(FW('flights.scope.head-cross')));
-      fields.push(onOff(FWL('flights.scope.cross'), 'scope.cross.on', 'Drawn', 'None'));
+      fields.push(K.H(FWK('flights.scope.head-cross')));
+      fields.push(onOff(FWL('flights.scope.cross'), 'scope.cross.on', 'flights.opt.drawn', 'flights.opt.none'));
       if (sc.cross.on) {
-        fields.push(pick(FWL('flights.scope.cross-style'), 'scope.cross.style', [['solid', 'Solid'], ['dashed', 'Dashed'], ['dashdot', 'Dash-dot'], ['hatched', 'Hatched']]));
+        fields.push(pick(FWL('flights.scope.cross-style'), 'scope.cross.style', nm(['solid', 'dashed', 'dashdot', 'hatched'], { solid: 'flights.opt.solid', dashed: 'flights.opt.dashed', dashdot: 'flights.opt.dash-dot', hatched: 'flights.opt.hatched' })));
         fields.push(C(FWL('flights.scope.cross-colour'), 'scope.cross.colour'));
         fields.push(num(FWL('flights.scope.cross-opacity'), 'scope.cross.opacity', 0.1, 1, 0.05, pct));
       }
-      fields.push(K.H(FW('flights.scope.head-lubber-mark')));
-      fields.push(onOff(FWL('flights.scope.lubber'), 'scope.lubber.on', 'Drawn', 'None'));
+      fields.push(K.H(FWK('flights.scope.head-lubber-mark')));
+      fields.push(onOff(FWL('flights.scope.lubber'), 'scope.lubber.on', 'flights.opt.drawn', 'flights.opt.none'));
       if (sc.lubber.on) fields.push(C(FWL('flights.scope.lubber-mark-colour'), 'scope.lubber.colour'));
-      fields.push(K.H(FW('flights.scope.head-range-rings')));
+      fields.push(K.H(FWK('flights.scope.head-range-rings')));
       fields.push(num(FWL('flights.scope.rings'), 'scope.rings.n', 0, 4, 1, function (v) { return v ? String(v) : 'none'; }));
       if (sc.rings.n) {
-        fields.push(pick(FWL('flights.scope.range-rings-style'), 'scope.rings.dash', [['solid', 'Solid'], ['dashed', 'Dashed'], ['dotted', 'Dotted']]));
+        fields.push(pick(FWL('flights.scope.range-rings-style'), 'scope.rings.dash', nm(['solid', 'dashed', 'dotted'], { solid: DASHES.solid, dashed: DASHES.long, dotted: DASHES.dot })));
         fields.push(num(FWL('flights.scope.range-rings-weight'), 'scope.rings.width', 0.5, 4, 0.1, function (v) { return v.toFixed(1) + ' px'; }));
         fields.push(C(FWL('flights.scope.range-rings-colour'), 'scope.rings.colour'));
         fields.push(num(FWL('flights.scope.range-rings-opacity'), 'scope.rings.opacity', 0.1, 1, 0.05, pct));
       }
-      fields.push(K.H(FW('flights.scope.head-home')));
+      fields.push(K.H(FWK('flights.scope.head-home')));
       fields.push(num(FWL('flights.scope.home'), 'scope.home.size', 0, 8, 0.5, function (v) { return v ? v + ' px' : 'none'; }));
       if (sc.home.size) fields.push(C(FWL('flights.scope.home-colour'), 'scope.home.colour'));
       var Ly = d.layout || {}, SWd = (d.words && d.words.scale) || {};
-      fields.push(K.H(FW('flights.scope.head-scale')));
-      fields.push(K.Ch(FWL('flights.scope.scale'), Ly.scale || 'ring', opt([['ring', 'A ring at a round distance'], ['bar', 'A bar at the foot']]), function (v) { upd('layout.scale', v); }));
+      fields.push(K.H(FWK('flights.scope.head-scale')));
+      fields.push(K.Ch(FWL('flights.scope.scale'), Ly.scale || 'ring', opt([['ring', FW('flights.opt.scale-ring')], ['bar', FW('flights.opt.scale-bar')]]), function (v) { upd('layout.scale', v); }));
       if (Ly.scale === 'bar') {
         fields.push(C(FWL('flights.scope.scale-bar'), 'scale.ink'));
         fields.push(C(FWL('flights.scope.scale-edge'), 'scale.edge', { none: true }));
@@ -508,142 +612,143 @@
       } else {
         fields.push(C(FWL('flights.scope.scale-ring'), 'scale.ink'));
       }
-      fields.push(K.H(FW('flights.scope.head-scale-label')));
+      fields.push(K.H(FWK('flights.scope.head-scale-label')));
       fields.push(K.Sl(FWL('flights.scope.scale-label-typeface'), SWd.face || (d.words && d.words.face), B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('words.scale.face', v); }));
       fields.push(num(FWL('flights.scope.scale-label-size'), 'words.scale.px', 14, 40, 1, function (v) { return v + ' px'; }));
       fields.push(C(FWL('flights.scope.scale-label-colour'), 'words.scale.colour'));
-      fields.push(K.Nt('', 'The round length the figure shows (1, 2, 5, 10…) is the largest that fits a ring’s scope, or the bar’s longest.'));
-      fields.push(K.H(FW('flights.scope.head-the-oss-overlay')));
+      fields.push(K.Nt('', FW('flights.scope.note-scale')));
+      fields.push(K.H(FWK('flights.scope.head-the-oss-overlay')));
       fields.push(K.Co(FWL('flights.scope.overlay'), B.overlayOf(d), function (nv) { upd('overlay', nv); }, '', 'overlay',
         { noAuto: true, preset: getIn(base, 'words.accent'), addr: 'overlay' }));
-      fields.push(K.Nt('', 'The colour the orb’s own overlays — the ring, the battery, the notices — are drawn in over this look. It starts as the words’ accent; set it to something else to make the OS’s marks stand apart.'));
+      fields.push(K.Nt('', FW('flights.scope.note-overlay')));
     } else if (step === 'map') {
       var mp = d.map, base0 = d.base;
-      fields.push(K.H(FW('flights.map.head-map')));
-      fields.push(onOff(FWL('flights.map.map'), 'map.on', 'Under the scope', 'None'));
-      if (!mp.on) fields.push(K.Nt('', 'A hint of the land under the traffic: the main roads, the water, the airports and the towns, from your home map (Orb Manager makes it when home is set). It stops at the outer ring.'));
+      fields.push(K.H(FWK('flights.map.head-map')));
+      fields.push(onOff(FWL('flights.map.map'), 'map.on', 'flights.opt.under-scope', 'flights.opt.none'));
+      if (!mp.on) fields.push(K.Nt('', FW('flights.map.note-off')));
       if (mp.on) {
-        fields.push(K.Ch(FWL('flights.map.look'), mp.look, opt(M.LOOKS), function (v) { setD(function (o) { var n = clone(o); n.map = M.applyLook(o.map, v, base0); return n; }); }));
-        fields.push(K.Nt('', (M.LOOKS.find(function (l) { return l[0] === mp.look; }) || [0, 0, ''])[2] + '. A look sets the colours, lines and marks below; what is drawn stays.'));
-        fields.push(num(FWL('flights.map.strength'), 'map.strength', 0.1, 1, 0.05, function (v) { return Math.abs(v - 0.5) < 0.001 ? 'the look’s own' : Math.round(v / 0.5 * 100) + '% of the look'; }));
-        fields.push(K.Nt('', 'Every opacity at once: lower keeps the map a hint under the aircraft, higher makes it a chart.'));
-        fields.push(K.H(FW('flights.map.head-what-is-drawn')));
-        fields.push(pick(FWL('flights.map.water'), 'map.water', [['all', 'Lakes, sea and rivers'], ['lakes', 'Lakes and sea'], ['off', 'None']]));
-        if (mp.water !== 'off') fields.push(pick(FWL('flights.map.what-is-drawn-lakes'), 'map.lakes', M.LAKES));
-        fields.push(pick(FWL('flights.map.roads'), 'map.roads', [['motorways', 'Motorways'], ['main', 'Motorways, and main roads at the nearest range'], ['off', 'None']]));
-        fields.push(pick(FWL('flights.map.airports'), 'map.airports', [['runways', 'Runways at the nearest range, a symbol wider out'], ['symbols', 'A symbol'], ['off', 'None']]));
+        fields.push(K.Ch(FWL('flights.map.look'), mp.look, opt(nm(M.LOOKS, MAP_LOOKS)), function (v) { setD(function (o) { var n = clone(o); n.map = M.applyLook(o.map, v, base0); return n; }); }));
+        fields.push(K.Nt('', FW('flights.map.look-note', { note: cap(MAP_LOOK_NOTES[mp.look]) })));
+        fields.push(num(FWL('flights.map.strength'), 'map.strength', 0.1, 1, 0.05, function (v) { return Math.abs(v - 0.5) < 0.001 ? FW('flights.map.strength-own') : FW('flights.map.strength-of', { n: Math.round(v / 0.5 * 100) }); }));
+        fields.push(K.Nt('', FW('flights.map.note-strength')));
+        fields.push(K.H(FWK('flights.map.head-what-is-drawn')));
+        fields.push(pick(FWL('flights.map.water'), 'map.water', nm(['all', 'lakes', 'off'], MAP_WATER)));
+        if (mp.water !== 'off') fields.push(pick(FWL('flights.map.what-is-drawn-lakes'), 'map.lakes', nm(M.LAKES, MAP_LAKES)));
+        fields.push(pick(FWL('flights.map.roads'), 'map.roads', nm(['motorways', 'main', 'off'], MAP_ROADS)));
+        fields.push(pick(FWL('flights.map.airports'), 'map.airports', nm(['runways', 'symbols', 'off'], MAP_AIRPORTS)));
         if (mp.airports !== 'off') {
-          fields.push(pick(FWL('flights.map.what-is-drawn-symbol'), 'map.symbol', M.SYMBOLS));
-          fields.push(pick(FWL('flights.map.what-is-drawn-which'), 'map.fields', [['airline', 'Airline airports'], ['all', 'Every airfield']]));
+          fields.push(pick(FWL('flights.map.what-is-drawn-symbol'), 'map.symbol', nm(M.SYMBOLS, MAP_SYMBOLS)));
+          fields.push(pick(FWL('flights.map.what-is-drawn-which'), 'map.fields', nm(['airline', 'all'], MAP_FIELDS)));
         }
-        fields.push(onOff(FWL('flights.map.dots'), 'map.dots', 'Drawn', 'None'));
-        fields.push(pick(FWL('flights.map.names'), 'map.names', M.NAMES));
-        if (mp.dots || mp.names !== 'off') fields.push(pick(FWL('flights.map.what-is-drawn-towns'), 'map.which', [['cities', 'Cities'], ['towns', 'Cities and towns']]));
-        if (mp.names !== 'off') fields.push(onOff(FWL('flights.map.what-is-drawn-airport-codes'), 'map.codes', 'Named', 'Not named'));
-        fields.push(onOff(FWL('flights.map.what-is-drawn-built-up-areas'), 'map.urban', 'Tinted', 'Not tinted'));
-        fields.push(onOff(FWL('flights.map.what-is-drawn-borders'), 'map.borders', 'State and country lines', 'None'));
-        fields.push(K.Nt('', 'The main roads and the runways are drawn at the nearest range only; wider out, the motorways and the airport symbols. A river shorter than 48 px (a creek the map calls a river) is left out. Press the toolbar’s ranges to see each.'));
-        fields.push(K.H(FW('flights.map.head-colours')));
+        fields.push(onOff(FWL('flights.map.dots'), 'map.dots', 'flights.opt.drawn', 'flights.opt.none'));
+        fields.push(pick(FWL('flights.map.names'), 'map.names', nm(M.NAMES, MAP_NAMES)));
+        if (mp.dots || mp.names !== 'off') fields.push(pick(FWL('flights.map.what-is-drawn-towns'), 'map.which', nm(['cities', 'towns'], MAP_WHICH)));
+        if (mp.names !== 'off') fields.push(onOff(FWL('flights.map.what-is-drawn-airport-codes'), 'map.codes', 'flights.opt.named', 'flights.opt.not-named'));
+        fields.push(onOff(FWL('flights.map.what-is-drawn-built-up-areas'), 'map.urban', 'flights.opt.tinted', 'flights.opt.not-tinted'));
+        fields.push(onOff(FWL('flights.map.what-is-drawn-borders'), 'map.borders', 'flights.map.borders-lines', 'flights.opt.none'));
+        fields.push(K.Nt('', FW('flights.map.note-detail')));
+        fields.push(K.H(FWK('flights.map.head-colours')));
         M.INKS.forEach(function (ik) {
-          if (ik[0] === 'urban' && !mp.urban) return;
-          if ((ik[0] === 'airport' || ik[0] === 'runway') && mp.airports === 'off') return;
-          if (ik[0] === 'runway' && mp.airports !== 'runways') return;
-          if (ik[0] === 'town' && !mp.dots) return;
-          if (ik[0] === 'names' && mp.names === 'off') return;
-          if ((ik[0] === 'water' || ik[0] === 'river') && mp.water === 'off') return;
-          if (ik[0] === 'river' && mp.water !== 'all') return;
-          if ((ik[0] === 'road1' || ik[0] === 'road2') && mp.roads === 'off') return;
-          if (ik[0] === 'road2' && mp.roads !== 'main') return;
-          if (ik[0] === 'border' && !mp.borders) return;
-          fields.push(C(ik[1], 'map.ink.' + ik[0]));
-          fields.push(num(FWL('flights.map.colours-opacity'), 'map.alpha.' + ik[0], 0, 1, 0.05, pct));
+          if (ik === 'urban' && !mp.urban) return;
+          if ((ik === 'airport' || ik === 'runway') && mp.airports === 'off') return;
+          if (ik === 'runway' && mp.airports !== 'runways') return;
+          if (ik === 'town' && !mp.dots) return;
+          if (ik === 'names' && mp.names === 'off') return;
+          if ((ik === 'water' || ik === 'river') && mp.water === 'off') return;
+          if (ik === 'river' && mp.water !== 'all') return;
+          if ((ik === 'road1' || ik === 'road2') && mp.roads === 'off') return;
+          if (ik === 'road2' && mp.roads !== 'main') return;
+          if (ik === 'border' && !mp.borders) return;
+          fields.push(C(FWN(MAP_INKS[ik], MAP_INKS[ik]), 'map.ink.' + ik));
+          fields.push(num(FWL('flights.map.colours-opacity'), 'map.alpha.' + ik, 0, 1, 0.05, pct));
         });
-        fields.push(K.H(FW('flights.map.head-lines')));
+        fields.push(K.H(FWK('flights.map.head-lines')));
         M.LINES.forEach(function (ln) {
-          if (ln[0] === 'runway' && mp.airports !== 'runways') return;
-          if ((ln[0] === 'road1' && mp.roads === 'off') || (ln[0] === 'road2' && mp.roads !== 'main')) return;
-          if (ln[0] === 'river' && mp.water !== 'all') return;
-          if (ln[0] === 'border' && !mp.borders) return;
-          var L = mp.line[ln[0]];
-          fields.push(K.Ch(ln[1], L[1], opt([['solid', 'Solid'], ['long', 'Dashed'], ['short', 'Short dashes'], ['dot', 'Dotted'], ['dashdot', 'Dash-dot']]),
-            function (v) { upd('map.line.' + ln[0], [L[0], v]); }));
-          fields.push(K.Rg(FWL('flights.map.lines-weight'), L[0], 1, 4, 1, function (v) { upd('map.line.' + ln[0], [v, L[1]]); }, L[0] + ' px'));
+          if (ln === 'runway' && mp.airports !== 'runways') return;
+          if ((ln === 'road1' && mp.roads === 'off') || (ln === 'road2' && mp.roads !== 'main')) return;
+          if (ln === 'river' && mp.water !== 'all') return;
+          if (ln === 'border' && !mp.borders) return;
+          var L = mp.line[ln];
+          fields.push(K.Ch(FWN(MAP_LINES[ln], MAP_LINES[ln]), L[1], nm(['solid', 'long', 'short', 'dot', 'dashdot'], DASHES),
+            function (v) { upd('map.line.' + ln, [L[0], v]); }));
+          fields.push(K.Rg(FWL('flights.map.lines-weight'), L[0], 1, 4, 1, function (v) { upd('map.line.' + ln, [v, L[1]]); }, L[0] + ' px'));
         });
-        if (mp.dots) fields.push(pick(FWL('flights.map.lines-town-dot'), 'map.town', [['dot', 'Dot'], ['ring', 'Ring'], ['square', 'Square'], ['squareLine', 'Square outline']]));
+        if (mp.dots) fields.push(pick(FWL('flights.map.lines-town-dot'), 'map.town', nm(['dot', 'ring', 'square', 'squareLine'], TOWN_NAMES)));
         if (mp.names !== 'off') {
-          fields.push(K.H(FW('flights.map.head-names')));
+          fields.push(K.H(FWK('flights.map.head-names')));
           fields.push(K.Sl(FWL('flights.map.typeface'), mp.nameFace || d.words.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('map.nameFace', v); }));
           fields.push(num(FWL('flights.map.size'), 'map.nameSize', 14, 22, 1, function (v) { return v + ' px'; }));
           fields.push(K.Nt('', (mp.nameFace || d.words.face) === d.words.face && (mp.nameSize | 0) === (d.words.size | 0)
-            ? 'In the words’ own face and size, the names share their letters: they add nothing to the theme.'
-            : 'Another face or size carries a set of letters of its own: about 150 KB more on the orb.'));
+            ? FW('flights.map.note-faces-free')
+            : FW('flights.map.note-faces-cost')));
         }
-        fields.push(K.Nt('', home ? 'The preview is your own home map, ' + home.name + ', drawn the way the orb draws it.' : 'Open this editor from the hub, with home set on the Orb tab, to preview the map on your own home.'));
+        fields.push(K.Nt('', home ? FW('flights.map.note-home', { name: home.name }) : FW('flights.map.note-no-home')));
       }
     } else if (step === 'arm') {
       armFields(c, fields, { C: C, onOff: onOff, num: num, pick: pick, pct: pct, opt: opt });
     } else if (step === 'planes') {
       var p = d.planes, custom = p.family === 'custom';
-      fields.push(K.H(FW('flights.planes.head-planes')));
-      if (!custom) fields.push(K.Ch(FWL('flights.planes.draw'), p.form, opt([['types', 'By category'], ['single', 'One plane']]), function (v) { upd('planes.form', v); }));
-      fields.push(K.Ch(FWL('flights.planes.family'), p.family, opt(B.PRESETS.map(function (k) { return [k, a.families[k].title]; }).concat([['custom', 'Your own']])), function (v) {
+      fields.push(K.H(FWK('flights.planes.head-planes')));
+      if (!custom) fields.push(K.Ch(FWL('flights.planes.draw'), p.form, opt([['types', FW('flights.planes.draw-types')], ['single', FW('flights.planes.draw-single')]]), function (v) { upd('planes.form', v); }));
+      fields.push(K.Ch(FWL('flights.planes.family'), p.family, opt(B.PRESETS.map(function (k) { return [k, a.families[k].title]; }).concat([['custom', FW('flights.planes.family-custom')]])), function (v) {
         setD(function (o) { var n = clone(o); n.planes.family = v; if (v === 'custom') n.planes.form = 'single'; return n; });
       }));
       if (custom) {
         fields.push(K.Fi(FWL('flights.planes.planes-picture'), function (e) {
           var f = e.target.files && e.target.files[0]; if (!f) return;
-          readPicture(f, 192).then(function (v) { upd('planes.custom.image', v); say('Your plane: one picture for every aircraft, turned to its track'); }, function (er) { say('Not read: ' + er.message); });
-        }, p.custom && p.custom.image ? 'drawn pointing up, nose to the top' : 'none yet: PNG, SVG or WebP, nose up', 'image/png,image/svg+xml,image/webp', function (pk) {
+          readPicture(f, 192).then(function (v) { upd('planes.custom.image', v); say(FW('flights.planes.own-tip')); }, function (er) { say(FW('flights.file.not-read', { why: er.message })); });
+        }, p.custom && p.custom.image ? FW('flights.planes.pic-set') : FW('flights.planes.pic-none'), 'image/png,image/svg+xml,image/webp', function (pk) {
           upd('planes.custom.image', pk.url);
-          say('Your plane: one picture for every aircraft, turned to its track');
+          say(FW('flights.planes.own-tip'));
         }));
-        fields.push(K.Nt('', 'Your own picture is one plane for every aircraft: categories need a family’s drawings.'));
+        fields.push(K.Nt('', FW('flights.planes.own-note')));
       } else fields.push(K.Nt('', p.form === 'single' ? a.families[p.family].single : a.families[p.family].band));
       fields.push(num(FWL('flights.planes.size'), 'planes.size', 30, 48, 1, function (v) { return (v * T.screen.MM_PER_PX).toFixed(1) + ' mm'; }));
-      fields.push(K.H(FW('flights.planes.head-altitude-colours')));
-      fields.push(onOff(custom ? 'Tint' : 'Colours', 'planes.colour', 'By altitude', custom ? 'As drawn' : 'Off'));
+      fields.push(K.H(FWK('flights.planes.head-altitude-colours')));
+      fields.push(onOff(FWL(custom ? 'flights.planes.colour-tint' : 'flights.planes.colour-colours'), 'planes.colour',
+        'flights.planes.colour-bands', custom ? 'flights.planes.colour-as-drawn' : 'flights.opt.off'));
       if (p.colour) a.bands.forEach(function (bd, i) {
-        fields.push(K.Co(bd[0], p.bands[i], function (v) { var s = d.planes.bands.slice(); s[i] = v; upd('planes.bands', s); }, '', 'band' + i, { noAuto: true, preset: base.planes.bands[i], addr: 'planes.bands.' + i }));
+        fields.push(K.Co(FWN(BAND_NAMES[i], BAND_NAMES[i]), p.bands[i], function (v) { var s = d.planes.bands.slice(); s[i] = v; upd('planes.bands', s); }, '', 'band' + i, { noAuto: true, preset: base.planes.bands[i], addr: 'planes.bands.' + i }));
       });
-      fields.push(K.H(FW('flights.planes.head-heading')));
-      fields.push(pick(FWL('flights.planes.heading'), 'planes.heading.style', B.HEADINGS));
+      fields.push(K.H(FWK('flights.planes.head-heading')));
+      fields.push(pick(FWL('flights.planes.heading'), 'planes.heading.style', nm(B.HEADINGS, HEADING_CUES)));
       if (p.heading && p.heading.style !== 'none') {
         if (p.heading.style === 'trail') fields.push(num(FWL('flights.planes.heading-length'), 'planes.heading.length', 0.3, 1, 0.05, pct));
         if (!p.colour) fields.push(C(FWL('flights.planes.heading-colour'), 'planes.heading.colour'));
-        fields.push(K.Nt('', (p.heading.style === 'trail' ? 'A trail fading out behind each one' : 'An arrow at the nose') + ', drawn into its picture so it turns with the track' +
-          (p.colour ? ', in the altitude colour.' : '.') + ' For pictures that show no direction of their own: planets, or your own round icon.'));
+        fields.push(K.Nt('', (p.heading.style === 'trail' ? FW('flights.planes.heading-trail') : FW('flights.planes.heading-arrow')) + FW('flights.planes.heading-drawn-in') +
+          (p.colour ? FW('flights.planes.heading-altitude') : FW('flights.planes.heading-period')) + FW('flights.planes.heading-note')));
       }
-      fields.push(K.H(FW('flights.planes.head-ground-traffic')));
-      fields.push(K.Ch(FWL('flights.planes.ground'), p.ground > 0 ? 'on' : 'off', opt([['on', 'Shown'], ['off', 'Off']]), function (v) { upd('planes.ground', v === 'on' ? (p.ground > 0 ? p.ground : 0.6) : 0); }));
+      fields.push(K.H(FWK('flights.planes.head-ground-traffic')));
+      fields.push(K.Ch(FWL('flights.planes.ground'), p.ground > 0 ? 'on' : 'off', opt([['on', FW('flights.opt.shown')], ['off', FW('flights.opt.off')]]), function (v) { upd('planes.ground', v === 'on' ? (p.ground > 0 ? p.ground : 0.6) : 0); }));
       if (p.ground > 0) {
         fields.push(num(FWL('flights.planes.ground-traffic-opacity'), 'planes.ground', 0.1, 1, 0.05, pct));
-        fields.push(onOff(FWL('flights.planes.ground-traffic-colour'), 'planes.groundGrey', 'Greyscale', 'As in the air'));
+        fields.push(onOff(FWL('flights.planes.ground-traffic-colour'), 'planes.groundGrey', 'flights.planes.grey-yes', 'flights.planes.grey-no'));
       }
-      fields.push(K.H(FW('flights.planes.head-far-aircraft')));
+      fields.push(K.H(FWK('flights.planes.head-far-aircraft')));
       var dt = p.dots || { show: 'off' };
-      fields.push(pick('Past the nearest ' + B.PLANE_ROWS, 'planes.dots.show', B.DOTS));
+      fields.push(pick(FW('flights.planes.dots-label', { n: B.PLANE_ROWS }), 'planes.dots.show', nm(B.DOTS, DOT_NAMES)));
       if (dt.show === 'plain') fields.push(C(FWL('flights.planes.far-aircraft-colour'), 'planes.dots.colour'));
       if (dt.show !== 'off') fields.push(num(FWL('flights.planes.far-aircraft-size'), 'planes.dots.size', 4, 10, 1, function (v) { return v + ' px'; }));
       fields.push(K.Nt('', dt.show === 'off'
-        ? 'Only the nearest ' + B.PLANE_ROWS + ' are drawn, and the header says how many more are tracked.'
-        : 'The tracked aircraft past the nearest ' + B.PLANE_ROWS + ' show as dots, up to ' + B.DOT_SLOTS.length +
-          (dt.show === 'bands' ? ', in their altitude colour.' : ', all one colour.')));
-      fields.push(K.H(FW('flights.planes.head-shadow')));
-      fields.push(onOff(FWL('flights.planes.shadow'), 'planes.shadow.on', 'Under each', 'None'));
+        ? FW('flights.planes.dots-note-off', { n: B.PLANE_ROWS })
+        : FW('flights.planes.dots-note', { n: B.PLANE_ROWS, m: B.DOT_SLOTS.length }) +
+          (dt.show === 'bands' ? FW('flights.planes.dots-note-bands') : FW('flights.planes.dots-note-plain'))));
+      fields.push(K.H(FWK('flights.planes.head-shadow')));
+      fields.push(onOff(FWL('flights.planes.shadow'), 'planes.shadow.on', 'flights.planes.shadow-under', 'flights.opt.none'));
       if (p.shadow && p.shadow.on) {
         fields.push(num(FWL('flights.planes.shadow-softness'), 'planes.shadow.blur', 0.5, 5, 0.5, function (v) { return v + ' px'; }));
         fields.push(num(FWL('flights.planes.shadow-strength'), 'planes.shadow.opacity', 0.1, 1, 0.05, pct));
-        fields.push(K.Nt('', 'A soft shadow all round, baked into each plane: it turns with the plane, so it has no side. Each plane’s box grows by ' + (B.planeBox(d) - B.planePx(d)) + ' px.'));
+        fields.push(K.Nt('', FW('flights.planes.shadow-note', { px: B.planeBox(d) - B.planePx(d) })));
       }
-      fields.push(K.H(FW('flights.planes.head-selection-ring')));
-      fields.push(pick(FWL('flights.planes.sel-style'), 'planes.selStyle', B.MARKS));
+      fields.push(K.H(FWK('flights.planes.head-selection-ring')));
+      fields.push(pick(FWL('flights.planes.sel-style'), 'planes.selStyle', nm(B.MARKS, MARK_NAMES)));
       fields.push(num(FWL('flights.planes.selection-ring-weight'), 'planes.selWidth', 1, 6, 0.5, function (v) { return v + ' px'; }));
       fields.push(C(FWL('flights.planes.sel-colour'), 'planes.sel'));
-      fields.push(K.H(FW('flights.planes.head-emergency-ring')));
-      fields.push(pick(FWL('flights.planes.em-style'), 'planes.emStyle', B.MARKS));
+      fields.push(K.H(FWK('flights.planes.head-emergency-ring')));
+      fields.push(pick(FWL('flights.planes.em-style'), 'planes.emStyle', nm(B.MARKS, MARK_NAMES)));
       fields.push(num(FWL('flights.planes.emergency-ring-weight'), 'planes.emWidth', 1, 6, 0.5, function (v) { return v + ' px'; }));
       fields.push(C(FWL('flights.planes.em-colour'), 'planes.em'));
-      fields.push(K.Nt('', 'On the helicopter squawking 7700 in the preview; on the orb, round any aircraft in an emergency.'));
+      fields.push(K.Nt('', FW('flights.planes.note-emergency')));
     } else if (step === 'words') {
       var W = d.words, Z = B.sizes(d), F = d.frames;
       var sample = function (tone, text) {
@@ -651,33 +756,33 @@
         if (tone === 'accent' && W.accent2) Object.assign(st, { background: 'linear-gradient(' + W.accent + ',' + W.accent2 + ') text', color: 'transparent', WebkitBackgroundClip: 'text', backgroundColor: F.fill });
         return K.Sa('', text, st);
       };
-      fields.push(K.H(FW('flights.words.head-typeface')));
+      fields.push(K.H(FWK('flights.words.head-typeface')));
       fields.push(K.Sl(FWL('flights.words.face'), W.face, B.FACES.map(function (k) { return { v: k, label: k }; }), function (v) { upd('words.face', v); }));
       fields.push(num(FWL('flights.words.size'), 'words.size', 14, 22, 1, function (v) { return v + ' px'; }));
-      fields.push(K.Nt('', 'The quiet and warning words are 2 px smaller, never under 14.'));
-      fields.push(K.H(FW('flights.words.head-body')));
-      fields.push(C(FWL('flights.words.body'), 'words.body')); fields.push(sample('body', 'UAL1532  B38M'));
-      fields.push(K.Nt('', 'The info card, and the aircraft count while the scope roams.'));
-      fields.push(K.H(FW('flights.words.head-accent')));
-      fields.push(C(FWL('flights.words.accent'), 'words.accent')); fields.push(C(FWL('flights.words.accent2'), 'words.accent2', { none: true })); fields.push(sample('accent', '1 of 12'));
-      fields.push(K.Nt('', 'The header in Info and Zoom: the preview’s Info shows it.'));
-      fields.push(K.H(FW('flights.words.head-quiet')));
-      fields.push(C(FWL('flights.words.quiet'), 'words.quiet')); fields.push(sample('quiet', 'live  adsb.fi'));
-      fields.push(K.Nt('', 'The footer while the feed is live, and the range figure.'));
-      fields.push(K.H(FW('flights.words.head-warning')));
-      fields.push(C(FWL('flights.words.warning'), 'words.warning')); fields.push(sample('warning', 'feed down 3 min'));
-      fields.push(K.Nt('', 'The footer when the feed is down or no home is set: Alert shows it.'));
+      fields.push(K.Nt('', FW('flights.words.note-sizes')));
+      fields.push(K.H(FWK('flights.words.head-body')));
+      fields.push(C(FWL('flights.words.body'), 'words.body')); fields.push(sample('body', FW('flights.words.sample-traffic')));
+      fields.push(K.Nt('', FW('flights.words.note-traffic')));
+      fields.push(K.H(FWK('flights.words.head-accent')));
+      fields.push(C(FWL('flights.words.accent'), 'words.accent')); fields.push(C(FWL('flights.words.accent2'), 'words.accent2', { none: true })); fields.push(sample('accent', FW('flights.words.sample-count')));
+      fields.push(K.Nt('', FW('flights.words.note-header')));
+      fields.push(K.H(FWK('flights.words.head-quiet')));
+      fields.push(C(FWL('flights.words.quiet'), 'words.quiet')); fields.push(sample('quiet', FW('flights.words.sample-live')));
+      fields.push(K.Nt('', FW('flights.words.note-footer')));
+      fields.push(K.H(FWK('flights.words.head-warning')));
+      fields.push(C(FWL('flights.words.warning'), 'words.warning')); fields.push(sample('warning', FW('flights.words.sample-down')));
+      fields.push(K.Nt('', FW('flights.words.note-warning')));
     } else if (step === 'frames') {
       var Fr = d.frames, L = B.layout(d);
-      fields.push(K.H(FW('flights.frames.head-frames')));
-      fields.push(pick(FWL('flights.frames.style'), 'frames.style', B.FRAME_STYLES));
+      fields.push(K.H(FWK('flights.frames.head-frames')));
+      fields.push(pick(FWL('flights.frames.style'), 'frames.style', nm(B.FRAME_STYLES, FRAME_NAMES)));
       if (Fr.style === 'picture') {
         var fit = B.pictureFit(d);
         fields.push(K.Fi(FWL('flights.frames.frames-picture'), function (e) {
           var f = e.target.files && e.target.files[0]; if (!f) return;
-          readPicture(f, 1200).then(function (v) { upd('frames.image', v); }, function (er) { say('Not read: ' + er.message); });
-        }, Fr.image ? 'cut in nine to every frame' : 'none yet', 'image/png,image/svg+xml,image/webp', function (pk) { upd('frames.image', pk.url); }));
-        fields.push(K.Nt('', 'Best: a PNG about ' + fit[0] + ' × ' + fit[1] + ' px (three times the card), its corners in the outer sixth. The corners keep their shape; the edges and middle stretch to the card.'));
+          readPicture(f, 1200).then(function (v) { upd('frames.image', v); }, function (er) { say(FW('flights.file.not-read', { why: er.message })); });
+        }, Fr.image ? FW('flights.frames.pic-set') : FW('flights.frames.pic-none'), 'image/png,image/svg+xml,image/webp', function (pk) { upd('frames.image', pk.url); }));
+        fields.push(K.Nt('', FW('flights.frames.pic-note', { w: fit[0], h: fit[1] })));
         fields.push(num(FWL('flights.frames.frames-corners'), 'frames.corner', 4, 32, 1, function (v) { return v + ' px'; }));
         fields.push(num(FWL('flights.frames.opacity'), 'frames.opacity', 0.3, 1, 0.02, pct));
       } else if (Fr.style !== 'none') {
@@ -688,20 +793,20 @@
       }
       fields.push(num(FWL('flights.frames.pad'), 'frames.pad', 2, 16, 1, function (v) { return v + ' px'; }));
       if (Fr.style !== 'none') {
-        fields.push(K.H(FW('flights.frames.head-the-cards-shadow')));
-        fields.push(onOff(FWL('flights.frames.shadow'), 'frames.shadow.on', 'Under it', 'None'));
+        fields.push(K.H(FWK('flights.frames.head-the-cards-shadow')));
+        fields.push(onOff(FWL('flights.frames.shadow'), 'frames.shadow.on', 'flights.opt.under-it', 'flights.opt.none'));
         if (Fr.shadow && Fr.shadow.on) {
           fields.push(num(FWL('flights.frames.the-cards-shadow-softness'), 'frames.shadow.blur', 0.5, 6, 0.5, function (v) { return v + ' px'; }));
           fields.push(num(FWL('flights.frames.the-cards-shadow-drop'), 'frames.shadow.drop', 0, 8, 1, function (v) { return v + ' px'; }));
           fields.push(num(FWL('flights.frames.the-cards-shadow-strength'), 'frames.shadow.opacity', 0.1, 1, 0.05, pct));
         }
       }
-      fields.push(K.H(FW('flights.frames.head-the-info-card')));
+      fields.push(K.H(FWK('flights.frames.head-the-info-card')));
       fields.push(num(FWL('flights.frames.card-width'), 'frames.card.width', 200, 320, 4, function (v) { return v + ' × ' + L.card.inner[3] + ' px'; }));
-      fields.push(pick(FWL('flights.frames.card-place'), 'frames.card.place', [['auto', 'Auto'], ['bottom', 'Bottom'], ['top', 'Top']]));
+      fields.push(pick(FWL('flights.frames.card-place'), 'frames.card.place', nm(['auto', 'bottom', 'top'], PLACE_NAMES)));
       fields.push(K.Nt('', Fr.card.place === 'auto'
-        ? 'Auto: at the bottom, moving to the top while the plane it describes flies under it.'
-        : 'The card stays at the ' + Fr.card.place + ', over whatever flies under it.'));
+        ? FW('flights.frames.note-place-auto')
+        : FW('flights.frames.note-place', { place: cap(PLACE_NAMES[Fr.card.place]) })));
     }
 
     return fields;
@@ -721,11 +826,11 @@
   }
 
   var app = {
-    slug: 'flights', title: 'Flights', schema: B.SCHEMA,
+    slug: 'flights', title: FW('flights.app.title'), schema: B.SCHEMA,
     // schema 1 -> 2 (the background's numbers), 2 -> 3 (the arm's picture, hub, strength, width)
     migrate: { 1: function (o) { o.design = B.upgrade1(o.design); return o; }, 2: function (o) { o.design = B.upgrade2(o.design); return o; } },
     check: checkDesign, complete: B.complete,
-    blank: { note: FW('flights.blank-note'), make: function () { return B.preset('blank'); } },
+    blank: { note: FW('flights.blank-note'), make: function () { var d = B.preset('blank'); d.name = FW('flights.blank-name'); return d; } },
     // the template table (v192-ed FE2): names and notes are words, per locale, and a preset the
     // file leaves out falls back to the engine's own title and ground-and-arm blurb, exactly as
     // the clock's getter does (clock-host.js). `recommend` is the table's, and it is what makes
@@ -754,28 +859,28 @@
     nav: 'list',
     parts: [
       { id: 'scope', label: FW('flights.step.scope'), icon: '◎', note: function (d) { return B.GROUND_TITLES[d.scope.ground]; } },
-      { id: 'map', label: FW('flights.step.map'), icon: '▦', note: function (d) { return d.map && d.map.on ? (M.LOOKS.find(function (l) { return l[0] === d.map.look; }) || [0, ''])[1] : FW('flights.part.map-off'); } },
+      { id: 'map', label: FW('flights.step.map'), icon: '▦', note: function (d) { return d.map && d.map.on ? cap(MAP_LOOKS[d.map.look]) : FW('flights.part.map-off'); } },
       { id: 'arm', label: FW('flights.step.arm'), icon: '◜', note: function (d) { return d.arm.kind === 'none' ? FW('flights.arm.none') : FW('flights.arm.kind.' + d.arm.kind) + ' · ' + FW('flights.arm.seconds', { n: B.period(d) }); } },
       { id: 'planes', label: FW('flights.step.planes'), icon: '✈', note: function (d) { return d.planes.family === 'custom' ? FW('flights.part.planes-own') : A().families[d.planes.family].title; } },
       { id: 'words', label: FW('flights.step.words'), icon: 'A', note: function (d) { return d.words.face; }, also: ['frames'] },
     ],
     fields: fields,
     views: [
-      { key: 'mode', label: 'Shows', tip: 'What the scope shows', options: MODES, init: 'info' },
-      { key: 'range', label: 'Range', tip: 'The map’s range', init: 2, show: function (d) { return !!(d.map && d.map.on); },
+      { key: 'mode', label: FW('flights.view.mode'), tip: FWh('flights.view.mode'), options: MODES, init: 'info' },
+      { key: 'range', label: FW('flights.view.range'), tip: FWh('flights.view.range'), init: 2, show: function (d) { return !!(d.map && d.map.on); },
         options: function () {
-          return RANGE_NAMES.map(function (r, k) { return [k, r, 'The map at ' + r + ', as a press-and-turn steps it on the orb']; });
+          return RANGE_NAMES.map(function (r, k) { return [k, r, FW('flights.view.range-tip', { name: r })]; });
         } },
     ],
     // the scope's pages (v1916-editors K3): Roam (the map), Info (a flight's card), Alert; the
     // kit draws them as the preview's Page switcher, and In turn plays them as the orb pages
     pages: { key: 'mode' },
-    play: { fps: function () { return B.SWEEP_FPS; }, what: 'the traffic' },
+    play: { fps: function () { return B.SWEEP_FPS; }, what: FW('flights.play.traffic') },
     paceBy: ['mode'],
     layers: true,
     draw: draw,
     bake: function (d, o) {
-      if (d.planes.family === 'custom' && !(d.planes.custom && d.planes.custom.image)) return Promise.reject(new Error('pick your plane picture on the Planes step first'));
+      if (d.planes.family === 'custom' && !(d.planes.custom && d.planes.custom.image)) return Promise.reject(new Error(FW('flights.planes.need-picture')));
       if (d.arm.kind === 'picture' && !(d.arm.picture && d.arm.picture.image)) return Promise.reject(new Error(FW('flights.arm.need-picture')));
       return B.bake(d, o);
     },

@@ -481,7 +481,7 @@
 "The artwork as the editor draws it: 8 bits a channel, smooth blending.",
 "The artwork at its own 466 px: one canvas pixel per screen pixel.",
 "The card’s shadow",
-"The colour the orb’s own overlays — the ring, the battery, the notices — are drawn in over this look. It starts as the words’ accent; set it to something else to make the OS’s marks stand apart.",
+"The colour the orb’s own overlays (the ring, the battery, the notices) are drawn in over this look. It starts as the words’ accent; set it to something else to make the OS’s marks stand apart.",
 "The face at the size the panel really is: the only preview that tells you how print will read. Calibrate this screen once.",
 "The info card",
 "The length this chime takes once encoded; a longer sound is room the art cannot use.",

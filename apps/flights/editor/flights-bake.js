@@ -1,4 +1,4 @@
-/* flights-bake.js — the tracker's theme, baked in the browser (flight-tracker-design §12.2, §12.5).
+/* flights-bake.js: the tracker's theme, baked in the browser (flight-tracker-design §12.2, §12.5).
  *
  * A design (schema 2, below) drawn on canvases and assembled by the OS's stage bake
  * (GorbBake.stage3) into the rows apps/flights/main.c reads:
@@ -26,7 +26,9 @@
   // the far-contact dots (apps/flights/main.c DOT_SLOTS): the nine slots an app's rows leave
   // free under 32, one per tracked aircraft past the PLANE_ROWS nearest
   var DOT_SLOTS = [18, 19, 25, 26, 27, 28, 29, 30, 31];
-  var DOTS = [['bands', 'Dots by altitude'], ['plain', 'Dots, one colour'], ['off', 'Not shown']];
+  // the far dots' three settings, by id; the picker's order, and the words file names each one
+  // (flights.dots.*). The dots themselves draw in the look's own altitude colours.
+  var DOTS = ['bands', 'plain', 'off'];
   var CARD_SLOT = 22, CARD_CLEAR_SLOT = 24, NONE = 0xF, G = 466, CX = 233;
   var PERIOD_MIN = 2, PERIOD_MAX = 30;            // main.c SWEEP_S_MIN/MAX: one turn, seconds
   var CHARSET = (function () {
@@ -53,15 +55,31 @@
   var FACES = ['IBM Plex Sans', 'IBM Plex Mono', 'Space Grotesk', 'Space Mono', 'Barlow Condensed', 'Jost',
     'Oswald', 'Michroma', 'Orbitron', 'Playfair Display', 'Cormorant Garamond', 'DM Serif Display', 'VT323'];
   var GROUNDS = ['scope', 'chart', 'sectional', 'brass', 'blueprint', 'galaxy', 'colour', 'image'];
-  var GROUND_TITLES = { scope: 'Phosphor scope', chart: 'Aviation chart', sectional: 'Sectional chart', brass: 'Brass instrument', blueprint: 'Blueprint', galaxy: 'Galaxy', colour: 'Flat colour', image: 'Picture' };
-  // the frames (§12.6): plain shapes, the families' own materials, and the author's picture
-  var FRAME_STYLES = [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded'], ['pill', 'Pill'], ['double', 'Double line'],
-    ['brass', 'Brass'], ['silver', 'Silver'], ['bronze', 'Bronze'], ['gold', 'Gold'], ['drafting', 'Drafting'], ['chart', 'Chart'], ['picture', 'Your picture']];
+  // What a table's id is called. The id is the design's and never translates; the name is the
+  // words file's, and the English under it is the default the bake was written with, because the
+  // map's names ride the values' hash and a bake made with no language loaded (the bake check's
+  // stage, a tool with no studio kit) must still draw what it always drew. Only the panels read
+  // the words' side of a table; the panels ask for every one of these keys by name.
+  function WN(key, en) {
+    var S = root.OrbStudio, t = S && typeof S.words === 'function' ? S.words('flights')(key) : null;
+    return (t && t.charAt(0) !== '\u2039' ? t : en) || key;
+  }
+  var GROUND_TITLES = { scope: WN('flights.ground.scope', 'Phosphor scope'), chart: WN('flights.ground.chart', 'Aviation chart'),
+    sectional: WN('flights.ground.sectional', 'Sectional chart'), brass: WN('flights.ground.brass', 'Brass instrument'),
+    blueprint: WN('flights.ground.blueprint', 'Blueprint'), galaxy: WN('flights.ground.galaxy', 'Galaxy'),
+    colour: WN('flights.ground.colour', 'Flat colour'), image: WN('flights.ground.image', 'Picture') };
+  // the frames (§12.6): plain shapes, the families' own materials, and the author's picture. The
+  // editor names each one (flights.frame.*).
+  var FRAME_STYLES = ['none', 'square', 'rounded', 'pill', 'double', 'brass', 'silver', 'bronze', 'gold', 'drafting', 'chart', 'picture'];
   var METALS = { brass: '#C9A24E', silver: '#C8CED6', bronze: '#A0703C', gold: '#E3B84A' };
-  // a plane's heading cue (§12.8): drawn into its picture, so it turns with the track
-  var HEADINGS = [['none', 'None'], ['trail', 'Trail'], ['arrow', 'Arrow']];
-  var MARKS = [['ring', 'Ring'], ['dashed', 'Dashed'], ['double', 'Double'], ['brackets', 'Brackets'], ['crosshair', 'Crosshair'], ['diamond', 'Diamond']];
-  var ARMS = [['wedge', 'Phosphor wedge'], ['line', 'Line'], ['needle', 'Instrument needle'], ['pointer', 'Brass pointer'], ['drafting', 'Drafting line'], ['picture', 'Your picture'], ['none', 'None']];
+  // a plane's heading cue (§12.8): drawn into its picture, so it turns with the track. The editor
+  // names each cue (flights.heading.*) and each marker (flights.mark.*).
+  var HEADINGS = ['none', 'trail', 'arrow'];
+  var MARKS = ['ring', 'dashed', 'double', 'brackets', 'crosshair', 'diamond'];
+  var ARMS = [['wedge', WN('flights.arm.kind.wedge', 'Phosphor wedge')], ['line', WN('flights.arm.kind.line', 'Line')],
+    ['needle', WN('flights.arm.kind.needle', 'Instrument needle')], ['pointer', WN('flights.arm.kind.pointer', 'Brass pointer')],
+    ['drafting', WN('flights.arm.kind.drafting', 'Drafting line')], ['picture', WN('flights.arm.kind.picture', 'Your picture')],
+    ['none', WN('flights.arm.kind.none', 'None')]];
 
   /* ---- the design (schema 3) and the presets: the five families, each on its ground ---- */
   // schema 3 (f1-arms-design §1): the arm's picture, its hub, the tail's strength and the line's width
@@ -171,8 +189,9 @@
   // one name per look in every app (owner, 2026-11-08), in the radar's and the weather's order;
   // Station joins the tracker for parity (flights-map-plan §6)
   var STARTS = ['modern', 'paper', 'brass', 'blueprint', 'station', 'celestial', 'silver', 'sectional'];
-  var LOOK_TITLES = { modern: 'Scope', paper: 'Paper', brass: 'Brass', blueprint: 'Blueprint', station: 'Station', celestial: 'Celestial',
-    silver: 'Silver', sectional: 'Sectional' };
+  var LOOK_TITLES = { modern: WN('flights.start.modern', 'Scope'), paper: WN('flights.start.paper', 'Paper'), brass: WN('flights.start.brass', 'Brass'),
+    blueprint: WN('flights.start.blueprint', 'Blueprint'), station: WN('flights.start.station', 'Station'), celestial: WN('flights.start.celestial', 'Celestial'),
+    silver: WN('flights.start.silver', 'Silver'), sectional: WN('flights.start.sectional', 'Sectional') };
   var SECTIONAL_BANDS = ['#8A8A8A', '#A0A4AA', '#C2187A', '#D9480F', '#2E7D32', '#2A5DB0', '#1F2A44'];
   /* §64.16 (owner, 2026-11-12): the plane's colour is its altitude, and each look carries its
    * own seven (ground, no altitude, < 3k, < 10k, < 20k, < 30k, 30k +) inside its palette rather
@@ -1114,7 +1133,7 @@
     return svgDoc('0 0 ' + w + ' ' + h, r, defs);
   }
   // the pill's backing wears the card's frame (fscale-3, §7.5): the same frameSvg the labels
-  // use, so it reads as a small card — the design's fill, line, edge and style — not a flat
+  // use, so it reads as a small card: the design's fill, line, edge and style, not a flat
   // grey lozenge. A 'rounded' frame keeps the pill's own rounded silhouette; every other
   // style takes the frame's shape. An empty frame (`none`/`picture`) draws nothing behind it.
   async function pillCanvas(d, w, h) {
@@ -1247,7 +1266,7 @@
     S.row({ n: S.id(), class: GB.classId('plate'), slot: 0, x: 0, y: 0, w: a.glass, h: a.glass, order: 0, alpha: 255, n_frames: 1 },
       plane(plateC), false, true);
     // the arm: a drawn one as it always was, or the author's picture (f1-arms-design §4)
-    if (d.arm.kind === 'picture' && !(d.arm.picture && d.arm.picture.image)) throw new Error('pick your arm picture on the Arm step first');
+    if (d.arm.kind === 'picture' && !(d.arm.picture && d.arm.picture.image)) throw new Error(WN('flights.arm.need-picture', 'pick your arm picture on the Arm step first'));
     var ar = await armArt(d), armC = ar.c;
     S.row(Object.assign({ n: S.id(), class: AUX, slot: 0, x: a.cx - ar.pivot[0], y: a.cx - ar.pivot[1], w: ar.size[0], h: ar.size[1],
       pivot_x: ar.pivot[0], pivot_y: ar.pivot[1], order: d.arm.layer === 'over' ? 3 : 1, alpha: 255, n_frames: 1,
@@ -1321,7 +1340,7 @@
     S.preview({ plane: plane(await picture(plateC, armC, ar.pivot, frames, px, 466, await mapPicture(d))), x: 0, y: 0, order: 3 });
     // the bake time rides the header (word 10) so the hub can tell a newer copy from an older one;
     // it is not content, so the serial above stays the design's own
-    var out = S.finish({ name: d.name || 'Flights', slug: 'flights', serial: o.serial || serialOf(d, o.design), abi: GB.GEOM_ABI6, design: o.design || null,
+    var out = S.finish({ name: d.name || WN('flights.app.title', 'Flights'), slug: 'flights', serial: o.serial || serialOf(d, o.design), abi: GB.GEOM_ABI6, design: o.design || null,
                          overlay: overlayWord(d),
                          bakedS: o.bakedS != null ? o.bakedS : Math.floor(Date.now() / 1000) });
     return { bytes: out.bytes, meter: out.meter, est: out.est, rows: S.elements.length, armCost: await armCost(d, ar) };

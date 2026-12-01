@@ -1,7 +1,8 @@
-// The flights editor's words (clock-bench-phase1-design §4.2), in English, the default: the Arm
-// step's every label, hint and sentence (f1-arms-design §3). The other steps still say theirs
-// inline; they move here in a slice of their own. Data only: the lint (tools/orb-manager/web/
-// runtime/_selftest/data-lint.js) refuses anything but this one statement. Keys are the code's.
+// The flights editor's words (clock-bench-phase1-design §4.2), in English, the default: every
+// label, hint and sentence the seven steps draw (f1-arms-design §3). Since v1916 the code says
+// nothing of its own: it names a key, and this file is what the key is worth in English. Data
+// only: the lint (tools/orb-manager/web/runtime/_selftest/data-lint.js) refuses anything but this
+// one statement. Keys are the code's, and {a} is the one part a row fills in.
 (window.OrbData = window.OrbData || {})["words:flights@en"] = {
   "flights.blank-note": { "text": "Plain greys with nothing preset: no planes, no arm, no words yet. You add every part yourself." },
   "flights.arm.head": { "text": "Radar arm" },
@@ -244,5 +245,254 @@
   "flights.frames.the-cards-shadow-softness": { "text": "Softness" },
   "flights.frames.the-cards-shadow-drop": { "text": "Drop" },
   "flights.frames.the-cards-shadow-strength": { "text": "Strength" },
-  "flights.frames.head-the-info-card": { "text": "The info card" }
+  "flights.frames.head-the-info-card": { "text": "The info card" },
+  "flights.ground.scope": { "text": "Phosphor scope" },
+  "flights.ground.chart": { "text": "Aviation chart" },
+  "flights.ground.sectional": { "text": "Sectional chart" },
+  "flights.ground.brass": { "text": "Brass instrument" },
+  "flights.ground.blueprint": { "text": "Blueprint" },
+  "flights.ground.galaxy": { "text": "Galaxy" },
+  "flights.ground.colour": { "text": "Flat colour" },
+  "flights.ground.image": { "text": "Picture" },
+
+  "flights.start.modern": { "text": "Scope" },
+  "flights.start.paper": { "text": "Paper" },
+  "flights.start.brass": { "text": "Brass" },
+  "flights.start.blueprint": { "text": "Blueprint" },
+  "flights.start.station": { "text": "Station" },
+  "flights.start.celestial": { "text": "Celestial" },
+  "flights.start.silver": { "text": "Silver" },
+  "flights.start.sectional": { "text": "Sectional" },
+
+  "flights.map.look-hint": { "text": "Hint" },
+  "flights.map.look-chart": { "text": "Chart" },
+  "flights.map.look-drafting": { "text": "Drafting" },
+  "flights.map.look-note-hint": { "text": "One ink, thin and quiet: the land’s lines under the traffic" },
+  "flights.map.look-note-chart": { "text": "A flight chart’s colours: blue water, yellow towns, magenta airports" },
+  "flights.map.look-note-drafting": { "text": "Pen on drafting paper: dashed roads, dotted rivers, outlined marks" },
+  "flights.map.ink-water": { "text": "Water" },
+  "flights.map.ink-river": { "text": "Rivers" },
+  "flights.map.ink-urban": { "text": "Towns, built up" },
+  "flights.map.ink-road1": { "text": "Motorways" },
+  "flights.map.ink-road2": { "text": "Main roads" },
+  "flights.map.ink-airport": { "text": "Airports" },
+  "flights.map.ink-runway": { "text": "Runways" },
+  "flights.map.ink-town": { "text": "Town dots" },
+  "flights.map.ink-border": { "text": "Borders" },
+  "flights.map.ink-names": { "text": "Names" },
+  "flights.map.line-road1": { "text": "Motorways" },
+  "flights.map.line-road2": { "text": "Main roads" },
+  "flights.map.line-river": { "text": "Rivers" },
+  "flights.map.line-border": { "text": "Borders" },
+  "flights.map.line-runway": { "text": "Runways" },
+  "flights.map.symbol-diamond": { "text": "Diamond" },
+  "flights.map.symbol-diamond-outline": { "text": "Diamond outline" },
+  "flights.map.symbol-ring": { "text": "Ring" },
+  "flights.map.symbol-ticked": { "text": "Ring with ticks" },
+  "flights.map.symbol-square": { "text": "Square" },
+  "flights.map.symbol-dot": { "text": "Dot" },
+  "flights.map.lakes-big": { "text": "Big lakes only" },
+  "flights.map.lakes-medium": { "text": "Lakes and reservoirs" },
+  "flights.map.lakes-all": { "text": "Every pond" },
+  "flights.map.names-off": { "text": "None" },
+  "flights.map.names-few": { "text": "A few" },
+  "flights.map.names-normal": { "text": "Some" },
+  "flights.map.names-many": { "text": "Many" },
+
+  "flights.opt.none": { "text": "None" },
+
+  "flights.map.water-all": { "text": "Lakes, sea and rivers" },
+  "flights.map.water-lakes": { "text": "Lakes and sea" },
+  "flights.map.roads-motorways": { "text": "Motorways" },
+  "flights.map.roads-main": { "text": "Motorways, and main roads at the nearest range" },
+  "flights.map.airports-runways": { "text": "Runways at the nearest range, a symbol wider out" },
+  "flights.map.airports-symbols": { "text": "A symbol" },
+  "flights.map.fields-airline": { "text": "Airline airports" },
+  "flights.map.fields-all": { "text": "Every airfield" },
+  "flights.map.which-cities": { "text": "Cities" },
+  "flights.map.which-towns": { "text": "Cities and towns" },
+
+  "flights.opt.solid": { "text": "Solid" },
+  "flights.opt.dashed": { "text": "Dashed" },
+  "flights.opt.short-dashes": { "text": "Short dashes" },
+  "flights.opt.dotted": { "text": "Dotted" },
+  "flights.opt.dash-dot": { "text": "Dash-dot" },
+  "flights.opt.trail": { "text": "Trail" },
+  "flights.opt.arrow": { "text": "Arrow" },
+  "flights.opt.ring": { "text": "Ring" },
+  "flights.opt.double": { "text": "Double" },
+  "flights.opt.brackets": { "text": "Brackets" },
+  "flights.opt.crosshair": { "text": "Crosshair" },
+  "flights.opt.diamond": { "text": "Diamond" },
+
+  "flights.frame.none": { "text": "None" },
+  "flights.frame.square": { "text": "Square" },
+  "flights.frame.rounded": { "text": "Rounded" },
+  "flights.frame.pill": { "text": "Pill" },
+  "flights.frame.double": { "text": "Double line" },
+  "flights.frame.brass": { "text": "Brass" },
+  "flights.frame.silver": { "text": "Silver" },
+  "flights.frame.bronze": { "text": "Bronze" },
+  "flights.frame.gold": { "text": "Gold" },
+  "flights.frame.drafting": { "text": "Drafting" },
+  "flights.frame.chart": { "text": "Chart" },
+  "flights.frame.picture": { "text": "Your picture" },
+
+  "flights.dots.bands": { "text": "Dots by altitude" },
+  "flights.dots.plain": { "text": "Dots, one colour" },
+  "flights.dots.off": { "text": "Not shown" },
+
+  "flights.planes.band-ground": { "text": "ground" },
+  "flights.planes.band-none": { "text": "no alt" },
+  "flights.planes.band-under-3k": { "text": "< 3k ft" },
+  "flights.planes.band-under-10k": { "text": "< 10k" },
+  "flights.planes.band-under-20k": { "text": "< 20k" },
+  "flights.planes.band-under-30k": { "text": "< 30k" },
+  "flights.planes.band-over-30k": { "text": "30k +" },
+
+  "flights.opt.lines": { "text": "Lines" },
+  "flights.opt.dots": { "text": "Dots" },
+  "flights.opt.wedges": { "text": "Wedges" },
+  "flights.opt.dot": { "text": "Dot" },
+  "flights.opt.square": { "text": "Square" },
+  "flights.opt.square-outline": { "text": "Square outline" },
+
+  "flights.frames.place-auto": { "text": "Auto" },
+  "flights.frames.place-bottom": { "text": "Bottom" },
+  "flights.frames.place-top": { "text": "Top" },
+
+  "flights.range.close": { "text": "Close" },
+  "flights.range.city": { "text": "City" },
+  "flights.range.area": { "text": "Area" },
+  "flights.range.local": { "text": "Local" },
+
+  "flights.mode.roam": { "text": "Roam" },
+  "flights.mode.info": { "text": "Info" },
+  "flights.mode.alert": { "text": "Alert" },
+
+  "flights.check.no-theme": { "text": "that design has no tracker theme in it" },
+  "flights.check.scope-part": { "text": "that design’s scope is missing a part" },
+  "flights.check.family": { "text": "that design names a plane family this editor does not carry (" },
+  "flights.check.arm": { "text": "that design names an arm this editor does not carry" },
+  "flights.check.bands": { "text": "that design’s planes are not seven altitude bands" },
+  "flights.check.card": { "text": "that design has no info card" },
+
+  "flights.file.unreadable": { "text": "the file could not be read" },
+
+  "flights.preview.roam-count": { "text": "{n} aircraft" },
+
+  "flights.words.sample-count": { "text": "1 of " },
+  "flights.words.sample-down": { "text": "feed down 3 min" },
+  "flights.words.sample-live": { "text": "live  adsb.fi" },
+
+  "flights.preview.card-line": { "text": "{callsign}  {type}" },
+  "flights.preview.route": { "text": "DFW → SFO" },
+  "flights.preview.altitude-climb": { "text": "{alt} ft  ↑ {fpm} fpm" },
+  "flights.preview.ground-speed": { "text": "{gs} kt  trk {track}" },
+
+  "flights.opt.on": { "text": "On" },
+  "flights.opt.off": { "text": "Off" },
+
+  "flights.scope.take-look": { "text": "Take this ground’s whole look" },
+  "flights.scope.took-look": { "text": "The scope took the {name}’s ticks, figures, cross and rings" },
+
+  "flights.file.not-read": { "text": "Not read: {why}" },
+
+  "flights.scope.pic-cut": { "text": "cut to fill the glass" },
+  "flights.scope.pic-none": { "text": "none yet" },
+
+  "flights.opt.dense": { "text": "Dense" },
+  "flights.opt.sparse": { "text": "Sparse" },
+  "flights.opt.shown": { "text": "Shown" },
+  "flights.opt.majors": { "text": "Majors only" },
+  "flights.opt.drawn": { "text": "Drawn" },
+  "flights.opt.upright": { "text": "Upright" },
+  "flights.opt.with-rose": { "text": "With the rose" },
+  "flights.opt.left-clear": { "text": "Left clear" },
+  "flights.opt.figured": { "text": "Figured" },
+
+  "flights.scope.note-left-clear": { "text": "Left clear: the header sits over north and the info card over south." },
+
+  "flights.opt.hatched": { "text": "Hatched" },
+  "flights.opt.scale-ring": { "text": "A ring at a round distance" },
+  "flights.opt.scale-bar": { "text": "A bar at the foot" },
+
+  "flights.scope.note-scale": { "text": "The round length the figure shows (1, 2, 5, 10…) is the largest that fits a ring’s scope, or the bar’s longest." },
+  "flights.scope.note-overlay": { "text": "The colour the orb’s own overlays (the ring, the battery, the notices) are drawn in over this look. It starts as the words’ accent; set it to something else to make the OS’s marks stand apart." },
+
+  "flights.opt.under-scope": { "text": "Under the scope" },
+
+  "flights.map.note-off": { "text": "A hint of the land under the traffic: the main roads, the water, the airports and the towns, from your home map (Orb Manager makes it when home is set). It stops at the outer ring." },
+  "flights.map.look-note": { "text": "{note}. A look sets the colours, lines and marks below; what is drawn stays." },
+  "flights.map.strength-own": { "text": "the look’s own" },
+  "flights.map.strength-of": { "text": "{n}% of the look" },
+  "flights.map.note-strength": { "text": "Every opacity at once: lower keeps the map a hint under the aircraft, higher makes it a chart." },
+
+  "flights.opt.named": { "text": "Named" },
+  "flights.opt.not-named": { "text": "Not named" },
+  "flights.opt.tinted": { "text": "Tinted" },
+  "flights.opt.not-tinted": { "text": "Not tinted" },
+
+  "flights.map.borders-lines": { "text": "Drawn" },
+  "flights.map.note-detail": { "text": "The main roads and the runways are drawn at the nearest range only; wider out, the motorways and the airport symbols. A river shorter than 48 px (a creek the map calls a river) is left out. Press the toolbar’s ranges to see each." },
+  "flights.map.note-faces-free": { "text": "In the words’ own face and size, the names share their letters: they add nothing to the theme." },
+  "flights.map.note-faces-cost": { "text": "Another face or size carries a set of letters of its own: about 150 KB more on the orb." },
+  "flights.map.note-home": { "text": "The preview is your own home map, {name}, drawn the way the orb draws it." },
+  "flights.map.note-no-home": { "text": "Open this editor from the hub, with home set on the Orb tab, to preview the map on your own home." },
+
+  "flights.planes.draw-types": { "text": "By category" },
+  "flights.planes.draw-single": { "text": "One plane" },
+  "flights.planes.family-custom": { "text": "Your own" },
+  "flights.planes.own-tip": { "text": "Your plane: one picture for every aircraft, turned to its track" },
+  "flights.planes.pic-set": { "text": "drawn pointing up, nose to the top" },
+  "flights.planes.pic-none": { "text": "none yet: PNG, SVG or WebP, nose up" },
+  "flights.planes.own-note": { "text": "Your own picture is one plane for every aircraft: categories need a family’s drawings." },
+  "flights.planes.colour-tint": { "text": "Tint" },
+  "flights.planes.colour-colours": { "text": "Colours" },
+  "flights.planes.colour-bands": { "text": "By altitude" },
+  "flights.planes.colour-as-drawn": { "text": "As drawn" },
+  "flights.planes.heading-trail": { "text": "A trail fading out behind each one" },
+  "flights.planes.heading-arrow": { "text": "An arrow at the nose" },
+  "flights.planes.heading-drawn-in": { "text": ", drawn into its picture so it turns with the track" },
+  "flights.planes.heading-altitude": { "text": ", in the altitude colour." },
+  "flights.planes.heading-period": { "text": "." },
+  "flights.planes.heading-note": { "text": " For pictures that show no direction of their own: planets, or your own round icon." },
+  "flights.planes.grey-yes": { "text": "Greyscale" },
+  "flights.planes.grey-no": { "text": "As in the air" },
+  "flights.planes.dots-label": { "text": "Past the nearest {n}" },
+  "flights.planes.dots-note-off": { "text": "Only the nearest {n} are drawn, and the header says how many more are tracked." },
+  "flights.planes.dots-note": { "text": "The tracked aircraft past the nearest {n} show as dots, up to {m}" },
+  "flights.planes.dots-note-bands": { "text": ", in their altitude colour." },
+  "flights.planes.dots-note-plain": { "text": ", all one colour." },
+  "flights.planes.shadow-under": { "text": "Under each" },
+  "flights.planes.shadow-note": { "text": "A soft shadow all round, baked into each plane: it turns with the plane, so it has no side. Each plane’s box grows by {px} px." },
+  "flights.planes.note-emergency": { "text": "On the helicopter squawking 7700 in the preview; on the orb, round any aircraft in an emergency." },
+
+  "flights.words.note-sizes": { "text": "The quiet and warning words are 2 px smaller, never under 14." },
+  "flights.words.sample-traffic": { "text": "UAL1532  B38M" },
+  "flights.words.note-traffic": { "text": "The info card, and the aircraft count while the scope roams." },
+  "flights.words.note-header": { "text": "The header in Info and Zoom: the preview’s Info shows it." },
+  "flights.words.note-footer": { "text": "The footer while the feed is live, and the range figure." },
+  "flights.words.note-warning": { "text": "The footer when the feed is down or no home is set: Alert shows it." },
+
+  "flights.frames.pic-set": { "text": "cut in nine to every frame" },
+  "flights.frames.pic-none": { "text": "none yet" },
+  "flights.frames.pic-note": { "text": "Best: a PNG about {w} × {h} px (three times the card), its corners in the outer sixth. The corners keep their shape; the edges and middle stretch to the card." },
+
+  "flights.opt.under-it": { "text": "Under it" },
+
+  "flights.frames.note-place-auto": { "text": "Auto: at the bottom, moving to the top while the plane it describes flies under it." },
+  "flights.frames.note-place": { "text": "The card stays at the {place}, over whatever flies under it." },
+
+  "flights.app.title": { "text": "Flights" },
+
+  "flights.blank-name": { "text": "Blank" },
+
+  "flights.view.mode": { "text": "Shows" },
+  "flights.view.range": { "text": "Range" },
+  "flights.view.range-tip": { "text": "The map at {name}, as a press-and-turn steps it on the orb" },
+
+  "flights.play.traffic": { "text": "the traffic" },
+
+  "flights.planes.need-picture": { "text": "pick your plane picture on the Planes step first" }
 };

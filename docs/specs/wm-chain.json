@@ -123,7 +123,11 @@
         "tools/orb-manager/wifi_ui_test.go",
         "tools/orb-manager/orbcmd_wifi_test.go",
         "tools/orb-manager/jscheck_test.go",
-        "tools/orb-manager/webui_test.go"
+        "tools/orb-manager/webui_test.go",
+        "tools/orb-manager/settingsdoor.go",
+        "tools/orb-manager/settingsdoor_test.go",
+        "tools/orb-manager/invite_relay_test.go",
+        "tools/orb-manager/web/runtime/_selftest/orb-page-text-before.json"
       ],
       "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && (cd tools/orb-manager && go test -run 'Wifi|WiFi|OrbCmd|JS|Words|UI' . 2>&1 | tail -3 && go vet ./...) && make check-sandbox"
     }

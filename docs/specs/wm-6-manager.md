@@ -39,6 +39,8 @@ Orb Manager.
 - create: `tools/orb-manager/orbcmd_wifi_test.go` — the two commands' tests
 - modify: `tools/orb-manager/jscheck_test.go`, `tools/orb-manager/webui_test.go` — only to register `wifi.js` where the client's file list is pinned
 
+- modify: `tools/orb-manager/settingsdoor.go`, `tools/orb-manager/settingsdoor_test.go`, `tools/orb-manager/invite_relay_test.go`, `tools/orb-manager/web/runtime/_selftest/orb-page-text-before.json` — the lead's fixes (91186c0e): the hosted relay carries no Wi-Fi route; the page-text snapshot names the new Wi-Fi help
+
 ## Contract
 
 ### `orbcmd.go`

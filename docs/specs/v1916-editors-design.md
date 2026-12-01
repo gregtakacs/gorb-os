@@ -115,9 +115,11 @@ takes actions.
 
 host@1's parts list wraps a long name, and the head row's Start over, instead of cutting them with
 an ellipsis (at 800 to 1024 px News' Background was cut). A row that cannot move gives its arrows'
-room back to its name. The Clock's own list keeps its one-line rows: at 1024 px and under it still
-cuts Start over, Timing's note and Mechanical check, which predates this branch and is left for the
-owner (adopting `wrap` there is a visible change to the Clock).
+room back to its name. The Clock's list wraps too (owner rule: nothing cut at any width from
+800 px): before this branch it cut Start over, Timing's note and Mechanical check at 1024 px and
+under. Its For the whole watch notes wrap, and the Mechanical check row keeps its label whole with
+its note under it. topbar-fit.js now holds every editor's side panes and preview rows to the same
+rule as its bar: no word cut by a clipping ancestor, none outside the window, no sideways scroll.
 
 ## 3. Layout contract (left, right, nothing in the bar)
 
@@ -170,5 +172,6 @@ The editor rides in its app's container, so the changed editors change three app
   without layers, `OrbHost.scene`.
 - The Clock: its self-tests, bake parity and text snapshots unchanged.
 - Old designs: Flights' and News' `bake_check.py` with their fixtures bake to the same bytes.
+- topbar-fit.js: the bar, the panes and the preview rows of every editor at the four widths.
 - Screenshots: Flights and News at 1650, 1366, 1024 and 800 px, light and dark, each level, and the
   Clock, before and after (`/home/greg/scratch/claude/v1916-editors-shots/`).

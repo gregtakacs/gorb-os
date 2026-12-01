@@ -51,6 +51,13 @@ function arg(name, fallback) {
 const RUNTIME = path.resolve(arg('runtime', '') || '');
 const EDITORS = path.resolve(arg('editors', '') || '');
 const ONLY = arg('only', null);
+// vendored-shelf-design §11 (owner 2026-11-30): a closed app (a vendored.json row) is never in
+// orb-web, so its editor cannot be walked here; its pickers are tested where it is built, orb-apps.
+// Only an absent editor of a closed app is skipped, and the skip is said, never silent.
+const CLOSED = new Set(((() => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'apps', 'vendored.json'), 'utf8')).apps || []; }
+  catch (e) { return []; }
+})()).map((a) => a.slug));
 const SHOTS = arg('shots', null);
 if (!RUNTIME || !EDITORS) {
   console.log('usage: library-live.js --runtime <export-runtime dir> --editors <extract-editors dir> [--chrome <path>] [--only <slug>] [--shots <dir>]');
@@ -522,6 +529,10 @@ async function fileInputAccepts(sid) {
   for (const c of WEB_CASES) {
     if (!wanted(c.slug)) continue;
     const names = webNames(c.slug);
+    if (!bySlug[c.slug] && CLOSED.has(c.slug)) {
+      for (const n of names) console.log('SKIP ' + n + ': a closed app, not in orb-web (vendored-shelf-design §11)');
+      continue;
+    }
     if (!bySlug[c.slug]) { for (const n of names) ok(false, n, 'no ' + c.slug + ' editor in the release'); continue; }
     let tab = null; const box = {};
     try { tab = await openEditor(SITE_HOST, '/studio/', c, box); }

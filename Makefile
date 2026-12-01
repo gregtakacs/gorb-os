@@ -45,7 +45,7 @@ BAKE_TAG  := gorb-os-bake:$(BAKE_HASH)
 # projects through a host_clock3 build under /tmp/clock3.*, and --check's label battery
 # runs its gcc output) — the noexec default hits those with EACCES. TMPDIR is pinned to it
 # so every stage of a run shares this one writable dir under the host's uid.
-BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
+BAKE_RUN := docker run --rm -v $(CURDIR):/work -w /work -u $(shell id -u):$(shell id -g) -e HOME=/tmp -e TMPDIR=/tmp -e ORB_CLOSED --tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777
 
 .PHONY: embeds dev check check-sandbox check-host check-apps check-closed hooks check-hub check-editor check-editor-clock check-editor-hub check-editor-parity check-editor-text check-editor-rest check-web check-editor-save-live check-pictures check-runner check-editor-origin check-rename-live check-journal-live check-journal-mutants check-migrations trusted-keys trusted-keys-check vectors rebake bake-image rebake-shelf rebake-shelf-check firmware apps hub sdk dist web runtimes
 

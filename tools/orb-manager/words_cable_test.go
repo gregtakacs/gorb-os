@@ -91,7 +91,7 @@ func TestTheLonelyStreamSpeaksInWords(t *testing.T) {
 		t.Fatal("no refusal streamed")
 	}
 	vars := spoken(t, ev[0], "error", "hub.line.lonely.confirm-word",
-		"erase refused: the request must confirm with the word LONELY — this erases the flash and writes over the orb's firmware, and it takes the fleet row and the name with it")
+		"erase refused: the request must confirm with the word LONELY; this erases the flash and writes over the orb's firmware, and it takes the fleet row and the name with it")
 	if vars["word"] != lonelyConfirmWord {
 		t.Errorf("vars %v", vars)
 	}
@@ -176,10 +176,10 @@ func TestTheWatchReasonsSpeakInWords(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("sendNoJoin sent %v", got)
 	}
-	spoken(t, got[0], "log", "hub.line.watch.setup-mode-not-lease", "it announced setup mode, not a lease — the join did not land")
+	spoken(t, got[0], "log", "hub.line.watch.setup-mode-not-lease", "it announced setup mode, not a lease: the join did not land")
 	res, _ := got[1]["result"].(map[string]any)
 	spoken(t, res, "reason", "hub.line.watch.still-provisioning",
-		"the board says it is still provisioning — the join did not land, and the passphrase is the suspect; the form re-writes it over the cable")
+		"the board says it is still provisioning: the join did not land, and the passphrase is the suspect; the form re-writes it over the cable")
 	if res["mode"] != "no_ip" {
 		t.Errorf("mode %v", res["mode"])
 	}

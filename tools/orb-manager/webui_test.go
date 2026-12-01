@@ -482,7 +482,7 @@ func TestLanResetDialogPins(t *testing.T) {
 	if ic < 0 || ifw < 0 || ist < 0 || !(ic < ifw && ifw < ist) {
 		t.Error("the firmware row belongs to the reset card, between its choices and its state line")
 	}
-	if !strings.Contains(html, "Firmware \u2014 erase the software as well.") {
+	if !strings.Contains(html, "Firmware: erase the software as well.") {
 		t.Error("the firmware row lost its label sentence")
 	}
 }

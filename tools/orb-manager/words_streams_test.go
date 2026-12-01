@@ -90,7 +90,7 @@ func TestTheThemeGateRefusesInWords(t *testing.T) {
 	s, _, _, _ := fakeOrbHub(t)
 	env := decodeEnv(t, postTheme(t, s, "/api/theme/list", themeBody("", "")))
 	if env["code"] != "hub.refuse.no-orb-address-given" ||
-		env["error"] != "no orb address given — enter it on the Manage card first" {
+		env["error"] != "no orb address given: enter it on the Manage card first" {
 		t.Errorf("the no-address refusal reads %v", env)
 	}
 	env = decodeEnv(t, postTheme(t, s, "/api/theme/list", themeBody("10.9.8.7", "")))
@@ -107,7 +107,7 @@ func TestABeatAndADeviceSentenceAreWords(t *testing.T) {
 	var got installStep
 	beat := beatFor(func(st installStep) { got = st }, "theme", refuse("hub.line.theme.waiting-for-the-store"))
 	beat(40*time.Second, 600*time.Second, errors.New("dial tcp: i/o timeout"))
-	want := "waiting for the orb to store the theme — still waiting for the orb: 40s of 600s (it does not answer while it works; that is expected)"
+	want := "waiting for the orb to store the theme; still waiting for the orb: 40s of 600s (it does not answer while it works; that is expected)"
 	if got.Note != want || got.Code != "hub.line.install.still-waiting-silent" || got.Vars["elapsed"] != 40 {
 		t.Errorf("the beat reads %q (%s, %v)", got.Note, got.Code, got.Vars)
 	}
@@ -118,7 +118,7 @@ func TestABeatAndADeviceSentenceAreWords(t *testing.T) {
 	err := plainDeviceErr(errors.New("dial tcp 1.2.3.4:80: connect: connection refused"), 0)
 	st := installStep{Step: "clock", Action: "refused"}.sayErr(refuse("hub.line.install.writing-to-the-card", "name", "clock", "err", errWords(err)))
 	if st.Code != "hub.line.install.writing-to-the-card" ||
-		st.Note != "writing clock to the card: the orb refused the connection — it reboots after a card write, so it may be coming back up" {
+		st.Note != "writing clock to the card: the orb refused the connection: it reboots after a card write, so it may be coming back up" {
 		t.Errorf("a worded device error reads %q (%s)", st.Note, st.Code)
 	}
 	if r, ok := st.Vars["err"].(*hubRefusal); !ok || r.Code != "hub.line.device.refused-the-connection" {
@@ -149,7 +149,7 @@ func TestTheWarmNoteIsWords(t *testing.T) {
 func TestTheUpdateReasonIsNestedWords(t *testing.T) {
 	why := deviceReasonWords(json.RawMessage(`{"error":"same_version"}`))
 	r := refuse("hub.refuse.the-orb-refused-the-update", "why", "rejected", "reason", why)
-	if r.Error() != "the orb refused the update, and nothing changed on it: rejected — the orb already runs that firmware" {
+	if r.Error() != "the orb refused the update, and nothing changed on it: rejected: the orb already runs that firmware" {
 		t.Errorf("the refusal reads %q", r.Error())
 	}
 	b, _ := json.Marshal(r)

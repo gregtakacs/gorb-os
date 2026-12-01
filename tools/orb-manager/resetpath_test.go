@@ -154,7 +154,7 @@ func TestResetDialogSaysOnePath(t *testing.T) {
 			t.Errorf("the reset dialog lost the path line %q", want)
 		}
 	}
-	if n := strings.Count(html, "Firmware —"); n != 1 {
+	if n := strings.Count(html, "Firmware:"); n != 1 {
 		t.Errorf("the reset dialog shows %d Firmware rows, want one", n)
 	}
 	if !strings.Contains(html, `<input type="checkbox" id="rt-firmware" hidden>`) {

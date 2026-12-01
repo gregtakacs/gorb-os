@@ -49,7 +49,7 @@ func TestGlassBusyShowsTheOrbsSentence(t *testing.T) {
 		t.Errorf("the Themes face's reply under a card: %s", rec.Body.String())
 	}
 	// the firmware update reads the OTA door's body
-	if got := deviceReason(json.RawMessage(`{"error":"confirm_busy","stem":null,"detail":"` + sent + `"}`)); got != " — "+want {
+	if got := deviceReason(json.RawMessage(`{"error":"confirm_busy","stem":null,"detail":"` + sent + `"}`)); got != ": "+want {
 		t.Errorf("the firmware update under a card reads %q", got)
 	}
 	// an older orb's bare confirm_busy keeps the hub's own sentence

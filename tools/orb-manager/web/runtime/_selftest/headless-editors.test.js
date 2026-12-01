@@ -189,6 +189,8 @@ const labelled = (f) => S.isControl(f) && !!String(f.label || '').trim();
   ok(/Design/.test(text(low)) && /Panel/.test(text(low)) && /Split/.test(text(low)), 'Render offers Design, Panel and Split to an app without layers');
   ok(by(H.tree, 'div', 'st-phead').length === 1 && /Ink/.test(text(by(H.tree, 'div', 'st-phead')[0])) && /Part/.test(text(by(H.tree, 'div', 'st-phead')[0])),
     'the right pane opens on its head: the part it edits');
+  ok(by(H.tree, 'div', 'st-list').some((x) => /\bst-wrap\b/.test(x.props.className)) && by(H.tree, 'div', 'st-ph').some((x) => /\bst-wrap\b/.test(x.props.className)),
+    'the parts list wraps a long name rather than cutting it');
   ok(!by(by(H.tree, 'header')[0], 'nav')[0] || !by(by(H.tree, 'header')[0], 'nav')[0].kids.length, 'no part tabs in the top bar');
   await press(H, 'Story');
   ok(draws[draws.length - 1].page === 'story', 'a page pressed is the page on the glass');

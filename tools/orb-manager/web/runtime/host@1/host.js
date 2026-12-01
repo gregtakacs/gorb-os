@@ -599,7 +599,8 @@
     // read by S.Fields as fold {fine, wm, toggle}; unused by an app that owns no depth table
     var depthFoldS = u({});
     var depthFold = { fine: !!depthFoldS[0].fine, wm: !!depthFoldS[0].wm,
-      toggle: function (which) { var n = Object.assign({}, depthFoldS[0]); n[which] = !n[which]; depthFoldS[1](n); } };
+      // from the state as it is now, so two folds opened before a render both stay open
+      toggle: function (which) { depthFoldS[1](function (o) { var n = Object.assign({}, o); n[which] = !n[which]; return n; }); } };
     var drafts = R.useRef({}).current, memo = R.useRef({}).current, thumbs = R.useRef({}).current, parts = R.useRef({}).current;
     var clock = R.useRef({ t: 0, dt: 0 }).current, inFlight = R.useRef([]).current;
     var canvasRef = R.useRef(null), stateRef = R.useRef({}), live = R.useRef({});
@@ -1234,7 +1235,7 @@
     var partOf = function (id) { return list(A.parts).filter(function (x) { return x.id === id; })[0] || {}; };
     var lit = items.some(function (i) { return i.id === step; }) ? step : (list(A.parts).filter(function (x) { return list(x.also).indexOf(step) >= 0; })[0] || {}).id || step;
     var eyes = A.eyes !== false;
-    var left = items.length ? h(S.Layers, { title: W('host.parts'),
+    var left = items.length ? h(S.Layers, { title: W('host.parts'), wrap: true,
       // §ED1: Start again on the spine, at the head of the parts list — one door with the bar's
       // overflow item (§3.3), so the same words and the same handler, no second copy of the
       // reset, and the same rule about when it is there: only over a design being edited.

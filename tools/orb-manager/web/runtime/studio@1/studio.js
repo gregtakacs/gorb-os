@@ -1762,13 +1762,15 @@
   S.Layers = function (p) {
     var cap = p.cap || {};
     return h(root.React.Fragment, null,
-      h('div', { className: 'st-ph' }, h('span', { className: 'ui-label' }, p.title || W('studio.layers')),
+      // wrap (v1916-editors): names and the head row's button wrap instead of cutting (owner rule:
+      // nothing hidden); the clock's list keeps its one-line rows until it adopts it
+      h('div', { className: cx('st-ph', p.wrap ? 'st-wrap' : '') }, h('span', { className: 'ui-label' }, p.title || W('studio.layers')),
         // §ED1: the optional control beside the title, and the cap keeps its place at the right
         // (.st-ph>button takes the free space). The clock's parts list and the kit's own layers
         // pane both come through here, so it is the spine: every app's list has this one head row.
         p.start ? h('button', { className: 'ui-ghost st-sm', onClick: p.start.on, title: p.start.title || '' }, p.start.label) : null,
         cap.text ? h('span', { className: 'ui-mono', style: { fontSize: '11px', color: cap.color }, title: cap.tip || '' }, cap.text) : null),
-      h('div', { className: 'st-list' },
+      h('div', { className: cx('st-list', p.wrap ? 'st-wrap' : '') },
         list(p.rows).map(function (r, i) {
           if (r.isHead) return h('div', { key: i, className: 'st-band' }, r.label);
           if (r.isGap) return h('div', { key: i, className: cx('st-gap', r.cls), onDragOver: r.dragOver, onDrop: r.drop, style: { marginLeft: r.indent + 'px' } }, r.label);
@@ -1777,8 +1779,9 @@
             h('span', { className: 'st-ic' }, r.icon),
             h('span', { className: 'st-nm', style: { fontWeight: r.weight } }, r.num ? h('b', { className: 'st-lnum' }, r.num) : null, r.label, r.etag ? h('small', { className: 'st-etag' }, r.etag) : null, h('span', { className: 'st-warn' }, r.warn), h('small', null, r.tag)),
             h('span', { className: 'st-acts' },
-              h('button', { className: 'st-mini', onClick: r.up, title: r.upTip, style: { opacity: r.upOp, visibility: r.arrows } }, '↑'),
-              h('button', { className: 'st-mini', onClick: r.down, title: r.downTip, style: { opacity: r.downOp, visibility: r.arrows } }, '↓'),
+              // a wrapping list gives a row that cannot move its arrows' room back, for its name
+              p.wrap && r.arrows === 'hidden' ? null : h('button', { className: 'st-mini', onClick: r.up, title: r.upTip, style: { opacity: r.upOp, visibility: r.arrows } }, '↑'),
+              p.wrap && r.arrows === 'hidden' ? null : h('button', { className: 'st-mini', onClick: r.down, title: r.downTip, style: { opacity: r.downOp, visibility: r.arrows } }, '↓'),
               h('button', { className: 'st-eye', onClick: r.eyeToggle, title: r.eyeTip, style: { color: r.eyeFg, visibility: r.eyeVis } }, r.eyeIcon)));
         }),
         list(p.warnings).map(function (w, i) { return h('div', { key: 'w' + i, className: 'st-warnrow' }, '⚠ ' + w.text); }),

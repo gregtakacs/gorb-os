@@ -98,6 +98,8 @@ button.st-fit{background:none;border:0;padding:0;cursor:pointer}
 .st-lr.child::before{content:"";position:absolute;left:14px;top:0;bottom:0;border-left:1px solid var(--line-2)}
 .st-ic{width:20px;height:20px;border-radius:var(--r);background:var(--well);border:1px solid var(--line);display:grid;place-items:center;font-size:11px;color:var(--mut)}
 .st-nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st-wrap .st-nm{white-space:normal;overflow:visible;overflow-wrap:break-word;padding:4px 0}
+.st-ph.st-wrap>button{max-width:none;white-space:normal;overflow:visible}
 .st-lnum{font:600 11px var(--mono);color:var(--mut);margin-right:5px}
 .st-nm small{color:var(--dim);margin-left:6px;font-size:11px}
 .st-nm .st-warn{color:var(--warn);font-size:inherit}

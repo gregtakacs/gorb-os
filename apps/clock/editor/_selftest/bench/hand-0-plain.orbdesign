@@ -2,7 +2,7 @@
  "format": "wc-design",
  "schema": 6,
  "app": "clock",
- "appVersion": "v1.9.14",
+ "appVersion": "v1.9.16",
  "dial": "skeleton",
  "design": {
   "comps": [

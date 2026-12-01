@@ -548,6 +548,14 @@ def main():
     print("stacks: main %d B (%d for the rung), guest %d B (%d held to); engine on the %s stack"
           % (MAIN_STACK, main_budget, GUEST_STACK, guest_budget,
              "guest" if ENGINE_ON_GUEST else "ladder's (main)"))
+    import vendored_apps  # noqa: E402  (ORB_CLOSED's one answer)
+    if vendored_apps.closed_absent():
+        # CI builds with the closed apps out (vendored-shelf-design §11): this suite boots the real
+        # six-app shelf, closed apps and their true sizes included, so it runs where they are
+        # present (every local make check) and says so here rather than booting stand-ins.
+        print("SKIP host_code_boot_test: ORB_CLOSED=absent, the closed apps are not built here; "
+              "the six-app boot runs where they are (make check with the closed builds)")
+        return
     shelf_clock = os.path.join(SHELF, "clock.orbapp")
     others = [os.path.join(SHELF, a + ".orbapp")
               for a in ("color_picker", "flights", "pomodoro", "radar", "weather")]

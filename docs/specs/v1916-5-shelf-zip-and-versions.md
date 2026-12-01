@@ -27,7 +27,7 @@ newest published release (today v1.8.3, which predates the release flow and is r
 
 ## Files owned
 
-- modify: `tools/orb-manager/packaging/orb-shelf.py`, `tools/host_orb_shelf_test.py`
+- modify: `tools/orb-manager/packaging/orb-shelf.py`, `tools/host_orb_shelf_test.py` (the worn-first order reads `tools/rebake_shelf.py`, which you do not modify)
 - modify: `tools/orb-manager/packaging/orb-web.sh`
 - modify: `tools/release_assets_check.py`, `tools/host_release_assets_test.py`
 - modify: `tools/check_app_versions.py`, `tools/host_check_app_versions_test.py`
@@ -50,6 +50,21 @@ newest published release (today v1.8.3, which predates the release flow and is r
    header slug) or a closed theme file: `{member}: a closed app's file; orb-shelf carries only the
    default apps and their themes`. The docstring's "seven ... and the six" becomes the default
    apps and their themes (the count is not hard-coded).
+1b. **The worn theme comes first** (site lead's review, 2026-11-30: the site wears the first
+   theme of an app it reads). Today `orb-shelf.py` orders themes by file name, so a new clock
+   theme sorting before `skeleton.orbtheme` would become the site's worn clock theme. The ONE
+   source of each default app's worn theme is `tools/rebake_shelf.py` `DEFAULTS` (import it; do
+   not copy the table): an entry that is a string is the worn theme; an entry that is a list
+   (the shape branch v1916-themes lands) has the worn theme FIRST. Order, in both the zip's member
+   list and `shelf.json`'s `themes` array: `shelf.json` first, then the apps by name as today,
+   then for each default app in slug order its worn theme followed by that app's other themes by
+   name, then any remaining theme by name. The pack stays reproducible (same files, same bytes).
+   `--check` refuses a zip whose first theme of a default app is not that app's worn theme
+   (`{app}'s first theme is {got}; its worn theme {want} must come first`).
+   Test: a fixture with `skeleton.orbtheme` and `aaa-clock.orbtheme` (both clock themes) packs
+   `skeleton.orbtheme` before `aaa-clock.orbtheme`; the same with `clock-phase.orbtheme`; a
+   hand-made zip with `aaa-clock.orbtheme` first is refused by `--check`; DEFAULTS read in both
+   the string and the list shape.
 2. **orb-web.sh** copies only the non-closed `.orbapp` files into `apps/` (read the closed slugs
    with one `python3 -c` over `apps/vendored.json`, or a small helper flag of orb-shelf.py; no new
    dependency). Its header comment says `apps/` is the default apps. `make web` still builds and
@@ -108,6 +123,8 @@ newest published release (today v1.8.3, which predates the release flow and is r
 3. `ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox 2>&1 | tail -3` → green apart from its named skips.
 
 ## Out of scope
+
+- The site path's firmware seed (a separate slice, v1916-seed).
 
 - The workflows (step 6) and RELEASING.md (the lead writes it).
 - orb-runtimes.py (it carries no app).

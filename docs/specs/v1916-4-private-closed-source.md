@@ -134,6 +134,7 @@ fake, and asset bytes behind a 302 to a second path that records the request hea
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix. The full gate takes about 25 minutes: never poll it with sleeps, and never run it more than the verify needs.
 - `/home/greg/scratch/claude/v1916/closed-mirror` holds the current closed builds under their
   mirror names (read-only in your sandbox). It is how every verify here gets them; never copy
   those files into a tracked path.

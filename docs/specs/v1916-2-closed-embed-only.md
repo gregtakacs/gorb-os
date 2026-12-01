@@ -171,6 +171,7 @@ the user library as today (the closed ones never are).
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix. The full gate takes about 25 minutes: never poll it with sleeps, and never run it more than the verify needs.
 - Ledger semantics are the seed's own: an empty hash means "the owner's"; never delete a file
   whose bytes are not the bytes the hub wrote.
 - Words: every user-facing string in `web/words.en.js`; no em dash in any string or comment you

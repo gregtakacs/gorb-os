@@ -8,7 +8,7 @@
     "/home/greg/scratch/claude/v1916/closed-mirror"
   ],
   "retries": 2,
-  "timeout": 5400,
+  "timeout": 9000,
   "worker": "auto",
   "steps": [
     {

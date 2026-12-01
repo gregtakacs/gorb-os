@@ -115,6 +115,7 @@ newest published release (today v1.8.3, which predates the release flow and is r
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix. The full gate takes about 25 minutes: never poll it with sleeps, and never run it more than the verify needs.
 - `FLOW_FROM` stays `(1, 9, 14)`: the release flow did start at v1.9.14's tag even though it was
   never published.
 - No em dash in anything you write.

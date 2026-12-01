@@ -187,6 +187,7 @@ waits for the shelf's artifact right before that step.
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix. The full gate takes about 25 minutes: never poll it with sleeps, and never run it more than the verify needs.
 - Values reach scripts through `env`, never as `${{ }}` inside `run:` (check_workflows refuses it).
 - The `closed-unsigned` and `signed-embeds` artifacts are the only places a closed build sits on
   a run page; keep both at one day and say why in a comment.

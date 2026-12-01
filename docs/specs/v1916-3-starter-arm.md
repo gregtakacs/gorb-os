@@ -150,6 +150,7 @@ themes. The arm still runs only on a fresh slate, so it never refills an orb its
 
 ## Notes
 
+- While you work, run only this step's own tests; run the verify command once at the end of the round, and again only after a fix. The full gate takes about 25 minutes: never poll it with sleeps, and never run it more than the verify needs.
 - Do not weaken any existing installflow test; tests that pinned "only the clock" on the
   automatic arm are updated to the starter set, with the reason in the test's comment.
 - No em dash anywhere you write.

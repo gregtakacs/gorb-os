@@ -252,7 +252,7 @@
     // reads 'plate keyframe bank: 8 of 8 frames at 4 fps, ...'. Assert the download it is:
     // a completed .orbtheme named by its card stem. The carrier itself is priced off the
     // bytes below, where it is a number rather than a phrase.
-    ok('the status names a completed .orbtheme bake', /^Downloaded \S+\.orbtheme — /.test(st), st.slice(0, 90));
+    ok('the status names a completed .orbtheme bake', /^Downloaded \S+\.orbtheme: /.test(st), st.slice(0, 90));
     if (!blob) { say('RESULT: FAIL — ' + fails + ' check(s)'); document.title = 'FAIL'; return; }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let w = null, wErr = null;

@@ -270,6 +270,10 @@ for (const id of Object.keys(orig)) D[id] = orig[id];
   ok(Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.casts-a-shadow')) && Object.keys(DA.seen).some((p) => DA.seen[p].has('clock.copy-look-hands')), 'E1: the depth walk drew a hand\u2019s own shadow and its Copy this look to\u2026 rows');
   const E1W = Object.keys(WD).filter((k) => /^clock\.(copied-look|copy-|moves|lume-own|shadow|casts-a-shadow|hand-shadow-note|all-hands|drop-|snap-|timing-motion-on-hands)/.test(k));
   ok(E1W.length >= 30 && E1W.every((k) => !/\u2014/.test((WD[k].text || '') + (WD[k].hint || ''))), 'E1-E3: the new words carry no em dash (' + E1W.length + ')', E1W.filter((k) => /\u2014/.test((WD[k].text || '') + (WD[k].hint || ''))).join(','));
+  // v1.9.16 (owner): no clock word at all carries an em dash, a plural's forms and a hint included
+  const said = (v) => (v == null ? '' : typeof v === 'object' ? Object.values(v).map(said).join(' ') : String(v));
+  const dashed = Object.keys(WD).filter((k) => /\u2014/.test(said(WD[k].text) + ' ' + said(WD[k].hint)));
+  ok(Object.keys(WD).length > 1000 && !dashed.length, 'no clock word carries an em dash (' + Object.keys(WD).length + ' words)', dashed.slice(0, 6).join(', '));
 }
 
 console.log(fails ? 'RESULT: FAIL — ' + fails + ' of ' + checked + ' checks' : 'all green (' + checked + ' checks)');

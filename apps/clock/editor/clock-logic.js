@@ -1604,7 +1604,7 @@ class Component extends DCLogic {
       }
       const rate = this.sndBeatOf(lp, SR), want = this.sndRate();
       if (!want.sweep && rate !== want.rate)
-        throw clockRefusal('clock.the-recording-beats-rate-times-a', { rate: rate, ratex: want.rate }, 'the recording beats ' + rate + ' times a second and the seconds hand steps ' + want.rate + ' — the sound would walk off the hand');
+        throw clockRefusal('clock.the-recording-beats-rate-times-a', { rate: rate, ratex: want.rate }, 'the recording beats ' + rate + ' times a second and the seconds hand steps ' + want.rate + ', so the sound would walk off the hand');
       let first = 0, pk = 0;
       for (const v of lp) pk = Math.max(pk, Math.abs(v));
       while (first < lp.length && Math.abs(lp[first]) < pk * 0.3) first++;

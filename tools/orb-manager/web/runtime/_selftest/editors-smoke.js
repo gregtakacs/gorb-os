@@ -92,7 +92,8 @@ const PROBE = "(function(){var e=[];function p(m){if(e.length<40)e.push(String(m
   // the editors open on the four ways to start (host@1); New goes straight to editing, then
   // the Render step is where a send's words live, so walk there before the dump
   + "function start(){var c=document.querySelectorAll('button.st-choice');"
-  + "for(var i=0;i<c.length;i++){var b=c[i].getElementsByTagName('b')[0];if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}return false;}"
+  + "for(var i=0;i<c.length;i++){var b=c[i].getElementsByTagName('b')[0];if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}"
+  + "var r=document.querySelector('.st-starts > :first-child');if(r){r.click();return true;}return false;}"
   // an editor whose list navigates (nav 'list', clock-bench-phase1 §5.2) reaches Render from the
   // list's last row (N1, v1.9.4: the Go to menu is gone); one without keeps the step tabs
   + "function toRender(){var b=document.querySelectorAll('.st-steps button');"

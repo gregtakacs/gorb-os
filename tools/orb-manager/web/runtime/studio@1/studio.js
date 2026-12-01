@@ -252,7 +252,7 @@
     var redo = p.redo ? h('button', { key: 'redo', className: 'ui-ghost st-sm', onClick: p.redo.on, title: p.redo.tip, style: { opacity: p.redo.op } }, '↷') : null;
     var extra = list(p.extra).map(function (x, i) { return h('button', { key: 'x' + i, className: 'ui-ghost st-sm', onClick: x.on, title: x.title || '' }, x.label); });
     // the journal's word on unsaved work (clock-bench-phase1 §3.6): pressing a failing one retries
-    var saved = p.saved ? h('button', { key: 'saved', className: 'ui-ghost st-sm st-saved', onClick: p.saved.on || undefined, title: p.saved.text + (p.saved.tip ? ' — ' + p.saved.tip : ''), 'aria-live': 'polite',
+    var saved = p.saved ? h('button', { key: 'saved', className: 'ui-ghost st-sm st-saved', onClick: p.saved.on || undefined, title: p.saved.tip ? W('studio.saved-tip', { text: p.saved.text, tip: p.saved.tip }) : p.saved.text, 'aria-live': 'polite',
       style: { color: p.saved.warn ? 'var(--warn)' : 'var(--mut)', maxWidth: '24em', overflow: 'hidden', textOverflow: 'ellipsis' } }, p.saved.text) : null;
     var fitB = fit ? h(FitButton, { key: 'fit', fit: fit }) : null, theme = h(S.ThemeSwitch, { key: 'theme' });
     // K3 (v1.9.4): the main act's secondary (the hub's Download beside its Send)

@@ -344,14 +344,34 @@ function evalIn(sid, expression) {
 const J = (v) => JSON.stringify(v);
 const EX_NEW = "(function(){var c=document.querySelectorAll('button.st-choice');"
   + "for(var i=0;i<c.length;i++){var b=c[i].getElementsByTagName('b')[0];"
-  + "if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}return false;})()";
+  + "if(b&&(b.textContent||'').trim()==='New'){c[i].click();return true;}}"
+  + "var r=document.querySelector('.st-starts > :first-child');if(r){r.click();return true;}return false;})()";
+// The way into a pane: an app with step tabs of its own presses the tab; an app whose list
+// navigates (clock and flights: A.nav === 'list', N1 v1.9.4) has no step tabs at all, so the
+// press is its left list's row — a part's row, or the Render entry the kit hangs at the
+// bottom of every app's list (studio.js's .st-lrender, the only way into Save since N1).
 const exStep = (label) => "(function(){var b=[].slice.call(document.querySelectorAll('.st-steps button'))"
   + ".find(function(x){return (x.textContent||'').trim()===" + J(label) + ";});"
-  + "if(!b)return false;b.click();return true;})()";
-const exChip = (label) => "(function(){var b=[].slice.call(document.querySelectorAll('button'))"
+  + "if(b){b.click();return true;}"
+  + "var r=[].slice.call(document.querySelectorAll('.st-lr'))"
+  + ".find(function(x){var n=x.querySelector('.st-nm');"
+  + "return n && n.firstChild ? (n.firstChild.textContent||'').trim()===" + J(label) + " : false;});"
+  + "if(r){r.click();return true;}"
+  + "var g=[].slice.call(document.querySelectorAll('button.st-lrender'))"
+  + ".find(function(x){var n=x.querySelector('b');"
+  + "return n && (n.textContent||'').trim()===" + J(label) + ";});"
+  + "if(g){g.click();return true;}return false;})()";
+// Something on the row's way: the studio keeps deep controls out of sight until asked, so the
+// press is a depth drawer's header (the dial's three Image rows ride in the Watchmaker one, the
+// depth table's doing) or, where an app hides a row behind a chip, that chip. A drawer only
+// reads as open once the header says aria-expanded, which is what the wait loop turns on.
+const exOpen = (label) => "(function(){var b=[].slice.call(document.querySelectorAll('.st-dhead'))"
+  + ".find(function(x){return (x.textContent||'').trim().indexOf(" + J(label) + ")===0;});"
+  + "if(b){if(b.getAttribute('aria-expanded')==='true')return true;b.click();return false;}"
+  + "var c=[].slice.call(document.querySelectorAll('button'))"
   + ".filter(function(x){return !x.closest('.st-steps');})"
   + ".find(function(x){return (x.textContent||'').trim()===" + J(label) + ";});"
-  + "if(!b)return false;b.click();return true;})()";
+  + "if(!c)return false;c.click();return true;})()";
 // a row whose pick is too long for chips is a <select> (studio.js's Ch): choose the option by
 // its label, the way a person does, and let React's own change handler take it.
 const exSelect = (rowLabel, optionText) => "(function(){var r=[].slice.call(document.querySelectorAll('.st-row'))"
@@ -442,10 +462,10 @@ function analyseSave(rec) {
 }
 
 // how each editor shows a picture or sound picker: the step tab to press, plus whatever the
-// row hides behind — a chip to press (clock's skeleton dial wants `Put the dial back`) or a
-// pick-list option (flights' planes row: Family → Your own).
+// row hides behind — a drawer to open (clock's three dial Image rows ride in its Watchmaker
+// one) or a pick-list option (flights' planes row: Family → Your own).
 const WEB_CASES = [
-  { slug: 'clock', step: 'Dial', chips: ['Put the dial back'], gate: 'lib' },
+  { slug: 'clock', step: 'Dial', opens: ['Watchmaker'], gate: 'lib' },
   { slug: 'flights', step: 'Planes', selects: [['Family', 'Your own']], gate: 'lib' },
   { slug: 'weather', step: 'Ground', gate: 'lib' },
   { slug: 'pomodoro', step: 'Chimes', gate: 'lib' },
@@ -453,9 +473,9 @@ const WEB_CASES = [
 // the same clock row under an Orb Manager: linked it shows the file input AND the button,
 // and with no host description at all it is exactly the row this editor has always drawn.
 const HUB_CASES = [
-  { slug: 'clock', step: 'Dial', chips: ['Put the dial back'], gate: 'file',
+  { slug: 'clock', step: 'Dial', opens: ['Watchmaker'], gate: 'file',
     name: 'a linked Orb Manager shows both: clock', host: HUB_LINKED, libWant: true },
-  { slug: 'clock', step: 'Dial', chips: ['Put the dial back'], gate: 'file',
+  { slug: 'clock', step: 'Dial', opens: ['Watchmaker'], gate: 'file',
     name: 'an unlinked Orb Manager is unchanged: clock', host: undefined, libWant: false },
 ];
 
@@ -468,7 +488,7 @@ async function openEditor(host, base, c, box) {
   if (box) box.tab = tab;
   await waitFor(c.slug + "'s start sheet", 60000, async () => await evalIn(tab.sid, EX_NEW) === true);
   await waitFor(c.slug + "'s step tab " + c.step, 30000, async () => await evalIn(tab.sid, exStep(c.step)) === true);
-  for (const chip of c.chips || []) await waitFor(c.slug + "'s chip " + chip, 30000, async () => await evalIn(tab.sid, exChip(chip)) === true);
+  for (const open of c.opens || []) await waitFor(c.slug + "'s " + open + ' opened', 30000, async () => await evalIn(tab.sid, exOpen(open)) === true);
   for (const [row, option] of c.selects || []) {
     const why = await waitFor(c.slug + "'s " + row + ' = ' + option, 30000,
       async () => { const r = await evalIn(tab.sid, exSelect(row, option)); return r === true ? true : String(r); });

@@ -10,15 +10,21 @@
 //
 // It builds the hub and the bench fake orb from the tree (go), seeds the clock on the app shelf,
 // Skeleton on the theme shelf and a library draft, adopts the fake orb, and drives the page over
-// CDP through the manage view, the Add by IP dialog, the orb's six faces (Location, Wi-Fi,
-// Firmware, Apps, Themes, Pairing) and their dialogs (Reset, Flash firmware, New API key,
-// Forget). A preload records every text the page shows: each text node and each title,
+// CDP through the manage view, the Add by IP dialog, the orb's four faces (Orb settings,
+// Firmware, Apps, Themes) and their dialogs (Reset, Flash firmware), waiting for a face whose
+// card line repaints as its reads land to finish reading, and then to hold still, before the
+// next look. The Location, Wi-Fi
+// and Pairing faces are gone from the hub (7cb2a755: the orb serves its own settings page), so
+// their words are the orb's page's, not this file's. A preload records every text the page shows:
+// each text node and each title,
 // placeholder, aria-label and alt as it lands in the document (parsed, appended or set later,
 // hidden dialogs included), every textContent the code sets, and what alert/confirm/prompt are
 // given. Whitespace is collapsed as the browser draws it; the hub's and the fake orb's ports read
 // as <ctl>, <ed> and <orb>, and a release's build stamp (v1.8.4+45363e9) as v1.8.4+<build>: the
 // seeds and the built-in firmware are the tree's, and a repack changes the stamp, not a word;
 // an age in seconds (a tile's "22s") reads as <n>s, since how long the tour took is not a word.
+// The tree's version (v1.9.15) reads as v<ver>, and a firmware image's byte counts and sha256 as
+// <n> B and <sha>: a version bump or a rebuild changes those, not a word.
 // Exits 0 only when nothing was lost and nothing is new.
 'use strict';
 const fs = require('fs');
@@ -206,12 +212,72 @@ async function tour(bin, ports, dirs, n) {
       await cdp.send('Emulation.clearDeviceMetricsOverride', {}, s);
       return fit.pressed;
     };
-    for (const tab of ['orb', 'wifi', 'fw', 'apps', 'themes', 'pair']) {
+    // The Themes face is the one card line that lands in stages: the placeholder index.html
+    // ships, the read's own "reading…" line, the read-ahead's "{line} · reading ahead 1 of 3…",
+    // and the finished sentence, which then grows the hub library's count. A tour that looks at
+    // the wrong moment writes the same words down twice over and reads the difference back as a
+    // lost text and a new one — and a face clicked before the orb's pane is wired never answers
+    // at all, which reads as two lost texts. So: read the placeholder first, press the face, and
+    // press it again unless the line ends by answering something (no ellipsis, not the
+    // placeholder), with the read's own spin marker gone and the words held still.
+    const THEMES_LINE = '#mn-themestate';
+    // index.html ships this in the span, and app.js writes it again while the read is open;
+    // neither is the hub's answer, so neither ends a tour.
+    const THEMES_NOT_YET = ['Themes load when this tab first opens.', 'reading which apps on this orb can take themes…'];
+    const themesLine = () => ev('(document.querySelector(' + JSON.stringify(THEMES_LINE) + ')||{}).textContent||""');
+    // the finished line is the one that names the answer: "3 themes for clock — …", which is
+    // the only Themes state with a dash in it and no ellipsis at the end.
+    const themesAnswer = (raw) => {
+      const s = String(raw || '').replace(/\s+/g, ' ').trim();
+      return !!s && s.indexOf('\u2014') > 0 && !/\u2026$/.test(s) && THEMES_NOT_YET.indexOf(s) < 0;
+    };
+    const themesAnswered = async () => {
+      for (let pass = 0; pass < 4; pass++) {
+        await click('#orb-tabs [data-tab="themes"]');
+        try {
+          await waitFor('the Themes face to paint', 20000, () => ev('!!document.querySelector("#mn-themes li")').catch(() => null));
+          await waitFor('the Themes read to finish', 30000, () => ev('!document.querySelector(' + JSON.stringify(THEMES_LINE) + '.spin-wait)').catch(() => null));
+          await waitFor('the Themes line to answer', 30000, async () => themesAnswer(await themesLine()));
+          // the read-ahead ends by counting what the hub library holds, and that count is the
+          // line the baseline keeps, so a tour that moves on without it reads a lost text.
+          await waitFor('the Themes line to count the hub library', 30000, async () => /in the hub library/.test(String(await themesLine())));
+        } catch (e) { /* the pass below is the answer to a face that never painted */ }
+        if (await settled(THEMES_LINE, 1500, 20000)) {
+          const t = await themesLine();
+          if (themesAnswer(t) && /in the hub library/.test(String(t))) return true;
+        }
+        await sleep(1200);
+      }
+      return false;
+    };
+    const settled = async (sel, gap, max) => {
+      const t0 = Date.now();
+      let last = '', same = 0;
+      for (;;) {
+        const t = String(await ev('(document.querySelector(' + JSON.stringify(sel) + ')||{}).textContent||""'));
+        same = t === last ? same + 200 : 0;
+        last = t;
+        if (t.trim() && same >= gap) return true;
+        if (Date.now() - t0 > max) return false;
+        await sleep(200);
+      }
+    };
+    // the hub's four faces, as today's index.html lists them. The Location, Wi-Fi and Pairing
+    // faces left for the orb's own page (7cb2a755), so their words are the orb's, not the hub's.
+    for (const tab of ['settings', 'fw', 'apps', 'themes']) {
       await step('tab-' + tab, () => click('#orb-tabs [data-tab="' + tab + '"]'), 4000);
       if (tab === 'apps' && n === 1) await pressesFit();
+      // Themes face answers in stages (apps count, then the wear/SD/wearOS answer,
+      // then free space), and the panel is only wired a beat after a click lands.
+      // Read its line only once the answer has actually arrived: themesAnswered
+      // re-presses the tab until it does.
+      if (tab === 'themes') {
+        await step('themes-settled', themesAnswered, 1500);
+        // A Themes face that never answered is not the hub's words having drifted, it is a tour
+        // that stopped reading them: say so instead of reporting the difference as drift.
+        if (!steps.some((x) => x === 'themes-settled:true')) throw new Error('the Themes face never answered in four presses');
+      }
     }
-    await step('pair-newkey', () => click('#pr-newkey'));
-    await step('pair-newkey-cancel', () => click('#pk-cancel'), 500);
     await step('fw-tab', () => click('#orb-tabs [data-tab="fw"]'), 2000);
     await step('reset-dialog', () => click('#mn-resetbtn'));
     await step('reset-cancel', () => click('#rt-cancel'), 500);
@@ -221,7 +287,8 @@ async function tour(bin, ports, dirs, n) {
     await ev('window.__hubTextWalk()');
     const text = await ev('Object.keys(window.__HUBTEXT)');
     const norm = (x) => x.split(String(ports.ctl)).join('<ctl>').split(String(ports.ed)).join('<ed>').split(String(ports.orb)).join('<orb>')
-      .replace(/(v\d+\.\d+\.\d+)\+[0-9a-f]{7,}/g, '$1+<build>').replace(/(^|[\s·(])\d+s\b/g, '$1<n>s');
+      .replace(/(v\d+\.\d+\.\d+)\+[0-9a-f]{7,}/g, '$1+<build>').replace(/(^|[\s·(])\d+s\b/g, '$1<n>s')
+      .replace(/\bv\d+\.\d+\.\d+\b/g, 'v<ver>').replace(/\(\d+ B\)/g, '(<n> B)').replace(/\bsha256 [0-9a-f]{8,}/g, 'sha256 <sha>');
     return { text: new Set(text.map(norm)), steps, fit };
   } finally {
     if (cdp) cdp.close();

@@ -292,6 +292,7 @@
   "studio.building-the-theme": { "text": "Building the theme…" },
   "studio.replace-on-the-card": { "text": "Replace on the card" },
   "studio.not-baked-why": { "text": "Not baked: {why}" },
+  "studio.saved-tip": { "text": "{text} · {tip}" },
   "studio.all-ways-to-start": { "text": "← All ways to start" },
   "studio.opening-your-library": { "text": "Opening your library…" },
   "studio.theme-unsent-changes": { "text": "theme · unsent changes" },

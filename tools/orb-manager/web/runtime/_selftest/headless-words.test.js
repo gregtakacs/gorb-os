@@ -258,10 +258,7 @@ D['words:demo@pl'] = {
       n++;
       if (!e.code) { off.push(k + ': no code: ' + e.message); continue; }
       seen.add(e.code);
-      // v1.9.16: the words lost their em dashes before the baker's own English did (a later slice);
-      // until then a message that still carries one is compared with its dash and the punctuation that replaced it set aside
-      const loose = (t) => t.replace(/\s*[\u2014:;,]\s*/g, ' ');
-      if (/\u2014/.test(e.message) ? loose(Wk.error(e)) !== loose(e.message) : Wk.error(e) !== e.message) off.push(k + ': ' + e.code + ' reads "' + Wk.error(e) + '"');
+      if (Wk.error(e) !== e.message) off.push(k + ': ' + e.code + ' reads "' + Wk.error(e) + '"');
     }
   }
   ok(n >= 20 && seen.size >= 5 && !off.length, 'a provoked baker refusal carries its code and reads in words as its message (' + n + ' refusals, ' + seen.size + ' codes)', off.slice(0, 4).join(' | '));
@@ -275,14 +272,18 @@ D['words:demo@pl'] = {
     const sandbox = { window: {} };
     vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox);
     const bag = sandbox.window.OrbData;
-    const out = []; let n = 0;
-    Object.keys(bag).forEach((b) => Object.keys(bag[b]).forEach((k) => { n++; const e = bag[b][k]; if (/\u2014/.test(said(e.text) + ' ' + said(e.hint) + ' ' + said(e.web))) out.push(k); }));
-    return { n, out };
+    const out = []; let n = 0, held = 0;
+    Object.keys(bag).forEach((b) => Object.keys(bag[b]).forEach((k) => {
+      // the baker's refusals keep their em dashes until the baker slice moves its own English to
+      // these words (owner 2026-12-01): they must equal the baker's messages byte for byte above
+      if (/^baker\./.test(k)) { held++; return; }
+      n++; const e = bag[b][k]; if (/\u2014/.test(said(e.text) + ' ' + said(e.hint) + ' ' + said(e.web))) out.push(k); }));
+    return { n, out, held };
   };
   const hubW = dashedIn(path.join(__dirname, '..', '..', 'words.en.js'));
   ok(hubW.n > 500 && !hubW.out.length, 'no Orb Manager word carries an em dash (' + hubW.n + ' words)', hubW.out.slice(0, 6).join(', '));
   const kitW = dashedIn(path.join(__dirname, '..', 'studio@1', 'words.en.js'));
-  ok(kitW.n > 300 && !kitW.out.length, 'no editor kit word carries an em dash (' + kitW.n + ' words)', kitW.out.slice(0, 6).join(', '));
+  ok(kitW.n > 200 && !kitW.out.length, 'no editor kit word carries an em dash (' + kitW.n + ' words; ' + kitW.held + ' baker.* refusals held for the baker slice)', kitW.out.slice(0, 6).join(', '));
 }
 
 console.log(fails ? 'FAIL ' + fails + ' of ' + checked : 'all green (' + checked + ' checks)');

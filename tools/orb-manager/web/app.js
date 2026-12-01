@@ -3091,7 +3091,8 @@ function applyFound(d) {
   if (lanN) parts.push(W("hub.fleet.lann-by-lan", { lann: lanN }));
   if (onCable) parts.push(W("hub.fleet.oncable-on-cable", { oncable: onCable }));
   const head = !d.listening ? W("hub.fleet.no-lan-listener-error", { error: d.error || W("hub.fleet.unknown-reason") })
-    : orbs.length ? W("hub.fleet.n-orbs-parts-beat", { n: orbs.length, parts: parts.join(" + "), beat: beat })
+    : orbs.length ? (parts.length ? W("hub.fleet.n-orbs-parts-beat", { n: orbs.length, parts: parts.join(" + "), beat: beat })
+      : W("hub.fleet.n-orbs-beat", { n: orbs.length, beat: beat }))
     : unproven ? W("hub.fleet.n-boards-on-a-cable-silent", { n: unproven })
     : W("hub.fleet.no-orb-seen-none-announced-and-none");
   state.textContent = head + (d.cableError ? "  \u00b7  " + W("hub.fleet.port-list-failed-error", { error: d.cableError }) : "");

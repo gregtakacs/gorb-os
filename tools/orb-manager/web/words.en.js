@@ -843,6 +843,7 @@
   "hub.fleet.no-lan-listener-error": { "text": "✗ no LAN listener: {error}" },
   "hub.fleet.unknown-reason": { "text": "unknown reason" },
   "hub.fleet.n-orbs-parts-beat": { "text": {"one": "{n} orb: {parts} ({beat})", "other": "{n} orbs: {parts} ({beat})"} },
+  "hub.fleet.n-orbs-beat": { "text": {"one": "{n} orb ({beat})", "other": "{n} orbs ({beat})"} },
   "hub.fleet.n-boards-on-a-cable-silent": { "text": {"one": "{n} board on a cable, silent when asked: none announced, and none proven an orb", "other": "{n} boards on a cable, silent when asked: none announced, and none proven an orb"} },
   "hub.fleet.no-orb-seen-none-announced-and-none": { "text": "no orb seen: none announced, and none on a cable" },
   "hub.fleet.port-list-failed-error": { "text": "port list failed: {error}" },

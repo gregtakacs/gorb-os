@@ -493,8 +493,11 @@ const server = http.createServer((req, res) => {
 function openChrome(url) {
   return new Promise((resolve) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orb-runner-'));
+    // a day of virtual time: the real --timeout above is what bounds a run. A motion strip
+    // encodes off the page's thread while the recorder's timer ticks, and every tick spends
+    // virtual time (a 30-frame scene spent about a million ms, too close to an hour's budget)
     const args = ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
-      '--user-data-dir=' + dir, '--virtual-time-budget=3600000', '--dump-dom', url];
+      '--user-data-dir=' + dir, '--virtual-time-budget=86400000', '--dump-dom', url];
     // its own process group, so a kill takes the renderers and helpers too: killed alone, the
     // browser left them writing into the profile (and running) after it was gone
     const group = process.platform !== 'win32';

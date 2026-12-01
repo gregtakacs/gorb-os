@@ -96,12 +96,16 @@ the app draws asynchronously, and hands back each frame's RGBA (466 × 466). No 
 beyond its `draw`, so every app with pages records the same way, and the Clock (one page) is the
 degenerate scene of one step.
 
-**The recorder hook.** `theme@1/motion.js`'s `stripRecorder` takes `layersFor(date, gearFrame)`
-and records a fixed-rate strip; per-frame `holds` are being added on `v1916-shelf` and have not
-landed (`git diff main...v1916-shelf -- …/motion.js` is empty on 2026-11-30). When they land, a
-host app's strip is `OrbHost.scene(H.sceneOf(A, d))` read as frames with `hold` as each frame's
-hold: the recorder calls the scene, it never calls an app. Until then the hook is this API and its
-test (headless-host.test.js: a two-page app's scene draws each page at its time, through Panel).
+**The recorder hook (built on `v1916-scenes`, 2026-12-01).** An app scripts the motion its designs
+record with `scene(d)`: steps `[{page, t, hold, view}]`, where `view` is the scene's own view keys
+over the views' first options (a made-up story set, a cursor, a time) and `t` defaults to the holds
+before it. `H.sceneFor(A, d)` makes the steps safe (2 to 48, each hold 40 to 5000 ms, or no scene),
+and the editor's motion (`host.motion`, the one a save and the rebake runner call) records it:
+`OrbHost.scene(steps, {render: 'layers', record: true})` draws every frame through the app's own
+`draw`, and theme@1's `stripRecorder` blends each frame's layers through Panel and keeps the strip
+with `holds`. A recorded frame never wears the author's own view, hidden parts, step pick or the
+orb's places (a strip is public), keeps its own memo, and gets `dt` as the time since the frame
+before. An app with its own recorder (`A.motion`, the Clock) keeps it. In turn stays `H.sceneOf`.
 
 ### K5. The right pane's head (studio@1 `S.PaneHead`)
 

@@ -43,6 +43,10 @@
  *     paceBy: [viewKey | {key, with, label}],   // optional: the views whose options change what
  *                                    // moves; Render lists the estimated frame rate of each option,
  *                                    // the other views as on the glass but for `with` ({show: 'now'})
+ *     scene(d),                      // optional: the motion the editor records beside a bake, as
+ *                                    // steps [{page, t, hold, view}] (H.sceneFor): what each frame
+ *                                    // shows (`view`, over the views' first options), at what time
+ *                                    // (t, ms of the frame clock) and how long it is held (ms)
  *     layers: true,                  // optional: draw splits into 'under' and 'live', so the host
  *                                    // offers Panel and Split (the orb's blend) beside Design
  *     setup(c),                      // optional, once: c {say, orb, env(patch)} loads what draw needs
@@ -225,19 +229,44 @@
     if (!P.pageKey || !P.pages.length) return [{ page: null, t: 0, hold: H.HOLD_MS }];
     return P.pages.map(function (o) { var s = { page: o[0], t: t, hold: H.holdOf(A, o[0]) }; t += s.hold; return s; });
   };
-  /* Panel and Split over a frame already drawn on x (K2): a layered app's still layers as the
-   * bake stores them with its moving ones blended over them the way the orb blends them; an app
-   * without layers is a still, the whole frame through the panel path. drawerOf(layer) answers a
-   * function drawing that layer on a context. */
-  H.panelOver = function (A, x, drawerOf, o) {
+  /* The recorded scene (motion-preview-design.md, "Every app records its motion"): the steps an
+   * app scripts with scene(d), each [{page, t, hold, view}], made safe. A step's page is a value
+   * of the page view (or null), its view the scene's own view keys over the views' first options
+   * (a made-up story, a time, a cursor), its hold the ms the strip holds the frame, 40 to 5000 as
+   * the recorder's holds are, and its t the frame clock, by default the holds before it (the
+   * scene in real time). An app that scripts none records nothing: [] (its pages in turn are
+   * In turn's, H.sceneOf). At most 48 steps, the strip's own cap. */
+  H.SCENE_MAX = 48; H.SCENE_HOLD = [40, 5000];
+  H.sceneFor = function (A, d) {
+    var raw = null;
+    try { raw = A && typeof A.scene === 'function' ? A.scene(d) : null; } catch (e) { raw = null; }
+    if (!Array.isArray(raw) || raw.length > H.SCENE_MAX) return [];
+    var t = 0, out = [];
+    for (var i = 0; i < raw.length; i++) {
+      var st = raw[i] || {}, hold = Math.round(+st.hold);
+      if (!(hold >= H.SCENE_HOLD[0] && hold <= H.SCENE_HOLD[1])) return [];
+      var at = st.t == null ? t : +st.t;
+      if (!isFinite(at) || at < 0) return [];
+      out.push({ page: st.page == null ? null : st.page, t: at, hold: hold,
+        view: st.view && typeof st.view === 'object' ? Object.assign({}, st.view) : {} });
+      t += hold;
+    }
+    return out;
+  };
+  /* The layers Panel blends (K2), off a frame already drawn on x: a layered app's still layers as
+   * the bake stores them under its moving ones; an app without layers, the whole frame as a still.
+   * drawerOf(layer) answers a function drawing that layer on a context. */
+  H.layersOf = function (A, x, drawerOf) {
     var off = function (layer) {
       var oc = document.createElement('canvas'); oc.width = oc.height = G;
       var ox = oc.getContext('2d'); drawerOf(layer)(ox);
       return ox.getImageData(0, 0, G, G).data;
     };
-    if (A.layers) return T.panel(x, { under: off('under'), live: [{ px: off('live'), still: false }] }, o);
-    return T.panel(x, { under: x.getImageData(0, 0, G, G).data, live: [] }, o);
+    if (A.layers) return { under: off('under'), live: [{ px: off('live'), still: false }] };
+    return { under: x.getImageData(0, 0, G, G).data, live: [] };
   };
+  // Panel and Split over a frame already drawn on x, the way the orb blends its layers
+  H.panelOver = function (A, x, drawerOf, o) { return T.panel(x, H.layersOf(A, x, drawerOf), o); };
 
   /* ---- Your colours (clock-yes-items-design §5, item 24): up to five named colours a design may
    * carry, off by default. Every colour field still holds a plain hex: a field picked from a slot
@@ -603,7 +632,7 @@
       toggle: function (which) { depthFoldS[1](function (o) { var n = Object.assign({}, o); n[which] = !n[which]; return n; }); } };
     var drafts = R.useRef({}).current, memo = R.useRef({}).current, thumbs = R.useRef({}).current, parts = R.useRef({}).current;
     var clock = R.useRef({ t: 0, dt: 0 }).current, inFlight = R.useRef([]).current;
-    var canvasRef = R.useRef(null), stateRef = R.useRef({}), live = R.useRef({});
+    var canvasRef = R.useRef(null), stateRef = R.useRef({}), live = R.useRef({}), motionRef = R.useRef(null);
     // a prompt or an acknowledgement fades (S.noteKind); an error and work in progress stay until
     // the next note. The send dialog shows the same line as its verdict, so a note does not fade
     // under an open dialog: the timer waits for it to close.
@@ -693,7 +722,9 @@
       // C-1 (motion-design.md §5): the app's recorder, relayed the way bake is and left off
       // altogether for an app that has none — an editor release without it never posts. Unlike
       // a bake, it is never a failure: what it does not record, it answers null for.
-      motion: typeof A.motion === 'function' ? async function () { try { return await A.motion(); } catch (e) { return null; } } : null,
+      motion: typeof A.motion === 'function' ? async function () { try { return await A.motion(); } catch (e) { return null; } }
+        // an app that scripts its scene has it recorded by the kit (recordScene, by the stage)
+        : typeof A.scene === 'function' ? async function () { try { return motionRef.current ? await motionRef.current() : null; } catch (e) { return null; } } : null,
     };
     var ses = R.useMemo(function () { return T.session(CFG); }, []);
     // the migration seam (design §6.5 point 4): check-migrations injects window.GorbRunner before
@@ -784,7 +815,7 @@
       return v;
     };
     var ctxOf = function (L, layer) {
-      return Object.assign({ view: L.view, env: L.env, hidden: L.hidden, ui: L.ui, step: L.step, memo: memo, part: part, t: clock.t, dt: clock.dt,
+      return Object.assign({ view: L.view, env: L.env, hidden: L.hidden, ui: L.ui, step: L.step, memo: L.memo || memo, part: part, t: clock.t, dt: clock.dt,
         layer: layer, redraw: redraw, say: say, setUi: setUi }, geoOf(L.geo, L.view));
     };
     function drawNow() {
@@ -821,35 +852,72 @@
       }, H.holdOf(A, pageNow));
       return function () { clearTimeout(id); };
     }, [turnOn, pageNow]);
-    /* The scene (K4): OrbHost.scene(steps, {render}) draws each step [{page, t, hold}] with the
-     * app's own draw at that page and that time, through Panel unless render says 'design', waits
-     * for the parts the app draws asynchronously, and answers [{page, t, hold, px}] (466 x 466
-     * RGBA). A recorder reads frames through it, never through an app (H.sceneOf: In turn). */
+    /* The scene (K4): OrbHost.scene(steps, {render, record}) draws each step [{page, t, hold, view}]
+     * with the app's own draw at that page and that time, through Panel unless render says
+     * 'design', waits for the parts the app draws asynchronously, and answers [{page, t, hold, px}]
+     * (466 x 466 RGBA); render 'layers' answers each frame's Panel layers beside it, unblended, for
+     * the strip recorder to blend. A recorder reads frames through it, never through an app
+     * (H.sceneOf: In turn). With `record` the scene is the one a strip keeps, not the glass the
+     * author is looking at: the views' first options under each step's own view, nothing hidden,
+     * no step's pick drawn, none of the orb's places and none awaited (a strip is public: its
+     * places are made up), a memo of its own from the first step, and the frame clock's dt the
+     * time since the step before (an app that steps its life by dt, weather's rain, moves as it
+     * would have). */
     H.scene = !PV.render ? null : function (steps, o) {
-      var rd = o && o.render === 'design' ? 'design' : 'panel', pk = PV.pageKey;
+      var rd = o && (o.render === 'design' || o.render === 'layers') ? o.render : 'panel', pk = PV.pageKey, rec = !!(o && o.record);
       return (async function () {
-        var out = [];
+        var out = [], memo1 = {}, prevT = null;
         for (var si = 0; si < list(steps).length; si++) {
-          var st = steps[si] || {}, L0 = live.current, v = Object.assign({}, L0.view);
+          var st = steps[si] || {}, L0 = live.current, v = Object.assign({}, rec ? H.viewInit(A, L0.d) : L0.view, rec && st.view ? st.view : {});
           if (pk && st.page != null) v[pk] = st.page;
-          var L = Object.assign({}, L0, { view: v }), oc = document.createElement('canvas');
+          var L = Object.assign({}, L0, { view: v }, rec ? { hidden: {}, step: null, memo: memo1,
+            geo: { places: [], unit: (L0.geo && L0.geo.unit) || 'km', read: false } } : {});
+          var oc = document.createElement('canvas');
           oc.width = oc.height = G;
-          var x = oc.getContext('2d');
+          var x = oc.getContext('2d'), dt = rec && prevT !== null ? Math.max(0, (+st.t || 0) - prevT) : 0;
+          var lay = null, drawerOf = function (layer) { var c2 = ctxOf(L, layer); return function (ox) { A.draw(ox, L.d, c2); }; };
           var once = function () {
             var keep = { t: clock.t, dt: clock.dt };
-            clock.t = +st.t || 0; clock.dt = 0;
+            clock.t = +st.t || 0; clock.dt = dt; dt = 0;          // a step's dt is drawn once
             try {
               x.clearRect(0, 0, G, G); A.draw(x, L.d, ctxOf(L, 'all'));
-              if (rd !== 'design') H.panelOver(A, x, function (layer) { var c2 = ctxOf(L, layer); return function (ox) { A.draw(ox, L.d, c2); }; }, { mode: 'panel' });
+              if (rd === 'panel') H.panelOver(A, x, drawerOf, { mode: 'panel' });
+              else if (rd === 'layers') lay = H.layersOf(A, x, drawerOf);   // at the step's own time
             } finally { clock.t = keep.t; clock.dt = keep.dt; }
           };
           once();
+          // the faces a frame asked for, before the frame is kept (a word drawn in a fallback face is a wrong frame)
+          if (rec && root.document && document.fonts && document.fonts.status !== 'loaded') { await document.fonts.ready; once(); }
           for (var k = 0; k < 20 && inFlight.length; k++) { await Promise.all(inFlight.slice()); once(); }
-          out.push({ page: st.page == null ? null : st.page, t: +st.t || 0, hold: +st.hold || H.HOLD_MS, px: x.getImageData(0, 0, G, G).data });
+          var fr = { page: st.page == null ? null : st.page, t: +st.t || 0, hold: +st.hold || H.HOLD_MS, px: x.getImageData(0, 0, G, G).data };
+          if (rd === 'layers') fr.layers = lay;
+          out.push(fr);
+          prevT = +st.t || 0;
         }
         return out;
       })();
     };
+    /* The motion strip of an app that scripts its scene (A.scene): the scene recorded frame by
+     * frame through theme@1's strip recorder, each frame held for its step's hold, so every app's
+     * motion is recorded the same way and no app draws a strip of its own. Null when there is
+     * nothing to record (no scene, no recorder, no canvas to draw on): the bake goes on without it. */
+    var recordScene = async function () {
+      var steps = H.sceneFor(A, live.current.d);
+      if (steps.length < 2 || typeof H.scene !== 'function' || !T || typeof T.stripRecorder !== 'function') return null;
+      /* a timer ticking while the strips encode off the page's thread: a headless run's virtual
+       * clock (the migration runner's) jumps to the end of its budget when nothing is due, before
+       * the encoder answers (the clock's recorder has its settle pump for the same reason). The
+       * finest tick spends the least of that budget per real second of encoding (measured,
+       * 30 frames: 4 ms spent 1.0 M virtual ms, 40 ms ten times that) */
+      var awake = setInterval(function () {}, 4);
+      try {
+        var fr = await H.scene(steps, { render: 'layers', record: true });
+        if (!fr || fr.length !== steps.length) return null;
+        return await T.stripRecorder({ holds: steps.map(function (s) { return s.hold; }),
+          layersFor: function (date, i) { return fr[i] ? fr[i].layers : null; } });
+      } finally { clearInterval(awake); }
+    };
+    motionRef.current = typeof A.scene === 'function' ? recordScene : null;
     R.useEffect(function () { return function () { H.scene = null; }; }, []);
 
     // the glass's pointer, in glass px

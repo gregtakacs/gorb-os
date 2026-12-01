@@ -289,7 +289,11 @@ async function tour(bin, ports, dirs, n) {
     const norm = (x) => x.split(String(ports.ctl)).join('<ctl>').split(String(ports.ed)).join('<ed>').split(String(ports.orb)).join('<orb>')
       .replace(/(v\d+\.\d+\.\d+)\+[0-9a-f]{7,}/g, '$1+<build>').replace(/(^|[\s·(])\d+s\b/g, '$1<n>s')
       .replace(/\bv\d+\.\d+\.\d+\b/g, 'v<ver>').replace(/\(\d+ B\)/g, '(<n> B)').replace(/\bsha256 [0-9a-f]{8,}/g, 'sha256 <sha>');
-    return { text: new Set(text.map(norm)), steps, fit };
+    // The Themes face's status line is a live sentence built from words (counts, the card, what the
+    // app wears, and an unreachable orb's network error in this rig), repainted in stages: a tour
+    // catches it at whatever stage it was in, so it is no fixed text and the snapshot skips it.
+    const live = (x) => /^\d+ themes? for /.test(x);
+    return { text: new Set(text.map(norm).filter((x) => !live(x))), steps, fit };
   } finally {
     if (cdp) cdp.close();
     kids.reverse().forEach((k) => k.kill());

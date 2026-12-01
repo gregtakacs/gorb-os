@@ -1467,7 +1467,7 @@
       // each option keeps its pick, as a pill's has, so code that drives the panel reads it alike
       var picks = opts.map(function (x) { return Object.assign({}, x, { pick: function () { onv(x.v); } }); });
       if (opts.length > 3) return mk({ label: label, isSelect: true, pics: pics(opts), value: value == null ? '' : value,
-        opts: mark(String(value) === '' || !opts.some(function (x) { return String(x.v) === String(value); }) ? [{ v: '', label: '—' }].concat(picks) : picks, value),
+        opts: mark(String(value) === '' || !opts.some(function (x) { return String(x.v) === String(value); }) ? [{ v: '', label: '–' }].concat(picks) : picks, value),
         on: function (e) { if (e.target.value !== '') onv(e.target.value); } });
       return mk({ label: label, isChips: true, opts: opts.map(function (x) { return Object.assign({}, on(String(x.v) === String(value)), { label: x.label, pick: function () { onv(x.v); } }); }) });
     };

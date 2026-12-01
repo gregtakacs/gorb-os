@@ -123,7 +123,7 @@
     return {
       fits: fits, full: full, near: near, state: state, pace: pace, want: want, from: from, rows: rows, cap: cap, known: known,
       text: !fits ? '✕ Too many live layers for the orb' : full ? '✓ Fits the orb'
-        : near ? '✓ Fits — runs a little slower than designed' : '✓ Fits — the orb paints it slower than designed',
+        : near ? '✓ Fits: runs a little slower than designed' : '✓ Fits: the orb paints it slower than designed',
       note: (known ? '~' + pace + ' of ' + want + ' fps · ' : '') + rows + ' of ' + cap + ' live rows',
       short: !fits ? 'Over · ' + rows + ' / ' + cap + ' rows' : (full ? 'Fits' : 'Fits, slower') + (known ? ' · ' + pace + ' fps' : ''),
       color: C.fg, border: C.bd, background: C.bg,

@@ -363,7 +363,7 @@ function newOrbStep(step) {
 // picker that called it blank beside a genuinely blank board was describing the
 // bench rather than what is on it.
 function blankLabel(entry) {
-  const who = entry.usbMac ? entry.port + "  —  " + entry.usbMac : entry.port;
+  const who = entry.usbMac ? entry.port + "  ·  " + entry.usbMac : entry.port;
   if (entry.notOrb === true) {
     return W("hub.ports.who-runs-project-not-gorb-os", { who: who, project: entry.project || W("hub.ports.other-firmware") });
   }
@@ -379,8 +379,8 @@ function portLabel(p, entry) {
   if (typeof entry === "string" || !entry) { return p; }
   if (entry.probed) {
     return entry.isOrb
-      ? p + "  —  " + (entry.mac || entry.usbMac || "orb") + "  ·  " + (entry.version || W("hub.orb.version-unknown"))
-      : p + "  —  " + (entry.reason || W("hub.ports.not-an-orb"));
+      ? p + "  ·  " + (entry.mac || entry.usbMac || "orb") + "  ·  " + (entry.version || W("hub.orb.version-unknown"))
+      : p + "  ·  " + (entry.reason || W("hub.ports.not-an-orb"));
   }
   // A board that answers its own network door has said the thing a reboot is bought to
   // hear, for one GET and no blank glass. It is not a probe and not a PING: the version
@@ -2565,7 +2565,7 @@ async function streamSteps(q, frame, ip, onStep, body) {
           // orb skipped for a reason of its own (a live install's restart row, §63).
           sl.skip(j.note || ((j.action === "skipped" ? W("hub.join.already-there") : W("hub.join.not-checked"))));
         }
-        const t = j.step + ": " + j.action + (j.note ? " — " + j.note : "");
+        const t = j.step + ": " + j.action + (j.note ? ": " + j.note : "");
         line(t);
         headline(j);
         // The relay is the join dialog's eyes. It gets every step the hub speaks, in

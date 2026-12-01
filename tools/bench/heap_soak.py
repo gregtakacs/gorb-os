@@ -648,4 +648,10 @@ def cli(argv):
 
 
 if __name__ == "__main__":
+    # A background job (`cmd &`, nohup, a detached CI or worker step) is started with SIGINT
+    # ignored, and that survives exec: Python then never raises KeyboardInterrupt, so Ctrl-C (and
+    # the host test's send_signal(SIGINT)) could not end a run with its summary. Take it back.
+    import signal
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     sys.exit(cli(sys.argv[1:]))

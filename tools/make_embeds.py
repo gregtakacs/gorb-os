@@ -71,6 +71,13 @@ def idf_ready():
     return bool(os.environ.get("IDF_PATH")) and shutil.which("idf.py") is not None
 
 
+def idf_exportable():
+    """ESP-IDF installed (IDF_PATH names an export.sh) but not exported here, and a build/ exists to
+    reconfigure: a gate that exported IDF only inside one subshell."""
+    return os.path.isfile(os.path.join(os.environ.get("IDF_PATH", ""), "export.sh")) \
+        and os.path.isfile(os.path.join(ROOT, "build", "flasher_args.json"))
+
+
 def tree_release():
     """version.txt's release: vX.Y.Z, with a hub-only rebuild's -N dropped (it ships vX.Y.Z's firmware)."""
     with open(os.path.join(ROOT, "version.txt")) as f:
@@ -159,10 +166,16 @@ def firmware(src, keys_dir):
             _write(BUNDLE_REL, f.read())
         return "firmware: %s (from %s)" % (BUNDLE_REL, got[0])
     tree = tree_release()
-    if idf_ready():
+    exportable = not idf_ready() and idf_exportable()
+    if idf_ready() or exportable:
         # The tree's own firmware, always: a build/ configured before a commit or a version bump
-        # caches its stamp, so reconfigure first (incremental, so a current build/ costs seconds)
-        r = subprocess.run(["idf.py", "reconfigure", "build"], cwd=ROOT, stdout=subprocess.DEVNULL)
+        # caches its stamp (a build made over uncommitted edits keeps "-dirty" after the commit,
+        # and orbpack then refuses it on the clean tree), so reconfigure first (incremental, so a
+        # current build/ costs seconds). A shell that has IDF_PATH but did not export it (a gate
+        # that exports only inside one subshell) still gets the reconfigure, through export.sh.
+        cmd = ["idf.py", "reconfigure", "build"] if idf_ready() else \
+            ["bash", "-c", '. "$IDF_PATH/export.sh" >/dev/null 2>&1 && idf.py reconfigure build']
+        r = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.DEVNULL)
         if r.returncode:
             raise EmbedError("idf.py reconfigure build failed (run it yourself to see why)")
     if os.path.isfile(os.path.join(ROOT, "build", "flasher_args.json")):

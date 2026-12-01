@@ -133,6 +133,7 @@ def cases(work):
     with open(os.path.join(root, "version.txt"), "w") as f:
         f.write(TAG + "\n")
     me.idf_ready = lambda: False                 # this host's ESP-IDF must not decide the cases
+    me.idf_exportable = lambda: False
     bundle = os.path.join(root, me.BUNDLE_REL)
     real_ref = me.reference_tag
     me.reference_tag = lambda: TAG
@@ -160,6 +161,20 @@ def cases(work):
     finally:
         me.subprocess.run = real_run
         me.idf_ready = lambda: False
+    # IDF installed but not exported in this shell (a gate exporting it only inside one subshell):
+    # the reconfigure still runs, through export.sh, so a build/ made over uncommitted edits is
+    # not packed with its stale -dirty stamp (v1916 worker rounds, 2026-11-30)
+    calls = []
+    me.idf_exportable = lambda: True
+    me.subprocess.run = lambda cmd, *a, **k: (calls.append(cmd), subprocess.CompletedProcess(cmd, 1, "", ""))[1]
+    try:
+        refused("with ESP-IDF installed but not exported it still reconfigures, through export.sh",
+                lambda: me.firmware(None, TRUSTED), "idf.py reconfigure build failed")
+        ok("…as bash sourcing export.sh, then idf.py reconfigure build",
+           calls and calls[0][:2] == ["bash", "-c"] and "export.sh" in calls[0][2] and "idf.py reconfigure build" in calls[0][2], calls)
+    finally:
+        me.subprocess.run = real_run
+        me.idf_exportable = lambda: False
     with open(os.path.join(root, "version.txt"), "w") as f:
         f.write(TAG + "\n")
     src = os.path.join(work, "from")

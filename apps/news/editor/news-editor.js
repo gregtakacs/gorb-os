@@ -148,7 +148,7 @@
   }
   // the glass drawn: the plate, then the rows and labels main.c poses for the screen
   function frame(b, v, hidden) {
-    var list = B.samples(), h = {}, slots = {};
+    var list = B.samples(v && v.stories), h = {}, slots = {};
     Object.keys(hidden || {}).forEach(function (k) { if (hidden[k] && HIDES[k]) { Object.assign(h, HIDES[k]); (HIDES[k].slots || []).forEach(function (s) { slots[s] = true; }); } });
     var s = B.screenOf(b, viewOf(v), list), plan = Lay.stagePlan(s, b.fc, b.lab, B.PAD);
     var rgba = h.plate ? new Uint8Array(G * G * 4) : new Uint8Array(b.plate);
@@ -248,6 +248,12 @@
     // the news pages (v1916-editors K3): the list, one opened story's card, the message; the kit
     // draws them as the preview's Page switcher, and In turn plays them as a slide show
     pages: { key: 'shows' },
+    /* the motion its designs record (motion-preview-design.md): the list, the knob stepping down
+     * it, then the third story opened, every story and outlet made up (news.scene.*) */
+    scene: function () {
+      var at = function (shows, story, hold) { return { page: shows, hold: hold, view: { stories: 'scene', story: story } }; };
+      return [at('list', 0, 1800), at('list', 1, 700), at('list', 2, 900), at('card', 2, 3600)];
+    },
     draw: draw,
     bake: function (d, o) { return B.bake(d, o); },
     // nothing on a news theme moves but the words the app writes: rows against the stage's cap

@@ -1,6 +1,7 @@
 // The news editor's words (clock-bench-phase1-design §4.2), in English, the default: every label,
 // the kit's start-sheet lines in the news app's own words (host.sheet-*: a look, not "a news"),
-// hint and sentence the editor shows, the stories its preview draws (news.sample.*), and the orb's
+// hint and sentence the editor shows, the stories its preview draws (news.sample.*) and its recorded
+// scene draws (news.scene.*: made up, outlets and all), and the orb's
 // own words as apps/news/words.h spells them (news.orb.*: the preview's source lines, footer and
 // count must read as the orb's do; the editor's suite holds them to words.h). Data only: the lint
 // (tools/orb-manager/web/runtime/_selftest/data-lint.js) refuses anything but this one statement.
@@ -197,5 +198,30 @@
   "news.sample.12.title": { "text": "Researchers grow a coral that survives warmer seas" },
   "news.sample.12.src": { "text": "NPR" },
   "news.sample.12.age": { "text": "172800" },
-  "news.sample.12.sum": { "text": "The coral was bred over several generations in tanks kept a little warmer each year." }
+  "news.sample.12.sum": { "text": "The coral was bred over several generations in tanks kept a little warmer each year." },
+  "news.scene.1.title": { "text": "Fairview opens its new footbridge over the river" },
+  "news.scene.1.src": { "text": "Fairview Courier" },
+  "news.scene.1.age": { "text": "600" },
+  "news.scene.1.sum": { "text": "The bridge joins the old market to the park on the far bank. Walkers were crossing it from first light, and cyclists can use it next week once the ramps are done." },
+  "news.scene.2.title": { "text": "Lakeside choir wins the regional final" },
+  "news.scene.2.src": { "text": "Lakeside Wire" },
+  "news.scene.2.age": { "text": "2400" },
+  "news.scene.2.sum": { "text": "Forty singers, the youngest eleven, sang three pieces in the town hall. They go on to the national round in the spring." },
+  "news.scene.3.title": { "text": "Night market comes back to Millbrook square" },
+  "news.scene.3.src": { "text": "Millbrook Post" },
+  "news.scene.3.age": { "text": "5400" },
+  "news.scene.3.sum": { "text": "Thirty stalls of food, plants and old books fill the square every Friday from six until late, with music on the steps of the corn exchange." },
+  "news.scene.3.sum2": { "text": " The market closed two winters ago when the square was dug up for new drains. Traders say the first evening back was the busiest they can remember, and the town will light the square with lanterns through the summer." },
+  "news.scene.4.title": { "text": "Westbury library opens a reading garden" },
+  "news.scene.4.src": { "text": "Westbury Ledger" },
+  "news.scene.4.age": { "text": "9000" },
+  "news.scene.4.sum": { "text": "Benches, shade trees and a little stage for story hour now stand where the car park was." },
+  "news.scene.5.title": { "text": "Northgate trains to run every ten minutes" },
+  "news.scene.5.src": { "text": "Northgate Daily" },
+  "news.scene.5.age": { "text": "14400" },
+  "news.scene.5.sum": { "text": "The new timetable starts in May, with later trains on Friday and Saturday nights." },
+  "news.scene.6.title": { "text": "Orchard fair raises enough for the school roof" },
+  "news.scene.6.src": { "text": "Orb Gazette" },
+  "news.scene.6.age": { "text": "86400" },
+  "news.scene.6.sum": { "text": "Cider, pies and a tug of war over the brook paid for the last of the tiles." }
 };

@@ -1,5 +1,6 @@
 // The flights editor's words (clock-bench-phase1-design §4.2), in English, the default: every
-// label, hint and sentence the seven steps draw (f1-arms-design §3). Since v1916 the code says
+// label, hint and sentence the seven steps draw (f1-arms-design §3), and the recorded scene's
+// made-up traffic (flights.scene.*: no real airline, flight or route). Since v1916 the code says
 // nothing of its own: it names a key, and this file is what the key is worth in English. Data
 // only: the lint (tools/orb-manager/web/runtime/_selftest/data-lint.js) refuses anything but this
 // one statement. Keys are the code's, and {a} is the one part a row fills in.
@@ -389,6 +390,28 @@
   "flights.preview.route": { "text": "DFW → SFO" },
   "flights.preview.altitude-climb": { "text": "{alt} ft  ↑ {fpm} fpm" },
   "flights.preview.ground-speed": { "text": "{gs} kt  trk {track}" },
+
+  "flights.scene.count": { "text": "{i} of {n}" },
+  "flights.scene.feed": { "text": "live" },
+  "flights.scene.route": { "text": "Fairview → Lakeside" },
+  "flights.scene.call-1": { "text": "ORB204" },
+  "flights.scene.type-1": { "text": "JX2" },
+  "flights.scene.call-2": { "text": "KITE31" },
+  "flights.scene.type-2": { "text": "WB7" },
+  "flights.scene.call-3": { "text": "FALN880" },
+  "flights.scene.type-3": { "text": "JX1" },
+  "flights.scene.call-4": { "text": "MOTH12" },
+  "flights.scene.type-4": { "text": "P1" },
+  "flights.scene.call-5": { "text": "WREN455" },
+  "flights.scene.type-5": { "text": "RJ9" },
+  "flights.scene.call-6": { "text": "SWIFT9" },
+  "flights.scene.type-6": { "text": "BJ6" },
+  "flights.scene.call-7": { "text": "HERON2" },
+  "flights.scene.type-7": { "text": "H3" },
+  "flights.scene.call-8": { "text": "GULL618" },
+  "flights.scene.type-8": { "text": "JX2" },
+  "flights.scene.call-9": { "text": "LARK77" },
+  "flights.scene.type-9": { "text": "RJ7" },
 
   "flights.opt.on": { "text": "On" },
   "flights.opt.off": { "text": "Off" },

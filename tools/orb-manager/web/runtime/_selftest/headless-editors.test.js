@@ -9,7 +9,12 @@
 //     two pages or more with In turn, and Render (Design / Panel / Split: the vivid view);
 //   - mounted (the made-up app): the switcher in the preview row and not the scenario row, In
 //     turn stepping the pages, Panel for an app without layers, the pane's head, and the scene
-//     (OrbHost.scene) drawing each page at its time through Panel, for a recorder.
+//     (OrbHost.scene) drawing each page at its time through Panel, for a recorder;
+//   - the recorded scene (motion-preview-design.md, "Every app records its motion"): Flights' and
+//     News' scripted scenes inside the strip's bounds and drawn from their own made-up sets, the
+//     kit refusing a scene out of bounds (H.sceneFor), and the made-up app's scene recorded through
+//     the editor's motion (the views' first options under each step's view, its own memo, dt the
+//     time since the step before, nothing hidden, the layers handed to the strip recorder).
 // It fails on the Flights and News editors of v1916-header (EDITORS_FROM=<dir> reads flights/ and
 // news/ from another tree, as the branch's own check did).
 //
@@ -146,6 +151,49 @@ const labelled = (f) => S.isControl(f) && !!String(f.label || '').trim();
     const sc = HOST.sceneOf ? HOST.sceneOf(A, A.templates[0].make()) : [];
     ok(sc.length === (P.pages || []).length && sc.every((s, i) => s.page === P.pages[i][0] && s.hold >= 250 && s.t === (i ? sc[i - 1].t + sc[i - 1].hold : 0)),
       slug + ': its scene is every page in turn, each held, the clock running across them', JSON.stringify(sc));
+    // ---- the recorded scene: the strip's bounds (2..48 frames, 40..5000 ms each, 15 s at most),
+    // and at most 35 frames, so its 466 px strip stays a WebP (16,383 px)
+    const rs = HOST.sceneFor(A, A.templates[0].make()), sum = rs.reduce((n, s) => n + s.hold, 0);
+    const pageVals = (P.pages || []).map((o) => o[0]);
+    ok(rs.length >= 2 && rs.length <= 35 && rs.every((s) => s.hold >= 40 && s.hold <= 5000) && sum <= 15000,
+      slug + ': it scripts a scene the strip can hold (frames, holds, total)', rs.length + ' frames, ' + sum + ' ms');
+    ok(rs.every((s) => pageVals.includes(s.page)) && new Set(rs.map((s) => s.page)).size >= 2, slug + ': every frame is one of its pages, and more than one page shows',
+      [...new Set(rs.map((s) => s.page))].join());
+    ok(rs.every((s, i) => s.t === (i ? rs[i - 1].t + rs[i - 1].hold : 0)), slug + ': in real time, each frame at the holds before it');
+  }
+  // ---- the scenes' own made-up sets (the words files' news.scene.* and flights.scene.*)
+  {
+    const NB = window.NewsBake, mine = NB.samples('scene'), theirs = NB.samples();
+    const nsc = HOST.sceneFor(apps.news, apps.news.templates[0].make());
+    ok(nsc.every((s) => s.view.stories === 'scene'), 'news: every frame of its scene draws the scene’s own stories');
+    ok(mine.length >= 3 && mine.every((s) => /^[\x20-\x7E]*$/.test(s.title + s.sum + s.src) && s.title && s.src && s.sum) && mine.some((s) => s.sum.length > 200),
+      'news: the scene’s stories are whole, ASCII, and one fills the card', mine.length + ' stories');
+    ok(!mine.some((s) => theirs.some((t) => t.src === s.src || t.title === s.title)), 'news: none of the scene’s outlets or headlines is the preview’s',
+      mine.map((s) => s.src).join(', '));
+    const fsc = HOST.sceneFor(apps.flights, apps.flights.templates[0].make());
+    ok(fsc.every((s) => s.view.traffic === 'scene'), 'flights: every frame of its scene flies the scene’s own traffic');
+    const W = S.words('flights'), calls = [];
+    for (let i = 1; W.has('flights.scene.call-' + i); i++) calls.push(W('flights.scene.call-' + i));
+    const pre = window.FlightsEditor.TRAFFIC.map((c) => c[5]);
+    ok(calls.length >= 5 && !calls.some((c) => pre.includes(c)) && W('flights.scene.route') !== W('flights.preview.route'),
+      'flights: the scene’s callsigns and route are its own, none the preview’s', calls.join(' ') + ' | ' + W('flights.scene.route'));
+    const em = [...Object.entries(window.OrbData['words:news@en']), ...Object.entries(window.OrbData['words:flights@en'])]
+      .filter(([k, e]) => /^(news|flights)\.scene\./.test(k) && /\u2014/.test(e.text));
+    ok(!em.length, 'no em dash in the scenes’ words', em.map((x) => x[0]).join());
+  }
+  // ---- H.sceneFor refuses a scene the strip could not hold, whole
+  {
+    const sf = (scene) => HOST.sceneFor({ scene: () => scene }, {});
+    ok(HOST.sceneFor({}, {}).length === 0, 'an app that scripts no scene records none');
+    const two = sf([{ page: 'a', hold: 100, view: { x: 1 } }, { page: 'b', hold: 300 }]);
+    ok(JSON.stringify(two) === JSON.stringify([{ page: 'a', t: 0, hold: 100, view: { x: 1 } }, { page: 'b', t: 100, hold: 300, view: {} }]),
+      'a scene made safe: t the holds before it, every view an object', JSON.stringify(two));
+    ok(sf([{ hold: 39 }, { hold: 100 }]).length === 0 && sf([{ hold: 5001 }, { hold: 100 }]).length === 0 && sf([{ hold: 'x' }, { hold: 100 }]).length === 0,
+      'a hold under 40 ms, over 5000 ms or not a number refuses the scene');
+    ok(sf(Array.from({ length: 49 }, () => ({ hold: 100 }))).length === 0 && sf(Array.from({ length: 48 }, () => ({ hold: 100 }))).length === 48,
+      'more than 48 frames refuses it, 48 does not');
+    ok(sf([{ hold: 100, t: -1 }, { hold: 100 }]).length === 0 && sf('steps').length === 0 && HOST.sceneFor({ scene: () => { throw new Error('x'); } }, {}).length === 0,
+      'a negative time, a scene that is not a list, or one that throws: no scene');
   }
 
   // ---- the clock is an app of one page: no switcher, a scene of one step
@@ -172,12 +220,16 @@ const labelled = (f) => S.isControl(f) && !!String(f.label || '').trim();
     views: [{ key: 'screen', label: 'Screen', options: [['list', 'List'], ['story', 'Story'], ['quiet', 'Quiet']] }, { key: 'size', label: 'Size', options: [['s', 'Small'], ['l', 'Large']] }],
     pages: { key: 'screen', hold: { list: 300, story: 300, quiet: 300 } },
     play: { fps: 50, on: (v) => v.screen !== 'quiet', what: 'the pager' },
-    draw: (x, d, c) => { draws.push({ page: c.view.screen, t: c.t, layer: c.layer }); },
+    draw: (x, d, c) => { draws.push({ page: c.view.screen, t: c.t, layer: c.layer, size: c.view.size, dt: c.dt, memo: c.memo, hidden: c.hidden, step: c.step, place: c.place }); },
+    scene: () => [{ page: 'list', hold: 100, view: { size: 'l' } }, { page: 'story', hold: 250 }, { page: 'quiet', t: 900, hold: 400 }],
     bake: async () => ({ bytes: new Uint8Array(4096) }),
     fit: () => ({ rows: 3, cap: 64 }),
   };
   location.search = '?preset=one&step=ink';
+  let runnerCfg = null;
+  global.GorbRunner = (ses, cfg) => { runnerCfg = cfg; };     // the migration runner's seam: the session's host side
   const H = mount(HOST.Editor, { app: pager });
+  delete global.GorbRunner;
   await H.settle(20);
   const rows = () => by(H.tree, 'div', 'st-tool');
   ok(rows().length === 2, 'two rows under the glass: the scenario, then the preview', rows().length);
@@ -217,6 +269,25 @@ const labelled = (f) => S.isControl(f) && !!String(f.label || '').trim();
     'the scene answers a 466 px frame per page', frames.map((f) => f.page + '@' + f.t).join());
   ok(drawn.map((x) => x.page + '@' + x.t).join() === 'list@0,story@300,quiet@600', 'each drawn by the app’s own draw at that page and that time', drawn.map((x) => x.page + '@' + x.t).join());
   ok(panels.length - n0 === 3 && panels.slice(n0).every((p) => p.mode === 'panel'), 'through Panel, as the orb shows it');
+  // ---- the recorded scene: through the editor's motion (what a save and the rebake runner call)
+  await press(H, 'Large');                 // the author's own view: the strip must not wear it
+  let rec = null;
+  T.stripRecorder = async (o) => { rec = o; return { meta: { frames: o.holds.length, holds: o.holds.slice() } }; };
+  ok(!!runnerCfg && typeof runnerCfg.motion === 'function', 'an app that scripts a scene has a motion to record');
+  const d1 = draws.length, liveMemo = draws[draws.length - 1].memo;
+  const m = await runnerCfg.motion();
+  const rd = draws.slice(d1).filter((x) => x.layer === 'all');
+  ok(!!m && JSON.stringify(m.meta.holds) === '[100,250,400]' && rec && JSON.stringify(rec.holds) === '[100,250,400]', 'the recorder is handed the scene’s holds', m && JSON.stringify(m.meta));
+  ok(rd.map((x) => x.page + '@' + x.t).join() === 'list@0,story@100,quiet@900', 'each frame drawn at its page and its time', rd.map((x) => x.page + '@' + x.t).join());
+  ok(rd.map((x) => x.size).join() === 'l,s,s', 'each frame wears its own view over the views’ first options, never the author’s', rd.map((x) => x.size).join());
+  ok(rd.map((x) => x.dt).join() === '0,100,800', 'dt is the time since the frame before, once per frame', rd.map((x) => x.dt).join());
+  ok(rd.every((x) => x.memo === rd[0].memo) && rd[0].memo !== liveMemo, 'the scene keeps a memo of its own, not the glass’s');
+  ok(rd.every((x) => x.step === null && x.place === null && !Object.keys(x.hidden).length), 'no step’s pick, no orb’s place, nothing hidden');
+  const lay = [0, 1, 2].map((i) => rec.layersFor(new Date(0), i));
+  ok(lay.every((l) => l && l.under && l.under.length === 466 * 466 * 4 && Array.isArray(l.live) && !l.live.length) && rec.layersFor(new Date(0), 3) == null,
+    'the recorder reads each frame’s layers (a still: the whole frame, nothing live), and none past the last');
+  T.stripRecorder = null;
+  ok(await runnerCfg.motion() === null, 'with no recorder loaded, no motion and no throw');
   H.unmount();
   ok(HOST.scene === null, 'an editor gone offers no scene');
 

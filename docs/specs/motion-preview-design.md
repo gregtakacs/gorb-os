@@ -167,3 +167,22 @@ Open before building:
 - **Fixture words** (headlines, flight numbers, place names) go in each app's word file and are
   made up: no real news, airline or person.
 - Radar, Weather and Pomodoro live in orb-apps and reach gorb-os by vendoring.
+
+### As built (v1916-scenes, 2026-12-01)
+
+Each scene is the app's `scene(d)` in its own editor, recorded by the kit (v1916-editors-design.md
+K4), drawn in the design's own look, with made-up data only. Frames and length with each app's
+default theme:
+
+| App | Scene | Frames | ms |
+|---|---|---|---|
+| News | the list, the knob stepping down two stories, the third opened (news.scene.*: made-up outlets and stories) | 4 | 7000 |
+| Flights | made-up traffic (flights.scene.*) flying under the arm at 100 ms a frame, then the first flight's card | 33 | 5600 |
+| Radar | maps@1's made-up place, frames ten minutes apart from -60 to +30 min, the rain drifting east, Now held | 10 | 6700 |
+| Pomodoro | a focus's first seconds in real time, the rest sped up with the ring draining, waiting (the ring flashing), the short break | 30 | 11720 |
+| Weather | Now, Hourly with the cursor once round the twelve hours, the 5 days with the cursor on each day | 21 | 12150 |
+
+Every scene stays at 35 frames or fewer, so its page strip is a WebP. The migration runner's
+virtual-time budget is a day (the real `--timeout` bounds a run): a strip encodes off the page's
+thread while the recorder's timer ticks, and a 30-frame scene spent about a million virtual ms.
+

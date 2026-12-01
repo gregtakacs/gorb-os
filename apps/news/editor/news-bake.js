@@ -532,11 +532,13 @@
       age: function (s) { return s < 60 ? w('news.orb.age-now') : s < 3600 ? w('news.orb.age-min', { n: Math.floor(s / 60) }) : s < 86400 ? w('news.orb.age-hour', { n: Math.floor(s / 3600) }) : w('news.orb.age-day', { n: Math.min(999, Math.floor(s / 86400)) }); },
       w: w };
   }
-  // the bundled stories (the words file's news.sample.*), each with its age said
-  function samples() {
+  // the bundled stories (the words file's news.sample.*), each with its age said; set 'scene' is
+  // the recorded scene's own (news.scene.*: made-up outlets as well as made-up stories)
+  function samples(set) {
     var W = orbWords(), S = root.OrbStudio, has = S && typeof S.words === 'function' ? S.words('news').has : function () { return false; }, out = [];
-    for (var i = 1; i <= 12 && has('news.sample.' + i + '.title'); i++) {
-      var k = 'news.sample.' + i + '.', age = +W.w(k + 'age');
+    var pre = set === 'scene' ? 'news.scene.' : 'news.sample.';
+    for (var i = 1; i <= 12 && has(pre + i + '.title'); i++) {
+      var k = pre + i + '.', age = +W.w(k + 'age');
       out.push({ title: W.w(k + 'title'), sum: W.w(k + 'sum') + (has(k + 'sum2') ? W.w(k + 'sum2') : ''), src: W.w(k + 'src'), age: age, ageText: W.age(age) });
     }
     return out;

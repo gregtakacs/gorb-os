@@ -157,6 +157,21 @@
     [5, 1200, .3, 330, 240, 'N911TH', 'EC35', 4], [6, null, .72, 270, 0, 'ADSB01', '', 5], [3, 0, .12, 80, 200, 'DAL88', 'A321', 1.5],
     [3, 26000, .48, 20, 110, 'FFT1290', 'A20N', 8], [4, 31000, .95, 210, 300, 'QTR731', 'A35K', 10], [1, 14000, .6, 60, 330, 'SKW4410', 'CRJ9', 6]];
   var SEL = 0, EMERGENCY = 6;
+  /* the recorded scene's traffic (motion-preview-design.md): its own made-up flights, its words
+   * flights.scene.* (no real airline, flight or route), faster than the preview's so a strip of
+   * a few seconds shows them moving, and nobody squawking. [as TRAFFIC, with the words' keys in
+   * place of the callsign and type] */
+  var SCENE_TRAFFIC = [[3, 34000, .65, 285, 80, 'flights.scene.call-1', 'flights.scene.type-1', 30],
+    [4, 38000, .7, 40, 170, 'flights.scene.call-2', 'flights.scene.type-2', 34], [3, 12000, .45, 140, 20, 'flights.scene.call-3', 'flights.scene.type-3', 30],
+    [0, 2500, .25, 220, 150, 'flights.scene.call-4', 'flights.scene.type-4', 16], [1, 8000, .8, 200, 290, 'flights.scene.call-5', 'flights.scene.type-5', 26],
+    [2, 41000, .9, 110, 340, 'flights.scene.call-6', 'flights.scene.type-6', 42], [5, 1200, .45, 250, 40, 'flights.scene.call-7', 'flights.scene.type-7', 14],
+    [3, 26000, .85, 250, 20, 'flights.scene.call-8', 'flights.scene.type-8', 32], [1, 14000, .6, 170, 300, 'flights.scene.call-9', 'flights.scene.type-9', 28]];
+  // the traffic a frame flies: the preview's, or the scene's {list, sel, em (-1: none), scene}
+  var PREVIEW_SET = { list: TRAFFIC, sel: SEL, em: EMERGENCY, scene: false };
+  function sceneSet() {
+    return { list: SCENE_TRAFFIC.map(function (c) { return [c[0], c[1], c[2], c[3], c[4], FW(c[5]), FW(c[6]), c[7]]; }),
+      sel: 0, em: -1, scene: true };
+  }
 
   /* ---- the design ---- */
   var clone = function (o) { return JSON.parse(JSON.stringify(o)); };
@@ -298,7 +313,7 @@
   }
 
   // the words the app says, in the theme's face and tones, inside each label's box
-  function drawWords(x, d, P, mode, cardY) {
+  function drawWords(x, d, P, mode, cardY, fx) {
     var W = d.words, Z = B.sizes(d);
     var say = function (name, lines, tone, dy) {
       var p = P.layout[name], b = p.box, y0b = b[1] + (dy || 0), size = Z[tone];
@@ -311,18 +326,21 @@
       var lh = Math.round(size * 1.35), y0 = y0b + b[3] / 2 - (lines.length - 1) * lh / 2;
       lines.forEach(function (s, i) { x.fillText(s, b[0] + b[2] / 2, y0 + i * lh); });
     };
-    var c = TRAFFIC[SEL];
-    say('header', [mode === 'roam' ? FW('flights.preview.roam-count', { n: TRAFFIC.length }) : FW('flights.words.sample-count')], mode === 'roam' ? 'body' : 'accent');
-    say('footer', [mode === 'alert' ? FW('flights.words.sample-down') : FW('flights.words.sample-live')], mode === 'alert' ? 'warning' : 'quiet');
-    if (mode !== 'roam') say('card', [FW('flights.preview.card-line', { callsign: c[5], type: c[6] }), FW('flights.preview.route'),
+    fx = fx || PREVIEW_SET;
+    var c = fx.list[fx.sel];
+    say('header', [mode === 'roam' ? FW('flights.preview.roam-count', { n: fx.list.length }) : fx.scene ? FW('flights.scene.count', { i: fx.sel + 1, n: fx.list.length }) : FW('flights.words.sample-count')], mode === 'roam' ? 'body' : 'accent');
+    say('footer', [mode === 'alert' ? FW('flights.words.sample-down') : fx.scene ? FW('flights.scene.feed') : FW('flights.words.sample-live')], mode === 'alert' ? 'warning' : 'quiet');
+    if (mode !== 'roam') say('card', [FW('flights.preview.card-line', { callsign: c[5], type: c[6] }), fx.scene ? FW('flights.scene.route') : FW('flights.preview.route'),
       FW('flights.preview.altitude-climb', { alt: c[1], fpm: 1800 }), FW('flights.preview.ground-speed', { gs: 452, track: c[4] })], 'body', cardY);
   }
 
   // one frame of the scope at time t (ms): the plate, the arm turned, the traffic flown along
   // its chords and stacked by altitude, the rings on their contacts, the words. live: the
   // moving layer alone on a clear canvas (Panel's live row), no plate under it. st: what one
-  // frame leaves the next (the card's place)
-  function drawFrame(x, d, parts, t, hidden, mode, live, st) {
+  // frame leaves the next (the card's place). fx: the traffic (PREVIEW_SET when left out)
+  function drawFrame(x, d, parts, t, hidden, mode, live, st, fx) {
+    fx = fx || PREVIEW_SET;
+    var TR = fx.list;
     x.clearRect(0, 0, G, G);
     if (live) { /* the plate is Panel's under */ }
     else if (parts.plate && !hidden.scope) x.drawImage(parts.plate, 0, 0);
@@ -339,15 +357,16 @@
     if (!over) drawArm();
     var P = parts.planes, sel = null;
     if (P && !hidden.planes) {
-      var order = TRAFFIC.map(function (c, i) { return i; }).sort(function (a, b) { return STACK(TRAFFIC[a][1]) - STACK(TRAFFIC[b][1]); });
+      var order = TR.map(function (c, i) { return i; }).sort(function (a, b) { return STACK(TR[a][1]) - STACK(TR[b][1]); });
       order.forEach(function (i) {
-        var c = TRAFFIC[i], p = where(c, t, rr), f = P.frames[c[0] * 7 + BAND_OF(c[1])];
+        var c = TR[i], p = where(c, t, rr), f = P.frames[c[0] * 7 + BAND_OF(c[1])];
         x.save(); x.translate(p[0], p[1]); if (c[1] !== 0) x.rotate(c[4] * Math.PI / 180); x.drawImage(f, -P.px / 2, -P.px / 2); x.restore();
-        if (i === SEL) sel = p;
+        if (i === fx.sel) sel = p;
       });
       if (over) drawArm();
       if (mode !== 'roam' && sel) x.drawImage(P.sel, sel[0] - 28, sel[1] - 28);
-      var e = where(TRAFFIC[EMERGENCY], t, rr); x.drawImage(P.em, e[0] - 32, e[1] - 32);   // N911TH squawks 7700 throughout
+      // the preview's N911TH squawks 7700 throughout; the scene's traffic has no emergency
+      if (fx.em >= 0) { var e = where(TR[fx.em], t, rr); x.drawImage(P.em, e[0] - 32, e[1] - 32); }
     } else if (over) drawArm();
     // the scale's figure and its length, on the glass (fscale-2), under the card
     if (parts.geo && !hidden.scope) {
@@ -360,7 +379,7 @@
     if (parts.words && !hidden.words) {
       var cb = parts.words.layout.card;
       if (st) st.dy = cb.clear && sel ? cardDy(cb.box, sel[0], sel[1], st.dy || 0) : 0;
-      drawWords(x, d, parts.words, mode, st ? st.dy : 0);
+      drawWords(x, d, parts.words, mode, st ? st.dy : 0, fx);
     }
   }
 
@@ -814,15 +833,15 @@
 
   // the moving layers alone, or the still ones the bake stores (Panel's two halves), or the whole frame
   function draw(x, d, c) {
-    var P = partsOf(d, c), st = c.memo.frame || (c.memo.frame = {}), mode = c.view.mode;
+    var P = partsOf(d, c), st = c.memo.frame || (c.memo.frame = {}), mode = c.view.mode, fx = c.view.traffic === 'scene' ? sceneSet() : null;
     if (c.layer === 'under') {
       x.clearRect(0, 0, G, G);
       if (P.plate) x.drawImage(P.plate, 0, 0);
       if (P.map && !c.hidden.map && d.map && d.map.on) drawMap(x, d, P.map);
       return;
     }
-    if (c.layer === 'live') { drawFrame(x, d, P, c.t, c.hidden, mode, true, { dy: st.dy }); return; }
-    drawFrame(x, d, P, c.t, c.hidden, mode, false, st);
+    if (c.layer === 'live') { drawFrame(x, d, P, c.t, c.hidden, mode, true, { dy: st.dy }, fx); return; }
+    drawFrame(x, d, P, c.t, c.hidden, mode, false, st, fx);
   }
 
   var app = {
@@ -875,6 +894,15 @@
     // the scope's pages (v1916-editors K3): Roam (the map), Info (a flight's card), Alert; the
     // kit draws them as the preview's Page switcher, and In turn plays them as the orb pages
     pages: { key: 'mode' },
+    /* the motion its designs record (motion-preview-design.md): the scene's made-up traffic
+     * flying about under the arm in real time, then the first flight's card opening over it */
+    scene: function () {
+      var out = [], t = 0, at = function (mode, hold) { out.push({ page: mode, t: t, hold: hold, view: { traffic: 'scene' } }); t += hold; };
+      for (var i = 0; i < 24; i++) at('roam', 100);
+      for (var j = 0; j < 8; j++) at('info', 100);
+      at('info', 2400);
+      return out;
+    },
     play: { fps: function () { return B.SWEEP_FPS; }, what: FW('flights.play.traffic') },
     paceBy: ['mode'],
     layers: true,

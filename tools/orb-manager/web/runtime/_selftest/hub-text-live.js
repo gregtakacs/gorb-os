@@ -225,11 +225,11 @@ async function tour(bin, ports, dirs, n) {
     // neither is the hub's answer, so neither ends a tour.
     const THEMES_NOT_YET = ['Themes load when this tab first opens.', 'reading which apps on this orb can take themes…'];
     const themesLine = () => ev('(document.querySelector(' + JSON.stringify(THEMES_LINE) + ')||{}).textContent||""');
-    // the finished line is the one that names the answer: "3 themes for clock — …", which is
-    // the only Themes state with a dash in it and no ellipsis at the end.
+    // the finished line is the one that names the answer: "3 themes for clock: …", which is
+    // the only Themes state with a colon in it and no ellipsis at the end.
     const themesAnswer = (raw) => {
       const s = String(raw || '').replace(/\s+/g, ' ').trim();
-      return !!s && s.indexOf('\u2014') > 0 && !/\u2026$/.test(s) && THEMES_NOT_YET.indexOf(s) < 0;
+      return !!s && s.indexOf(':') > 0 && !/\u2026$/.test(s) && THEMES_NOT_YET.indexOf(s) < 0;
     };
     const themesAnswered = async () => {
       for (let pass = 0; pass < 4; pass++) {

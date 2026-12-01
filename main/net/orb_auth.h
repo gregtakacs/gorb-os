@@ -191,6 +191,17 @@ typedef struct orb_auth {
      * is refused 401 paired_before_owner_change, and orb_auth_purge_epoch drops it. */
     uint32_t epoch;
     uint8_t  p_dev;                           /* v1.9.8: the pending pairing's ORB_DEV_* */
+    /* wm-design §2: the one live invite. RAM only, never in the blob — so a reboot has none, and
+     * a power cut cannot leave behind an invite somebody could still redeem. `i_owner` is the
+     * minter's caller id and never its list index (a slot is reused by the next pairing); all
+     * zero is the glass's own invite, which no caller's cancel or wait can speak for. */
+    uint8_t  i_st;                            /* ORB_INVITE_* */
+    bool     i_glass;
+    bool     n_up;                            /* the "Paired: <name>" note is waiting */
+    uint8_t  i_id[8], i_key[16], i_owner[8];
+    int64_t  i_begin, i_used_at;              /* monotonic ms: mint, and the reveal */
+    char     i_name[ORB_AUTH_NAME_MAX + 1];   /* who the invite was redeemed for */
+    char     n_name[ORB_AUTH_NAME_MAX + 1];
 } orb_auth_t;
 
 /* ---- state ---- */
@@ -206,6 +217,45 @@ void orb_auth_clear(orb_auth_t *a);
  *  that is not a->epoch, with its page sessions and its nonce store (a reset card one of them
  *  asked for is dropped by the card's own prune, which finds its caller gone). Dirty when anything went, so the blob gets rewritten. The number dropped. */
 int  orb_auth_purge_epoch(orb_auth_t *a);
+
+/* ---- one live pairing invite (wm-design §2) ----
+ *
+ * There is one invite at a time.  A mint replaces whatever is live, and an invite is not a
+ * separate life: it dies with the pairing view it was minted against — timeout, cancel, reject,
+ * reset, clear, or the caller that minted it going away — because it is only worth what the
+ * window behind it is worth.  The invite itself never appears in an answer or a log line: the
+ * caller holds it, so the orb has no reason to speak it.  A reveal that carries `proof` is an
+ * invited reveal: the pairing completes without a press on the glass and the invite burns.  A
+ * wrong proof burns it too — one guess per invite, not a brute-force target. */
+#define ORB_AUTH_INVITE_TTL_S 120
+enum { ORB_INVITE_NONE = 0, ORB_INVITE_LIVE = 1, ORB_INVITE_USED = 2 };
+
+/** POST /api/v1/pair/invite, `{}` only, from a paired person of any kind — manager, phone or
+ *  sdk (a key caller is 403 forbidden a second time, behind the class).  Mints a fresh invite
+ *  against the pending pairing — id, 16 secret bytes — and answers with its id, the invite
+ *  wrapped for the minter (keys_create's construction, so the blob is worth nothing to anyone
+ *  who cannot read its owner's list) and the TTL.  Any invite, the glass's included, is replaced. */
+int  orb_auth_invite_mint  (orb_auth_t *a, int caller, const char *nonce_hex, bool json_ct,
+                            const char *body, size_t n, int64_t now, char *out, size_t cap);
+/** POST /api/v1/pair/invite/wait: {"state":"waiting"} while this caller's invite is live,
+ *  {"state":"used","name":"…"} for ORB_AUTH_PAIRED_KEEP_S after it was redeemed (the "it worked"
+ *  answer), 410 no_invite for anything else — unknown, another caller's, cancelled, replaced,
+ *  expired or burned. */
+int  orb_auth_invite_wait  (orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                            int64_t now, char *out, size_t cap);
+/** POST /api/v1/pair/invite/cancel: {"state":"cancelled"} for this caller's live invite, which
+ *  dies with the answer; 410 no_invite for anything else, a used invite included. */
+int  orb_auth_invite_cancel(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                            int64_t now, char *out, size_t cap);
+/* The glass's own invite (W3): replaces any invite, owner none; the 32 hex chars of the invite
+ * into hex. Never leaves the orb but on its glass. False without an rng. */
+bool orb_auth_invite_glass(orb_auth_t *a, int64_t now, char hex[33]);
+/* True while the glass's invite is live (after pruning). */
+bool orb_auth_invite_glass_live(orb_auth_t *a, int64_t now);
+/* Drop the glass's invite if it is the live one; anything else is left alone. */
+void orb_auth_invite_glass_cancel(orb_auth_t *a);
+/* The "Paired: <name>" note: true once per invite pairing, with the name. */
+bool orb_auth_paired_note_take(orb_auth_t *a, char name[ORB_AUTH_NAME_MAX + 1]);
 
 /* ---- vocabulary ---- */
 

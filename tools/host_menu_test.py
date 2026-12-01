@@ -168,6 +168,14 @@ def lifts(src):
         lift(src, r"static int  s_reset_up;[\s\S]*?static char s_reset_copy\[208\];[^\n]*\n[\s\S]*?"
                   r"static const char \*hint_reset\(void\)[^\n]*\n", MENU_C),
         lift(src, r"static void reset_copy_build\(void\)\n\{[\s\S]*?\n\}", MENU_C),
+        # wm-3 §3.1: the moved card's block, its words builder, its claim and its exit,
+        # then its gate — two lifts in the shipped order, for the reset card's reason:
+        # the gate calls the builder and the claim, the builder writes the two buffers
+        # the four lifted answers read, and C reads top to bottom. The card's claim is
+        # that a physical event is the only thing that puts it away, and that is what
+        # the checks below drive it with.
+        lift(src, r"#define MOVED_UP_MS[\s\S]*?static void moved_down\(const char \*why\)\n\{[\s\S]*?\n\}", MENU_C),
+        lift(src, r"bool menu_view_moved_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?\n\}", MENU_C),
         # The QR's address, lifted for the same reason the card's copy is: which
         # of the two answers the URL line prefers is the whole feature, and a
         # text check alone would let a build that reaches for the lease first pass
@@ -293,6 +301,19 @@ def lifts(src):
         'const char *orb_net_page_url(void);',
         'bool orb_net_reset_on_glass(char name[33], const char **kind);',
         'bool orb_net_reset_answer(bool yes);',
+        # wm-3 §3.1/§3.2: the moved card's three network doors and the paired note's,
+        # faked below beside the reset card's. Declared here because the lifted gate
+        # reads them and the spliced consts must precede the spliced funcs.
+        'bool orb_net_wifi_moved_take(char ip[16]);',
+        'bool orb_net_invite_glass(char hex[33]);',
+        'bool orb_net_invite_glass_live(void);',
+        'void orb_net_invite_glass_cancel(void);',
+        'bool orb_net_paired_note_take(char name[33]);',
+        # The two headers the moved card reads its words and its note through, included
+        # rather than restated: the size in the gate's own buffer is the shipped
+        # ORB_LINK_NOTE_MAX, and the sentences are the shipped orb_wtry_word table.
+        '#include "orb_link_badge.h"',
+        '#include "orb_wtry.h"',
         'const orb_app_t *input_router_current(void);',
         'const orb_app_t *orb_app_home(void);',
         # k2-4: the share window's veto over the pairing card, compiled because
@@ -1053,6 +1074,67 @@ static void reset_clear(void)
     s_reset_up = 0; s_reset_painted = -1; s_reset_yes = false; s_reset_copy[0] = '\0';
     g_reset_name[0] = '\0'; snprintf(g_reset_name, sizeof g_reset_name, "%s", "Orb Manager");
     g_reset_kind[0] = '\0'; snprintf(g_reset_kind, sizeof g_reset_kind, "%s", "manager");
+}
+
+/* wm-3 §3.1/§3.2: the moved card's face, faked the way the reset card's above is. Two
+ * once-flags and one invite are the whole state the card reads: the moved address is
+ * spent by the take that returns it (the shipped flag is a once, and a fake that kept
+ * answering would test a card that never comes down), the glass's invite is live until
+ * something spends or cancels it, and the paired note is gone the moment it is read.
+ * The badge recorder is the only way to see the note at all: the pill is LVGL, and this
+ * harness has no display. */
+static bool g_moved_flag = false;
+static char g_moved_ip[16] = "192.168.9.11";
+static int  g_moved_takes = 0;
+static bool g_inv_glass = true;                /* false: a build or a moment with no rng */
+static int  g_inv_mints = 0, g_inv_cancels = 0;
+static bool g_inv_live = false;
+static char g_inv_hex[33] = "0123456789abcdef0123456789abcdef";
+bool orb_net_wifi_moved_take(char ip[16])
+{
+    g_moved_takes++;
+    if (!g_moved_flag) { ip[0] = '\0'; return false; }
+    g_moved_flag = false;
+    snprintf(ip, 16, "%s", g_moved_ip);
+    return true;
+}
+bool orb_net_invite_glass(char hex[33])
+{
+    g_inv_mints++;
+    if (!g_inv_glass) { hex[0] = '\0'; return false; }
+    snprintf(hex, 33, "%s", g_inv_hex);
+    g_inv_live = true;                         /* a mint is the newest invite, and only that */
+    return true;
+}
+bool orb_net_invite_glass_live(void) { return g_inv_live; }
+void orb_net_invite_glass_cancel(void) { g_inv_cancels++; g_inv_live = false; }
+static bool g_note_flag = false;
+static char g_note_name[33] = "Kitchen phone";
+static int  g_note_takes = 0;
+static int  g_badge_calls;
+static uint32_t g_badge_ms;
+static char g_badge_note[ORB_LINK_NOTE_MAX + 1];
+bool orb_net_paired_note_take(char name[33])
+{
+    g_note_takes++;
+    if (!g_note_flag) { name[0] = '\0'; return false; }
+    g_note_flag = false;
+    snprintf(name, 33, "%s", g_note_name);
+    return true;
+}
+void orb_link_badge_note(const char *text, uint32_t ms)
+{
+    g_badge_calls++;
+    snprintf(g_badge_note, sizeof g_badge_note, "%s", text ? text : "");
+    g_badge_ms = ms;
+}
+static void moved_clear(void)
+{
+    g_moved_flag = false; g_moved_takes = 0;
+    g_inv_glass = true; g_inv_mints = 0; g_inv_cancels = 0; g_inv_live = false;
+    g_note_flag = false; g_note_takes = 0; g_badge_calls = 0; g_badge_note[0] = '\0';
+    s_moved_up = 0; s_moved_painted = -1; s_moved_until = 0; s_moved_invite = false;
+    s_moved_addr[0] = '\0'; s_moved_url[0] = '\0';
 }
 
 /* I4-2: the K1 confirm ask, faked the way the pairing card's face above is. The
@@ -2915,6 +2997,164 @@ int main(void)
     menu_view_reset_gate(0, false, false);
     s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
 
+    /* ---- wm-3 §3.1/§3.2: the moved card and the paired note. The card is the one
+     * thing the orb says out loud when a network change works, and the note is the one
+     * thing an invite pairing says at all, so both ride the same gate — the poll the
+     * router asks after the reset card's. The clock is driven by hand here (the exact
+     * two minutes, not a count of ticks), and the address is the widest one a lease can
+     * give, because the line that has to fit is the line the code carries. */
+    moved_clear();
+    g_tick_us = 0; g_now_us = 1000000;                     /* t = 1000 ms, no drift */
+    g_menu_exits = 0; g_homes = 0; g_dim_wakes = 0;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    g_current = NULL; g_home_of = FAKE_SERVICE;            /* an app on the glass */
+    ck("a poll with nothing to say asks the two cheap questions and leaves the page alone",
+       !menu_view_moved_gate(0, false, false) && g_moved_takes == 1 && g_note_takes == 1
+       && g_inv_mints == 0 && g_badge_calls == 0 && g_menu_exits == 0
+       && s_pg == &s_pages[PG_TOP]);
+    g_note_flag = true;
+    ck("the paired note rides the poll the card is not on, and says the name in full",
+       (menu_view_moved_gate(0, false, false), g_badge_calls == 1 && g_badge_ms == 4000
+        && !strcmp(g_badge_note, "Paired: Kitchen phone") && s_pg == &s_pages[PG_TOP]));
+    ck("and the note is a once: the next poll has nothing to post",
+       (menu_view_moved_gate(0, false, false), g_badge_calls == 1 && g_note_takes == 3));
+    g_note_flag = true; g_note_name[0] = '\0';
+    strlcpy(g_note_name, "Ruth and Tom's bedroom speaker", sizeof g_note_name);
+    ck("a long name is the note's problem, not the badge's: it is cut, never empty",
+       (menu_view_moved_gate(0, false, false), g_badge_calls == 2
+        && !strcmp(g_badge_note, "Paired: Ruth and Tom's bedroom speaker")));
+    {
+        char long_name[33];
+        memset(long_name, 'x', 32); long_name[32] = '\0';
+        g_note_flag = true; strlcpy(g_note_name, long_name, sizeof g_note_name);
+        ck("the widest name the store can hold still fits the note's own buffer whole",
+           (menu_view_moved_gate(0, false, false), g_badge_calls == 3
+            && strlen(g_badge_note) == strlen("Paired: ") + 32));
+        ck("and it is the name the sentence was built to carry",
+           !strncmp(g_badge_note, "Paired: ", 8) && strlen(g_badge_note + 8) == 32);
+    }
+    ck("the note's sentence is the words table's, {name} and all",
+       orb_wtry_word("orb.glass.paired-note") != NULL
+       && !strcmp(orb_wtry_word("orb.glass.paired-note"), "Paired: {name}"));
+    ck("and a key the table does not hold posts nothing rather than half a template",
+       (g_badge_note[0] = 'X', orb_wtry_word_fill(g_badge_note, sizeof g_badge_note,
+                                                  "orb.glass.nope", "x"), g_badge_note[0] == '\0'));
+    g_moved_flag = true; g_moved_ip[0] = '\0';
+    strlcpy(g_moved_ip, "192.168.2.32", sizeof g_moved_ip);
+    ck("a moved address puts the card up over the app that was on the glass",
+       (g_moved_takes = 0, menu_view_moved_gate(0, false, false)
+        && s_pg == &s_pages[PG_MOVED] && s_cur == 0 && page_rows() == 0 && g_moved_takes == 1));
+    ck("the flag is a once, and the card spends the poll it came up on",
+       (g_moved_takes = 0, menu_view_moved_gate(0, false, false) && g_moved_takes == 0
+        && s_pg == &s_pages[PG_MOVED]));
+    ck("it mints the glass's own invite once, and puts that code in the URL",
+       g_inv_mints == 1 && s_moved_invite && !strcmp(s_moved_url,
+        "http://192.168.2.32/#invite=0123456789abcdef0123456789abcdef"));
+    {
+        char qurl[128];
+        qr_url(qurl, sizeof qurl);
+        ck("and the code the painter draws is the card's URL, not the page's",
+           !strcmp(qurl, s_moved_url));
+    }
+    ck("the words under the code are the address alone — no invite for a person reading aloud",
+       !strcmp(s_moved_addr, "http://192.168.2.32/") && !strcmp(rowline(0), "http://192.168.2.32/"));
+    ck("and the two sentences are the words file's, not the dial's",
+       !strcmp(page_title(), "MOVED")
+       && !strcmp(page_hint(), "scan to open and pair; press to close"));
+    {
+        /* The widest address a lease can hand the card, because the line that has to fit
+         * is the line the code carries: http://255.255.255.255/#invite=<32 hex> is 63
+         * bytes, the shipped buffer's 80 holds it, and the encoder takes it — a byte-mode
+         * segment is 4+8+8·63 = 516 bits, and the shipped qrcodegen's v5 at ECC medium
+         * carries 86 data codewords = 688 bits (v4's 512 would be four bits short). The
+         * card is put back exactly as the checks after this one script it — the same
+         * address, the same t = 1000 ms up-edge, the same counters — so a wide-address
+         * card here cannot borrow a later card's clock. */
+        int dw = g_dim_wakes, hm = g_homes, me = g_menu_exits, im = g_inv_mints, ic = g_inv_cancels;
+        moved_clear();
+        g_moved_flag = true; s_armed = true;
+        strlcpy(g_moved_ip, "255.255.255.255", sizeof g_moved_ip);
+        menu_view_moved_gate(0, false, false);
+        ck("the widest address there is fits the card's line whole, with its NUL",
+           strlen(s_moved_url) == 63 && strlen(s_moved_url) < sizeof s_moved_url
+           && !strcmp(s_moved_url, "http://255.255.255.255/#invite=0123456789abcdef0123456789abcdef"));
+        char qurl[128];
+        qr_url(qurl, sizeof qurl);
+        ck("and it is the same line the painter hands the encoder — no truncation on the way",
+           !strcmp(qurl, s_moved_url) && strlen(qurl) == 63);
+        ck("and the address under the code stays the address alone, 23 bytes of it",
+           !strcmp(s_moved_addr, "http://255.255.255.255/") && strlen(s_moved_addr) == 23);
+        moved_clear();
+        g_moved_flag = true; s_armed = true; g_now_us = 1000000;
+        strlcpy(g_moved_ip, "192.168.2.32", sizeof g_moved_ip);
+        menu_view_moved_gate(0, false, false);                 /* back to the scripted card */
+        g_dim_wakes = dw; g_homes = hm; g_menu_exits = me; g_inv_mints = im; g_inv_cancels = ic;
+    }
+    ck("the card wakes a dimmed glass once, on its up-edge", g_dim_wakes == 1);
+    ck("it parks the dial on home on the way, and F9 leaves the card painted",
+       g_homes == 1 && g_painted_pg == &s_pages[PG_MOVED]);
+    ck("a second poll paints nothing: the card's face is the one that is up",
+       (g_repaints = 0, menu_view_moved_gate(0, false, false), g_repaints == 0));
+    ck("and a page a worker put back on the glass is painted over again",
+       (s_moved_painted = -1, g_repaints = 0, menu_view_moved_gate(0, false, false),
+        g_repaints == 1 && s_moved_painted == 0));
+    /* Two minutes to the millisecond: the card's own clock, on the monotonic wall. */
+    g_now_us = (int64_t)(1000 + 119999) * 1000;
+    ck("119.999 s is still inside the card's two minutes",
+       menu_view_moved_gate(0, false, false) && s_moved_up && g_menu_exits == 0
+       && g_inv_cancels == 0);
+    g_now_us = (int64_t)(1000 + 120000) * 1000;
+    ck("120.000 s is the card's last word: it comes down by itself",
+       !menu_view_moved_gate(0, false, false) && !s_moved_up);
+    ck("coming down cancels the invite the card was showing, and says so once",
+       g_inv_cancels == 1 && !g_inv_live && g_menu_exits == 1 && !s_armed);
+    ck("and the card's words go with it, so no later paint can repeat a spent address",
+       s_moved_url[0] == '\0' && s_moved_addr[0] == '\0');
+    s_pg = &s_pages[PG_TOP]; s_cur = 0; s_armed = true;
+    /* The knob is the door, and any hand on it is the hand that is done reading. */
+    g_moved_flag = true;
+    ck("the card comes up again, and answers its poll",
+       menu_view_moved_gate(0, false, false) && s_moved_up);
+    ck("a turn puts the card away, and the poll it spent is the last one it owns",
+       !menu_view_moved_gate(1, false, false) && !s_moved_up && g_menu_exits == 2);
+    ck("a long press does the same, because the card asks nothing a hold answers",
+       (g_moved_flag = true, s_armed = true, menu_view_moved_gate(0, false, false),
+        !menu_view_moved_gate(0, false, true) && !s_moved_up && g_menu_exits == 3));
+    ck("and so does a press, which is the one the hint promises",
+       (g_moved_flag = true, s_armed = true, menu_view_moved_gate(0, false, false),
+        !menu_view_moved_gate(0, true, false) && !s_moved_up && g_menu_exits == 4));
+    ck("every one of them took the invite with it — a code nobody scanned is not a door",
+       g_inv_cancels == 4 && !g_inv_live);
+    g_moved_flag = true; g_moved_ip[0] = '\0';
+    strlcpy(g_moved_ip, "10.20.30.40", sizeof g_moved_ip);
+    ck("a later move is a fresh card, with the new address in its every line",
+       (s_armed = true, menu_view_moved_gate(0, false, false) && s_moved_up
+        && !strcmp(s_moved_addr, "http://10.20.30.40/")
+        && !strcmp(s_moved_url, "http://10.20.30.40/#invite=0123456789abcdef0123456789abcdef")));
+    g_inv_live = false;                       /* the phone that scanned it spent the invite */
+    ck("an invite the phone used takes the card down — the code on the glass is a lie now",
+       !menu_view_moved_gate(0, false, false) && !s_moved_up && g_menu_exits == 5);
+    ck("and the spent code is not left in the buffers a later paint could reach",
+       s_moved_url[0] == '\0' && g_inv_cancels == 5);
+    g_moved_flag = true; g_inv_glass = false;
+    ck("a mint that cannot be had — no rng, or a busy moment — still tells the owner where it went",
+       (s_armed = true, menu_view_moved_gate(0, false, false) && s_moved_up
+        && !s_moved_invite && !strcmp(s_moved_addr, "http://10.20.30.40/")
+        && !strcmp(s_moved_url, "http://10.20.30.40/")));
+    ck("the address alone is a plain line: no fragment, no invite, no half-code",
+       strchr(s_moved_url, '#') == NULL && g_inv_mints == 6);
+    g_inv_live = false;
+    ck("a card with no invite has no invite to lose, so a dead one does not end it",
+       (g_now_us = (int64_t)(121000 + 119999) * 1000,          /* its up-edge was at 121000 ms */
+        menu_view_moved_gate(0, false, false) && s_moved_up && g_menu_exits == 5));
+    ck("and it goes down on its own two minutes like any other moved card",
+       (g_now_us = (int64_t)(121000 + 120000) * 1000,
+        !menu_view_moved_gate(0, false, false) && !s_moved_up && g_menu_exits == 6));
+    g_inv_glass = true;
+    moved_clear();
+    g_tick_us = 500000;                                        /* back to the bench's clock */
+    g_now_us = 1;
+    s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false; g_current = NULL;
     /* ---- I4-2: the K1 confirm card takes the glass. F4 on the bench (Bronze,
      * 2026-11-19): with the clock current the ask was never seen — the card
      * claimed the MENU's page and painted there, and the orb waited its 60 s
@@ -3303,7 +3543,11 @@ def build_and_run(src, link_ui=True):
                         "-Wno-unused-parameter", "-Wno-unused-function",
                         "-Werror", "-I", d, "-I", P("main","app"), "-I", P("main","net"), "-I", P("main","menu"), "-DORB_ROTATION_HOST"]
                        + (["-DCONFIG_ORB_LINK_UI=1"] if link_ui else [])
-                       + ["-o", exe, cf, P("main", "app", "orb_rotation.c")],
+                       + ["-o", exe, cf, P("main", "app", "orb_rotation.c"),
+                          # wm-3 §3.3: the glass's words are the SHIPPED table, linked in and
+                          # not restated — the moved card's title and hint are its rows, and a
+                          # harness copy of them would keep passing while the device's drifted.
+                          P("main", "net", "orb_wtry.c")],
                        capture_output=True, text=True)
     if r.returncode:
         return False, "COMPILE FAILED:\n" + r.stderr[-2500:]
@@ -4081,8 +4325,23 @@ MUTATIONS = [
      "            input_router_menu_exit();",
      ""),
     ("i4-2: the confirm card stops waking a dimmed glass",
-     "\n        idle_dim_activity(\"card\");",
+     '\n        idle_dim_activity("card");  /* a dimmed glass lights for the ask */',
      ""),
+    # wm-3 §3.1/§3.2: the moved card's four load-bearing lines. Each is a fault a
+    # future refactor could reach for by accident — a card that wakes nothing, keeps
+    # no clock, leaves a door open, or promises a note it never posts.
+    ("wm-3: the moved card stops waking a dimmed glass",
+     'idle_dim_activity("card");                  /* a dimmed glass lights for the card */',
+     ""),
+    ("wm-3: the moved card forgets its two minutes",
+     'if (now >= s_moved_until)          { moved_down("its two minutes");    return false; }',
+     'if (false)                         { moved_down("its two minutes");    return false; }'),
+    ("wm-3: the moved card leaves its invite live",
+     "    orb_net_invite_glass_cancel();\n    s_moved_url[0]",
+     "    s_moved_url[0]"),
+    ("wm-3: the paired note is taken and never shown",
+     "        orb_link_badge_note(note, MOVED_NOTE_MS);",
+     "        (void)note;"),
     ("i4-2: the pairing card stops waking a dimmed glass",
      "    s_pair_up = true;\n    if (!was_up) idle_dim_activity(\"card\");",
      "    s_pair_up = true;"),
@@ -4248,8 +4507,13 @@ def main():
           # glass's owner, asked by name at the top of the poll — so the one
           # exception this rule already carries covers both of them.
           and "menu_view_reset_gate(" in _code_only(router_src)
+          # wm-3 §3.1: the moved gate is the third of the same three — the glass's
+          # owner, asked by name at the top of the poll — so the exception covers it
+          # too, and stripping all three still leaves a router that names no view.
+          and "menu_view_moved_gate(" in _code_only(router_src)
           and not any(n in _code_only(router_src).replace("menu_view_pair_gate", "")
                       .replace("menu_view_reset_gate", "")
+                      .replace("menu_view_moved_gate", "")
                       for n in ("menu_view_", "color_picker_", "clock_view_")))
     # k2-4: and it is asked where the asking belongs — after the share window,
     # which outranks the card, and before anything that could spend the event.
@@ -4259,6 +4523,16 @@ def main():
                     r"(?:return;|\{ s_card_held = true; return; \})",   # F21: the gate marks the card
                     router_src) is not None,
           "the pairing gate is not the poll's second owner, or it hears folded synthetic events")
+    # wm-3 §3.1: the moved gate is the third in the row and the last of them — news,
+    # not a question, so every ask that could be a decision outranks it — and it hears
+    # the same three physical values, which is what keeps a reveal or an injected turn
+    # from putting a card away the owner never touched (§3.1's "physical press or turn").
+    check("the router asks the moved gate last of the three, on the physical numbers",
+          re.search(r"if \(menu_view_reset_gate\(phys_delta, phys_pressed, phys_lpress\)\)\s*"
+                    r"\{ s_card_held = true; return; \}\s*(?:/\*[\s\S]*?\*/\s*)*"
+                    r"if \(menu_view_moved_gate\(phys_delta, phys_pressed, phys_lpress\)\)\s*"
+                    r"\{ s_card_held = true; return; \}", router_src) is not None,
+          "the moved gate is not the poll's third card gate, or it hears folded synthetic events")
     # The card hears only the physical knob: the values snapshotted before any injected or
     # control event is folded in, so a reveal racing the erasure above cannot be answered remotely.
     check("the pairing card hears only the physical knob",
@@ -4294,14 +4568,22 @@ def main():
           "the card no longer defers to an open share window")
     # k2b-3: the reset card carries the same veto for the same reason, and a card
     # that defers to the window only when it feels like it is a card that sometimes
-    # paints over a frozen glass. Two guards, one per gate.
-    check("the reset card gives way to the share window too",
+    # paints over a frozen glass. Three guards, one per gate (wm-3 §3.1's moved card is
+    # the third), and the moved card's sits ABOVE its take of the moved flag: the flag
+    # is a once, so a window that swallowed it would lose the card, not just its paint.
+    check("all three cards give way to an open share window",
           len(re.findall(r"#if CONFIG_ORB_USB_MSC\n(?:[^\n]*\n)*?\s*if \(orb_usb_msc_window_open\(\)\) return false;",
-                         menu_src)) == 2
+                         menu_src)) == 3
           and re.search(r"bool menu_view_reset_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?"
                         r"#if CONFIG_ORB_USB_MSC[\s\S]*?if \(orb_usb_msc_window_open\(\)\) return false;",
                         menu_src) is not None,
-          "the reset card no longer defers to an open share window")
+          "a card no longer defers to an open share window")
+    check("and the moved card vetoes the window before it spends the moved flag",
+          re.search(r"bool menu_view_moved_gate\(int32_t delta, bool press, bool lpress\)\n\{[\s\S]*?"
+                    r"#if CONFIG_ORB_USB_MSC[\s\S]*?if \(orb_usb_msc_window_open\(\)\) return false;"
+                    r"[\s\S]*?orb_net_wifi_moved_take\(ip\)",
+                    menu_src) is not None,
+          "the moved card's window veto moved below the take, where a window eats the once-flag")
     check("main.c builds the apps through the registry, not by name",
           "orb_app_init_all()" in open(P("main", "main.c")).read()
           and "stage_init()" not in _code_only(open(P("main", "main.c")).read()))
@@ -4324,8 +4606,9 @@ def main():
           sorted(entry_ids) == sorted(["LANDING", "TOP", "APP", "DISPLAY", "CAPS",
                                        "APPS", "APPACT",
                                        "ABOUT", "SHARE", "UNITS", "GO", "PHONE",
-                                       "PAIR", "PAIRED", "RESET", "DEV", "STUDIO", "LINK"])
-          and len(entry_ids) == 18, ",".join(entry_ids))
+                                       "PAIR", "PAIRED", "RESET", "DEV", "STUDIO", "LINK",
+                                       "MOVED"])
+          and len(entry_ids) == 19, ",".join(entry_ids))
     # The ids land after PHONE and before the count, so every page number stored
     # before K2 keeps its meaning (the same rule the retired rows obey).
     enum_ids = re.findall(r"(PG_\w+)[, ]*\n",
@@ -4341,14 +4624,19 @@ def main():
     # O3 appends STUDIO MODE after DEV, ahead of only the count, for the same reason (BF §3
     # took O1-claim's USB page out from between them: no restorable page sits after DEV).
     # WL appends LINK TO ACCOUNT after STUDIO, ahead of only the count, for the same reason.
-    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O3's STUDIO, WL's LINK, then the count",
-          enum_ids[-6:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_STUDIO", "PG_LINK", "PG_N"]
-          and enum_ids[-7] == "PG_PAIRED" and "PG_USB" not in enum_ids,
-          ",".join(enum_ids[-7:]))
+    # WM appends the moved card after LINK, ahead of only the count, for the same reason: a page
+    # number a device stored before this shipped has to keep meaning the page it meant then.
+    check("the reset card follows PAIRED, then K1's CONFIRM and DEV, O3's STUDIO, WL's LINK, "
+          "WM's MOVED, then the count",
+          enum_ids[-7:] == ["PG_RESET", "PG_CONFIRM", "PG_DEV", "PG_STUDIO", "PG_LINK",
+                            "PG_MOVED", "PG_N"]
+          and enum_ids[-8] == "PG_PAIRED" and "PG_USB" not in enum_ids,
+          ",".join(enum_ids[-8:]))
     # A stored position into a card is a cursor into an ask that ended while the orb
     # was off the shelf, so neither card may be restored into.
     check("neither card is a page a stored position can restore into",
-          "1u << PG_PAIR" not in tcode and "1u << PG_RESET" not in tcode)
+          "1u << PG_PAIR" not in tcode and "1u << PG_RESET" not in tcode
+          and "1u << PG_MOVED" not in tcode)
     # The copy IS the feature: k2b-design §3.3 wrote it, and an owner's rewording
     # that left "Apps stay" out would have the phone's owner buying a reflash.
     # The two sentences are wrapped across adjacent literals, which is one string to

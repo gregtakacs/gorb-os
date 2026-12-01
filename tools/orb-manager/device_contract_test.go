@@ -126,7 +126,15 @@ func fakeBodies(t *testing.T, which string) []string {
 		f.SetScanFailureReason("scan failed")
 		get("/api/v1/wifi/scan")
 	case "join":
-		post("/api/v1/wifi/join", `{"ssid":"lab-2g","pass":"hunter2"}`)
+		// The provisioning join is the one that still answers joining (wm-design §1.1:
+		// a running orb's join is a try). The setup page dials this verb into a
+		// provisioning orb, so the body is driven against one.
+		pf := orbfake.New()
+		pf.SetProvisioning(true)
+		psrv := httptest.NewServer(pf)
+		defer psrv.Close()
+		_, pb := httpFetch(t, http.MethodPost, psrv.URL+"/api/v1/wifi/join", `{"ssid":"lab-2g","pass":"hunter2"}`)
+		out = append(out, pb)
 		post("/api/v1/wifi/join", `{}`)
 		post("/api/v1/wifi/join", `{"ssid":"`+strings.Repeat("s", 40)+`"}`)
 		post("/api/v1/wifi/join", `{"ssid":"lab-2g","tz":"bad\\\\zone"}`)
@@ -350,6 +358,9 @@ func (e *httpStatusError) Error() string { return http.StatusText(e.code) + ": "
 // as an unexplained failure with no hint that the name was too long.
 func TestJoinRejectsWhatTheFirmwareRejects(t *testing.T) {
 	f := orbfake.New()
+	// The setup boot's join (wm-design §1.1): a running orb's join is a try, which also
+	// refuses the 7-byte "hunter2"; this contract is the hotspot door's, so the double is in setup.
+	f.SetProvisioning(true)
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	c := orbnet.NewClient(2 * time.Second)
@@ -537,7 +548,14 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 		// page-auth-design §3.6: the signed page open. The hub makes it itself (pageproxy.go's
 		// pageOpen) and keeps the session out of every byte the browser sees, so no page on the
 		// control port may relay it.
-		"/api/v1/pages/open": true}
+		"/api/v1/pages/open": true,
+		// wm-4 (wm-design §2.5) keeps the invite's three refused here: the /orb/ proxy
+		// may carry them only as the settings door's relay does, and the C-table walk
+		// below has nothing to add for rows it is not allowed to check. wifi/try left
+		// this map in wm-4, when the allowlist row and the fake's handler arrived —
+		// the relayed map under this test's walk is where its row lives now.
+		"/api/v1/pair/invite": true, "/api/v1/pair/invite/wait": true,
+		"/api/v1/pair/invite/cancel": true}
 	checked := 0
 	for _, m := range found {
 		uri, method := m[1], strings.ToUpper(m[2])
@@ -562,6 +580,19 @@ func TestEveryFirmwareDeviceRouteIsAllowedAndFakeable(t *testing.T) {
 	if checked < 8 {
 		t.Fatalf("only %d device routes checked: the uri table's spelling changed and this test is blind", checked)
 	}
+	// The rows wm-4 moved from the map above into the hub's own allowlist. The
+	// walk covers each of them on its own — it finds the C row, and the row is
+	// no longer refused — but the move deserves a named assertion too: a hub
+	// that stopped dialling the try must fail here, not only in the page.
+	for uri, method := range map[string]string{"/api/v1/wifi/try": http.MethodGet} {
+		if !contains(deviceRoutes[uri], method) {
+			t.Errorf("wm-4 dials %s %s; the allowlist forgot it", method, uri)
+		}
+	}
+	// The same row, spelled as the wm-2 contract glue reads it: this is the
+	// refused-map line wm-4 deleted when the allowlist row arrived, kept here
+	// as the record of the move; the loop above is what guards it.
+	_ = map[string]bool{"/api/v1/wifi/try": true}
 }
 
 // fakeProbe asks the double one request and reports the status it chose, so a route

@@ -28,6 +28,7 @@ import time
 CODE_LABEL = b"GORB-CODE-1"
 PAIR_LABEL = b"GORB-PAIR-1"
 WRAP_LABEL = b"GORB-WRAP-1"
+INVITE_LABEL = b"GORB-INVITE-1"   # wm-1 §2.3: the domain the invite proof is HMAC'd under
 SIG_PREFIX = b"GORB-HMAC-1"
 BEARER_PREFIX = "orbk_"
 
@@ -163,6 +164,37 @@ def unwrap(wrapped_hex, creator_secret: bytes, key_id_hex: str, nonce_hex: str) 
 wrap = unwrap       # XOR is its own inverse: this one call both wraps a key and unwraps it
 
 
+def unwrap16(wrapped_hex, creator_secret: bytes, invite_id_hex: str, nonce_hex: str) -> bytes:
+    """A pairing invite out of the `wrapped` that POST /api/v1/pair/invite answers with (W4,
+    docs/specs/wm-design.md §2.1). The mask is §5's — SHA-256("GORB-WRAP-1" || the minter's
+    secret || the invite id's 16 hex chars || the nonce's 32) — cut to the 16 bytes an invite is,
+    and XOR is its own inverse, so wrapping and unwrapping are this one function. A wrong secret,
+    another request's nonce or another invite's id gives other bytes, which is the point: the
+    answer is worthless to anything that cannot read its owner's list."""
+    wrapped = bytes.fromhex(wrapped_hex) if isinstance(wrapped_hex, str) else bytes(wrapped_hex)
+    mask = hashlib.sha256(WRAP_LABEL + creator_secret + invite_id_hex.encode("ascii")
+                          + nonce_hex.encode("ascii")).digest()[:16]
+    if len(wrapped) != len(mask):
+        raise ValueError("a wrapped invite is 16 bytes")
+    return bytes(a ^ b for a, b in zip(wrapped, mask))
+
+
+wrap16 = unwrap16   # as above: one call both wraps an invite and undoes it
+
+
+def invite_proof(invite: bytes, pair_id: bytes, pk_caller: bytes, pk_orb: bytes,
+                 name: str) -> bytes:
+    """The `proof` an invited reveal carries (§2.2): HMAC-SHA256 keyed by the 16 invite bytes,
+    over the label, this pairing's id, both public keys and the name as begin carried it. The
+    name is in it because the name is what a human is being asked to trust, and both keys are in
+    it because a proof worth nothing to another handshake is worth nothing at all. The reveal
+    sends it as 64 hex characters; the hexing is the caller's."""
+    if len(invite) != 16 or len(pair_id) != 8 or len(pk_caller) != 32 or len(pk_orb) != 32:
+        raise ValueError("an invite is 16 bytes, a pair id 8, and each public key 32")
+    return hmac.new(invite, INVITE_LABEL + pair_id + pk_caller + pk_orb + name.encode("utf-8"),
+                    hashlib.sha256).digest()
+
+
 def bearer_header(key_id_hex: str, secret: bytes) -> str:
     """Authorization: Bearer orbk_<id16>_<secret64> — replayable by anyone who watches the LAN,
     which is why the orb lets it reach only the control routes (§5)."""
@@ -235,6 +267,19 @@ def vectors() -> dict:
                     "sk_orb": sk_orb.hex(), "pk_orb": pk_orb.hex(),
                     "commit": commit(pk_caller), "code": code(pk_caller, pk_orb),
                     "shared": shared.hex(), "secret": secret.hex()},
+        # wm-1 §7: the invite carry-on, frozen. The wrap reads the invite's id, not the pair's,
+        # and the proof covers the pair (id, both keys, the name) with the invite as its key —
+        # different inputs from the wrap vector's throughout, so neither can stand for the other.
+        "invite": (lambda iv, iid, inonce, iname: {
+            "invite": iv.hex(), "invite_id": iid, "nonce": inonce,
+            "creator_secret": secret.hex(), "pair_id": "1122334455667788",
+            "pk_caller": pk_caller.hex(), "pk_orb": pk_orb.hex(), "name": iname,
+            "wrapped": wrap16(iv, secret, iid, inonce).hex(),
+            "proof": invite_proof(iv, bytes.fromhex("1122334455667788"), pk_caller, pk_orb,
+                                  iname).hex(),
+            "expires": 120})(bytes.fromhex("00112233445566778899aabbccddeeff"),
+                             "0f0e0d0c0b0a0908", "ffeeddccbbaa99887766554433221100",
+                             "Kitchen phone"),
         "sign": {"secret": secret.hex(), "method": "POST", "target": "/api/v1/config",
                  "body": body.hex(), "body_sha": hdr["X-Orb-Body"], "time": time_s,
                  "nonce": nonce, "boot": boot, "caller": caller,

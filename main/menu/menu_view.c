@@ -45,6 +45,8 @@
 #include <time.h>           /* K2 §9: PAIRED's last-use phrases, in the owner's own day */
 
 #include "orb_net.h"
+#include "orb_wtry.h"          /* WM §3.3: the glass's words, the C copy of orb.glass.* */
+#include "orb_link_badge.h"    /* WM §3.2: the paired note rides the badge's note card */
 #include "orb_claim.h"           /* WL: LINK TO ACCOUNT; BF §3: the cable claim's row */
 #include "orb_claim_words.h"     /* WL: LINK TO ACCOUNT's words */
 #include "orb_empty_core.h"      /* v1.9.8: what an orb with nothing to show says */
@@ -129,6 +131,10 @@ typedef enum {
                        * (docs/specs/o3-delivery-firmware.md). Appended just before PG_N. */
     PG_LINK,          /* WL: LINK TO ACCOUNT — a physical press gets a code from the site and
                        * shows it with a QR (docs/specs/wl-wifi-link-firmware.md §5).
+                       * Appended just before PG_N, for the stored page numbers' sake. */
+    PG_MOVED,         /* WM §3.1: the moved card — the orb joined another network and this is the
+                       * glass's own door to it. Forced over any page the reset card's way, from no
+                       * row and to no row, and gone in two minutes or on one physical press.
                        * Appended just before PG_N, for the stored page numbers' sake. */
     PG_N
 } page_t;
@@ -246,6 +252,11 @@ static const char *title_pair(void);  static const char *hint_pair(void);
  * one gesture to make, and the body of words is the card's own. */
 static int  rows_reset(void);    static void label_reset(int, char *, size_t, bool *);
 static const char *title_reset(void);  static const char *hint_reset(void);
+/* wm-3 §3.1: the moved card's four answers, the same shape one card later — zero rows
+ * because a moved orb has nothing to choose, and the code and the address are the card's
+ * whole body. */
+static int  rows_moved(void);    static void label_moved(int, char *, size_t, bool *);
+static const char *title_moved(void);  static const char *hint_moved(void);
 static int  top_os_rows(void);   static int app_row_index(const orb_app_t *);
 static void go_to(int to, int cur);
 static int  cap_pack(const orb_app_t *, int row);
@@ -2681,6 +2692,172 @@ bool menu_view_reset_gate(int32_t delta, bool press, bool lpress)
 
 
 
+/* ---- wm-3 §3.1: the moved card -------------------------------------------------
+ *
+ * A Wi-Fi try (§1.2) finished `joined`: the orb is on a new network now, at an
+ * address nobody here knows, and the phone in the owner's hand is still pointed at
+ * the old one. The card is the answer to that moment — the orb's new address as a
+ * code to scan and as words to read, with the glass's own invite in the fragment so
+ * the phone that scans it lands already half-paired (§2.2, no knob press needed).
+ *
+ * It is the reset card's shape, and deliberately less than it: nothing here waits
+ * for a decision. There is no yes and no no, so the knob's only honest job is to
+ * put the card away (any physical event does it, §3.1), and after two minutes the
+ * card goes down by itself because the owner who was going to scan it either did or
+ * did not. Coming down cancels the invite: a code on a glass nobody looked at is a
+ * door left open for no reason.
+ *
+ * The card is forced over any page from the same position in the poll as the reset
+ * card (input_router.c), under the share window, the confirm ask, the pairing card
+ * and the reset card, and it gives the glass back exactly where it stood.
+ *
+ *   s_moved_up       — the card is the dial, so its exit is owed once.
+ *   s_moved_painted  — what the LAST repaint drew (-1 a normal page, 0 the card),
+ *                      twice-stamped for the pairing card's reason.
+ *   s_moved_until    — ms of the monotonic clock; the card's own two minutes.
+ *   s_moved_invite   — whether the code up carries an invite, which is what makes
+ *                      "the invite stopped being live" a reason to come down.
+ *   the two buffers  — the code's URL and the address in words under it, built once
+ *                      and wiped on the way out. */
+#define MOVED_UP_MS   120000     /* §3.1: two minutes, and no longer */
+#define MOVED_NOTE_MS 4000       /* §3.2: the paired note's own life */
+
+static int     s_moved_up;
+static int     s_moved_painted = -1;
+static int64_t s_moved_until;                  /* monotonic ms */
+static bool    s_moved_invite;
+EXT_RAM_BSS_ATTR static char s_moved_addr[40];  /* "http://255.255.255.255/" and its NUL */
+EXT_RAM_BSS_ATTR static char s_moved_url[80];   /* the same, plus "#invite=" and 32 hex */
+
+static int rows_moved(void) { return 0; }  /* nothing to choose: the card is not a list */
+static void label_moved(int row, char *out, size_t outsz, bool *sel_hi)
+{
+    (void)row;
+    if (sel_hi) *sel_hi = false;
+    /* There is no row on this card (rows() is 0), but the table asks for the answer and
+     * the address is what a row would have said. */
+    snprintf(out, outsz, "%s", s_moved_addr);
+}
+/* The two sentences are the words file's, not the dial's (wm-design §3.3): orb_wtry_word
+ * is the compiled-in copy of the orb.glass.* entries, and tools/host_wifi_try_test.py
+ * holds the two level both ways, so "" here is a table the suite would already have
+ * reddened — the fallback exists to keep a missing row from painting its own key. */
+static const char *title_moved(void)
+{
+    const char *w = orb_wtry_word("orb.glass.moved-title");
+    return w ? w : "";
+}
+static const char *hint_moved(void)
+{
+    const char *w = orb_wtry_word("orb.glass.moved-hint");
+    return w ? w : "";
+}
+
+/* The card's two lines of words, built once, when the moved flag is taken, into static
+ * PSRAM as the reset card's copy is: the painter reads them with its own CPU. The
+ * fragment is the invite, and the invite belongs to the code and nowhere else — the
+ * line under it spells the address alone, because it is the line a person reads aloud
+ * to somebody else. */
+static void moved_words_build(const char *ip, const char *hex)
+{
+    snprintf(s_moved_addr, sizeof s_moved_addr, "http://%s/", ip);
+    if (hex && hex[0])
+        snprintf(s_moved_url, sizeof s_moved_url, "%s#invite=%s", s_moved_addr, hex);
+    else
+        snprintf(s_moved_url, sizeof s_moved_url, "%s", s_moved_addr);
+}
+
+/* The claim, the reset card's in full: the page first, then home if the glass is an
+ * app's, then the page again — the switch's disarm paints the landing over a claim made
+ * before it (F9), and a card the knob is still answering must be what is painted. */
+static void moved_claim(void)
+{
+    s_pg  = P(PG_MOVED);
+    s_cur = 0;
+    if (input_router_current() != orb_app_home()) {
+        input_router_home();
+        s_pg  = P(PG_MOVED);
+        s_cur = 0;
+    }
+}
+
+/* The way off: the invite dies with the card that was showing it (§3.1 — a code nobody
+ * scanned is not worth a live invite), the words go with it so nothing stale can reach a
+ * later paint, and the dial goes back the menu's own exit way, the pairing card's way:
+ * back to where the owner stood, not to a page nobody asked for. */
+static void moved_down(const char *why)
+{
+    orb_net_invite_glass_cancel();
+    s_moved_url[0]  = '\0';
+    s_moved_addr[0] = '\0';
+    s_moved_up      = false;
+    s_moved_painted = -1;
+    s_moved_invite  = false;
+    ESP_LOGI(TAG, "moved card down (%s) — the glass is the dial's again", why);
+    input_router_menu_exit();
+}
+
+bool menu_view_moved_gate(int32_t delta, bool press, bool lpress)
+{
+    /* §3.2 first, and whether or not this card is the one up: the note is the one
+     * thing an invite pairing says out loud, and the pairing itself is long over by
+     * the time anybody looks for it. orb_net_paired_note_take answers true once, so
+     * this poll is the only place the note can come from. */
+    char nm[33];
+    if (orb_net_paired_note_take(nm)) {
+        char note[ORB_LINK_NOTE_MAX + 1];
+        orb_wtry_word_fill(note, sizeof note, "orb.glass.paired-note", nm);
+        orb_link_badge_note(note, MOVED_NOTE_MS);
+    }
+#if CONFIG_ORB_USB_MSC
+    /* The share window outranks this card as it outranks the other two: during a
+     * window no frame reaches the panel at all. Asked before the moved flag is taken,
+     * because the flag is a once and a window that swallowed it would lose the card
+     * as surely as it swallows the paint. */
+    if (orb_usb_msc_window_open()) return false;
+#endif
+    const int64_t now = esp_timer_get_time() / 1000;      /* monotonic ms */
+
+    if (!s_moved_up) {
+        char ip[16];
+        if (!orb_net_wifi_moved_take(ip)) return false;   /* the ordinary poll */
+        /* The glass's own invite (§2.3): it replaces whatever invite was live, it is
+         * good on this glass alone, and a build without an rng — or an orb that
+         * cannot make one right now — gets no invite. The card comes up either way:
+         * the address is the news, the invite is the shortcut. */
+        char hex[33] = "";
+        s_moved_invite = orb_net_invite_glass(hex);
+        moved_words_build(ip, s_moved_invite ? hex : "");
+        s_moved_up    = true;
+        s_moved_until = now + (int64_t)MOVED_UP_MS;
+        idle_dim_activity("card");                  /* a dimmed glass lights for the card */
+        moved_claim();
+        repaint();
+        s_moved_painted = 0;
+        ESP_LOGI(TAG, "moved card up for %s (%s) — two minutes, or one press",
+                 s_moved_addr, s_moved_invite ? "with an invite" : "the address alone");
+        return true;                                /* the card spent this poll's knob */
+    }
+
+    /* Up. The first physical event is the way out — a turn and a long press as much
+     * as a press, because the card is not a question and any hand on the knob says
+     * the owner is done reading it. Then the clock, and then the invite: a phone that
+     * scanned the code has spent it, and a mint elsewhere on the LAN has replaced it,
+     * and in both cases the code on the glass encodes a lie. */
+    if (delta != 0 || press || lpress) { moved_down("a hand on the knob"); return false; }
+    if (now >= s_moved_until)          { moved_down("its two minutes");    return false; }
+    if (s_moved_invite && !orb_net_invite_glass_live()) {
+        moved_down("its invite is spent");
+        return false;
+    }
+    moved_claim();
+    if (s_moved_painted != 0) {                      /* a worker put a normal page back */
+        repaint();
+        s_moved_painted = 0;
+    }
+    return true;                                     /* the card spent this poll's knob */
+}
+
 /* The pack the worker decodes: slot in the high bits, cap, wanted state last.
  * Its own function because this is the whole contract between a press on a cap
  * row and the write that follows — a wrong shift here writes another app's word
@@ -2865,6 +3042,16 @@ static int  s_qr_side;                        /* modules per side, quiet zone in
 
 static void qr_url(char *out, size_t outsz)
 {
+    /* WM §3.1: while the moved card is up it owns the code, and the code it owns is
+     * the new address with the glass's own invite in the fragment — a phone that scans
+     * it lands on the orb's page already half-paired, which is the whole point of
+     * putting a code up at the moment the network changed. First, so neither the ABOUT
+     * row's code nor the link's can answer over a card that is the only thing the
+     * owner is looking at. */
+    if (s_moved_up) {
+        snprintf(out, outsz, "%s", s_moved_url);
+        return;
+    }
     /* k2b-3: the address the code carries is the orb's IP, not its mDNS name. Two
      * reasons, both about the phone that scanned it. First, Android: a good share of
      * Android phones have no working `.local` resolution at all, so a code that
@@ -3188,12 +3375,37 @@ static void repaint(void)
         return;
     }
 
+    /* WM §3.1: the moved card is the reset card's layout with a code where the erase's
+     * body is — the address to scan IS the message, so the code takes the middle of the
+     * glass and its own words spell it below for the person with no phone in hand. The
+     * hint line is the sentence that ends the card, because a press is that gesture. */
+    if (s_pg == P(PG_MOVED)) {
+        char gl[sizeof s_moved_url + 32];          /* the fold can widen a glyph */
+        for (int i = 0; i < ROW_MAX; i++) {
+            lv_label_set_text(s_row_lbl[i], "");
+            lv_obj_set_style_bg_color(s_row[i], lv_color_black(), 0);
+        }
+        lv_obj_add_flag(s_pair_lbl, LV_OBJ_FLAG_HIDDEN);    /* no number on this card */
+        lv_obj_set_style_text_font(s_title, &lv_font_montserrat_48, 0);
+        lv_label_set_text(s_title, title_moved());
+        paint_qr();                                 /* the code, through qr_url */
+        dial_text(gl, sizeof gl, s_moved_addr);
+        lv_label_set_text(s_status, gl);
+        lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
+        dial_text(gl, sizeof gl, hint_moved());
+        lv_label_set_text(s_hint, gl);
+        s_moved_painted = 0;
+        lv_obj_invalidate(s_scr);
+        return;
+    }
+
     const int rows = page_rows();
     s_painted_rows = rows;
     s_share_painted = -1;            /* a normal page is on the glass now        */
     s_confirm_on = false;            /* and no confirm card is                   */
     s_pair_painted = -1;             /* and neither card: the gate puts one back  */
     s_reset_painted = -1;            /* ...including the reset card's             */
+    s_moved_painted = -1;            /* ...and the moved card's, same edge         */
     lv_obj_add_flag(s_pair_lbl, LV_OBJ_FLAG_HIDDEN);
     cursor_fit(rows);
 
@@ -3885,6 +4097,13 @@ const menu_page_t s_pages[PG_N] = {
     [PG_LINK]    = { .rows = rows_link, .label = label_link, .title = title_link,
                      .hint = hint_link, .act = act_link, .leave = leave_link,
                      .back_to = PG_TOP, .back_cur = 7 },
+    /* WM §3.1: the moved card, the reset card's shape — reachable from no row, carrying
+     * no rows, answering no press through the table, and to no page on back: the gate
+     * (menu_view_moved_gate) owns it both ways. Not in pos_restorable, on the reset
+     * card's grounds: the card is one network's news, and a stored position into it
+     * would resurrect a code the orb no longer means. */
+    [PG_MOVED]   = { .rows = rows_moved, .label = label_moved, .title = title_moved,
+                     .hint = hint_moved, .back_to = MENU_GO_NONE, .back_cur = 0 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------

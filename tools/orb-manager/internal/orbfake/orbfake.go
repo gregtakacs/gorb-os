@@ -346,6 +346,8 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveWifiScan(w, r)
 	case r.URL.Path == "/api/v1/wifi/join" && r.Method == http.MethodPost:
 		o.serveWifiJoin(w, r)
+	case r.URL.Path == "/api/v1/wifi/try" && r.Method == http.MethodGet:
+		o.serveWifiTry(w, r)
 	case r.URL.Path == "/api/v1/wifi/ap" && r.Method == http.MethodPost:
 		o.serveWifiAP(w, r)
 	case r.URL.Path == "/api/v1/setup/sdwipe" && r.Method == http.MethodPost:

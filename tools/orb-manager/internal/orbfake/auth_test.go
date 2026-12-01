@@ -1776,6 +1776,12 @@ func TestRefusalTableIsTheDesignTableVerbatim(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = append(rows, designRowsOf(t, ks)...)
+	// wm-design §2.4 (wm-1's invites, W4's orb side) appends its two rows after v198's.
+	wm, err := os.ReadFile(filepath.Join(filepath.Dir(designSpec(t)), "wm-design.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = append(rows, designRowsOf(t, wm)...)
 	if len(rows) != len(orbauth.Refusals) {
 		t.Fatalf("the amended design table has %d rows, the Go table has %d", len(rows), len(orbauth.Refusals))
 	}

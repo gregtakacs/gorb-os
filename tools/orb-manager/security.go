@@ -451,7 +451,13 @@ var deviceRoutes = map[string][]string{
 	"/api/v1/reprov":    {http.MethodPost},
 	"/api/v1/wifi/scan": {http.MethodGet},
 	"/api/v1/wifi/join": {http.MethodPost},
-	"/api/v1/wifi/ap":   {http.MethodPost},
+	// wm-design §5 (wm-4): the try's answer door. GET only — the ask itself is the join
+	// POST; this reads whether the trial joined, refused or timed out, which is the one
+	// way the hub learns a maybe-fatal credential worked before it replaces a live
+	// connection with it. Carried by the settings door's relay and dialed by the Manager
+	// page, both signed like every other device call.
+	"/api/v1/wifi/try": {http.MethodGet},
+	"/api/v1/wifi/ap":  {http.MethodPost},
 	// The mode door, allowlisted because it is the ONLY exit from a state the hub can
 	// put an orb into. AP-isolation is persistent: the orb never associates, so it has
 	// no lease, no LAN address and no mDNS announcement — the single address that
@@ -547,8 +553,18 @@ var deviceRoutes = map[string][]string{
 	// key agreement and the key unwrap never pass through a page.
 	"/api/v1/paired":        {http.MethodGet},
 	"/api/v1/paired/remove": {http.MethodPost},
-	"/api/v1/control/show":  {http.MethodPost},
-	"/api/v1/control/knob":  {http.MethodPost},
+	// wm-design §2.5 (wm-4): the invite's three doors, carried by the settings door's
+	// relay (settingsdoor.go) and signed by the hub as that door's own caller. They sit
+	// in this map because the relay's clone passes through proxyOrb's gate like every
+	// other relayed row — TestSettingsRoutesSubsetOfDeviceRoutes pins exactly that. The
+	// mint's wrapped answer is unwrapped in the relay and never written out again: what
+	// a /orb/ caller reads here is the same wrapped bytes the orb already masked, and
+	// only this hub's secret can open them.
+	"/api/v1/pair/invite":        {http.MethodPost},
+	"/api/v1/pair/invite/wait":   {http.MethodPost},
+	"/api/v1/pair/invite/cancel": {http.MethodPost},
+	"/api/v1/control/show":       {http.MethodPost},
+	"/api/v1/control/knob":       {http.MethodPost},
 }
 
 // Byte caps for one proxied exchange. The orb's httpd is real and sometimes slow, so

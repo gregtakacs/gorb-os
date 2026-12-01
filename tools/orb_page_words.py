@@ -38,7 +38,7 @@ NET = os.path.join(ROOT, "main", "net")
 WORDS = os.path.join(NET, "words.en.json")
 PAGES = {"settings": os.path.join(NET, "settings.html"), "setup": os.path.join(NET, "setup.html")}
 
-KEY = r"orb\.(?:settings|setup|page|boot|link|lic|err)\.[a-z0-9]+(?:[._-][a-z0-9]+)*"
+KEY = r"orb\.(?:settings|setup|page|boot|link|lic|glass|err)\.[a-z0-9]+(?:[._-][a-z0-9]+)*"
 KEY_RE = re.compile(r"^" + KEY + r"$")
 MARK_RE = re.compile(r"\{\{(" + KEY + r")\}\}")
 W_RE = re.compile(r"\bW\(\s*([\"'])(" + KEY + r")\1")
@@ -206,9 +206,11 @@ def check(words_path=WORDS, pages=PAGES):
     every = set().union(*used.values())
     # orb.boot.* are the dial's stage sentences (v192 §2), orb.link.* the link/Studio Mode notes
     # (v192 §6) and orb.lic.* the paid-app licence words (M1f): the firmware reads them, pages do not.
+    # orb.glass.* are the same case one slice later (wm-design §3.3): the moved card and the paired
+    # note are drawn by the firmware, which keeps a compiled-in C copy of them (orb_wtry.c).
     idle = sorted(k for k in words if k not in every and not k.startswith("orb.err.")
                   and not k.startswith("orb.boot.") and not k.startswith("orb.link.")
-                  and not k.startswith("orb.lic."))
+                  and not k.startswith("orb.lic.") and not k.startswith("orb.glass."))
     if idle:
         raise Refused("entries no page uses: %s" % ", ".join(idle[:12]))
     return words, used

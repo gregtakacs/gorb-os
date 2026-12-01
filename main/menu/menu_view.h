@@ -154,6 +154,23 @@ bool menu_view_pair_gate(int32_t delta, bool press, bool lpress);
  *  card's own exit runs once the way the pairing card's does. */
 bool menu_view_reset_gate(int32_t delta, bool press, bool lpress);
 
+/** WM §3.1/§3.2 (docs/specs/wm-design.md): the moved card, and the paired note. Same
+ *  frame as the two card gates, asked right after menu_view_reset_gate() on the same
+ *  physical numbers — it is the lowest of the three, because a network that moved is
+ *  news, not a question.
+ *
+ *  Poll order is fixed by §3.2: the paired note is taken and posted first, whatever
+ *  else this poll does, because an invite pairing says nothing else out loud. Then,
+ *  with no card up and the share window closed, a taken `orb_net_wifi_moved_take()`
+ *  mints the glass's own invite and puts the card up for two minutes — the new address
+ *  as a code and as words, the code carrying the invite as its fragment so the phone
+ *  that scans it lands half-paired with no knob press. While it is up the card spends
+ *  every poll: any physical event, the two minutes, or the invite stopping being live
+ *  takes it down (the invite with it, and the dial back the menu's own exit way), and
+ *  the first such event is answered by this gate rather than by the page underneath.
+ *  True means the card spent this poll's knob. */
+bool menu_view_moved_gate(int32_t delta, bool press, bool lpress);
+
 #ifdef __cplusplus
 }
 #endif

@@ -146,6 +146,31 @@
       <button id="mn-flashbtn" class="ghost" disabled data-w-title="hub.page.flash-this-orb" data-w="hub.page.flash-firmware"></button>
       <button id="mn-resetbtn" class="ghost" disabled data-w-title="hub.page.reset-firmware-or-settings" data-w="hub.page.reset-this-orb"></button>
     </div>
+    <!-- The Wi-Fi panel (wm-design §6): the network route, the USB route, and the
+         hotspot as the last resort. wifi.js paints which doors stand from the
+         card's address and cable, and drives every flow under one generation. -->
+    <section id="mn-wifi" hidden>
+      <h4 data-w="hub.wifi.title"></h4>
+      <p class="hint" data-w="hub.wifi.intro"></p>
+      <p class="hint" id="mn-wifi-plug" hidden data-w="hub.wifi.plug-in"></p>
+      <div class="row">
+        <button id="mn-wifi-change" class="ghost" hidden data-w="hub.wifi.change"></button>
+        <button id="mn-wifi-usb" class="ghost" hidden data-w="hub.wifi.change-usb"></button>
+        <button id="mn-wifi-hotspot" class="ghost" hidden data-w="hub.wifi.hotspot"></button>
+      </div>
+      <div id="mn-wifi-chooser" hidden>
+        <div class="row">
+          <select id="mn-wifi-net" data-w-title="hub.wifi.network"></select>
+          <button id="mn-wifi-rescan" class="ghost" data-w="hub.wifi.rescan"></button>
+        </div>
+        <div class="row">
+          <input id="mn-wifi-pass" type="password" maxlength="64" autocomplete="off" data-w-placeholder="hub.wifi.password" data-w-title="hub.wifi.pass-rule">
+          <button id="mn-wifi-try" class="primary" data-w="hub.wifi.try"></button>
+          <button id="mn-wifi-cancel" class="ghost" data-w="hub.wifi.cancel"></button>
+        </div>
+        <p class="hint" id="mn-wifi-status" data-w="hub.wifi.scanning hub.wifi.none hub.wifi.move-ask hub.wifi.hotspot-ask hub.wifi.trying hub.wifi.back hub.wifi.joined hub.wifi.returning hub.wifi.looking hub.wifi.found hub.wifi.not-found hub.wifi.busy hub.wifi.failed"></p>
+      </div>
+    </section>
     <details class="hint fw-tech" id="mn-fwdetails"><summary data-w="hub.page.technical-details"></summary>
       <div class="row"><span id="mn-fwtech"></span> <span class="verdict" id="mn-verdict"></span></div>
       <div id="ob-build" class="buildlist"></div>
@@ -602,6 +627,7 @@
 <script src="/runtime/ui@1/words.js"></script>
 <script src="/web/words.en.js"></script>
 <script src="/web/app.js"></script>
+<script src="/web/wifi.js"></script>
 <script src="/web/tabs.js"></script>
 </body>
 </html>

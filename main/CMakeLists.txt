@@ -159,6 +159,8 @@ idf_component_register(
         # settle decisions. Pure C, no IDF include, so tools/host_scan_test.py compiles it verbatim;
         # the glue stays in orb_net.c, which owns the driver calls and the log line.
         "net/orb_scan_core.c"
+    # WM: pure try state machine, host-tested in tools/host_wifi_try_test.py.
+    "net/orb_wtry.c"
         "net/orb_claim.c"
         # O3 delivery (docs/specs/o3-delivery-firmware.md): Studio Mode, the work poll, the
         # report, the check-in; the core is pure C, compiled verbatim by tools/host_studio_test.py.

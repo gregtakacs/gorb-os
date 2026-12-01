@@ -63,6 +63,10 @@ AUDIT = {
     "h_setup_sdwipe": None,
     # page-auth §3.1: the open reads through gate_body; a 200 only writes a row in RAM.
     "h_pages_open": None,
+    # wm-design §2.1's three: same posture — gate_body reads, the core decides, and a body that
+    # never arrived leaves no invite behind. The mint's 200 mints in RAM (an invite is not in the
+    # blob) and echoes the nonce; the wait reads and the cancel drops. Nothing to unwind.
+    "h_pair_invite": None, "h_pair_invite_wait": None, "h_pair_invite_cancel": None,
     # The four streaming routes open their destination before the bytes arrive, which is what
     # streaming is; what §4 asks of them is that a failed read closes it discarding the write.
     # om-fw-2-stager: the ladder moved into the stager; the abort is the unwind.
@@ -79,7 +83,9 @@ AUDIT = {
 GATE_BODY_ROUTES = ["h_pair_begin", "h_pair_reveal", "h_pair_wait", "h_paired_remove",
                     "h_keys_create", "h_control_show", "h_control_knob",
                     "h_factory", "h_factory_wait", "h_factory_cancel", "h_setup_sdwipe",
-                    "h_pages_open"]
+                    "h_pages_open",
+                    # wm-design §2.1: the invite's three, each through gate_body like the rest.
+                    "h_pair_invite", "h_pair_invite_wait", "h_pair_invite_cancel"]
 # The three pairing verbs are one function three times over, so the audit walks the shared helper
 # and the table that names it.
 PAIR_VERB = "gate_pair_verb"
@@ -277,7 +283,17 @@ ROUTES_EXT = {("POST", "/api/v1/factory"): "RESET",
               # then refuses 409 not_setup outside one).
               ("POST", "/api/v1/setup/sdwipe"): "WIFI_SETUP",
               # page-auth-design §3.1: the signed open, persons only, its own class.
-              ("POST", "/api/v1/pages/open"): "PAGEOPEN"}
+              ("POST", "/api/v1/pages/open"): "PAGEOPEN",
+              # wm-design §2.5: the invite's three, for the same reason K2b's three are here —
+              # k2-design.md §6 predates them, and a row the doc does not name would otherwise be
+              # scored against §6's `settings` catch-all, which is not what the design says.
+              ("POST", "/api/v1/pair/invite"): "PAIRADMIN",
+              ("POST", "/api/v1/pair/invite/wait"): "PAIRADMIN",
+              ("POST", "/api/v1/pair/invite/cancel"): "PAIRADMIN",
+              # wm-design §2.5: the try's answer door, same reason the invite's three are here —
+              # k2-design.md §6 predates it, and an unlisted GET would be scored against the
+              # `READ` catch-all when the design names WIFI (a signed person caller).
+              ("GET", "/api/v1/wifi/try"): "WIFI"}
 
 # Every route the gate registers, with the class it must be: parsed out of docs/specs/k2-design.md
 # §6's own table, not transcribed here. A transcription would be a second opinion of my own

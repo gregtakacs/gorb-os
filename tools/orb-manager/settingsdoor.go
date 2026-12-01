@@ -31,6 +31,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbauth"
 )
 
 const (
@@ -476,60 +478,66 @@ var settingsRoutes = map[string][]string{
 	"/api/v1/sd/rm":          {http.MethodPost},
 	"/api/v1/sd/write":       {http.MethodPost},
 	"/api/v1/images/delete":  {http.MethodPost},
-	"/api/v1/reprov":         {http.MethodPost},
 	"/api/v1/factory":        {http.MethodPost},
 	"/api/v1/factory/wait":   {http.MethodPost},
 	"/api/v1/factory/cancel": {http.MethodPost},
 	"/api/v1/paired":         {http.MethodGet},
 	"/api/v1/paired/remove":  {http.MethodPost},
+	// wm-design §2 (wm-4): the invite's three. The mint's answer is rewritten by the
+	// relay before the page sees it — §5.3's one special body.
+	"/api/v1/pair/invite":        {http.MethodPost},
+	"/api/v1/pair/invite/wait":   {http.MethodPost},
+	"/api/v1/pair/invite/cancel": {http.MethodPost},
 }
 
 // settingsRouteClass is each settingsRoutes row's class in orb_auth.c's ROUTES[], keyed
 // "METHOD path". Only TestSettingsRoutesMatchOrbAuth reads it: it is the written-down claim
 // the test holds against the C table, so a class the firmware moves fails a hub test.
 var settingsRouteClass = map[string]string{
-	"GET /api/v1/status":          "ORB_AUTH_OPEN",
-	"GET /api/v1/sd/preview":      "ORB_AUTH_READ",
-	"GET /api/v1/home":            "ORB_AUTH_READ",
-	"GET /api/v1/places":          "ORB_AUTH_READ",
-	"GET /api/v1/maps/source":     "ORB_AUTH_READ",
-	"GET /api/v1/sound":           "ORB_AUTH_READ",
-	"GET /api/v1/units":           "ORB_AUTH_READ",
-	"GET /api/v1/display":         "ORB_AUTH_READ",
-	"GET /api/v1/apps":            "ORB_AUTH_READ",
-	"GET /api/v1/apps/cfg":        "ORB_AUTH_READ",
-	"GET /api/v1/apps/settings":   "ORB_AUTH_READ",
-	"GET /api/v1/carousel":        "ORB_AUTH_READ",
-	"GET /api/v1/sd":              "ORB_AUTH_READ",
-	"GET /api/v1/sd/ls":           "ORB_AUTH_READ",
-	"POST /api/v1/name":           "ORB_AUTH_SETTINGS",
-	"POST /api/v1/home":           "ORB_AUTH_SETTINGS",
-	"POST /api/v1/places":         "ORB_AUTH_SETTINGS",
-	"POST /api/v1/places/maps":    "ORB_AUTH_SETTINGS",
-	"POST /api/v1/maps/source":    "ORB_AUTH_SETTINGS",
-	"POST /api/v1/sound":          "ORB_AUTH_SETTINGS",
-	"POST /api/v1/sound/test":     "ORB_AUTH_SETTINGS",
-	"POST /api/v1/units":          "ORB_AUTH_SETTINGS",
-	"POST /api/v1/display":        "ORB_AUTH_SETTINGS",
-	"POST /api/v1/carousel":       "ORB_AUTH_SETTINGS",
-	"POST /api/v1/apps/cfg":       "ORB_AUTH_SETTINGS",
-	"POST /api/v1/reboot":         "ORB_AUTH_SETTINGS",
-	"POST /api/v1/studio/check":   "ORB_AUTH_SETTINGS",
-	"POST /api/v1/sd/bundle":      "ORB_AUTH_THEMES",
-	"POST /api/v1/sd/delete":      "ORB_AUTH_THEMES",
-	"POST /api/v1/apps/install":   "ORB_AUTH_APPS",
-	"POST /api/v1/apps/uninstall": "ORB_AUTH_APPS",
-	"POST /api/v1/apps/clear":     "ORB_AUTH_APPS",
-	"POST /api/v1/sd/mkdir":       "ORB_AUTH_FILES",
-	"POST /api/v1/sd/rm":          "ORB_AUTH_FILES",
-	"POST /api/v1/sd/write":       "ORB_AUTH_FILES",
-	"POST /api/v1/images/delete":  "ORB_AUTH_FILES",
-	"POST /api/v1/reprov":         "ORB_AUTH_WIFI",
-	"POST /api/v1/factory":        "ORB_AUTH_RESET",
-	"POST /api/v1/factory/wait":   "ORB_AUTH_RESET",
-	"POST /api/v1/factory/cancel": "ORB_AUTH_RESET",
-	"GET /api/v1/paired":          "ORB_AUTH_PAIRADMIN",
-	"POST /api/v1/paired/remove":  "ORB_AUTH_PAIRADMIN",
+	"GET /api/v1/status":              "ORB_AUTH_OPEN",
+	"GET /api/v1/sd/preview":          "ORB_AUTH_READ",
+	"GET /api/v1/home":                "ORB_AUTH_READ",
+	"GET /api/v1/places":              "ORB_AUTH_READ",
+	"GET /api/v1/maps/source":         "ORB_AUTH_READ",
+	"GET /api/v1/sound":               "ORB_AUTH_READ",
+	"GET /api/v1/units":               "ORB_AUTH_READ",
+	"GET /api/v1/display":             "ORB_AUTH_READ",
+	"GET /api/v1/apps":                "ORB_AUTH_READ",
+	"GET /api/v1/apps/cfg":            "ORB_AUTH_READ",
+	"GET /api/v1/apps/settings":       "ORB_AUTH_READ",
+	"GET /api/v1/carousel":            "ORB_AUTH_READ",
+	"GET /api/v1/sd":                  "ORB_AUTH_READ",
+	"GET /api/v1/sd/ls":               "ORB_AUTH_READ",
+	"POST /api/v1/name":               "ORB_AUTH_SETTINGS",
+	"POST /api/v1/home":               "ORB_AUTH_SETTINGS",
+	"POST /api/v1/places":             "ORB_AUTH_SETTINGS",
+	"POST /api/v1/places/maps":        "ORB_AUTH_SETTINGS",
+	"POST /api/v1/maps/source":        "ORB_AUTH_SETTINGS",
+	"POST /api/v1/sound":              "ORB_AUTH_SETTINGS",
+	"POST /api/v1/sound/test":         "ORB_AUTH_SETTINGS",
+	"POST /api/v1/units":              "ORB_AUTH_SETTINGS",
+	"POST /api/v1/display":            "ORB_AUTH_SETTINGS",
+	"POST /api/v1/carousel":           "ORB_AUTH_SETTINGS",
+	"POST /api/v1/apps/cfg":           "ORB_AUTH_SETTINGS",
+	"POST /api/v1/reboot":             "ORB_AUTH_SETTINGS",
+	"POST /api/v1/studio/check":       "ORB_AUTH_SETTINGS",
+	"POST /api/v1/sd/bundle":          "ORB_AUTH_THEMES",
+	"POST /api/v1/sd/delete":          "ORB_AUTH_THEMES",
+	"POST /api/v1/apps/install":       "ORB_AUTH_APPS",
+	"POST /api/v1/apps/uninstall":     "ORB_AUTH_APPS",
+	"POST /api/v1/apps/clear":         "ORB_AUTH_APPS",
+	"POST /api/v1/sd/mkdir":           "ORB_AUTH_FILES",
+	"POST /api/v1/sd/rm":              "ORB_AUTH_FILES",
+	"POST /api/v1/sd/write":           "ORB_AUTH_FILES",
+	"POST /api/v1/images/delete":      "ORB_AUTH_FILES",
+	"POST /api/v1/factory":            "ORB_AUTH_RESET",
+	"POST /api/v1/factory/wait":       "ORB_AUTH_RESET",
+	"POST /api/v1/factory/cancel":     "ORB_AUTH_RESET",
+	"GET /api/v1/paired":              "ORB_AUTH_PAIRADMIN",
+	"POST /api/v1/paired/remove":      "ORB_AUTH_PAIRADMIN",
+	"POST /api/v1/pair/invite":        "ORB_AUTH_PAIRADMIN",
+	"POST /api/v1/pair/invite/wait":   "ORB_AUTH_PAIRADMIN",
+	"POST /api/v1/pair/invite/cancel": "ORB_AUTH_PAIRADMIN",
 }
 
 // settingsRelayed is the allow list's one question: this exact path with this method.
@@ -624,6 +632,16 @@ func (s *Server) settingsRelay(w http.ResponseWriter, r *http.Request, mac strin
 		}
 		body, length = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
 	}
+	// wm-design §2.5/§5.3 (wm-4): a mint through this door is the hub asking its own
+	// orb for an invite. The caller id and secret that open the answer are read BEFORE
+	// the dial, for the same reason paired/remove reads its id first: after a 200 the
+	// orb no longer knows what it handed out. No row, no unwrap key — and an orb with
+	// no row behind it answers the mint 401 for itself.
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/pair/invite" {
+		if _, row, paired := s.pairEntry(ip); paired && row.ID != "" && row.Secret != "" {
+			rec.mintID, rec.mintSecret = row.ID, row.Secret
+		}
+	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/orb/" + ip + r.URL.Path
 	r2.URL.RawPath = ""
@@ -659,17 +677,25 @@ func settingsPairRefusal(body []byte) bool {
 //     unchanged, with the pair header when it is a pairing refusal;
 //   - a 200 to a paired/remove of the hub's own caller drops the hub's row before the status
 //     goes out, and says so with the pair header; a row that cannot be dropped turns the
-//     answer into the hub's 500.
+//     answer into the hub's 500;
+//   - a 200 to a pair/invite from this hub is held (up to settingsPairBodyMax bytes — the
+//     orb's own mint frame) and rewritten: §5.3's answer, with the invite opened and the
+//     wrapped bytes, the nonce and the envelope gone. Anything unreadable is the hub's 502.
 type settingsRelayWriter struct {
-	w         http.ResponseWriter
-	s         *Server
-	r         *http.Request
-	mac       string
-	removeOwn string // the hub's own caller id when this request removes it
-	status    int
-	held      bool   // a 401 being read before it is written
-	buf       []byte // the held 401's body
-	dropped   bool   // the orb's answer was replaced; its body goes nowhere
+	w          http.ResponseWriter
+	s          *Server
+	r          *http.Request
+	mac        string
+	removeOwn  string // the hub's own caller id when this request removes it
+	mintID     string // the hub's own caller id when this request mints an invite
+	mintSecret string // the hub's pairing secret that opens the mint's answer
+	mintNonce  string // the X-Orb-Nonce the orb echoed on that 200 (wm-design §2.1): the wrap's nonce
+	mintHold   bool   // a 200 mint answer being read before it is rewritten
+	mintBad    bool   // the mint answer overflowed the cap: there is nothing to read
+	status     int
+	held       bool   // a 401 being read before it is written
+	buf        []byte // the held body
+	dropped    bool   // the orb's answer was replaced; its body goes nowhere
 }
 
 func (x *settingsRelayWriter) Header() http.Header { return x.w.Header() }
@@ -682,6 +708,15 @@ func (x *settingsRelayWriter) WriteHeader(code int) {
 	switch {
 	case code == http.StatusUnauthorized:
 		x.held = true
+		return
+	case code == http.StatusOK && x.mintID != "":
+		// Held like a refusal, but rewritten instead of passed: the status is not
+		// written until answerInvite knows what this body is.
+		// wm-design §2.1: the orb echoes the nonce it unwrapped with as a response
+		// header; it is taken here and never passed to the page.
+		x.mintNonce = x.w.Header().Get("X-Orb-Nonce")
+		x.w.Header().Del("X-Orb-Nonce")
+		x.mintHold = true
 		return
 	case code == http.StatusOK && x.removeOwn != "":
 		if err := x.s.forgetOwnPairing(x.mac, x.removeOwn); err != nil {
@@ -705,6 +740,16 @@ func (x *settingsRelayWriter) Write(b []byte) (int, error) {
 	switch {
 	case x.dropped:
 		return len(b), nil
+	case x.mintHold && len(x.buf)+len(b) <= settingsPairBodyMax:
+		x.buf = append(x.buf, b...)
+		return len(b), nil
+	case x.mintHold:
+		// Longer than the orb's own mint frame can be: whatever this is, it is not
+		// an invite answer, and the bytes it holds are not owed to anyone.
+		x.mintHold = false
+		x.mintBad = true
+		x.buf = nil
+		return len(b), nil
 	case x.held && len(x.buf)+len(b) <= settingsRefusalPeek:
 		x.buf = append(x.buf, b...)
 		return len(b), nil
@@ -720,8 +765,17 @@ func (x *settingsRelayWriter) Write(b []byte) (int, error) {
 	return x.w.Write(b)
 }
 
-// finish writes a held 401 once proxyOrb is done with it.
+// finish writes a held answer once proxyOrb is done with it.
 func (x *settingsRelayWriter) finish() {
+	if x.mintHold || x.mintBad {
+		x.mintHold = false
+		if x.mintBad {
+			x.refuseInviteUnreadable()
+			return
+		}
+		x.answerInvite()
+		return
+	}
 	if !x.held {
 		return
 	}
@@ -731,4 +785,62 @@ func (x *settingsRelayWriter) finish() {
 	}
 	x.w.WriteHeader(http.StatusUnauthorized)
 	_, _ = x.w.Write(x.buf)
+}
+
+// refuseInviteUnreadable is wm-design §5.3's failure arm: the mint dialed, answered
+// something the relay cannot read as an invite answer, and the hub will not hand a
+// page either half a secret or the orb's wrapped bytes in their place.
+func (x *settingsRelayWriter) refuseInviteUnreadable() {
+	reject(x.w, x.r, http.StatusBadGateway, refuse("hub.refuse.settings-invite-unreadable"))
+}
+
+// answerInvite is wm-design §2.1's last step and §5.3's one rewritten body: the
+// orb's wrapped invite, opened with this hub's own pairing secret over the id and
+// the nonce the request it just signed carried, and the page's answer — id, invite,
+// expires — written in its place. The wrapped bytes are not in the page's answer,
+// not in the hub's log, and not kept: an invite lives once here. A body that does
+// not parse, an id that is not this hub's, a nonce or envelope of the wrong shape,
+// or a secret this hub no longer holds are all the same 502: the relay's only
+// honest sentence about an answer it cannot read.
+func (x *settingsRelayWriter) answerInvite() {
+	// The firmware's answer exactly (orb_auth_invite_mint): {"id":<the invite's own id>,
+	// "wrapped","expires"}, with the nonce in the X-Orb-Nonce header, never in the body.
+	var said struct {
+		Wrapped string `json:"wrapped"`
+		ID      string `json:"id"`
+		Expires int64  `json:"expires"`
+	}
+	secret, serr := hex.DecodeString(x.mintSecret)
+	if json.Unmarshal(x.buf, &said) != nil || serr != nil || said.Expires <= 0 ||
+		hexLen(said.ID, 16) != nil || hexLen(said.Wrapped, 32) != nil || hexLen(x.mintNonce, 32) != nil {
+		x.refuseInviteUnreadable()
+		return
+	}
+	wrapped, werr := hex.DecodeString(said.Wrapped)
+	id, ierr := hex.DecodeString(said.ID)
+	if werr != nil || ierr != nil {
+		x.refuseInviteUnreadable()
+		return
+	}
+	invite := orbauth.Unwrap16(wrapped, secret, id, []byte(x.mintNonce))
+	allZero := true
+	for _, b := range invite {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero { // the one invite that cannot be an invite: §5's low-order-key rule
+		x.refuseInviteUnreadable()
+		return
+	}
+	x.w.Header().Set("Content-Type", "application/json")
+	x.w.WriteHeader(http.StatusOK)
+	body, err := json.Marshal(map[string]any{"id": said.ID, "invite": hex.EncodeToString(invite),
+		"expires": said.Expires})
+	if err != nil { // map[string]string cannot fail to marshal; kept honest anyway
+		x.refuseInviteUnreadable()
+		return
+	}
+	_, _ = x.w.Write(body)
 }

@@ -74,6 +74,10 @@ static const orb_msg_t MSGS[] = {
     { "paired_before_owner_change", 401, "this orb has a new owner since this was paired: pair again" },
     /* v1.9.8: ORB_AUTH_KEYS off (orb_auth.h) — a key, its creation and every request it makes */
     { "keys_off",          403, "API keys are not available on this orb" },
+    /* wm-design §2.4 (W4's invites), appended in the table's order as K2b's, page-auth's and
+     * BF §12's rows were: the two answers an invite gives when it is not the one you meant. */
+    { "no_invite",         410, "that invite is not valid any more" },
+    { "bad_proof",         403, "the invite did not check out; ask for a new one" },
 };
 
 const char *orb_auth_sentence(const char *code)
@@ -142,6 +146,9 @@ const char *orb_auth_caller_word(uint8_t kind, uint8_t dev)
 /* The labels of design §3 and §5: ASCII, no terminator. */
 #define CODE_LABEL "GORB-CODE-1"
 #define PAIR_LABEL "GORB-PAIR-1"
+/* wm-design §2.2: the invited reveal's label, 13 ASCII bytes, no terminator — the same shape as
+ * the two above, and an SDK that computes a proof with any other label is not pairing. */
+#define INVITE_LABEL "GORB-INVITE-1"
 #define WRAP_LABEL "GORB-WRAP-1"
 #define SIG_LABEL  "GORB-HMAC-1"
 
@@ -286,8 +293,16 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/pair/begin",        ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
     { "/api/v1/pair/reveal",       ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
     { "/api/v1/pair/wait",         ORB_AUTH_M_POST, ORB_AUTH_PAIRING },
+    /* wm-design §2.5 (W4): the invite's three doors, PAIRADMIN because only a paired person can
+     * hand one out. They ride beside the pair rows because that is what they are for. */
+    { "/api/v1/pair/invite",       ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
+    { "/api/v1/pair/invite/wait",  ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
+    { "/api/v1/pair/invite/cancel", ORB_AUTH_M_POST, ORB_AUTH_PAIRADMIN },
     { "/api/v1/wifi/scan",         ORB_AUTH_M_GET,  ORB_AUTH_WIFI_SETUP },
     { "/api/v1/wifi/join",         ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },
+    /* wm-design §2.5: the try's answer door — a signed person caller, never a key, never
+     * open: it names networks, which is the same disclosure class as wifi/mode's old answers. */
+    { "/api/v1/wifi/try",          ORB_AUTH_M_GET,  ORB_AUTH_WIFI },
     { "/api/v1/wifi/ap",           ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },
     { "/api/v1/setup/sdwipe",      ORB_AUTH_M_POST, ORB_AUTH_WIFI_SETUP },   /* sdw-design §4.2 */
     { "/api/v1/wifi/mode",         ORB_AUTH_M_POST, ORB_AUTH_WIFI },
@@ -505,6 +520,46 @@ static void reset_prune(orb_auth_t *a, int64_t now)
     if (find_id(a, a->r_cid) < 0) reset_drop(a);
 }
 
+/* wm-design §2.3: the invite's death, and the only place it dies on its own terms. The key is
+ * wiped rather than forgotten: it is the secret a reveal is checked against, and once the invite
+ * is gone nothing may be proved against it again. */
+static void invite_drop(orb_auth_t *a)
+{
+    orb_wipe(a->i_key, sizeof a->i_key);
+    memset(a->i_id, 0, sizeof a->i_id);
+    memset(a->i_owner, 0, sizeof a->i_owner);
+    memset(a->i_name, 0, sizeof a->i_name);
+    a->i_glass = false;
+    a->i_begin = 0;
+    a->i_used_at = 0;
+    a->i_st = ORB_INVITE_NONE;
+}
+
+/* §2.3's three deaths, on the same monotonic clock the pairing's 30 s and 120 s are measured on:
+ * past 120 s live, past 30 s used (that is the "it worked" answer's window), and gone with the
+ * caller that minted it — an invite is worth exactly what the view behind it is worth, so a
+ * minter removed on the dial or over the LAN takes its invite with it. The glass's own invite has
+ * no minter to outlive it, which is what its zeroed owner id means. */
+static void invite_prune(orb_auth_t *a, int64_t now)
+{
+    if (a->i_st == ORB_INVITE_NONE) return;
+    if (a->i_st == ORB_INVITE_LIVE &&
+        now - a->i_begin > (int64_t)ORB_AUTH_INVITE_TTL_S * 1000) { invite_drop(a); return; }
+    if (a->i_st == ORB_INVITE_USED &&
+        now - a->i_used_at > (int64_t)ORB_AUTH_PAIRED_KEEP_S * 1000) { invite_drop(a); return; }
+    if (!a->i_glass && find_id(a, a->i_owner) < 0) invite_drop(a);
+}
+
+/* §2.3's third death, at the three doors a caller can leave by. The prune above would get there on
+ * the next read anyway — which is not a reason to leave a live invite sitting in RAM after the
+ * person who minted it has been wiped, since RAM is the one place the blob does not have to be
+ * told about. The glass's own invite has no minter, so no removal takes it. */
+static void invite_kill_for(orb_auth_t *a, const uint8_t id[8])
+{
+    if (a->i_st != ORB_INVITE_NONE && !a->i_glass &&
+        memcmp(a->i_owner, id, sizeof a->i_owner) == 0) invite_drop(a);
+}
+
 void orb_auth_init(orb_auth_t *a, void (*rng)(uint8_t *out, size_t n))
 {
     memset(a, 0, sizeof *a);
@@ -527,6 +582,10 @@ void orb_auth_clear(orb_auth_t *a)
     pair_drop(a);
     reset_drop(a);                /* K2b §3.2: the card goes with the list */
     a->dirty = 1;             /* the blob has to be rewritten empty, or it comes back */
+    invite_drop(a);               /* wm-design §2.3: and every invite with it, below the dirty line
+                                   * only because the two lines above it are mutation anchors. */
+    a->n_up = false;              /* §3.2: and a note nobody has read goes with it */
+    memset(a->n_name, 0, sizeof a->n_name);
 }
 
 /* ---- §4: the body hash, checked as the handler reads ------------------------------ */
@@ -1128,6 +1187,21 @@ static bool body_scan(const char *body, size_t n, const char *const *keys, int n
     return body_scan_opt(body, n, keys, nk, nk, f);
 }
 
+/* An object with nothing in it, which is what /api/v1/pair/invite's body has to be (§2.1): no
+ * keys, no extras, nothing after the braces. Read straight rather than through body_scan because
+ * the route names no key, and a scan with an empty key list is how a parser starts lying. */
+static bool body_is_empty_obj(const char *body, size_t n)
+{
+    orb_json_t j;
+    orb_json_tok_t t;
+
+    orb_json_begin(&j, body, n);
+    if (orb_json_next(&j, &t) != ORB_JSON_OBJ || t.depth != 0) return false;
+    if (orb_json_next(&j, &t) != ORB_JSON_OBJ_END) return false;
+    if (orb_json_next(&j, &t) != ORB_JSON_END) return false;
+    return true;
+}
+
 /* A fixed answer, in the caller's buffer: 200, or 413 when it does not fit. */
 static int say(const char *s, char *out, size_t cap)
 {
@@ -1140,6 +1214,10 @@ static int say(const char *s, char *out, size_t cap)
 /* ---- §3: the pairing state machine, one at a time --------------------------------- */
 
 enum { P_NONE = 0, P_BEGIN = 1, P_CONFIRM = 2, P_PAIRED = 3, P_ENDED = 4 };
+
+/* §3 step 5 in one place, because §2.2's invited reveal has to make exactly the record the
+ * knob's yes makes. Defined below, beside the derivation it uses. */
+static int pair_make_caller(orb_auth_t *a, int64_t now);
 
 static void pair_prune(orb_auth_t *a, int64_t now)
 {
@@ -1251,17 +1329,25 @@ int orb_auth_pair_begin(orb_auth_t *a, bool json_ct, const char *body, size_t n,
 int orb_auth_pair_reveal(orb_auth_t *a, bool json_ct, const char *body, size_t n,
                          int64_t now, char *out, size_t cap)
 {
-    static const char *const KEYS[] = { "pair", "pub" };
-    fld_t f[2];
+    static const char *const KEYS[] = { "pair", "pub", "proof" };
+    static const char LABEL_INVITE[] = INVITE_LABEL;
+    fld_t f[3];
     const char *bad = body_pre(json_ct, n);
-    uint8_t pid[8], pkc[32], h[32];
+    uint8_t pid[8], pkc[32], h[32], proof[32], want[32];
+    orb_hmac_ctx hm;
+    sb_t b;
 
     if (!out || cap == 0) return 500;
     if (bad) return deny(a, now, bad, out, cap);
-    if (!body_scan(body, n, KEYS, 2, f)) return deny(a, now, "bad_request", out, cap);
+    /* wm-design §2.2: `proof` is optional, and it is the only change to K2's reveal. A field that
+     * is there and malformed is this route's bad request, before any of the state is read. */
+    if (!body_scan_opt(body, n, KEYS, 3, 2, f)) return deny(a, now, "bad_request", out, cap);
     if (f[0].type != ORB_JSON_STR || !hex_field(f[0].s, pid, 8))
         return deny(a, now, "bad_request", out, cap);
     if (f[1].type != ORB_JSON_STR || !hex_field(f[1].s, pkc, sizeof pkc))
+        return deny(a, now, "bad_request", out, cap);
+    if (f[2].type != 0 && (f[2].type != ORB_JSON_STR || f[2].trunc ||
+                           !hex_field(f[2].s, proof, sizeof proof)))
         return deny(a, now, "bad_request", out, cap);
     pair_prune(a, now);
     if (a->p_st != P_BEGIN || memcmp(a->p_id, pid, 8) != 0)
@@ -1279,9 +1365,63 @@ int orb_auth_pair_reveal(orb_auth_t *a, bool json_ct, const char *body, size_t n
         return deny(a, now, "bad_key", out, cap);
     }
     memcpy(a->p_pkc, pkc, sizeof pkc);
-    code_of(pkc, a->p_pko, a->p_code);
-    a->p_st = P_CONFIRM;
-    return say("{\"state\":\"confirm\"}", out, cap);      /* never the code: it is on the glass */
+    if (f[2].type == 0) {                                 /* K2's own reveal, exactly as before */
+        code_of(pkc, a->p_pko, a->p_code);
+        a->p_st = P_CONFIRM;
+        return say("{\"state\":\"confirm\"}", out, cap);  /* never the code: it is on the glass */
+    }
+
+    /* ---- the invited reveal, in §2.2's order: the pairing's own answers first, then the
+     * invite's, then the one thing the invite is for. Nothing here touches the glass: the proof
+     * IS the confirmation (§1's owner ruling). ---- */
+    invite_prune(a, now);
+    if (a->i_st != ORB_INVITE_LIVE) {                     /* none, expired, cancelled, replaced,
+                                                          * used, or burned: all the same answer,
+                                                          * and the pairing goes with it */
+        pair_drop(a);
+        return deny(a, now, "no_invite", out, cap);
+    }
+    if (count_callers(a) >= ORB_AUTH_MAX_CALLERS) {       /* §8: the list is full, which is not the
+                                                          * invite's doing: it stays live */
+        pair_drop(a);
+        return deny(a, now, "full", out, cap);
+    }
+    /* The proof is over everything that matters and nothing else: the invite, this pairing's id,
+     * both public keys, and the name as begin carried it — the name is in it because the name is
+     * what a human is being asked to trust. */
+    orb_hmac_init(&hm, a->i_key, sizeof a->i_key);
+    orb_hmac_update(&hm, LABEL_INVITE, sizeof LABEL_INVITE - 1);
+    orb_hmac_update(&hm, a->p_id, 8);
+    orb_hmac_update(&hm, a->p_pkc, 32);
+    orb_hmac_update(&hm, a->p_pko, 32);
+    orb_hmac_update(&hm, a->p_name, strlen(a->p_name));
+    orb_hmac_final(&hm, want);
+    if (!orb_ct_eq(want, proof, sizeof want)) {
+        orb_wipe(want, sizeof want);
+        invite_drop(a);                 /* one guess per invite, §2.2: gone, and a correct proof
+                                         * after this is the branch above, 410 */
+        pair_drop(a);
+        return deny(a, now, "bad_proof", out, cap);
+    }
+    orb_wipe(want, sizeof want);
+    if (pair_make_caller(a, now) < 0) {       /* the cap race after the check above, or no rng */
+        pair_drop(a);
+        return deny(a, now, "full", out, cap);
+    }
+    /* Whole fields, both: neither of these is wiped before the next one overwrites
+     * it, and a strlen copy would leave the previous name's tail in the new one. */
+    memcpy(a->i_name, a->p_name, sizeof a->i_name);       /* wait gets the name it is waiting for */
+    a->i_st = ORB_INVITE_USED;
+    a->i_used_at = now;
+    orb_wipe(a->i_key, sizeof a->i_key);
+    memcpy(a->n_name, a->p_name, sizeof a->n_name);
+    a->n_up = true;                                       /* §3.2: the glass's one-line note */
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"state\":\"paired\",\"id\":\"");
+    sb_hex(&b, a->p_cid, 8);
+    sb_str(&b, "\"}");
+    if (sb_done(&b) == 0) return 413;
+    return 200;
 }
 
 int orb_auth_pair_wait(orb_auth_t *a, bool json_ct, const char *body, size_t n,
@@ -1341,6 +1481,30 @@ static void pair_secret(const uint8_t shared[32], const uint8_t pkc[32], const u
     orb_sha256_final(&c, out);
 }
 
+/* §3 step 5, the one place a pairing becomes a caller record — kind, device, person scopes, the
+ * derived secret, the epoch it was paired under — so that an invited pairing (§2.2) can never
+ * make a different caller from the one a press on the glass makes. -1 when the list had no room,
+ * or when there is no rng to give the record an id: the caller answers that with its own full. */
+static int pair_make_caller(orb_auth_t *a, int64_t now)
+{
+    uint8_t sec[32];
+    int slot;
+
+    pair_secret(a->p_shared, a->p_pkc, a->p_pko, sec);
+    slot = new_caller(a, a->p_kind, 0, person_scopes(a->p_kind), a->p_name,
+                      strlen(a->p_name), now, sec);
+    orb_wipe(sec, sizeof sec);
+    if (slot < 0) return -1;
+    a->callers[slot].dev = a->p_dev;          /* new_caller has set dirty: saved with it */
+    memcpy(a->p_cid, a->callers[slot].id, 8);
+    a->p_st = P_PAIRED;
+    a->p_answer = now;
+    orb_wipe(a->p_shared, 32);
+    orb_wipe(a->p_pkc, 32);
+    orb_wipe(a->p_pko, 32);
+    return slot;
+}
+
 bool orb_auth_pair_on_glass(orb_auth_t *a, int64_t now, char code[7],
                             char name[ORB_AUTH_NAME_MAX + 1], uint8_t *kind)
 {
@@ -1354,9 +1518,6 @@ bool orb_auth_pair_on_glass(orb_auth_t *a, int64_t now, char code[7],
 
 void orb_auth_pair_answer(orb_auth_t *a, bool yes, int64_t now)
 {
-    uint8_t sec[32];
-    int slot;
-
     pair_prune(a, now);
     if (a->p_st != P_CONFIRM) return;                  /* nothing on the glass: nothing to do */
     if (!yes) { pair_drop(a); return; }                /* a turn or a long press cancels (§3) */
@@ -1366,18 +1527,195 @@ void orb_auth_pair_answer(orb_auth_t *a, bool yes, int64_t now)
         memcpy(a->p_end, "full\0", 5);                  /* p_id stays: the poll must see the why */
         return;
     }
-    pair_secret(a->p_shared, a->p_pkc, a->p_pko, sec);
-    slot = new_caller(a, a->p_kind, 0, person_scopes(a->p_kind), a->p_name,
-                      strlen(a->p_name), now, sec);
-    orb_wipe(sec, sizeof sec);
-    if (slot < 0) { pair_drop(a); return; }
-    a->callers[slot].dev = a->p_dev;          /* new_caller has set dirty: saved with it */
-    memcpy(a->p_cid, a->callers[slot].id, 8);
-    a->p_st = P_PAIRED;
-    a->p_answer = now;
-    orb_wipe(a->p_shared, 32);
-    orb_wipe(a->p_pkc, 32);
-    orb_wipe(a->p_pko, 32);
+    if (pair_make_caller(a, now) < 0) pair_drop(a);    /* the same race, one floor down */
+}
+
+/* ---- wm-design §2: the one live invite, minted by a paired person ------------------
+ *
+ * The invite is 16 bytes the orb makes and never says out loud: it hands out the id and the
+ * secret wrapped for the caller that asked, and it checks a reveal's proof against the plain
+ * bytes. One is live at a time; a mint replaces whatever is there; it dies with the pairing view
+ * behind it, with the clock, or with the caller that minted it. */
+
+/* §2.1's mask, cut to what an invite is: SHA-256(label ‖ the minter's secret ‖ the invite id's
+ * 16 ASCII hex ‖ this request's 32 ASCII hex nonce)'s first 16 bytes, XORed with the invite. The
+ * same construction as keys_create for the same reason: one request, one caller, and a blob
+ * captured off the wire is nothing without its owner's list. */
+static void invite_wrap(orb_auth_t *a, int caller, const char *nonce_hex,
+                        const uint8_t invite[16], uint8_t out[16])
+{
+    static const char LABEL_WRAP[] = WRAP_LABEL;
+    orb_sha256_ctx c;
+    uint8_t ks[32];
+    char idhex[17];
+    int i;
+
+    orb_hex_encode(a->i_id, 8, idhex);
+    orb_sha256_init(&c);
+    orb_sha256_update(&c, LABEL_WRAP, 11);
+    orb_sha256_update(&c, a->callers[caller].secret, 32);
+    orb_sha256_update(&c, idhex, 16);
+    orb_sha256_update(&c, (const uint8_t *)nonce_hex, 32);
+    orb_sha256_final(&c, ks);
+    for (i = 0; i < 16; i++) out[i] = (uint8_t)(invite[i] ^ ks[i]);
+    orb_wipe(ks, sizeof ks);
+    orb_wipe(idhex, sizeof idhex);
+}
+
+int orb_auth_invite_mint(orb_auth_t *a, int caller, const char *nonce_hex, bool json_ct,
+                         const char *body, size_t n, int64_t now, char *out, size_t cap)
+{
+    const char *bad = body_pre(json_ct, n);
+    uint8_t nonce[16], inv[16], wrapped[16];
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    /* The nonce is the wrap's second ingredient, so a malformed one is a bad request before
+     * anything is looked at — keys_create's rule, for the same reason. */
+    if (!hex_field(nonce_hex, nonce, sizeof nonce)) return deny(a, now, "bad_request", out, cap);
+    /* §2.1: any paired person — manager, phone or sdk — and not a rotating key. Orb Manager's
+     * hosted page mints through the hub's own pairing, which is a manager, so the settings page's
+     * own manager is a minter like any other. The class has already said this at the door;
+     * saying it here too is what makes the answer true whichever way it came. */
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||
+        a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_is_empty_obj(body, n)) return deny(a, now, "bad_request", out, cap);
+    if (!a->rng) return deny(a, now, "bad_request", out, cap);
+    invite_prune(a, now);
+    invite_drop(a);                             /* §2.1: one at a time, so what was live — the
+                                                 * glass's included — is dead from this moment */
+    a->rng(a->i_id, 8);
+    a->rng(inv, 16);
+    memcpy(a->i_key, inv, sizeof a->i_key);
+    memcpy(a->i_owner, a->callers[caller].id, sizeof a->i_owner);
+    a->i_glass = false;
+    a->i_begin = now;
+    a->i_st = ORB_INVITE_LIVE;                  /* never dirty: an invite is not in the blob */
+    invite_wrap(a, caller, nonce_hex, inv, wrapped);
+    orb_wipe(inv, sizeof inv);
+
+    b.p = out; b.n = 0; b.cap = cap; b.over = false;
+    sb_str(&b, "{\"id\":\"");
+    sb_hex(&b, a->i_id, 8);
+    sb_str(&b, "\",\"wrapped\":\"");
+    sb_hex(&b, wrapped, 16);
+    sb_str(&b, "\",\"expires\":");
+    sb_num(&b, ORB_AUTH_INVITE_TTL_S);
+    sb_ch(&b, '}');
+    orb_wipe(wrapped, sizeof wrapped);
+    if (sb_done(&b) == 0) {                     /* it was never said: nobody can redeem it */
+        invite_drop(a);
+        return 413;
+    }
+    return 200;
+}
+
+/* The id the caller asks about, against the invite's own id and its minter's — by id, never by
+ * list index, because a slot is reused by the next pairing and an id is not (§2.1). Anything that
+ * is not this caller's invite is one answer from the outside: unknown, replaced, someone else's,
+ * the glass's, and whatever the clock took are indistinguishable from a cancel, which is how it
+ * should be. */
+static int invite_own(orb_auth_t *a, int caller, const uint8_t id[8])
+{
+    if (memcmp(a->i_id, id, sizeof a->i_id) != 0) return 0;
+    if (memcmp(a->i_owner, a->callers[caller].id, sizeof a->i_owner) != 0) return 0;
+    return 1;
+}
+
+static void json_name(sb_t *b, const char *s);           /* §9's escaper, defined with the list */
+
+int orb_auth_invite_wait(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                         int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "id" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+    uint8_t id[8];
+    sb_t b;
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||
+        a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || strlen(f[0].s) != 16 ||
+        !hex_field(f[0].s, id, sizeof id)) return deny(a, now, "bad_request", out, cap);
+    invite_prune(a, now);
+    if (a->i_st == ORB_INVITE_NONE || !invite_own(a, caller, id))
+        return deny(a, now, "no_invite", out, cap);
+    if (a->i_st == ORB_INVITE_USED) {           /* it worked, and here is who it worked for */
+        b.p = out; b.n = 0; b.cap = cap; b.over = false;
+        sb_str(&b, "{\"state\":\"used\",\"name\":\"");
+        json_name(&b, a->i_name);
+        sb_str(&b, "\"}");
+        if (sb_done(&b) == 0) return 413;
+        return 200;
+    }
+    return say("{\"state\":\"waiting\"}", out, cap);
+}
+
+int orb_auth_invite_cancel(orb_auth_t *a, int caller, bool json_ct, const char *body, size_t n,
+                           int64_t now, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "id" };
+    fld_t f[1];
+    const char *bad = body_pre(json_ct, n);
+    uint8_t id[8];
+
+    if (!out || cap == 0) return 500;
+    if (bad) return deny(a, now, bad, out, cap);
+    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||
+        a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);
+    if (!body_scan(body, n, KEYS, 1, f)) return deny(a, now, "bad_request", out, cap);
+    if (f[0].type != ORB_JSON_STR || f[0].trunc || strlen(f[0].s) != 16 ||
+        !hex_field(f[0].s, id, sizeof id)) return deny(a, now, "bad_request", out, cap);
+    invite_prune(a, now);
+    /* Only a live one, and only this caller's. A used invite is not a thing to take back: the
+     * pairing it let happen happened. */
+    if (a->i_st != ORB_INVITE_LIVE || !invite_own(a, caller, id))
+        return deny(a, now, "no_invite", out, cap);
+    invite_drop(a);
+    return say("{\"state\":\"cancelled\"}", out, cap);
+}
+
+bool orb_auth_invite_glass(orb_auth_t *a, int64_t now, char hex[33])
+{
+    uint8_t inv[16];
+
+    if (!hex || !a->rng) return false;
+    invite_prune(a, now);
+    invite_drop(a);                             /* one at a time, whoever minted it (§2.3) */
+    a->rng(a->i_id, 8);
+    a->rng(inv, 16);
+    memcpy(a->i_key, inv, sizeof a->i_key);
+    memset(a->i_owner, 0, sizeof a->i_owner);   /* nobody's: no caller may wait or cancel this one */
+    a->i_glass = true;
+    a->i_begin = now;
+    a->i_st = ORB_INVITE_LIVE;
+    orb_hex_encode(inv, 16, hex);               /* on the glass, into its QR, and nowhere else */
+    orb_wipe(inv, sizeof inv);
+    return true;
+}
+
+bool orb_auth_invite_glass_live(orb_auth_t *a, int64_t now)
+{
+    invite_prune(a, now);
+    return a->i_st == ORB_INVITE_LIVE && a->i_glass;
+}
+
+void orb_auth_invite_glass_cancel(orb_auth_t *a)
+{
+    if (a->i_glass) invite_drop(a);             /* a caller's invite is that caller's business */
+}
+
+bool orb_auth_paired_note_take(orb_auth_t *a, char name[ORB_AUTH_NAME_MAX + 1])
+{
+    if (!a->n_up) return false;
+    memcpy(name, a->n_name, sizeof a->n_name);
+    a->n_up = false;
+    memset(a->n_name, 0, sizeof a->n_name);
+    return true;
 }
 
 /* ---- K2b §3.2: the factory reset card, one at a time ----------------------------- */
@@ -1504,6 +1842,7 @@ int orb_auth_purge_epoch(orb_auth_t *a)
         orb_caller_t *c = &a->callers[i];
         if (!c->used || c->epoch == a->epoch) continue;
         sess_wipe_caller(a, c->id);                /* its open pages */
+        invite_kill_for(a, c->id);                 /* wm-design §2.3: and its invite */
         orb_wipe(&a->replay[i], sizeof a->replay[i]);   /* its nonce store */
         orb_wipe(c, sizeof *c);                    /* id, secret, name: nothing of it is kept */
         gone++;
@@ -1519,6 +1858,7 @@ bool orb_auth_remove_index(orb_auth_t *a, int i)
 {
     if (i < 0 || i >= ORB_AUTH_MAX_CALLERS || !a->callers[i].used) return false;
     sess_wipe_caller(a, a->callers[i].id);          /* page-auth §3.2: its pages go too */
+    invite_kill_for(a, a->callers[i].id);           /* wm-design §2.3: and its invite */
     memset(&a->callers[i], 0, sizeof a->callers[i]);
     a->ncallers = count_callers(a);
     a->dirty = 1;
@@ -1722,6 +2062,7 @@ int orb_auth_paired_remove(orb_auth_t *a, bool json_ct, const char *body, size_t
     i = find_id(a, id);
     if (i < 0) return deny(a, now, "no_such_caller", out, cap);
     sess_wipe_caller(a, id);                        /* page-auth §3.2: its pages go too */
+    invite_kill_for(a, id);                         /* wm-design §2.3: and its invite */
     memset(&a->callers[i], 0, sizeof a->callers[i]);
     a->ncallers = count_callers(a);
     a->dirty = 1;

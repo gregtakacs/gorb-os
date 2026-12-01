@@ -26,6 +26,8 @@ main/input/input_router.c (dying by name if they move), and drives it with scrip
   3 request-after-card   a request made after the card ended is applied as ever
   4 pair-and-reset       the same for the pairing card's and the reset card's gates
   5 share-keeps-its-own  a request under the USB share window still lands when it closes
+  6 moved-card           and the same for wm-3 §3.1's moved card, the third menu gate
+
 --mutations plants: no-drop (the pre-fix poll) — it must turn case 2 and 4 red.
 
 Run:  python3 tools/host_card_request_test.py [--root DIR] [--mutations]
@@ -58,7 +60,7 @@ static const char *TAG = "input";
 typedef struct orb_app { const char *slug; bool installed; } orb_app_t;
 static const orb_app_t CLOCK = { "clock", true }, MENU = { "menu", true }, WEATHER = { "weather", true };
 static const orb_app_t *s_current = &CLOCK;
-static int g_confirm, g_pair, g_reset, g_share;     /* which gate holds the glass */
+static int g_confirm, g_pair, g_reset, g_moved, g_share;   /* which gate holds the glass */
 static const orb_app_t *g_exit_to;                 /* what a card's exit puts back */
 static int g_switches;
 static void set_screen(const orb_app_t *a, bool anim) { (void)anim; s_current = a; g_switches++;
@@ -72,7 +74,7 @@ static bool card_gate(int *flag)
 }
 static void maybe_exit(void)
 {
-    if (g_held_last && !g_confirm && !g_pair && !g_reset) {
+    if (g_held_last && !g_confirm && !g_pair && !g_reset && !g_moved) {
         g_held_last = 0;
         if (g_exit_to) set_screen(g_exit_to, true);   /* input_router_menu_exit */
     }
@@ -84,6 +86,12 @@ static bool menu_view_pair_gate(int32_t d, bool p, bool l) { (void)d; (void)p; (
     return card_gate(&g_pair); }
 static bool menu_view_reset_gate(int32_t d, bool p, bool l) { (void)d; (void)p; (void)l;
     return card_gate(&g_reset); }
+/* wm-3 §3.1: the moved card's gate is the third menu gate the poll asks, so the stretch lifted
+ * above names it and this harness has to answer it. It is a card like the other two for F21's
+ * sake — it takes the glass, and its exit is input_router_menu_exit — and case 6 below drives
+ * it the way cases 2 and 4 drive the others. */
+static bool menu_view_moved_gate(int32_t d, bool p, bool l) { (void)d; (void)p; (void)l;
+    return card_gate(&g_moved); }
 static bool orb_strip_active(void) { return false; }
 static void orb_strip_abort(void) { }
 static bool theme_strip_active(void) { return false; }
@@ -142,6 +150,7 @@ int main(void)
     expect("case3 a request after the card is applied", &WEATHER);
     card_round(&g_pair, "case4 pairing card");
     card_round(&g_reset, "case4 reset card");
+    card_round(&g_moved, "case6 moved card");
     s_current = &CLOCK; g_share = 1; poll();
     input_router_request(&WEATHER); poll(); poll();
     g_share = 0; poll();

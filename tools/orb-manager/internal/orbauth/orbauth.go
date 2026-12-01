@@ -64,6 +64,7 @@ const (
 	CodeLabel   = "GORB-CODE-1"
 	PairLabel   = "GORB-PAIR-1"
 	WrapLabel   = "GORB-WRAP-1"
+	InviteLabel = "GORB-INVITE-1" // wm-design §2.2: the invited reveal's HMAC label
 	SigPrefix   = "GORB-HMAC-1"
 	HKDFLabel   = "GORB-HKDF-1" // §1's forward-security upgrade: named, so K3 can take it up
 	DefaultPort = 8080
@@ -148,6 +149,9 @@ var Refusals = []Refusal{
 	// v1.9.8: the firmware's API-key switch (CONFIG_ORB_API_KEYS) off, its default: no key is
 	// minted and no key's request is answered. This model keeps keys on (the switch's other side).
 	{403, "keys_off", "API keys are not available on this orb"},
+	// wm-design §2.4 (W4's invites), appended in the table's order as the rows above were.
+	{410, "no_invite", "that invite is not valid any more"},
+	{403, "bad_proof", "the invite did not check out; ask for a new one"},
 }
 
 // refusalOfStatus is the table plus §3 step 4's one special case, where `full` is a 410.
@@ -318,6 +322,29 @@ func Wrap(secret, creatorSecret, id, nonceHex []byte) []byte {
 // Unwrap is a new key's secret out of the `wrapped` an orb answers with (§5).
 func Unwrap(wrapped, creatorSecret, id, nonceHex []byte) []byte {
 	return Wrap(wrapped, creatorSecret, id, nonceHex)
+}
+
+// InviteProof is wm-design §2.2's HMAC-SHA-256: key is the invite's 16 bytes, the message the
+// label, the pairing id's 8 raw bytes, both public keys, and the name as begin carried it. The
+// name is in it because the name is what a person is being asked to trust.
+func InviteProof(invite, pairID, pkc, pko []byte, name string) []byte {
+	msg := append([]byte(InviteLabel), pairID...)
+	msg = append(msg, pkc...)
+	msg = append(msg, pko...)
+	msg = append(msg, name...)
+	return MAC(invite, msg)
+}
+
+// Unwrap16 is §2.1's invite envelope: Wrap's mask, cut to an invite's 16 bytes. XOR is its own
+// inverse, so this both mints the `wrapped` and redeems it. The id and the nonce are the raw and
+// the hex-ASCII bytes, exactly as Wrap takes them.
+func Unwrap16(wrapped, creatorSecret, id, nonceHex []byte) []byte {
+	mask := Sum([]byte(WrapLabel), creatorSecret, []byte(hex.EncodeToString(id)), nonceHex)
+	out := make([]byte, len(wrapped))
+	for i := range out {
+		out[i] = wrapped[i] ^ mask[i%16]
+	}
+	return out
 }
 
 // Canonical is §4's eight lines joined with \n and no trailing newline: the label, the method in
@@ -738,8 +765,14 @@ var Routes = []Route{
 	{"/api/v1/pair/begin", http.MethodPost, ClassPairing},
 	{"/api/v1/pair/reveal", http.MethodPost, ClassPairing},
 	{"/api/v1/pair/wait", http.MethodPost, ClassPairing},
+	// wm-design §2.5 (W4): the invite's three doors. PAIRADMIN, because only a paired person can
+	// hand one out — and the core refuses a key again behind that class (§2.1).
+	{"/api/v1/pair/invite", http.MethodPost, ClassPairAdmin},
+	{"/api/v1/pair/invite/wait", http.MethodPost, ClassPairAdmin},
+	{"/api/v1/pair/invite/cancel", http.MethodPost, ClassPairAdmin},
 	{"/api/v1/wifi/scan", http.MethodGet, ClassWifiSetup},
 	{"/api/v1/wifi/join", http.MethodPost, ClassWifiSetup},
+	{"/api/v1/wifi/try", http.MethodGet, ClassWifi}, // wm-design §2.5: signed callers only
 	{"/api/v1/wifi/ap", http.MethodPost, ClassWifiSetup},
 	{"/api/v1/setup/sdwipe", http.MethodPost, ClassWifiSetup}, // sdw-design §4.2
 	{"/api/v1/wifi/mode", http.MethodPost, ClassWifi},
@@ -1070,6 +1103,9 @@ type Session struct {
 	confirm  *confirmState           // ki-1 contract 1: K1's confirm card, the second card on the glass
 	pages    [PageSessions]pageSess  // page-auth §3.2: the open pages, RAM only (never in Save)
 	pageRand func([]byte) error      // the page tokens' source; crypto/rand unless a test says
+	invite   *inviteState            // wm-design §2: the one live invite, RAM only like the cards
+	noteName string                  // §3.2: the "paired by invite" note, taken once
+	noteUp   bool
 }
 
 // resetSt is K2b §3.2's three states. CONFIRMED is final for the boot: the card stays up, the
@@ -1443,18 +1479,33 @@ func (s *Session) PairBegin(name, kind, commitHex string) (string, []byte, int, 
 func (s *Session) PairReveal(id, pubHex string) *Err {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	p, e := s.revealCore(id, pubHex)
+	if e != nil {
+		return e
+	}
+	p.code = Code(p.pkc, p.pk)
+	p.st = pConfirm
+	p.answer = s.now()
+	s.last = pairRecord{code: p.code, name: p.name, kind: p.kind, seen: true}
+	return nil
+}
+
+// revealCore is §3 step 2's shared half, which the invited reveal (§2.2) runs exactly as the
+// plain one does: the commitment checked in constant time, the shared secret from this pairing's
+// own key, and a low-order key ending the pairing rather than weakening it. Called locked.
+func (s *Session) revealCore(id, pubHex string) (*pairState, *Err) {
 	pkc, ok := Hex(pubHex, IDHex*4)
 	if !ok {
-		return refuse("bad_request", 0, "")
+		return nil, refuse("bad_request", 0, "")
 	}
 	s.prune()
 	if s.p == nil || s.p.st != pBegin || s.p.id != id {
-		return refuse("no_pairing", 0, "")
+		return nil, refuse("no_pairing", 0, "")
 	}
 	p := s.p
 	if !hmac.Equal(Sum(pkc), p.commit) { // the key is not the one it promised
 		s.drop()
-		return refuse("bad_commit", 0, "")
+		return nil, refuse("bad_commit", 0, "")
 	}
 	for i := range p.commit {
 		p.commit[i] = 0 // spent: it has just been checked
@@ -1465,14 +1516,71 @@ func (s *Session) PairReveal(id, pubHex string) *Err {
 	}
 	if err != nil {
 		s.drop()
-		return refuse("bad_key", 0, "")
+		return nil, refuse("bad_key", 0, "")
 	}
 	p.shared, p.pkc = shared, pkc
-	p.code = Code(pkc, p.pk)
-	p.st = pConfirm
+	return p, nil
+}
+
+// PairRevealInvite is wm-design §2.2's invited reveal: K2's own answers first and untouched by
+// the invite, then the invite's — no live invite drops the pairing with 410 no_invite; a full
+// list drops the pairing and keeps the invite, because a full list is not the invite's doing;
+// a wrong proof burns the invite (one guess per invite) and drops the pairing for 403 bad_proof.
+// A proof that matches spends the invite, creates the caller with pairMakeCaller — the exact
+// record a knob press makes — and puts the pairing in paired without ever touching the glass:
+// the proof IS the confirmation. The glass's one-line note goes up for whoever reads it.
+func (s *Session) PairRevealInvite(id, pubHex, proofHex string) (string, *Err) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proof, ok := Hex(proofHex, SigHex)
+	if !ok {
+		return "", refuse("bad_request", 0, "")
+	}
+	p, e := s.revealCore(id, pubHex)
+	if e != nil {
+		return "", e
+	}
+	s.invitePrune()
+	if s.invite == nil || s.invite.st != iLive {
+		s.drop() // none, expired, cancelled, replaced, used, burned: one answer, and it is final
+		return "", refuse("no_invite", 0, "")
+	}
+	if len(s.callers) >= MaxCallers {
+		s.drop()
+		return "", refuse("full", 0, "")
+	}
+	want := InviteProof(s.invite.key, mustHex(p.id), p.pkc, p.pk, p.name)
+	match := hmac.Equal(want, proof)
+	for i := range want {
+		want[i] = 0
+	}
+	if !match {
+		s.inviteDrop() // one guess per invite: the next right proof is a 410
+		s.drop()
+		return "", refuse("bad_proof", 0, "")
+	}
+	c, err := s.pairMakeCaller(p)
+	if err != nil { // the cap racing the check above, or no rng
+		s.drop()
+		return "", err
+	}
+	s.invite.st = iUsed
+	s.invite.usedAt = s.kms()
+	s.invite.name = p.name
+	for i := range s.invite.key {
+		s.invite.key[i] = 0 // spent: it paired, and it can never pair again
+	}
+	p.cid = c.ID
+	p.st = pPaired
 	p.answer = s.now()
-	s.last = pairRecord{code: p.code, name: p.name, kind: p.kind, seen: true}
-	return nil
+	s.noteName, s.noteUp = p.name, true
+	return c.ID, nil
+}
+
+// pairMakeCaller is §3 step 5's record in one place, because §2.2's invited reveal has to make
+// exactly what a knob press makes: kind, name, the person's scopes, and the derived secret.
+func (s *Session) pairMakeCaller(p *pairState) (*Caller, *Err) {
+	return s.add(p.kind, "", PersonScopes(p.kind), p.name, Secret(p.shared, p.pkc, p.pk))
 }
 
 // PairWait is §3 step 4: confirm while the glass waits, paired with the caller id once the press
@@ -1535,7 +1643,7 @@ func (s *Session) PairKnob(press bool) *Err {
 		p.answer = s.now()
 		return nil
 	}
-	c, err := s.add(p.kind, "", PersonScopes(p.kind), p.name, Secret(p.shared, p.pkc, p.pk))
+	c, err := s.pairMakeCaller(p)
 	if err != nil {
 		return err
 	}
@@ -1800,6 +1908,179 @@ func (s *Session) ResetKnob(press bool) (confirmed bool) {
 	return true
 }
 
+// ---- wm-design §2: the one live invite, minted by a paired person ---------------------
+//
+// The invite is 16 bytes the orb makes and never says out loud: the door hands out its id and
+// the secret wrapped (§2.1), and the reveal that comes back carrying a proof is what spends it
+// (§2.2). The clock is the knob's millisecond clock, measured not told, exactly as the reset
+// card's: 120 s live, 30 s answerable once used. It is RAM only, the key is wiped at every death,
+// and the whole of it is one at a time: a mint — any minter's, the glass's included — is the old
+// one's funeral.
+
+// InviteTTL is ORB_AUTH_INVITE_TTL_S: an invite's whole life, mint to burn.
+const InviteTTL = 120 * time.Second
+
+// inviteSt is the C's three states; ORB_INVITE_NONE is s.invite == nil.
+type inviteSt int
+
+const (
+	iLive inviteSt = iota + 1
+	iUsed
+)
+
+// inviteState is one invite: the handle wait and cancel carry, the 16 secret bytes, the minter
+// bound by caller id and not by slot (the glass's own has none), the milliseconds the two windows
+// are measured from, and the name a used one answers wait with. It never reaches disk.
+type inviteState struct {
+	st     inviteSt
+	id     string // 16 hex
+	key    []byte // 16 bytes, wiped at the death
+	owner  string // the minter's caller id, "" for the glass's
+	glass  bool
+	begin  int64 // ms
+	usedAt int64 // ms
+	name   string
+}
+
+// inviteDrop is the one place an invite dies, so no path can leave its key behind. The invite
+// key is the value a reveal is checked against; once the invite has spoken — paired, burned,
+// expired, replaced — it is worth nothing, and less than nothing in RAM. Called locked.
+func (s *Session) inviteDrop() {
+	if s.invite == nil {
+		return
+	}
+	for i := range s.invite.key {
+		s.invite.key[i] = 0
+	}
+	s.invite = nil
+}
+
+// invitePrune is §2.3's three deaths before anyone asks: a live invite past 120 s, a used one
+// past the 30 s its answer stays true, and a live or used invite whose minter is no longer in the
+// paired list — an invite is worth exactly what the view behind it is worth. The glass's own has
+// no minter, so no removal takes it. Called locked.
+func (s *Session) invitePrune() {
+	if s.invite == nil {
+		return
+	}
+	now := s.kms()
+	if s.invite.st == iLive && now-s.invite.begin > InviteTTL.Milliseconds() {
+		s.inviteDrop()
+		return
+	}
+	if s.invite.st == iUsed && now-s.invite.usedAt > int64(PairedKeepS)*1000 {
+		s.inviteDrop()
+		return
+	}
+	if !s.invite.glass && !s.hasCaller(s.invite.owner) {
+		s.inviteDrop()
+	}
+}
+
+// InviteMint is POST /api/v1/pair/invite: the caller's own nonce is the wrap's second ingredient,
+// so a malformed one is a bad request before anything is looked at — keys' rule, for the same
+// reason — and a key caller hears the class's no a second time here, whichever way it came. The
+// body rule (§2.1: an object with nothing in it) is the door's, next to these two. A mint starts
+// the 120 s and replaces whatever invite was live, whoever minted it.
+func (s *Session) InviteMint(c *Caller, nonceHex string) (string, []byte, *Err) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := Hex(nonceHex, NonceHex); !ok {
+		return "", nil, refuse("bad_request", 0, "")
+	}
+	if c == nil || c.Kind == "key" {
+		return "", nil, refuse("forbidden", 0, "")
+	}
+	id, err := NewID()
+	if err != nil { // a platform with no random source cannot promise a secret nobody has seen
+		return "", nil, refuse("bad_request", 0, "")
+	}
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return "", nil, refuse("bad_request", 0, "")
+	}
+	s.invitePrune()
+	s.inviteDrop()
+	s.invite = &inviteState{st: iLive, id: id, key: key, owner: c.ID, begin: s.kms()}
+	return id, Unwrap16(key, c.Secret, mustHex(id), []byte(nonceHex)), nil
+}
+
+// InviteWait is POST /api/v1/pair/invite/wait: this caller's own invite, by id and by owner.
+// waiting while it is live, used with the name it paired for while that answer is true, and one
+// 410 for everything else — unknown, another caller's, the glass's, cancelled, replaced, expired,
+// burned. indistinguishable from the outside, which is how it should be.
+func (s *Session) InviteWait(c *Caller, id string) (string, string, *Err) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == nil || c.Kind == "key" {
+		return "", "", refuse("forbidden", 0, "")
+	}
+	if _, ok := Hex(id, IDHex); !ok {
+		return "", "", refuse("bad_request", 0, "")
+	}
+	s.invitePrune()
+	if s.invite == nil || s.invite.id != id || s.invite.owner != c.ID {
+		return "", "", refuse("no_invite", 0, "")
+	}
+	if s.invite.st == iUsed {
+		return "used", s.invite.name, nil
+	}
+	return "waiting", "", nil
+}
+
+// InviteCancel is POST /api/v1/pair/invite/cancel: only this caller's live invite, and only once.
+// A used invite is not a thing to take back — the pairing it let happen happened — and every
+// other id answers the same 410 wait does.
+func (s *Session) InviteCancel(c *Caller, id string) *Err {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c == nil || c.Kind == "key" {
+		return refuse("forbidden", 0, "")
+	}
+	if _, ok := Hex(id, IDHex); !ok {
+		return refuse("bad_request", 0, "")
+	}
+	s.invitePrune()
+	if s.invite == nil || s.invite.st != iLive || s.invite.id != id || s.invite.owner != c.ID {
+		return refuse("no_invite", 0, "")
+	}
+	s.inviteDrop()
+	return nil
+}
+
+// InviteGlass is W3's own mint: the display's QR, replacing any invite there is, with no minter a
+// caller could wait or cancel under. The 32 hex are for the glass and never cross the network —
+// redeeming one needs a reveal and the proof, which is what the camera is for.
+func (s *Session) InviteGlass() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		return "" // §2.3: false without an rng; the caller shows its own no
+	}
+	id, err := NewID()
+	if err != nil {
+		return ""
+	}
+	s.invitePrune()
+	s.inviteDrop()
+	s.invite = &inviteState{st: iLive, id: id, key: key, glass: true, begin: s.kms()}
+	return hex.EncodeToString(key)
+}
+
+// InviteNoteTake is §3.2's one-line note: true once per invite pairing, with the caller's name.
+// The fake's stdout is its stand-in; the glass has the real thing.
+func (s *Session) InviteNoteTake() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.noteUp {
+		return "", false
+	}
+	name := s.noteName
+	s.noteUp, s.noteName = false, ""
+	return name, true
+}
+
 // add is the one place a caller record is made, so no path can forget a field or skip the cap —
 // the reason the C has one new_caller() too. The secret is copied, never borrowed: a pairing wipes
 // its own the moment the record exists. It is called with the session's lock held.
@@ -1853,6 +2134,11 @@ func (s *Session) Remove(id string) *Err {
 		if c.ID == id {
 			s.callers = append(s.callers[:i], s.callers[i+1:]...)
 			s.pageWipeCaller(id) // page-auth §3.2: its pages go too
+			// wm-design §2.3: and so does any invite it minted, live or used — a removed
+			// person's view of the orb is no longer anybody's door.
+			if s.invite != nil && !s.invite.glass && s.invite.owner == id {
+				s.inviteDrop()
+			}
 			return nil
 		}
 	}
@@ -1867,6 +2153,8 @@ func (s *Session) FactoryReset() {
 	defer s.mu.Unlock()
 	s.drop()
 	s.resetDrop()                      // K2b §3.2: the card goes with the list
+	s.inviteDrop()                     // wm-design §2.3: every invite with it, below the line
+	s.noteUp, s.noteName = false, ""   // and the note it never took
 	s.pages = [PageSessions]pageSess{} // page-auth §3.2: every open page with it
 	for _, c := range s.callers {
 		for i := range c.Secret {
@@ -2404,12 +2692,31 @@ func (v *Verifier) pair(p string, r *Request) Answer {
 		return Answer{Status: 200, Body: []byte(`{"pair":` + quote(id) + `,"orb_pub":` +
 			quote(hex.EncodeToString(pub)) + `,"expires":` + strconv.Itoa(ttl) + `}`)}
 	case "/api/v1/pair/reveal":
+		// wm-design §2.2: one optional third key, and the two shapes a body may have are
+		// exactly K2's and K2's-plus-proof — so the strict parse tries both, and a body that
+		// is neither (an extra key, a duplicated one) is a bad request by either reading.
 		f, e := ParseBody(r.Body, "pair", "pub")
+		proof, hasProof := "", false
 		if e != nil {
-			return answerOf(e)
+			f3, e3 := ParseBody(r.Body, "pair", "pub", "proof")
+			if e3 != nil {
+				return answerOf(e)
+			}
+			pv, ok := f3.Str("proof")
+			if !ok {
+				return answerOf(refuse("bad_request", 0, ""))
+			}
+			f, proof, hasProof = f3, pv, true
 		}
 		id, _ := f.Str("pair")
 		pub, _ := f.Str("pub")
+		if hasProof {
+			cid, e := v.S.PairRevealInvite(id, pub, proof)
+			if e != nil {
+				return answerOf(e)
+			}
+			return Answer{Status: 200, Body: []byte(`{"state":"paired","id":` + quote(cid) + `}`)}
+		}
 		if e := v.S.PairReveal(id, pub); e != nil {
 			return answerOf(e)
 		}
@@ -2485,8 +2792,81 @@ func (v *Verifier) pairadmin(you *Caller, p string, r *Request) Answer {
 		b.WriteString(quote(hex.EncodeToString(wrapped)))
 		b.WriteByte('}')
 		return Answer{Status: 200, Body: []byte(b.String())}
+	case "/api/v1/pair/invite":
+		// wm-design §2.1: the door's own order — front door, nonce, the person wall the class
+		// already said twice, the empty object — and the wrap echoed back the nonce it used.
+		if e := bodyPre(r); e != nil {
+			return answerOf(e)
+		}
+		nonce := r.Headers.Get(Names[3])
+		if _, ok := Hex(nonce, NonceHex); !ok {
+			return answerOf(refuse("bad_request", 0, ""))
+		}
+		if you == nil || you.Kind == "key" {
+			return jsonError("forbidden")
+		}
+		if _, e := ParseBody(r.Body); e != nil { // an object with nothing in it, exactly
+			return answerOf(e)
+		}
+		id, wrapped, e := v.S.InviteMint(you, nonce)
+		if e != nil {
+			return answerOf(e)
+		}
+		return Answer{Status: 200, Body: []byte(`{"id":` + quote(id) + `,"wrapped":` +
+			quote(hex.EncodeToString(wrapped)) + `,"expires":` +
+			strconv.Itoa(int(InviteTTL.Seconds())) + `}`),
+			Header: map[string]string{Names[3]: nonce}}
+	case "/api/v1/pair/invite/wait":
+		if e := inviteIDBody(you, r); e != nil {
+			return answerOf(e)
+		}
+		f, _ := ParseBody(r.Body, "id") // inviteIDBody parsed it already
+		id, _ := f.Str("id")
+		state, name, e := v.S.InviteWait(you, id)
+		if e != nil {
+			return answerOf(e)
+		}
+		if state == "used" {
+			return Answer{Status: 200, Body: []byte(`{"state":"used","name":` + quote(name) + `}`)}
+		}
+		return Answer{Status: 200, Body: []byte(`{"state":"waiting"}`)}
+	case "/api/v1/pair/invite/cancel":
+		if e := inviteIDBody(you, r); e != nil {
+			return answerOf(e)
+		}
+		f, _ := ParseBody(r.Body, "id")
+		id, _ := f.Str("id")
+		if e := v.S.InviteCancel(you, id); e != nil {
+			return answerOf(e)
+		}
+		return Answer{Status: 200, Body: []byte(`{"state":"cancelled"}`)}
 	}
 	return answerOf(refuse("forbidden", 0, ""))
+}
+
+// inviteIDBody is the wait and cancel front door in §2.1's order: the door's rules, then the
+// person wall the class already said, then the exact-key body and the id's shape. The Session
+// methods check all of it again; this is the route's ordering, which is what the answers depend
+// on when two rules would say different things.
+func inviteIDBody(you *Caller, r *Request) *Err {
+	if e := bodyPre(r); e != nil {
+		return e
+	}
+	if you == nil || you.Kind == "key" {
+		return refuse("forbidden", 0, "")
+	}
+	f, e := ParseBody(r.Body, "id")
+	if e != nil {
+		return e
+	}
+	id, ok := f.Str("id")
+	if !ok {
+		return refuse("bad_request", 0, "")
+	}
+	if _, ok := Hex(id, IDHex); !ok {
+		return refuse("bad_request", 0, "")
+	}
+	return nil
 }
 
 // reset is K2b §3.1's three routes, in the C's own check order: the front door (415, 413, the

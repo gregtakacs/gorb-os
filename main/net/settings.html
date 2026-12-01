@@ -324,11 +324,32 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec">
+<details class="sec" id="wifiSec">
   <summary><span class="t">{{orb.settings.wifi}}</span></summary>
   <div class="body">
     <div class="row">
       <div class="lab"><span id="wifi">&#8230;</span><div class="help">{{orb.settings.wifi-help}}</div></div>
+    </div>
+    <div class="row" id="wcRow">
+      <div class="lab">{{orb.settings.wifi-change}}<div class="help">{{orb.settings.wifi-change-help}}</div></div>
+      <button class="act" id="wc" type="button">{{orb.settings.wifi-change}}</button>
+    </div>
+    <div id="wcBox" class="hidden">
+      <div class="row"><div class="lab">{{orb.settings.wifi-network}}</div></div>
+      <div id="wcList"></div>
+      <div class="row rmrow"><button class="quiet" id="wcRescan" type="button">{{orb.settings.wifi-rescan}}</button></div>
+      <div class="row" id="wcPassRow">
+        <div class="lab">{{orb.settings.wifi-password}}<div class="help hidden" id="wcOpen">{{orb.settings.wifi-open}}</div></div>
+        <div class="ctl"><input type="password" id="wcPass" maxlength="64" autocomplete="off" aria-label="{{orb.settings.wifi-password}}"><button class="quiet" id="wcShow" type="button">{{orb.settings.wifi-show}}</button></div>
+      </div>
+      <div class="row">
+        <div class="ctl"><button class="pri" id="wcTry" type="button">{{orb.settings.wifi-try}}</button>
+        <button class="quiet" id="wcCancel" type="button">{{orb.settings.cancel}}</button></div>
+      </div>
+      <div class="msg" id="wcMsg"></div>
+    </div>
+    <div class="row" id="wcHot">
+      <div class="lab">{{orb.settings.wifi-hotspot}}<div class="help">{{orb.settings.wifi-hotspot-help}}</div></div>
       <button class="act" id="rp" type="button">{{orb.settings.wifi-setup-again}}</button>
       <div class="msg" id="wmsg"></div>
     </div>
@@ -376,6 +397,15 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   <summary><span class="t">{{orb.settings.paired-devices}}</span></summary>
   <div class="body">
     <div id="paired"></div>
+    <div class="row" id="invRow">
+      <div class="lab">{{orb.settings.invite}}<div class="help">{{orb.settings.invite-help}}</div></div>
+      <button class="act" id="inv" type="button">{{orb.settings.invite}}</button>
+    </div>
+    <div id="invBox" class="hidden">
+      <div class="row tw"><canvas id="invQr" width="0" height="0"></canvas></div>
+      <div class="msg" id="invMsg"></div>
+      <div class="row rmrow"><button class="quiet" id="invClose" type="button">{{orb.settings.invite-close}}</button></div>
+    </div>
     <div class="row"><div class="lab help">{{orb.settings.paired-help}}</div></div>
   </div>
 </details>
@@ -620,6 +650,386 @@ function cat(parts) {
   return o;
 }
 // ---- end orbauth.js
+
+// wm-design §2.1/§2.2: the two invite primitives, page-side. The K2-5 spec's library budget
+// keeps them out of the block above; they extend the same OA object right after it, before
+// any use. The mask is K2 §5's cut to 16; the proof is what an invited reveal carries, keyed
+// by the invite itself. The invite bytes never enter the DOM, a request or a log: proofs only.
+OA.unwrap16 = function (wrappedHex, creatorSecret, inviteIdHex, nonceHex) {
+  var w = OA.unhex(wrappedHex), s = OA.unhex(creatorSecret);
+  if (w.length !== 16 || s.length !== 32 || !/^[0-9a-f]{16}$/.test(inviteIdHex) ||
+      !/^[0-9a-f]{32}$/.test(nonceHex))
+    throw new Error(W("orb.settings.auth-wrap-size"));
+  var mask = OA.sha256(cat([OA.utf8("GORB-WRAP-1"), s, OA.utf8(inviteIdHex), OA.utf8(nonceHex)]));
+  for (var i = 0; i < 16; i++) w[i] ^= mask[i];
+  return w;
+};
+OA.inviteProof = function (invite, pairIdHex, pkC, pkO, name) {
+  var pid = OA.unhex(pairIdHex);
+  if (invite.length !== 16 || pid.length !== 8 || pkC.length !== 32 || pkO.length !== 32)
+    throw new Error(W("orb.settings.auth-wrap-needs"));
+  return OA.hmac(invite, cat([OA.utf8("GORB-INVITE-1"), pid, pkC, pkO, OA.utf8(name)]));
+};
+
+// ---- qr.js: qrcodegen-c4888c4 from LVGL's copy of Project Nayuki's qrcodegen
+// (MIT): byte mode only, ECC medium with boost, versions 1-10, auto mask. The
+// invite QR is drawn here because the settings page may not load any file that
+// the paired phone does not already have, and the ESP32-C3 cannot run WASM
+// (wm-design §4.3). Ported to the page's ES5 idiom; verified module-for-module
+// against this repo's C copy by tools/host_page_qr_test.py.
+//
+// Copyright (c) Project Nayuki (MIT)
+//
+// The page's QR encoder: byte mode, ECC medium, versions 1-10, auto mask.
+var QR = (function () {
+  "use strict";
+  function numRawDataModules(ver) {
+    var result = (16 * ver + 128) * ver + 64;
+    if (ver >= 2) {
+      var numAlign = Math.floor(ver / 7) + 2;
+      result -= (25 * numAlign - 10) * numAlign - 55;
+      if (ver >= 7) result -= 36;
+    }
+    return result;
+  }
+  function alignPos(ver) {
+    if (ver === 1) return [];
+    var n = Math.floor(ver / 7) + 2, pos = new Array(n);
+    var step = (ver === 32) ? 26 :
+      Math.floor((ver * 4 + n * 2 + 1) / (n * 2 - 2)) * 2;
+    for (var i = n - 1, p = ver * 4 + 10; i >= 1; i--, p -= step) pos[i] = p;
+    pos[0] = 6;
+    return pos;
+  }
+  function ffMul(x, y) {
+    var z = 0;
+    for (var i = 7; i >= 0; i--) {
+      z = ((z << 1) ^ ((z >>> 7) * 0x11D)) & 0xFF;
+      z = (z ^ (((y >>> i) & 1) * x)) & 0xFF;
+    }
+    return z;
+  }
+  function rsGen(deg) {
+    var r = new Array(deg).fill(0);
+    r[deg - 1] = 1;
+    var root = 1;
+    for (var i = 0; i < deg; i++) {
+      for (var j = 0; j < deg; j++) {
+        r[j] = ffMul(r[j], root);
+        if (j + 1 < deg) r[j] ^= r[j + 1];
+      }
+      root = ffMul(root, 2);
+    }
+    return r;
+  }
+  function rsRem(data, gen) {
+    var deg = gen.length, res = new Array(deg).fill(0);
+    for (var i = 0; i < data.length; i++) {
+      var factor = data[i] ^ res[0];
+      for (var j = 0; j < deg - 1; j++) res[j] = res[j + 1];
+      res[deg - 1] = 0;
+      for (var j2 = 0; j2 < deg; j2++) res[j2] ^= ffMul(gen[j2], factor);
+    }
+    return res;
+  }
+  function getBit(b, i) { return ((b >>> i) & 1) !== 0; }
+  function setMB(m, x, y, v) { m[y][x] = v ? 1 : 0; }
+  function setMBB(m, x, y, v) {
+    if (0 <= x && x < m.length && 0 <= y && y < m.length) setMB(m, x, y, v);
+  }
+  function isDark(m, x, y) { return m[y][x] !== 0; }
+  function isFn(fn, ver, x, y) {
+    var grid = fn.length;
+    function d(a, b) { return Math.max(Math.abs(x - a), Math.abs(y - b)); }
+    if (x === 6 || y === 6) return true;                    // timing
+    if (x < 9 && y < 9) return true;                        // TL finder + format
+    if (x >= grid - 8 && y < 9) return true;                // TR finder + format
+    if (x < 9 && y >= grid - 8) return true;                // BL finder + format
+    if (ver >= 7 && (d(grid - 11, 2) === 0 || d(2, grid - 11) === 0)) return true;
+    var pos = alignPos(ver);
+    for (var r = 0; r < pos.length; r++)
+      for (var c = 0; c < pos.length; c++) {
+        if ((r === 0 && c === 0) || (r === 0 && c === pos.length - 1) ||
+            (r === pos.length - 1 && c === 0)) continue;
+        if (d(pos[c], pos[r]) <= 2) return true;
+      }
+    return false;
+  }
+  function fillRect(fn, x, y, w, h) {
+    for (var i = y; i < y + h; i++)
+      for (var j = x; j < x + w; j++) fn[i][j] = 1;
+  }
+  function initFn(fn, ver) {
+    var grid = fn.length;
+    fillRect(fn, 6, 0, 1, grid);
+    fillRect(fn, 0, 6, grid, 1);
+    fillRect(fn, 0, 0, 9, 9);
+    fillRect(fn, grid - 8, 0, 8, 9);
+    fillRect(fn, 0, grid - 8, 9, 8);
+    var pos = alignPos(ver);
+    for (var r = 0; r < pos.length; r++)
+      for (var c = 0; c < pos.length; c++) {
+        if ((r === 0 && c === 0) || (r === 0 && c === pos.length - 1) ||
+            (r === pos.length - 1 && c === 0)) continue;
+        fillRect(fn, pos[c] - 2, pos[r] - 2, 5, 5);
+      }
+    if (ver >= 7) {
+      fillRect(fn, grid - 11, 0, 3, 6);
+      fillRect(fn, 0, grid - 11, 6, 3);
+    }
+  }
+  function whiteFn(m, ver) {
+    var grid = m.length, i, r, c, dx, dy;
+    for (i = 7; i < grid - 7; i += 2) { setMB(m, 6, i, false); setMB(m, i, 6, false); }
+    for (dy = -4; dy <= 4; dy++)
+      for (dx = -4; dx <= 4; dx++) {
+        var dist = Math.max(Math.abs(dx), Math.abs(dy));
+        if (dist === 2 || dist === 4) {
+          setMBB(m, 3 + dx, 3 + dy, false);
+          setMBB(m, grid - 4 + dx, 3 + dy, false);
+          setMBB(m, 3 + dx, grid - 4 + dy, false);
+        }
+      }
+    var pos = alignPos(ver);
+    for (r = 0; r < pos.length; r++)
+      for (c = 0; c < pos.length; c++) {
+        if ((r === 0 && c === 0) || (r === 0 && c === pos.length - 1) ||
+            (r === pos.length - 1 && c === 0)) continue;
+        for (dy = -1; dy <= 1; dy++)
+          for (dx = -1; dx <= 1; dx++)
+            setMB(m, pos[c] + dx, pos[r] + dy, dx === 0 && dy === 0);
+      }
+    if (ver >= 7) {
+      var rem = ver;
+      for (i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      var bits = ((ver << 12) | rem) >>> 0;
+      for (i = 0; i < 6; i++)
+        for (var j = 0; j < 3; j++) {
+          var k = grid - 11 + j, bit = getBit(bits, i * 3 + j);
+          setMB(m, k, i, bit);
+          setMB(m, i, k, bit);
+        }
+    }
+  }
+  function fmtBits(err, mask) {
+    var data = (err << 3) | mask, rem = data;
+    for (var i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    return (((data << 10) | rem) ^ 0x5412) >>> 0;
+  }
+  function drawFMT(m, err, mask) {
+    var grid = m.length, bits = fmtBits(err, mask);
+    for (var i = 0; i <= 5; i++) setMB(m, 8, i, getBit(bits, i));
+    setMB(m, 8, 7, getBit(bits, 6));
+    setMB(m, 8, 8, getBit(bits, 7));
+    setMB(m, 7, 8, getBit(bits, 8));
+    for (var i2 = 9; i2 < 15; i2++) setMB(m, 14 - i2, 8, getBit(bits, i2));
+    for (var j = 0; j < 8; j++) setMB(m, grid - 1 - j, 8, getBit(bits, j));
+    for (var j2 = 8; j2 < 15; j2++) setMB(m, 8, grid - 15 + j2, getBit(bits, j2));
+    setMB(m, 8, grid - 8, true);   // always-dark module
+  }
+
+
+  function addRunToHistory(run, hist) {
+    hist.pop();
+    hist.unshift(run);
+  }
+  function hasFinderLikePattern(hist) {
+    var n = hist[1];
+    return n > 0 && hist[2] === n && hist[4] === n && hist[5] === n &&
+      hist[3] === n * 3 && (hist[0] >= n * 4 || hist[6] >= n * 4);
+  }
+  var N1 = 3, N2 = 3, N3 = 40, N4 = 10;
+  function penalty(m) {
+    var grid = m.length, result = 0;
+    var y, x, hist, color, run;
+    for (y = 0; y < grid; y++) {              // rows
+      hist = [0, 0, 0, 0, 0, 0, 0]; color = false; run = 0;
+      for (x = 0; x < grid; x++) {
+        if (isDark(m, x, y) === color) {
+          run++;
+          if (run === 5) result += N1; else if (run > 5) result++;
+        } else {
+          addRunToHistory(run, hist);
+          if (!color && hasFinderLikePattern(hist)) result += N3;
+          color = isDark(m, x, y);
+          run = 1;
+        }
+      }
+      addRunToHistory(run, hist);
+      if (color) addRunToHistory(0, hist);
+      if (hasFinderLikePattern(hist)) result += N3;
+    }
+    for (x = 0; x < grid; x++) {              // columns
+      hist = [0, 0, 0, 0, 0, 0, 0]; color = false; run = 0;
+      for (y = 0; y < grid; y++) {
+        if (isDark(m, x, y) === color) {
+          run++;
+          if (run === 5) result += N1; else if (run > 5) result++;
+        } else {
+          addRunToHistory(run, hist);
+          if (!color && hasFinderLikePattern(hist)) result += N3;
+          color = isDark(m, x, y);
+          run = 1;
+        }
+      }
+      addRunToHistory(run, hist);
+      if (color) addRunToHistory(0, hist);
+      if (hasFinderLikePattern(hist)) result += N3;
+    }
+    for (y = 0; y < grid - 1; y++)            // 2x2 blocks
+      for (x = 0; x < grid - 1; x++) {
+        var c = isDark(m, x, y);
+        if (c === isDark(m, x + 1, y) && c === isDark(m, x, y + 1) &&
+            c === isDark(m, x + 1, y + 1)) result += N2;
+      }
+    var black = 0;                            // dark balance
+    for (y = 0; y < grid; y++)
+      for (x = 0; x < grid; x++) if (isDark(m, x, y)) black++;
+    var total = grid * grid;
+    var k = Math.floor((Math.abs(black * 20 - total * 10) + total - 1) / total) - 1;
+    return result + k * N4;
+  }
+  function drawCW(m, fn, ver, all) {
+    var grid = m.length, i = 0;
+    for (var right = grid - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < grid; vert++)
+        for (var j = 0; j < 2; j++) {
+          var x = right - j;
+          var upward = ((right + 1) & 2) === 0;
+          var y = upward ? grid - 1 - vert : vert;
+          if (!isFn(fn, ver, x, y) && i < all.length * 8) {
+            if (getBit(all[i >>> 3], 7 - (i & 7))) m[y][x] = 1;
+            i++;
+          }
+        }
+    }
+  }
+  function applyMask(m, fn, ver, mask) {
+    var grid = m.length;
+    for (var y = 0; y < grid; y++)
+      for (var x = 0; x < grid; x++) {
+        if (isFn(fn, ver, x, y)) continue;
+        var invert = false;
+        switch (mask) {
+          case 0: invert = (x + y) % 2 === 0; break;
+          case 1: invert = y % 2 === 0; break;
+          case 2: invert = x % 3 === 0; break;
+          case 3: invert = (x + y) % 3 === 0; break;
+          case 4: invert = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break;
+          case 5: invert = (x * y) % 2 + (x * y) % 3 === 0; break;
+          case 6: invert = ((x * y) % 2 + (x * y) % 3) % 2 === 0; break;
+          default: invert = ((x + y) % 2 + (x * y) % 3) % 2 === 0; break;
+        }
+        if (invert) m[y][x] ^= 1;
+      }
+  }
+
+
+  var ECCB = [null, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26];      // M, v1..10
+  var BLKM = [null, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+  var ECCQ = [null, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24];      // Q
+  var BLKQ = [null, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8];
+  var ECCH = [null, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28];      // H
+  var BLKH = [null, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8];
+  function numDataCW(ver, eccb, blkn) {
+    return Math.floor(numRawDataModules(ver) / 8) - eccb[ver] * blkn[ver];
+  }
+  function utf8Bytes(s) {
+    var out = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) { out.push(0xC0 | (c >> 6), 0x80 | (c & 0x3F)); }
+      else if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.length &&
+               s.charCodeAt(i + 1) >= 0xDC00 && s.charCodeAt(i + 1) < 0xE000) {
+        c = 0x10000 + ((c - 0xD800) << 10) + (s.charCodeAt(++i) - 0xDC00);
+        out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 0x3F),
+                 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
+      } else {
+        out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
+      }
+    }
+    return out;
+  }
+  function encode(text) {
+    var bytes = utf8Bytes(text), ver, used, lv;
+    for (ver = 1; ver <= 10; ver++) {
+      used = 4 + (ver <= 9 ? 8 : 16) + bytes.length * 8;
+      if (used <= numDataCW(ver, ECCB, BLKM) * 8) break;
+    }
+    if (ver > 10) return null;               // wm-design §4.4: too long for version 10
+    var eccb = ECCB, blkn = BLKM, ecl = 0;   // format bits: M = 0b00
+    for (lv = 2; lv <= 3; lv++) {            // boost M -> Q -> H while data fits
+      var t = lv === 2 ? ECCQ : ECCH, b = lv === 2 ? BLKQ : BLKH;
+      if (used > numDataCW(ver, t, b) * 8) break;
+      eccb = t; blkn = b; ecl = lv === 2 ? 3 : 2;   // Q = 0b11, H = 0b10
+    }
+    var cap = numDataCW(ver, eccb, blkn) * 8, bb = [];
+    function pushBits(val, len) {
+      for (var i = len - 1; i >= 0; i--) bb.push(((val >>> i) & 1) !== 0);
+    }
+    pushBits(4, 4);                                        // byte mode
+    pushBits(bytes.length, ver <= 9 ? 8 : 16);
+    for (var i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+    var term = cap - bb.length; if (term > 4) term = 4;
+    pushBits(0, term);
+    pushBits(0, (8 - bb.length % 8) % 8);
+    for (var pad = 0xEC; bb.length < cap; pad ^= 0xEC ^ 0x11) pushBits(pad, 8);
+    var all = new Array(cap / 8).fill(0);
+    for (var j = 0; j < bb.length; j++)
+      if (bb[j]) all[j >>> 3] |= 0x80 >>> (j & 7);
+    var numBlocks = blkn[ver], eccLen = eccb[ver];
+    var raw = Math.floor(numRawDataModules(ver) / 8);
+    var shortBlocks = numBlocks - raw % numBlocks;
+    var shortLen = Math.floor(raw / numBlocks) - eccLen;
+    var gen = rsGen(eccLen), out = new Array(raw).fill(0), src = 0;
+    for (var bl = 0; bl < numBlocks; bl++) {
+      var datLen = shortLen + (bl < shortBlocks ? 0 : 1);
+      var dat = all.slice(src, src + datLen);
+      src += datLen;
+      var ecc = rsRem(dat, gen);
+      for (var j2 = 0, k = bl; j2 < datLen; j2++, k += numBlocks) {
+        if (j2 === shortLen) k -= shortBlocks;
+        out[k] = dat[j2];
+      }
+      for (var j3 = 0, k2 = cap / 8 + bl; j3 < eccLen; j3++, k2 += numBlocks)
+        out[k2] = ecc[j3];
+    }
+    var grid = ver * 4 + 17, m = [], fn = [];
+    for (var y0 = 0; y0 < grid; y0++) {
+      m.push(new Array(grid).fill(0));
+      fn.push(new Array(grid).fill(0));
+    }
+    initFn(fn, ver);
+    for (var y1 = 0; y1 < grid; y1++)
+      for (var x1 = 0; x1 < grid; x1++) m[y1][x1] = fn[y1][x1];
+    drawCW(m, fn, ver, out);
+    whiteFn(m, ver);
+    var mask = -1, minPen = Infinity;
+    for (var mk = 0; mk < 8; mk++) {
+      applyMask(m, fn, ver, mk);
+      drawFMT(m, ecl, mk);
+      var p = penalty(m);
+      if (p < minPen) { minPen = p; mask = mk; }
+      applyMask(m, fn, ver, mk);
+    }
+    applyMask(m, fn, ver, mask);
+    drawFMT(m, ecl, mask);
+    return { modules: m, ver: ver, mask: mask };
+  }
+  function toHex(m) {
+    var s = "";
+    for (var y = 0; y < m.length; y++)
+      for (var x = 0; x < m.length; x++) s += m[y][x] ? "1" : "0";
+    return s;
+  }
+
+  return { encode: encode, toHex: toHex };
+})();
+
+// ---- end qr.js
+
 
 // ---- pairing and signing: the page's caller side (design §3–§5) ----
 // The one place the secret is kept: localStorage["orbpair:v1"], per origin. K2b §5: the page
@@ -1044,9 +1454,9 @@ function loadStatus() {
     KEYS_ON = s.keys === true;              /* v1.9.8: the firmware's API-key switch, off by default */
     clockSync(s);
     ORB_NEEDS = s.auth === 1 && !HOSTED;           // om-settings-design §7: hosted, the relay signs; no orbpair:v1
-    if (!ORB_NEEDS) return pairedRun();           // older firmware: no pairing, unsigned as before
+    if (!ORB_NEEDS) { INVITE = null; return pairedRun(); }   // older firmware: no pairing, unsigned as before
     CUR = pairRecall(STATUS_MAC);
-    if (CUR) return OPEN_ASK ? openAsked() : pairedRun();
+    if (CUR) { INVITE = null; return OPEN_ASK ? openAsked() : pairedRun(); }   // §4.3: already paired here — the invite is forgotten
     authView("unpaired");
     if (OPEN_ASK) say(pairMsg, devW(W("orb.settings.pair-to-open", { slug: OPEN_ASK }),
                                     W("orb.settings.pair-to-open-computer", { slug: OPEN_ASK }),
@@ -1066,12 +1476,16 @@ function authView(mode) {
   pairSec.hidden = !unp;
   $("pairedSec").hidden = !paired;
   $("keysSec").hidden = !paired || !KEYS_ON || HOSTED;   // keys off: no API keys section at all; om-settings-design §7: none hosted
+  // wm-design §4.1 (W2): hosted, the Wi-Fi fold is not here at all — Orb Manager's Firmware
+  // tab owns it. This is the one place that hides it, so no flow code can run a request.
+  if (HOSTED) $("wifiSec").hidden = true;
   if (mode === "unpaired") {
     pairBack();
     // K2b §5: the pairing belongs to the address this page was opened at, so no mDNS name is
     // offered here: many Android phones cannot resolve one, and pairing under it would not
     // survive the router anyway. The IP in the QR is the address that counts.
     locHint.textContent = W("orb.settings.pair-address");
+    if (INVITE) invitePairRun();             // wm-design §4.3: land with #invite=, pair on it
   }
   if (mode === "paired") {
     pairedBox = $("paired");
@@ -2581,6 +2995,229 @@ $("rp").onclick = function () {
          W("orb.settings.wifi-setup-going"));
 };
 
+// ---- wm-design §4.1: Change network (W1). One flow at a time, as pairFlow's: wcFlow's
+// value is the generation; a Cancel, a Rescan, closing the fold or a new Try stops the old
+// loop. Hosted, the fold never shows (authView) and none of this code runs a request (W2). ----
+var wcFlow = 0;
+var wcNets = [];            // the scan's answer, in list order
+var wcSel = -1;             // chosen row, or -1
+var wcScanTries = 0;        // 1.5 s polls of the scanning door, at most 14 (~20 s)
+function wcMsg(t, bad) { say($("wcMsg"), t, bad); }
+function wcCloseFlow() {    // stop everything and put the chooser away
+  wcFlow++;
+  $("wcBox").classList.add("hidden");
+  wcMsg("");
+}
+function wcPassOk(p) {      // §1.3's rule, page-side: empty; or 8..63 bytes free of bytes
+  if (!p) return true;      // below 0x20 and 0x7f; or exactly 64 hex digits
+  if (/^[0-9a-f]{64}$/.test(p)) return true;
+  var b = OA.utf8(p), i;
+  if (b.length < 8 || b.length > 63) return false;
+  for (i = 0; i < b.length; i++) if (b[i] < 0x20 || b[i] === 0x7f) return false;
+  return true;
+}
+function wcScan(gen, fresh) {
+  wcScanTries = 0;
+  wcList("waiting");
+  wcScanPoll(gen, fresh ? "?fresh=1" : "");
+}
+function wcList(what) {
+  var box = $("wcList");
+  box.innerHTML = "";
+  wcSel = -1;
+  $("wcTry").disabled = true;
+  if (what === "waiting") {
+    box.appendChild(el("div", "help", W("orb.settings.wifi-scanning")));
+  } else if (!wcNets.length) {
+    box.appendChild(el("div", "help", W("orb.settings.wifi-none")));
+  } else {
+    wcNets.forEach(function (n, i) {
+      var row = el("label"), rb = el("input");
+      rb.type = "radio"; rb.name = "wcnet"; rb.value = String(i);
+      rb.onclick = function () { wcChoose(i); };
+      row.appendChild(rb);
+      row.appendChild(document.createTextNode(n.ssid + (n.open ? "" : " \u{1f512}")));
+      box.appendChild(row);
+    });
+  }
+}
+function wcScanPoll(gen, q) {
+  if (gen !== wcFlow) return;
+  call("/api/v1/wifi/scan" + q).then(function (d) {
+    if (gen !== wcFlow) return;
+    if (d && d.status === "scanning") {
+      if (++wcScanTries > 13) { wcMsg(W("orb.settings.wifi-scan-failed", { why: d.status })); return; }
+      setTimeout(function () { wcScanPoll(gen, ""); }, 1500);
+      return;
+    }
+    wcNets = (d && d.networks) || [];
+    wcList("draw");
+  }, function (e) {
+    if (gen !== wcFlow) return;
+    wcMsg(W("orb.settings.wifi-scan-failed", { why: e.message }));
+  });
+}
+function wcChoose(i) {
+  wcSel = i;
+  var open = !!wcNets[i].open;
+  $("wcPassRow").classList.toggle("hidden", open);
+  $("wcOpen").classList.toggle("hidden", !open);
+  $("wcTry").disabled = false;
+}
+$("wc").onclick = function () {
+  if (HOSTED) return;                       // (W2) the fold is hidden hosted; this is the door
+  $("wcBox").classList.remove("hidden");
+  wcMsg("");
+  wcScan(++wcFlow, true);
+};
+$("wcRescan").onclick = function () { wcScan(++wcFlow, true); };
+$("wcCancel").onclick = wcCloseFlow;
+$("wcShow").onclick = function () {
+  var p = $("wcPass"), shown = p.type === "text";
+  p.type = shown ? "password" : "text";
+  $("wcShow").textContent = shown ? W("orb.settings.wifi-show") : W("orb.settings.wifi-hide");
+};
+$("wifiSec").addEventListener("toggle", function () {
+  if (!$("wifiSec").open) wcCloseFlow();      // §4.1: leaving the fold ends the flow
+});
+function wcTryNow() {
+  var gen = wcFlow;
+  if (wcSel < 0) return;
+  var n = wcNets[wcSel], pass = $("wcPass").value;
+  if (!wcPassOk(pass)) { wcMsg(W("orb.settings.wifi-pass-rule"), true); return; }
+  if (!confirm(W("orb.settings.wifi-move-ask", { ssid: n.ssid }))) return;
+  wcMsg("");
+  postJSON("/api/v1/wifi/join", { ssid: n.ssid, pass: pass }).then(function (j) {
+    if (gen !== wcFlow) return;
+    wcMsg(W("orb.settings.wifi-trying", { ssid: n.ssid, n: j && j.limit_s ? j.limit_s : 30 }));
+    wcWait({ gen: gen, tries: 0, last: "", ssid: n.ssid, from: (j && j["from"]) || "" });
+  }, function (e) {
+    if (gen !== wcFlow) return;
+    wcMsg(e.message, true);                 // §4.1: the orb's own sentence, 409 wifi_trying included
+  });
+}
+function wcWait(d) {                        // §4.1: every 2 s, at most 90 s, network errors inside
+  if (d.gen !== wcFlow) return;
+  call("/api/v1/wifi/try").then(function (j) {
+    if (d.gen !== wcFlow) return;
+    var st = (j && j.state) || "idle";
+    d.last = st;
+    if (st === "trying" || st === "returning" || st === "idle") {
+      if (st === "returning") { d.from = j["from"] || d.from; d.why = j.why || ""; }
+      if (++d.tries > 45) { wcEnd(d); return; }
+      setTimeout(function () { wcWait(d); }, 2000);
+      return;
+    }
+    if (st === "back") {
+      wcMsg(W("orb.settings.wifi-back", { ssid: j.ssid, why: j.why || "no-answer",
+                                          "from": j["from"] || d.from }), true);
+      return;                              // the chooser stays open for another go
+    }
+    if (st === "joined") {
+      wcMsg("");
+      var m = $("wcMsg");
+      m.appendChild(document.createTextNode(W("orb.settings.wifi-joined", { ssid: j.ssid, ip: j.ip }) + " "));
+      var a = el("a", "", W("orb.settings.wifi-open-there"));
+      a.href = "http://" + j.ip + "/";
+      m.appendChild(a);
+      return;
+    }
+    if (++d.tries > 45) { wcEnd(d); return; }
+    setTimeout(function () { wcWait(d); }, 2000);
+  }, function (e) {
+    if (d.gen !== wcFlow) return;           // the orb is off this network during a try
+    if (++d.tries > 45) { wcEnd(d); return; }
+    setTimeout(function () { wcWait(d); }, 2000);
+  });
+}
+function wcEnd(d) {
+  if (d.last === "returning")
+    wcMsg(W("orb.settings.wifi-returning", { ssid: d.ssid, why: d.why || "no-answer",
+                                             "from": d.from }), true);
+  else
+    wcMsg(W("orb.settings.wifi-lost", { ssid: d.ssid, "from": d.from }), true);
+}
+$("wcTry").onclick = wcTryNow;
+
+// ---- wm-design §4.2: Pair new device (W4). The invite lives only in the JS variable of
+// this flow and the canvas pixels: never a DOM text, a store, a log or a request. The mint
+// is signed; the answer's `wrapped` is unwrapped with this pairing's secret and the nonce
+// orbSign just sent. Hosted, the relay already answered `invite` itself (§5.3). ----
+var invFlow = 0, invId = "", invLive = false;
+function invSay(t, bad) { say($("invMsg"), t, bad); }
+function invDraw(text) {                     // §4.4's encoder, 4x modules, 4-module margin
+  var q = QR.encode(text);
+  if (!q) return false;
+  var m = q.modules, d = m.length, s = 4, cv = $("invQr");
+  cv.width = cv.height = (d + 8) * s;
+  var g = cv.getContext("2d");
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = "#000000";
+  for (var y = 0; y < d; y++)
+    for (var x = 0; x < d; x++)
+      if (m[y][x]) g.fillRect((x + 4) * s, (y + 4) * s, s, s);
+  return true;
+}
+function invClear() {
+  invLive = false;
+  invId = "";
+  var cv = $("invQr");                       // the canvas forgets: size 0, nothing to read back
+  cv.width = 0;
+  cv.height = 0;
+  $("invBox").classList.add("hidden");
+}
+function invCloseSend() {                    // §4.2: Close, leaving the fold, or a second press
+  invFlow++;
+  var id = invId;
+  invClear();
+  invSay("");
+  if (id) postJSON("/api/v1/pair/invite/cancel", { id: id }).then(null, function () { });
+}
+function invWait(d) {                        // every 2 s: waiting / used / gone (410)
+  if (d.gen !== invFlow) return;
+  postJSON("/api/v1/pair/invite/wait", { id: d.id }).then(function (j) {
+    if (d.gen !== invFlow) return;
+    if (j && j.state === "used") {
+      invSay(W("orb.settings.invite-used", { name: (j && j.name) || "" }));
+      invClear();
+      loadPaired();
+      return;
+    }
+    if (++d.tries > 75) { invSay(W("orb.settings.invite-ended"), true); invClear(); return; }
+    setTimeout(function () { invWait(d); }, 2000);
+  }, function (e) {
+    if (d.gen !== invFlow) return;
+    if (e.orbStatus === 410) { invSay(W("orb.settings.invite-ended"), true); invClear(); return; }
+    if (++d.tries > 75) { invSay(W("orb.settings.invite-ended"), true); invClear(); return; }
+    setTimeout(function () { invWait(d); }, 2000);
+  });
+}
+$("inv").onclick = function () {
+  if (invLive) invCloseSend();               // a second press replaces: the old one is cancelled
+  var gen = ++invFlow;
+  postJSON("/api/v1/pair/invite", {}).then(function (d) {
+    if (gen !== invFlow) return;
+    var hex = HOSTED ? d.invite : OA.hex(OA.unwrap16(d.wrapped, CUR.secret, d.id, orbSign.lastNonce));
+    if (!/^[0-9a-f]{32}$/.test(hex)) { invSay(W("orb.settings.answer-unreadable"), true); return; }
+    if (!invDraw("http://" + location.host + "/#invite=" + hex)) {
+      invSay(W("orb.settings.answer-unreadable"), true);
+      return;
+    }
+    invId = d.id;
+    invLive = true;
+    $("invBox").classList.remove("hidden");
+    invSay(W("orb.settings.invite-scan"));
+    invWait({ gen: gen, id: d.id, tries: 0 });
+  }, function (e) {
+    if (gen === invFlow) invSay(e.message, true);
+  });
+};
+$("invClose").onclick = invCloseSend;
+$("pairedSec").addEventListener("toggle", function () {
+  if (!$("pairedSec").open && invLive) invCloseSend();
+});
+
 // ---- Orb Studio: Check for updates now (om-fw-design §2 OM-R2, §5 F8) ----
 // One question, one road: this button makes the orb ASK the site what is new — it opens a Studio
 // Mode session with ask set, the same session the notice's Update opens. It installs nothing:
@@ -2694,6 +3331,40 @@ function openAskOf(h) {
 }
 var OPEN_ASK = openAskOf(location.hash);
 if (/^#open=/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+// wm-design §4.3: #invite=<32 lower hex> is taken into a variable here, before anything is
+// fetched, and any #invite= is dropped from the URL at once, well-formed or not. It never
+// enters the DOM, a store, a log or any request's path, query, header or body.
+var INVITE = null;
+(function () {
+  var m = /^#invite=([0-9a-f]{32})$/.exec(location.hash || "");
+  if (m) INVITE = m[1];
+  if (/^#invite=/.test(location.hash || "")) history.replaceState(null, "", location.pathname + location.search);
+})();
+function invitePairRun() {                   // §4.3: the same handshake, proof instead of digits
+  var iv = OA.unhex(INVITE);
+  INVITE = null;                             // dropped before the first request
+  var nm = (pairName && pairName.value.trim()) ||
+           devW(W("orb.settings.pair-name-default"), W("orb.settings.pair-name-computer"),
+               W("orb.settings.pair-name-device-default"));
+  say(pairMsg, W("orb.settings.invite-pairing"));
+  var skC = OA.random(32), pkC = OA.x25519Base(skC);
+  orbRawCall("/api/v1/pair/begin", { name: nm, kind: "phone", device: DEV,
+                                     commit: OA.hex(OA.sha256(pkC)) })
+    .then(function (d) {
+      if (d.status !== 200) throw pairErr(d);
+      var pkO = OA.unhex(d.j.orb_pub), shared = OA.x25519(skC, pkO), secret;
+      try { secret = OA.secret(shared, pkC, pkO); }
+      catch (e) { say(pairMsg, W("orb.settings.bad-key"), true); return; }
+      return orbRawCall("/api/v1/pair/reveal", { pair: d.j.pair, pub: OA.hex(pkC),
+        proof: OA.hex(OA.inviteProof(iv, d.j.pair, pkC, pkO, nm)) })
+        .then(function (e) {
+          if (e.status === 200 && e.j && e.j.state === "paired") { pairOk({ secret: secret }, e.j.id); return; }
+          if (e.code === "no_invite") { say(pairMsg, W("orb.settings.invite-gone"), true); return; }
+          if (e.code === "bad_proof") { say(pairMsg, W("orb.settings.invite-bad"), true); return; }
+          throw pairErr(e);                  // other refusals: the orb's own sentence stands
+        });
+    }, function (e) { say(pairMsg, e.message, true); });
+}
 function openAsked() {
   var slug = OPEN_ASK;
   OPEN_ASK = null;

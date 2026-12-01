@@ -21,6 +21,19 @@
    "out": "923598ca6d64af2a5dba79dcd021a8a0fe5c5f557519adaaf0ad532d4506dd30"
   }
  ],
+ "invite": {
+  "creator_secret": "22da99c9f7ef0469ed7b66b880d064a37dee994839ee2a6d54b387e8c318f7c4",
+  "expires": 120,
+  "invite": "00112233445566778899aabbccddeeff",
+  "invite_id": "0f0e0d0c0b0a0908",
+  "name": "Kitchen phone",
+  "nonce": "ffeeddccbbaa99887766554433221100",
+  "pair_id": "1122334455667788",
+  "pk_caller": "57b87b65871302b7951d97c7730e6ce85002328c1656700858bb9683b928b57e",
+  "pk_orb": "2d59914c458d55f6e120ba32e6b9bce48ab61ebcd3e9b0b56c321bba9a3ec211",
+  "proof": "d7259f46c318ecbc32df82d2a70fe99064be1deab7e0be9cb89ddbc1b69428eb",
+  "wrapped": "23ffd4366c63884c44cd890a25073681"
+ },
  "pairing": {
   "code": "688947",
   "commit": "ff698d3490ed000ee0388bd6f4110b480c1fd14f597671d6ccea1a9506849ed1",

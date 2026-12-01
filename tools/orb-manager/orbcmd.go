@@ -25,7 +25,7 @@ const cmdBudget = 40 * time.Second
 type orbCmdRequest struct {
 	Port    string `json:"port"`
 	MAC     string `json:"mac"`     // for the fleet write-back on a name ack
-	Command string `json:"command"` // name|scan|mode|reset|ping|prov
+	Command string `json:"command"` // name|scan|mode|reset|ping|prov|try|trystate
 	SSID    string `json:"ssid,omitempty"`
 	Pass    string `json:"pass,omitempty"`
 	Operand string `json:"operand,omitempty"` // name text, or mode "ap"/"sta"
@@ -67,6 +67,19 @@ func serialCmd(req orbCmdRequest) (line string, ack string, err error) {
 			return "", "", refuse("hub.http.cmd-prov-needs-ssid")
 		}
 		return esprom.ProvLine(req.SSID, req.Pass), "PROV-ACK", nil
+	case "try":
+		if strings.TrimSpace(req.SSID) == "" {
+			return "", "", refuse("hub.http.cmd-prov-needs-ssid")
+		}
+		// The wired twin of the try (wm-design §1.1): the same PROV line, but a board
+		// already mid-try answers PROV-NAK trying instead of the plain PROV-ACK, and
+		// the caller must be able to tell the two apart — so the NAK is awaited too.
+		return esprom.ProvLine(req.SSID, req.Pass), "PROV-ACK,PROV-NAK", nil
+	case "trystate":
+		// TRY asks nothing and refuses nothing: the board always answers its try
+		// state as one `TRY-STATE <json>` line, so the ack token is that line's
+		// prefix and the payload is captured from the console below.
+		return esprom.SerialLine("TRY", ""), "TRY-STATE", nil
 	default:
 		return "", "", refuse("hub.http.cmd-unknown")
 	}
@@ -133,11 +146,15 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 	}
 	defer pt.Close()
 
-	// serialCmd packs a multi-ack verb as a comma list; RESET is the only one today.
+	// serialCmd packs a multi-ack verb as a comma list: RESET and try are the two today.
 	acks := strings.Split(ack, ",")
+	var tryState any // the TRY-STATE payload, when this command's console produced one
 	res, err := esprom.RunCommand(ctx, pt, line, acks, func(l string) {
 		if strings.Contains(l, "RESET-PART") {
 			send(sayFrame("log", "hub.line.orbcmd.reset-partial"))
+		}
+		if st, ok := tryStateFrom(l); ok {
+			tryState = st
 		}
 		send(sayFrame("log", "hub.line.serial.console", "line", l))
 	})
@@ -217,9 +234,31 @@ func (s *Server) handleOrbCmd(w http.ResponseWriter, r *http.Request) {
 		"ip":       res.IP,
 		"state":    res.State,
 		"networks": res.Networks,
+		// The try state this command's console carried: trystate's own answer, or
+		// nothing at all for every other verb. The panel's wifiOutcome reads it; the
+		// hub itself never interprets it (wm-design §1.1 says who owns the meaning).
+		"try": tryState,
 		// The no-ack verdict's receipts: when a panic line crossed the console
 		// between the push and the budget, "didn't accept" is a lie — it accepted
 		// and died. The UI quotes it.
 		"crash": res.Crash,
 	}})
+}
+
+// tryStateFrom pulls the try state out of one console line, if the line is the one
+// the TRY command answers (wm-design §1.1: `TRY-STATE <json>`). The payload must
+// decode as JSON, so a stray echo of the verb alone cannot pose as a state. The
+// state is kept decoded and re-sent untouched in the result frame: it carries no
+// password, and the hub is not its reader.
+func tryStateFrom(line string) (any, bool) {
+	const mark = "TRY-STATE "
+	i := strings.Index(line, mark)
+	if i < 0 {
+		return nil, false
+	}
+	var v any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(line[i+len(mark):])), &v); err != nil || v == nil {
+		return nil, false
+	}
+	return v, true
 }

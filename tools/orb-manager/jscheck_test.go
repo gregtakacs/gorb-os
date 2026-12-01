@@ -125,8 +125,8 @@ func skipRegex(src string, i int) (int, bool) {
 }
 
 func TestAppJSGroupsBalance(t *testing.T) {
-	clients := map[string]string{"app.js": readAppJS(t), "tabs.js": readWebFile(t, "tabs.js")}
-	for _, name := range []string{"app.js", "tabs.js"} {
+	clients := map[string]string{"app.js": readAppJS(t), "tabs.js": readWebFile(t, "tabs.js"), "wifi.js": readWebFile(t, "wifi.js")}
+	for _, name := range []string{"app.js", "tabs.js", "wifi.js"} {
 		code := stripJSLiterals(clients[name])
 		for _, pair := range [][2]byte{{'{', '}'}, {'(', ')'}, {'[', ']'}} {
 			open, close := strings.Count(code, string(pair[0])), strings.Count(code, string(pair[1]))
@@ -314,6 +314,9 @@ func TestAppJSAssignsOnlyDeclaredNames(t *testing.T) {
 	}
 	for _, leak := range undeclaredAssignments(t, readWebFile(t, "tabs.js")) {
 		t.Errorf("tabs.js assigns %q with no let/var/const anywhere: it becomes an implicit global", leak)
+	}
+	for _, leak := range undeclaredAssignments(t, readWebFile(t, "wifi.js")) {
+		t.Errorf("wifi.js assigns %q with no let/var/const anywhere: it becomes an implicit global", leak)
 	}
 }
 
@@ -887,6 +890,7 @@ func TestAppJSWritesResolveInScope(t *testing.T) {
 	for _, f := range []struct{ name, src string }{
 		{"app.js", readAppJS(t)},
 		{"tabs.js", readWebFile(t, "tabs.js")},
+		{"wifi.js", readWebFile(t, "wifi.js")},
 	} {
 		for _, leak := range undeclaredScopeWrites(maskJSForScope(f.src)) {
 			t.Errorf("%s: %s", f.name, leak)
@@ -1045,7 +1049,7 @@ func TestFlashIsModalHonestAndEndsOnSuccess(t *testing.T) {
 // the press in silence would be worse than asking plainly. The exemption is the inside
 // of that one function and nowhere else, so the same call written anywhere else fails.
 func TestWebClientAsksThroughItsOwnModal(t *testing.T) {
-	for _, f := range []string{"app.js", "tabs.js"} {
+	for _, f := range []string{"app.js", "tabs.js", "wifi.js"} {
 		full := readWebFile(t, f)
 		masked := maskJSForScope(full)
 		for _, m := range nativeDialogRe.FindAllStringSubmatchIndex(masked, -1) {

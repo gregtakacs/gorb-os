@@ -389,6 +389,16 @@ func (k *k2) after(d orbauth.Verdict, path string, a orbauth.Answer) {
 	}
 	if d.Class == orbauth.ClassPairing && path == "/api/v1/pair/reveal" {
 		k.armed = false
+		// wm-design §3.2: an invite pairing prints its one-line note instead of
+		// raising a card, and there is nothing for -autopress to press — the proof
+		// already answered.
+		if bytes.Contains(a.Body, []byte(`"state":"paired"`)) {
+			if name, ok := k.v.S.InviteNoteTake(); ok {
+				fmt.Printf("paired by invite: %q\n", name)
+			}
+			k.save(false)
+			return
+		}
 		if k.press {
 			// One second, which is the pause §3 step 3 describes as a person reading six digits,
 			// and not sooner: a press that lands before the reveal answer is back is the race that
@@ -554,13 +564,13 @@ func readWhole(r *http.Request, max int) ([]byte, error) {
 	return b, nil
 }
 
-// writeAnswer is an orbauth.Answer on the wire: the status, the one header a row names, and the body in
+// writeAnswer is an orbauth.Answer on the wire: the status, the headers a row names, and the body in
 // the field order the design writes it.
 func writeAnswer(w http.ResponseWriter, a orbauth.Answer) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if h, ok := a.Header["Retry-After"]; ok {
-		w.Header().Set("Retry-After", h)
+	for k, v := range a.Header {
+		w.Header().Set(k, v) // §7's Retry-After, and §2.1's invite echo of X-Orb-Nonce
 	}
 	w.WriteHeader(a.Status)
 	_, _ = io.WriteString(w, string(a.Body))

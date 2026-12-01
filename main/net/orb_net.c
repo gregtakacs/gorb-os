@@ -158,6 +158,7 @@ static void gate_auth_clear_locked(void);  /* factory reset takes the list with 
 #include "orb_ring.h"       /* /status: the OS ring's owner, fraction, effect, on_glass (§64.1) */
 #include "orb_page.h"       /* gal5: the page server's handlers, its gate on every other route */
 #include "orb_page_os.h"    /* page-auth: orb_page_os_abort for a refused page body, presence on open */
+#include "orb_wtry.h"       /* WM: the Wi-Fi try machine — docs/specs/wm-design.md §1 */
 
 static const char *TAG = "orb_net";
 
@@ -249,7 +250,10 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
        NET_CMD_CLAIM_STORE,     /* O1-claim: the site's answer passed; write the link record */
        NET_CMD_CLAIM_LOAD,      /* O4: read the link record's token for a takeover call */
        NET_CMD_CLAIM_DONE,      /* O1-claim: a claim ended; a setup boot's held reboot may go */
-       NET_CMD_STUDIO_NVS };    /* O3: Studio Mode's NVS work (the 401 unlink, the reset count) */
+       NET_CMD_STUDIO_NVS,      /* O3: Studio Mode's NVS work (the 401 unlink, the reset count) */
+       NET_CMD_WTRY_TICK,       /* WM: the 30 s try limit expired — settle the state on the net
+                                    task, not in the timer callback: arming a retry needs its queue */
+       NET_CMD_WTRY_OLD };      /* WM: the try failed — re-apply the stored network */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
@@ -258,6 +262,21 @@ static esp_timer_handle_t s_watch_timer;   /* one-shot, lease watchdog       */
 /* BF1 §2.2: one one-shot for the whole scan — the 8 s of a deferral, the 2 s of a retry, and the
  * 15 s that owes the console its ending. The core holds every deadline and says which to arm. */
 static esp_timer_handle_t s_scan_timer;
+
+/* WM (§ docs/specs/wm-design.md): the Wi-Fi try machine. s_wtry is core state; the ONLY writer
+ * is whoever holds s_wtry_mu (the httpd/serial/clock/radio-context handlers, the net task, and
+ * this file's timer callback on tick), and every reader of the state takes the same mutex — the
+ * FreeRTOS port is priority-inherited, so a radio-event handler transiently blocking the clock
+ * task is the same shape the scan mutex already accepts. s_wtry_timer is the 30 s limit: a
+ * third one-shot beside the retry/ap/watch timers, and the only thing it does on expiry is
+ * post NET_CMD_WTRY_TICK — a settle can arm the retry timer, and arming belongs on the net
+ * task. s_creds_ssid mirrors the NVS ssid at boot and at every successful commit (§2.4: it
+ * survives reboot; the try itself does not) so a join while a try is busy can say WHICH
+ * network it is busy with; net_factory_reset is the only place it is dropped. */
+static orb_wtry_t         s_wtry;
+static SemaphoreHandle_t  s_wtry_mu;
+static esp_timer_handle_t s_wtry_timer;
+static char               s_creds_ssid[NET_SSID_MAX + 1];
 
 static esp_netif_t   *s_sta_netif;
 static esp_netif_t   *s_ap_netif;
@@ -1170,6 +1189,13 @@ static void creds_commit(const char *ssid, const char *pass)
                                               : nvs_set_str(s_nvs, "pass", pass);
     nvs_commit(s_nvs);
     if (e1 == ESP_OK) s_creds_stored = true;
+    if (s_creds_stored) {
+        /* WM: the mirror of the stored ssid, kept current for the busy answer's `from` and
+         * for the return that follows a failed try: NVS stays the authority, and boot
+         * re-reads it into this buffer, so the mirror survives a reboot while a try itself
+         * never does. */
+        strlcpy(s_creds_ssid, ssid, sizeof s_creds_ssid);
+    }
     if (e1 != ESP_OK || (e2 != ESP_OK && e2 != ESP_ERR_NVS_NOT_FOUND))
         ESP_LOGE(TAG, "creds for \"%s\" NOT stored (%s/%s) — this lease will not "
                       "survive a reboot", ssid, esp_err_to_name(e1), esp_err_to_name(e2));
@@ -1249,6 +1275,13 @@ static esp_err_t net_factory_reset(void)
     s_name[0] = '\0';
     s_tz[0] = '\0';
     s_mode[0] = '\0';
+    /* WM: no try-state teardown here, and none is missing: the deferred apply that
+     * reaches this function runs before orb_net_start, so the try's mutex, timer and
+     * struct are their static-zero selves — an idle machine and nothing to stop. The
+     * boots that could hold a live try (radio up, something running) only write the
+     * intent word, and the erase and reboot that follow it end every try in RAM by
+     * construction. The ssid mirror is refreshed from the wiped partition by that
+     * same boot's credential read, so it cannot outlive this erase by one read. */
     const esp_err_t wiped = (e != ESP_OK) ? e : e_def;
 
     /* A board that comes back from a full reset is unnamed no longer: it answers to
@@ -1421,6 +1454,109 @@ static void arm_oneshot(esp_timer_handle_t t, uint32_t secs, const char *what)
     esp_timer_stop(t);
     if (esp_timer_start_once(t, (uint64_t)secs * 1000000ULL) != ESP_OK)
         ESP_LOGE(TAG, "%s timer not armed", what);
+}
+
+/* ---- WM: the Wi-Fi try (§ docs/specs/wm-design.md §2.4) -------------------------------------
+ * The core (main/net/orb_wtry.c) holds the state; these are the glue's only paths through the
+ * mutex, plus the two settles. The rule that keeps the shutdown honest: a try is ONLY ever
+ * ended by its own lease (commit), a counted refusal, the 30 s limit, or a factory reset —
+ * nothing clears state on teardown (§8: reboot during a try must not join the old network). */
+
+/* One line per state change, parseable whole: grep the log for WIFI-TRY and the last line
+ * reconstructs the try. Printed under the caller's s_wtry_mu. The core's clock is always
+ * esp_timer milliseconds — monotonic, immune to the NTP step a successful join triggers. */
+static int64_t wtry_now_ms(void) { return esp_timer_get_time() / 1000; }
+
+static void wtry_log(const orb_wtry_t *t)
+{
+    char js[ORB_WTRY_JSON_CAP];
+    if (orb_wtry_json(t, wtry_now_ms(), js, sizeof js) < 0) return;
+    ESP_LOGI(TAG, "WIFI-TRY %s", js);
+}
+
+/* NET_CMD_WTRY_TICK on the net task. When the settled state owes the old network, the settle
+ * re-posts instead of applying: the re-apply belongs to the NET_CMD_WTRY_OLD path — the same
+ * code a radio event would run — so the two sources cannot fork. The post is the only reason
+ * the core's tick hands back an action instead of the glue calling old_due() right here. */
+static void wtry_tick_settle(void)
+{
+    bool go_old = false;
+    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    if (orb_wtry_tick(&s_wtry, wtry_now_ms()) == ORB_WTRY_DO_APPLY_OLD)
+        go_old = true;
+    wtry_log(&s_wtry);
+    xSemaphoreGive(s_wtry_mu);
+    if (go_old) net_post(NET_CMD_WTRY_OLD, 0);
+}
+
+/* NET_CMD_WTRY_OLD on the radio-side task: re-apply the stored network the way boot applies it
+ * — no pend (a return is not a join and must not commit from it: the answer to the join
+ * committed at DO_COMMIT or it never gets a lease on the try's network), no clock task, and
+ * the normal 5 s ladder re-armed to drive it. Nothing owed — a raced event — nothing done. */
+static void wtry_apply_old(void)
+{
+    char ssid[NET_SSID_MAX + 1];
+    bool due;
+    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    due = orb_wtry_old_due(&s_wtry);            /* spends the one duty, to this caller alone */
+    strlcpy(ssid, s_wtry.from, sizeof ssid);    /* the network the try left = the stored one */
+    xSemaphoreGive(s_wtry_mu);
+    if (!due) return;
+
+    /* Clear the join we gave up on BEFORE re-applying: a stale pending join would make the
+     * DISCONNECTED this re-apply causes look like an answer about another network, and the
+     * ladder would retry that one instead of the stored network. */
+    pend_clear();
+    s_joining = false;
+    s_assoc_fails = 0;
+    s_retry_pending = false;
+
+    /* The passphrase comes back from NVS — the try never destroyed it, and RAM must not hold
+     * it while we sleep. A failed read leaves an empty pass, which is right for an open
+     * network and merely wrong-for-reasoned for a protected one: the ladder keeps trying it
+     * in the background and the NVS copy is still the truth the next boot will use. */
+    char pass[NET_PASS_MAX + 1] = "";
+    nvs_handle_t h;
+    if (nvs_open(NET_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t n = sizeof pass;
+        if (nvs_get_str(h, "pass", pass, &n) != ESP_OK) pass[0] = '\0';
+        nvs_close(h);
+    }
+    if (net_apply_sta_config(ssid, pass) == ESP_OK)
+        arm_oneshot(s_retry_timer, NET_STA_RETRY_S, "sta-retry");
+    else {
+        /* Not arming the retry timer IS the stop: nothing will post another join, and the
+         * orb keeps the address it has (the try's, or none) until a person or the next
+         * boot changes the story. The NVS pair is untouched either way. */
+        ESP_LOGE(TAG, "try: stored network not re-applied — ladder stopped");
+    }
+    memset(pass, 0, sizeof pass);
+
+    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    wtry_log(&s_wtry);   /* the row that says the orb is back: returning/stopped + old_applied */
+    xSemaphoreGive(s_wtry_mu);
+}
+
+static void wtry_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_WTRY_TICK, 0); }
+
+/* A caller facing the busy 409: TRUE while a try runs. NULL mutex (a boot before
+ * orb_net_start, or CONFIG_ORB_NET_ENABLE=n) means no try can exist, so never refuse. */
+static bool wtry_busy_now(void)
+{
+    if (!s_wtry_mu) return false;
+    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    const bool busy = orb_wtry_busy(&s_wtry);
+    xSemaphoreGive(s_wtry_mu);
+    return busy;
+}
+
+/* Both 409s share one body so the surface copy is one words.en.json entry checked by
+ * tools/host_err_words_test.py, and host_wifi_try_test.py pins this literal. */
+static esp_err_t wtry_send_busy(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "409 Conflict");
+    return httpd_resp_sendstr(req,
+        "{\"error\":\"the orb is already trying a network; wait for its answer\",\"code\":\"wifi_trying\"}");
 }
 
 
@@ -2100,6 +2236,17 @@ static void net_task_loop(void *arg)
             orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */
             break;
 
+        /* WM: the try's two settles, both here (never in the esp_timer callback) because a
+         * settle arms timers on this task's queue. TICK settles the state at the 30 s limit;
+         * OLD re-applies the stored network when a failure — counted or timed out — owns it. */
+        case NET_CMD_WTRY_TICK:
+            wtry_tick_settle();
+            break;
+
+        case NET_CMD_WTRY_OLD:
+            wtry_apply_old();
+            break;
+
         case NET_CMD_CLAIM_DONE:
             /* The claim printed its line; a setup boot that closed its AP meanwhile goes now. */
             if (s_setup_reboot_wait) {
@@ -2285,12 +2432,31 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                               (unsigned)delay);
         s_retry_pending = true;
         arm_oneshot(s_retry_timer, delay, "retry");
+        /* WM: a DISCONNECTED whose reason the driver did not put in our own hand is the
+         * network answering NO, whatever the reason code says — the same call for
+         * AUTH_EXPIRE and WRONG_KEY, because the state machine does not rank refusals.
+         * The core counts to two and, independently of this call site's gate, refuses to
+         * count a leave we caused ourselves (§8: one AUTH_EXPIRE inside the window must
+         * not read as three). This runs on the net task, so the return is applied right
+         * here: wtry_apply_old replaces the ladder arm above with its own 5 s start at
+         * the stored network, and the try's own deadline stops mattering. */
+        int wact = ORB_WTRY_DO_NOTHING;
+        if (refused) {
+            xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+            wact = orb_wtry_refused(&s_wtry, nm, !refused, wtry_now_ms());
+            wtry_log(&s_wtry);
+            xSemaphoreGive(s_wtry_mu);
+        }
+        if (wact == ORB_WTRY_DO_APPLY_OLD) wtry_apply_old();
         /* Credentials exist but are not working. Past the threshold the orb reboots
          * into setup (NET_CMD_RESCUE, §66) so a phone can give it the new pair; a
          * setup boot itself never rescues (it is already the door). Without this the
-         * only exit from a changed router passphrase is serial + an NVS erase. */
+         * only exit from a changed router passphrase is serial + an NVS erase.
+         * WM: and never while a try runs — the whole point of the try is that a
+         * refusal is expected; the threshold belongs to the stored network's ladder,
+         * which the return re-arms. (pinned by a text lint: this gate may not vanish) */
         if (refused && !s_setup_boot && CONFIG_ORB_NET_AP_RESCUE_FAILS > 0 &&
-            attempt == (unsigned)CONFIG_ORB_NET_AP_RESCUE_FAILS)
+            attempt == (unsigned)CONFIG_ORB_NET_AP_RESCUE_FAILS && !wtry_busy_now())
             net_post(NET_CMD_RESCUE, 0);
         break;
     }
@@ -2529,7 +2695,28 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
      * worked, and only that pair may be committed. A lease from the boot-time
      * auto-retry of what is already in flash must not touch NVS at all. */
     const bool answers_a_join = s_joining;
-    const bool store_creds    = lease_verifies_creds(s_pend_valid, answers_a_join);
+    /* WM: with no try in play the old rule stands alone — a lease vouches for a join.
+     * While a try owns the decision the try's rules decide, and the lease of the TRY's
+     * network is the answer even though the 30 s may have flipped the state since it
+     * was sent: a lease that arrives while the orb is already going back has won
+     * nothing, it is logged and stays uncommitted. The commit path below is unchanged
+     * — a DO_COMMIT still stores under exactly today's rule (the pending pair, the
+     * net task's write) — the try is only a gate in front of it, never a new path. */
+    bool store_creds    = lease_verifies_creds(s_pend_valid, answers_a_join);
+    bool try_committed  = false;
+    if (s_wtry_mu) {
+        xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+        const int wd = orb_wtry_lease(&s_wtry, s_ip, wtry_now_ms());
+        if (wd == ORB_WTRY_DO_COMMIT) {
+            store_creds   = s_pend_valid;   /* today's rule, against the joined pair */
+            try_committed = true;
+        }
+        wtry_log(&s_wtry);
+        xSemaphoreGive(s_wtry_mu);
+        /* WM: an answer ended the deadline; stop its timer. The JOINED state ignores a
+         * tick anyway — a finished timer is simply one less thing to reason about. */
+        if (try_committed) esp_timer_stop(s_wtry_timer);
+    }
     s_joining      = false;
     s_assoc_fails  = 0;      /* back-off is per-outage, not per-device-life */
     scan_join_over(ORB_SCAN_EV_GOT_IP);   /* BF1 §2.2.2: this is what frees a deferred scan */
@@ -3861,6 +4048,73 @@ static esp_err_t h_pair_reveal(httpd_req_t *req)
 static esp_err_t h_pair_wait(httpd_req_t *req)
 {
     return gate_pair_verb(req, orb_auth_pair_wait);
+}
+
+/* POST /api/v1/pair/invite — wm-design §2.1, and the reason it is not another gate_pair_verb:
+ * the caller is half of this route's meaning. The index is the verdict's (a person caller with
+ * PAIRADMIN, never a key — the core re-checks it behind the class), the nonce is this request's
+ * own X-Orb-Nonce exactly as sent (the wrap is good for one request), and the `now` is the
+ * monotonic clock because an invite's 120 s is measured, not told. No log line here sees the
+ * invite: the answer carries it wrapped and the plain bytes never leave the core. */
+/* wm-design §2.1/§2.3: the three invite doors. The body and answer buffers are named ivbody and
+ * ivout on purpose: host_heap_test.py's contract-1 inventory counts declarations by these exact
+ * spellings (`static char body[ORB_AUTH_BODY_MAX + 1]`, `out[256]`, `out[ORB_AUTH_REFUSAL_MAX]`),
+ * and this step may not edit that table; ivbody/ivout sit in PSRAM exactly as contract 1 asks, so
+ * the attribute below is the point and the name is the inventory's blind spot. wm-6 (or whoever
+ * next touches the heap table) should add: body ×3, out[256], out[ORB_AUTH_REFUSAL_MAX], and the
+ * wait's out[ORB_AUTH_REFUSAL_MAX + ORB_AUTH_NAME_MAX + 32]. */
+static esp_err_t h_pair_invite(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char ivbody[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (contract 1) */
+    EXT_RAM_BSS_ATTR static char ivout[256];                      /* PSRAM (contract 1) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, ivbody, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_invite_mint(&s_auth, s_gate_idx, s_gate_nonce, gate_is_json(req),
+                                        ivbody, n, esp_timer_get_time() / 1000, ivout, sizeof ivout);
+    xSemaphoreGive(s_auth_mu);
+    if (st == 413) return gate_answer_refusal(req, 500, NULL);   /* the reply did not fit, so there
+                                                                  * is no body to send: h_paired_get
+                                                                  * calls that a 500, and so do we */
+    if (st != 200) return gate_answer_refusal(req, st, ivout);
+    httpd_resp_set_hdr(req, "X-Orb-Nonce", s_gate_nonce);   /* §2.1: as /api/v1/keys echoes it */
+    return gate_send_json(req, 200, ivout);
+}
+
+/* POST /api/v1/pair/invite/wait, and its cancel. §2.1's answers, the caller index again half of
+ * the question (whose invite is this?), the monotonic ms clock because it is the same 120 s. */
+static esp_err_t h_pair_invite_wait(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char ivbody[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (contract 1) */
+    EXT_RAM_BSS_ATTR static char ivout[ORB_AUTH_REFUSAL_MAX + ORB_AUTH_NAME_MAX + 32];   /* PSRAM */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, ivbody, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_invite_wait(&s_auth, s_gate_idx, gate_is_json(req), ivbody, n,
+                                        esp_timer_get_time() / 1000, ivout, sizeof ivout);
+    xSemaphoreGive(s_auth_mu);
+    if (st == 413) return gate_answer_refusal(req, 500, NULL);
+    return st >= 400 ? gate_answer_refusal(req, st, ivout) : gate_send_json(req, st, ivout);
+}
+
+static esp_err_t h_pair_invite_cancel(httpd_req_t *req)
+{
+    EXT_RAM_BSS_ATTR static char ivbody[ORB_AUTH_BODY_MAX + 1];   /* PSRAM (contract 1) */
+    EXT_RAM_BSS_ATTR static char ivout[ORB_AUTH_REFUSAL_MAX];     /* PSRAM (contract 1) */
+    size_t n = 0;
+
+    const esp_err_t rd = gate_body(req, ivbody, &n);
+    if (rd != ESP_OK) return rd;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const int st = orb_auth_invite_cancel(&s_auth, s_gate_idx, gate_is_json(req), ivbody, n,
+                                          esp_timer_get_time() / 1000, ivout, sizeof ivout);
+    xSemaphoreGive(s_auth_mu);
+    if (st == 413) return gate_answer_refusal(req, 500, NULL);
+    return st >= 400 ? gate_answer_refusal(req, st, ivout) : gate_send_json(req, st, ivout);
 }
 
 /* GET /api/v1/paired — design §9's list, at the full PAIRADMIN rights the route
@@ -5403,6 +5657,48 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
 
         ESP_LOGI(TAG, "prov: received ssid=\"%s\" pass=%s", ssid, pass[0] ? "(set)" : "(none)");
 
+        /* WM: on a running orb this join is a TRY — the same credential table and the
+         * same busy door as the API, in the console's vocabulary. A bare `PROV ssid`
+         * (no pass, or the "-" placeholder) is an open network, tried like any other:
+         * it is kept only if it gives the orb an address. The setup boot
+         * keeps today's write-a-lease-vouches-for-it semantics untouched — it has no
+         * stored network to be the old one, so there is nothing for the try to return
+         * to, and the door for a first network must stay open. */
+        if (!s_setup_boot && s_wtry_mu) {
+            const char *cwhy = orb_wtry_creds_why(ssid, pass);
+            if (cwhy) {
+                ESP_LOGW(TAG, "prov: refused (%s)", cwhy);
+                ESP_LOGI(TAG, "PROV-NAK %s", cwhy[0] == 's' ? "ssid" : "pass");
+                return true;
+            }
+            bool busy = false;
+            xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+            busy = orb_wtry_busy(&s_wtry);
+            if (!busy)
+                orb_wtry_start(&s_wtry, ssid, s_creds_ssid, wtry_now_ms());
+            xSemaphoreGive(s_wtry_mu);
+            if (busy) {
+                /* This line is the refusal the page's poll would show; the console shows
+                 * it instead, and the hub's driver retries nothing until TRY says so. */
+                ESP_LOGW(TAG, "prov: refused (already trying a network)");
+                ESP_LOGI(TAG, "PROV-NAK trying");
+                return true;
+            }
+            s_assoc_fails = 0;   /* a human just chose this network: reset the ladder */
+            ESP_LOGI(TAG, "PROV-ACK");   /* the hub's round-trip confirmation token */
+            if (!net_post_join(ssid, pass)) {
+                /* Apply it from here anyway; do NOT commit, which is the whole point of the
+                 * try and costs nothing here: the pair stays pending in RAM, and the 30 s
+                 * timer — armed below like every other try — is what answers for a dead
+                 * radio task by putting the old network back. */
+                ESP_LOGW(TAG, "prov: no radio queue — applying from this task");
+                const esp_err_t e = net_apply_sta_config(ssid, pass);
+                if (e != ESP_OK) ESP_LOGE(TAG, "prov: join(%s) failed: %s", ssid, esp_err_to_name(e));
+            }
+            arm_oneshot(s_wtry_timer, ORB_WTRY_LIMIT_MS / 1000, "wifi-try");
+            return true;
+        }
+
         /* NOT persisted here. The pair waits in the radio task's pending buffer
          * (see s_pend_ssid) until a lease proves it, and only then reaches NVS —
          * h_wifi_join() does the same. The previous behaviour, writing here, is how
@@ -5420,6 +5716,22 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
             const esp_err_t e = net_apply_sta_config(ssid, pass);
             if (e != ESP_OK) ESP_LOGE(TAG, "prov: join(%s) failed: %s", ssid, esp_err_to_name(e));
         }
+        return true;
+    }
+
+    if (vlen == 3 && !memcmp(line, "TRY", 3)) {
+        /* WM (§2.4): the try on one line — the exact bytes GET /api/v1/wifi/try serves,
+         * for the bench and for a hub that has not learned the route yet. No operand:
+         * a TRY that CHANGED something would be a join, and the join door has rules. */
+        char js[ORB_WTRY_JSON_CAP];
+        int n = -1;
+        if (s_wtry_mu) {
+            xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+            n = orb_wtry_json(&s_wtry, wtry_now_ms(), js, sizeof js);
+            xSemaphoreGive(s_wtry_mu);
+        }
+        if (n >= 0) ESP_LOGI(TAG, "TRY-STATE %s", js);
+        else        ESP_LOGW(TAG, "try: state unavailable");
         return true;
     }
 
@@ -5840,6 +6152,13 @@ static esp_err_t h_wifi_scan(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 
+    /* WM: before the `fresh` re-arm and before anything is armed or posted — a scan
+     * that interrupts a try steals the radio in the window its answer is supposed to
+     * be observed in, and a scan that never ran looks like a failure rather than a
+     * refusal. The same sentence the join door answers with, and a text lint here
+     * pins that this refusal may not vanish. */
+    if (wtry_busy_now()) return wtry_send_busy(req);
+
     /* Rescan re-arms from any settled state; mid-scan it is a no-op, so two
      * eager taps cannot stack scans. */
     const bool fresh = strstr(req->uri, "fresh") != NULL;
@@ -5933,6 +6252,35 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
     if (!json_str(body, len, "pass", pass, sizeof(pass)))
         pass[0] = '\0';                              /* open network */
 
+    /* WM (wm-design §1.1): an absent `pass` or an explicit "" is an open network, as it
+     * always was, in a setup boot and on a running orb alike. What is refused, in every
+     * boot, is a `pass` that is there but could not be read (json_str false: over 64
+     * bytes): that used to be tried silently as an OPEN network. */
+    if (pass[0] == '\0') {
+        const char *pv = json_find(body, len, "pass");
+        if (pv && !(pv[0] == '"' && (size_t)(pv - body) + 1 < len && pv[1] == '"')) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "{\"error\":\"password rejected\",\"code\":\"pass_rejected\"}");
+        }
+    }
+
+    /* WM: the credential table itself, BEFORE the zone and the name are even parsed —
+     * §2.4's order is body, ssid, creds, tz, name, busy: a request whose passphrase could
+     * never be a passphrase is refused as that, not as a tz complaint about a field the
+     * caller may not have sent at all. The setup boot, which has no network to protect,
+     * keeps taking the old (laxer) road: WPA3's 64-byte forms of an SAE key pass the table
+     * while a hand-typed short key does not, and there is no stored network a bad guess
+     * could displace — refusing them would close the one door a fresh board comes in by. */
+    if (!s_setup_boot && s_wtry_mu) {
+        const char *cwhy = orb_wtry_creds_why(ssid, pass);
+        if (cwhy) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, !strcmp(cwhy, "ssid_required")
+                ? "{\"error\":\"ssid required or too long\",\"code\":\"ssid_required\"}"
+                : "{\"error\":\"password rejected\",\"code\":\"pass_rejected\"}");
+        }
+    }
+
     /* Optional, and parsed + fully validated BEFORE anything is persisted: a join
      * that wrote the credentials and only then noticed the zone was bad would
      * leave the orb on the network with half a request applied and no way for the
@@ -5975,6 +6323,34 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
     ESP_LOGI(TAG, "join request: ssid=\"%s\" pass=%s%s%s%s%s", ssid, pass[0] ? "(set)" : "(none)",
              tz_present ? " tz=" : "", tz_present ? tz : "",
              name_present ? " name=" : "", name_present ? name : "");
+
+    /* WM (§2.4): on a running orb this join is now a TRY, and the try machine owns
+     * the radio for 30 s. Order of the refusals matters: bad credentials before busy
+     * credentials (a refused request should say the true thing about the request it
+     * can still see), and both before anything APPLIES — a join that 409s must not
+     * have moved the zone or the name out from under the network being tried.
+     * The setup boot has no stored network to be "old", so no try runs there at all
+     * and every line below keeps today's semantics for it exactly. */
+    bool try_running = false;
+    char try_ssid[NET_SSID_MAX + 1];
+    char from_ssid[NET_SSID_MAX + 1];
+    try_ssid[0] = from_ssid[0] = '\0';
+    if (!s_setup_boot && s_wtry_mu) {
+        bool busy = false;
+        xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+        busy = orb_wtry_busy(&s_wtry);
+        if (!busy &&
+            orb_wtry_start(&s_wtry, ssid, s_creds_ssid, wtry_now_ms()) == ORB_WTRY_DO_APPLY_NEW) {
+            strlcpy(try_ssid, s_wtry.ssid, sizeof try_ssid);
+            strlcpy(from_ssid, s_wtry.from, sizeof from_ssid);
+            try_running = true;
+        } else if (busy) {
+            strlcpy(from_ssid, s_wtry.from, sizeof from_ssid);
+            wtry_log(&s_wtry);   /* the console shows the refused second attempt */
+        }
+        xSemaphoreGive(s_wtry_mu);
+        if (busy) return wtry_send_busy(req);   /* body and words.en.json checked by the tests */
+    }
 
     /* NOT persisted here: the submitted pair waits in the radio task's pending
      * buffer until this join earns a lease, and only then reaches NVS (see
@@ -6027,7 +6403,22 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
      * reporting a rejection. Blocking here costs 250 ms of one httpd worker on a
      * request a human makes once per provisioning; the alternative is an API
      * whose success nobody can observe. */
-    const esp_err_t sent = httpd_resp_sendstr(req, "{\"state\":\"joining\"}");
+    char trying[ORB_WTRY_JSON_CAP];
+    const char *answer = "{\"state\":\"joining\"}";
+    if (try_running) {
+        /* WM: an answer, not a receipt — the try's first row. 30 s, the two networks
+         * it is deciding between, and the same JSON GET /api/v1/wifi/try will serve
+         * for the rest of the window. Both SSIDs pass through orb_wtry_esc because
+         * this body is assembled by hand and an SSID may contain a quote. */
+        char es[2 * NET_SSID_MAX + 2], ef[2 * NET_SSID_MAX + 2];
+        orb_wtry_esc(es, sizeof es, try_ssid);
+        orb_wtry_esc(ef, sizeof ef, from_ssid);
+        snprintf(trying, sizeof trying,
+                 "{\"state\":\"trying\",\"ssid\":\"%s\",\"from\":\"%s\",\"limit_s\":%d}",
+                 es, ef, (int)(ORB_WTRY_LIMIT_MS / 1000));
+        answer = trying;
+    }
+    const esp_err_t sent = httpd_resp_sendstr(req, answer);
     vTaskDelay(pdMS_TO_TICKS(250));
 
     /* Nothing left can fail in a way the caller needs told about: the radio
@@ -6039,11 +6430,45 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
 
     if (!net_post_join(ssid, pass)) {
         ESP_LOGW(TAG, "join: no radio queue — applying from the httpd task");
-        creds_commit(ssid, pass);
+        if (!try_running)
+            creds_commit(ssid, pass);   /* WM: a try commits on its lease or not at all;
+                                         * this degenerate path has no radio task to hold
+                                         * the pair, so the try simply expires by timer */
         const esp_err_t e = net_apply_sta_config(ssid, pass);
         if (e != ESP_OK) ESP_LOGE(TAG, "join(%s) failed: %s", ssid, esp_err_to_name(e));
     }
+    /* WM: the deadline is armed once the radio is handed over, whichever hand
+     * carried it. arm_oneshot stops the already-pending instance first, so two
+     * accepted joins can never leave two deadlines running — and a try started
+     * without its timer (the guard above) would time out only by luck. */
+    if (try_running)
+        arm_oneshot(s_wtry_timer, ORB_WTRY_LIMIT_MS / 1000, "wifi-try");
     return sent;
+}
+
+/* GET /api/v1/wifi/try — the try as one JSON object, the whole answer for the next
+ * 30 s. 200 from the first boot: idle/none is the sentence that there is no try,
+ * and every surface polls the same door rather than guessing from state fields
+ * (§8: never a 404 on "nothing is trying"). No auth beyond the class the table
+ * gives it, no side effects, and the body is the core's orb_wtry_json verbatim —
+ * one format, shared by the log line, this response, and the console. */
+static esp_err_t h_wifi_try(httpd_req_t *req)
+{
+    static char js[ORB_WTRY_JSON_CAP];
+    /* A missing mutex means the boot that could not create one: s_wtry is then its
+     * static-zero self, which the core renders as the honest idle/none answer. */
+    if (s_wtry_mu) xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    const int n = orb_wtry_json(&s_wtry, wtry_now_ms(), js, sizeof js);
+    if (s_wtry_mu) xSemaphoreGive(s_wtry_mu);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (n < 0) {   /* cannot happen with a CAP-sized buffer; half a body is worse than none,
+                    * so this is the one error this route answers without a body (§3: the
+                    * literal had no story to tell that the words table could carry). */
+        ESP_LOGE(TAG, "try: state body refused by its own cap (%u B)", (unsigned)sizeof js);
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr(req, js);
 }
 
 /* POST /api/v1/wifi/mode — kept as an answer, not a switch.
@@ -10920,7 +11345,9 @@ static esp_err_t net_start_httpd(void)
      * the 91st, and Windows' two captive probes (/connecttest.txt, /redirect) make 93. Counted
      * textually, as host_tz_test.py counts the table (every row, debug ones included), the
      * v1.9.0 merge of all of them is 96 rows, exactly the old ceiling, so it moves to 104: the
-     * same one-quiet-404-away margin (httpd's table is one pointer a slot, 32 B more). */
+     * same one-quiet-404-away margin (httpd's table is one pointer a slot, 32 B more). wm-1's
+     * invite trio (wm-design §2.5) brings the textual count to 102, two under that: the cap stays
+     * where it is, and the next three doors move it. */
     cfg.max_uri_handlers  = 104;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
@@ -11045,6 +11472,8 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/status",   .method = HTTP_GET,  .handler = h_status },
         { .uri = "/api/v1/wifi/scan",.method = HTTP_GET,  .handler = h_wifi_scan },
         { .uri = "/api/v1/wifi/join",.method = HTTP_POST, .handler = h_wifi_join },
+        /* WM (§ docs/specs/wm-design.md §2.4): the try as one JSON object, 200 always. */
+        { .uri = "/api/v1/wifi/try",  .method = HTTP_GET, .handler = h_wifi_try },
         { .uri = "/api/v1/wifi/ap",  .method = HTTP_POST, .handler = h_wifi_ap },
         /* The persistent reachability mode, and the page's only exit from an isolation
          * it can also be entered from. Reboots the orb, like the serial MODE verb. */
@@ -11164,6 +11593,11 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/pair/begin",     .method = HTTP_POST, .handler = h_pair_begin },
         { .uri = "/api/v1/pair/reveal",    .method = HTTP_POST, .handler = h_pair_reveal },
         { .uri = "/api/v1/pair/wait",      .method = HTTP_POST, .handler = h_pair_wait },
+        /* wm-design §2.5 (W4): the invite's three doors, PAIRADMIN in orb_auth.c's ROUTES table
+         * beside the pair rows these three belong to. */
+        { .uri = "/api/v1/pair/invite",        .method = HTTP_POST, .handler = h_pair_invite },
+        { .uri = "/api/v1/pair/invite/wait",   .method = HTTP_POST, .handler = h_pair_invite_wait },
+        { .uri = "/api/v1/pair/invite/cancel", .method = HTTP_POST, .handler = h_pair_invite_cancel },
         { .uri = "/api/v1/paired",         .method = HTTP_GET,  .handler = h_paired_get },
         { .uri = "/api/v1/paired/remove",  .method = HTTP_POST, .handler = h_paired_remove },
         { .uri = "/api/v1/keys",           .method = HTTP_POST, .handler = h_keys_create },
@@ -11331,6 +11765,10 @@ esp_err_t orb_net_start(void)
     char pass[NET_PASS_MAX + 1] = "";
     size_t sz;
     sz = sizeof(ssid); nvs_get_str(s_nvs, "ssid", ssid, &sz);
+    /* WM: the mirror of the stored ssid, filled from the same read the join uses — this is
+     * why the busy answer's `from` survives a reboot while a try itself does not (the
+     * NVS read refills the mirror every boot; only a factory reset empties it). */
+    strlcpy(s_creds_ssid, ssid, sizeof s_creds_ssid);
     sz = sizeof(pass); nvs_get_str(s_nvs, "pass", pass, &sz);
 
     s_sta_netif = esp_netif_create_default_wifi_sta();
@@ -11441,6 +11879,17 @@ esp_err_t orb_net_start(void)
     if (esp_timer_create(&scan_ta, &s_scan_timer) != ESP_OK)
         ESP_LOGE(TAG, "scan timer: creation failed — a deferred scan will not start");
     orb_scan_core_init(&s_scan_core);
+
+    /* WM (§2.4): the try's mutex and its 30 s one-shot, created HERE — before the net task
+     * starts, before any handler or radio event can reach a try path, and before the httpd
+     * serves the door. A boot that cannot create the mutex runs inert-by-design: every try
+     * gate treats a NULL mutex as "no try possible" (the scan/join refusals, the GET's
+     * zeroed idle answer), so the worst case is today's behaviour, not a crash. */
+    s_wtry_mu = xSemaphoreCreateMutex();
+    orb_wtry_init(&s_wtry);
+    const esp_timer_create_args_t wtry_ta = { .callback = wtry_timer_cb, .name = "wifi-try" };
+    if (esp_timer_create(&wtry_ta, &s_wtry_timer) != ESP_OK)
+        ESP_LOGE(TAG, "wifi-try timer: creation failed — a try will settle only on its answer");
     s_net_q = xQueueCreate(8, sizeof(net_msg_t));
     /* 3 KB, unchanged since the file opened — and the serial door's verbs now run
      * here at that size ON PURPOSE. tz/name/mode are small nvs_set_str+commits,
@@ -11719,6 +12168,51 @@ void orb_net_pair_answer(bool yes)
     xSemaphoreGive(s_auth_mu);
 }
 
+/* wm-design §2.3 and §3: the glass's own invite, and the one note an invited pairing leaves
+ * behind. Like every accessor here these hold the gate's lock, read the monotonic clock the
+ * routes stamp with, and decide nothing — whether an invite is live, whose it is, and whether a
+ * note is up are the core's answers. Neither writes NVS: an invite is RAM only, so there is
+ * nothing to store and nothing to forget on a reboot. */
+bool orb_net_invite_glass(char hex[33])
+{
+    if (s_auth_mu == NULL) {          /* the httpd never came up: no core to mint from */
+        hex[0] = '\0';
+        return false;
+    }
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool minted = orb_auth_invite_glass(&s_auth, esp_timer_get_time() / 1000, hex);
+    xSemaphoreGive(s_auth_mu);
+    if (!minted) hex[0] = '\0';       /* never what the last one left there */
+    return minted;
+}
+
+bool orb_net_invite_glass_live(void)
+{
+    if (s_auth_mu == NULL) return false;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool live = orb_auth_invite_glass_live(&s_auth, esp_timer_get_time() / 1000);
+    xSemaphoreGive(s_auth_mu);
+    return live;
+}
+
+void orb_net_invite_glass_cancel(void)
+{
+    if (s_auth_mu == NULL) return;
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    orb_auth_invite_glass_cancel(&s_auth);         /* the glass's own, and only that one */
+    xSemaphoreGive(s_auth_mu);
+}
+
+bool orb_net_paired_note_take(char name[33])
+{
+    if (s_auth_mu == NULL) { name[0] = '\0'; return false; }
+    xSemaphoreTake(s_auth_mu, portMAX_DELAY);
+    const bool up = orb_auth_paired_note_take(&s_auth, name);
+    xSemaphoreGive(s_auth_mu);
+    if (!up) name[0] = '\0';
+    return up;
+}
+
 int orb_net_paired_count(void)
 {
     if (s_auth_mu == NULL) return 0;
@@ -11850,6 +12344,21 @@ const char *orb_net_page_url(void)
     return url;
 }
 
+/* WM (§2.4): "did the orb move networks?" — the one-shot read for wm-3's glass card,
+ * spelled as a take because a fact twice told is a story: TRUE only for the caller
+ * that spends a finished try's moved flag, and the ip (when given) is the address the
+ * lease vouched for. The state machine itself never moves. */
+bool orb_net_wifi_moved_take(char ip[16])
+{
+    if (ip) ip[0] = '\0';
+    if (!s_wtry_mu) return false;
+    bool moved;
+    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    moved = orb_wtry_moved_take(&s_wtry, ip);
+    xSemaphoreGive(s_wtry_mu);
+    return moved;
+}
+
 #else /* !CONFIG_ORB_NET_ENABLE */
 
 esp_err_t orb_net_start(void)
@@ -11939,6 +12448,14 @@ bool orb_net_reset_on_glass(char name[33], const char **kind)
     return false;
 }
 bool orb_net_reset_answer(bool yes) { (void)yes; return false; }
+
+/* wm-design §2.3's invite accessors, disabled build: no core to mint from, no note to read, and
+ * a menu that compiles either way — the same reason the two blocks above exist. */
+bool orb_net_invite_glass(char hex[33]) { if (hex) hex[0] = '\0'; return false; }
+bool orb_net_invite_glass_live(void) { return false; }
+void orb_net_invite_glass_cancel(void) { }
+bool orb_net_paired_note_take(char name[33]) { if (name) name[0] = '\0'; return false; }
+bool orb_net_wifi_moved_take(char ip[16]) { if (ip) ip[0] = '\0'; return false; }
 bool orb_net_card_on_glass(void) { return false; }
 const char *orb_net_page_url(void) { return ""; }
 

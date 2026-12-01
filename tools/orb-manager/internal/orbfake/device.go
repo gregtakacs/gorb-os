@@ -109,6 +109,20 @@ type device struct {
 	// Joined records the last accepted join, so a test can assert what the orb was
 	// told to associate with. Pass is kept: the hub only ever sends one.
 	Joined struct{ SSID, Pass, TZ string }
+
+	// TryRefuse, TryIP and TryDelay are wm-design §5.2's try switches: the SSIDs the
+	// new network refuses (each with its §1.1 reason word, which makes the try end
+	// `back`), the address a lease lands at for every SSID not in the map (default:
+	// the device's own), and how long the fake stays `trying` before the first
+	// GET /api/v1/wifi/try settles it (default: at once).
+	TryRefuse map[string]string
+	TryIP     string
+	TryDelay  time.Duration
+	// The try's own state, §1.2's machine in its §5.2 fake shape: trying, and then
+	// the first read after the delay moves it to joined or back, which stay
+	// readable until the next try. RAM only, like the device's lease.
+	trySt, trySSID, tryPass, tryFrom, tryWhy, tryAddr string
+	tryAt                                             time.Time
 	// AssocFails and WifiReasonName are h_status's failure fields. ReasonName is a
 	// width-varying field: "handshake-timeout" is the longest spelling the
 	// firmware has, and it is one of the two reasons the status body is a range.
@@ -306,6 +320,18 @@ func (o *Orb) SetJoinFailure(why string) {
 	o.mu.Unlock()
 }
 
+// SetWifiTry steers the try (§5.2): the SSID→why map of networks the fake refuses,
+// the address a lease lands at otherwise ("" for the device's own), and how long a
+// try stays `trying` before the first GET /api/v1/wifi/try settles it. Any try in
+// flight is forgotten, as a real orb's would be across a reboot.
+func (o *Orb) SetWifiTry(refuse map[string]string, ip string, delay time.Duration) {
+	o.mu.Lock()
+	d := o.deviceLocked()
+	d.TryRefuse, d.TryIP, d.TryDelay = refuse, ip, delay
+	d.trySt = ""
+	o.mu.Unlock()
+}
+
 // Device snapshots the radio and config state a test steered into the fake.
 func (o *Orb) Device() (state, mac, ip, tz string, offset int, staUp, apOpen, scanning bool, rebooted int, joined [3]string) {
 	o.mu.Lock()
@@ -362,12 +388,16 @@ func (o *Orb) serveWifiScan(w http.ResponseWriter, r *http.Request) {
 		d.Scanning = true
 	}
 	scan, busy, fail := d.Scanning, d.ScanBusy, d.ScanFailure
+	// wm-design §1.1: while a try is running, scan answers the 409 and starts nothing.
+	tryBusy := d.trySt == "trying"
 	var body string
 	if !scan && !busy && fail == "" {
 		body = scanRows(d.Networks)
 	}
 	o.mu.Unlock()
 	switch {
+	case tryBusy:
+		writeJSON(w, 409, errBody(tryBusySay))
 	case scan:
 		writeJSON(w, 200, `{"status":"scanning"}`)
 	case busy:
@@ -414,6 +444,13 @@ func scanRows(nets []Net) string {
 // credentials calls esp_wifi_disconnect() on the socket carrying it
 // (orb_net.c:2270-2283). The double answers cleanly; the hub's tolerance for a lost
 // reply is the thing to test against a real orb, not invented here.
+// On a running orb the join is wm-design §1.1's try: the §1.3 creds rule answers 400
+// pass_rejected (or ssid_required) for a pair the new network could never hold, a second
+// join while one runs is the 409 wifi_trying, tz and name apply as today, and the answer
+// names the new SSID, the old one it will come back to, and the 30 s the try is given.
+// The fake settles the try on the first GET /api/v1/wifi/try after TryDelay (§5.2): a
+// refused SSID ends `back` on the device's own address, anything else ends `joined` at
+// TryIP. A provisioning device keeps today's join exactly.
 func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
 	body, ok := readBoundedBodyCoded(w, r, JoinBodyMax)
 	if !ok {
@@ -430,17 +467,61 @@ func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ssid, pass, tz := dereq(req.SSID), dereq(req.Pass), dereq(req.TZ)
-	if ssid == "" || len(ssid) > SSIDMax || len(pass) > PassMax || len(tz) > TZMax {
-		writeJSON(w, 400, errBody("ssid required or too long"))
-		return
-	}
 	o.mu.Lock()
 	d := o.deviceLocked()
 	why := d.JoinFailure
+	if !d.Provisioning && why == "" {
+		// §1.1's order for a running orb: creds rule, then today's tz and name
+		// guards, then the busy wall — a join that was going to be refused anyway
+		// is told why it is refused, not that the orb is busy.
+		switch {
+		case trySSIDRejected(ssid):
+			why = "ssid required or too long"
+		case req.Pass != nil && tryPassRejected(pass):
+			why = tryPassSay
+		}
+		if why == "" && req.TZ != nil && (tzRejected(*req.TZ) || rawTzEscaped(body)) {
+			why = "tz rejected"
+		}
+		if why == "" && req.Name != nil && (nameRejected(*req.Name) || rawNameEscaped(body)) {
+			why = "name rejected"
+		}
+		if why == "" && d.trySt == "trying" {
+			why = tryBusySay
+		}
+		if why == "" {
+			d.trySt, d.trySSID, d.tryPass = "trying", ssid, pass
+			d.tryFrom, d.tryWhy, d.tryAddr = d.Joined.SSID, "", ""
+			d.tryAt = time.Now()
+			if req.TZ != nil {
+				d.Joined.TZ, d.TZ = *req.TZ, *req.TZ
+			}
+			if req.Name != nil {
+				d.Name = *req.Name
+			}
+		}
+		tryFrom := d.tryFrom
+		o.mu.Unlock()
+		switch {
+		case why == tryBusySay:
+			writeJSON(w, 409, errBody(why))
+		case why != "":
+			writeJSON(w, 400, errBody(why))
+		default:
+			writeJSON(w, 200, fmt.Sprintf(
+				`{"state":"trying","ssid":"%s","from":"%s","limit_s":30}`,
+				jsonSafe(ssid), jsonSafe(tryFrom)))
+		}
+		return
+	}
+	// The provisioning join: today's door, exactly as it was.
 	// Two guards, both the firmware's: the decoded value must be printable ASCII
 	// with no quote or backslash and within TZMax (tz_reject_reason), and the RAW
 	// body must contain no escape in the tz value at all (tz_body_value). The second
 	// is what encoding/json erases by decoding, so it is checked on the bytes.
+	if ssid == "" || len(ssid) > SSIDMax || len(pass) > PassMax || len(tz) > TZMax {
+		why = "ssid required or too long"
+	}
 	if why == "" && req.TZ != nil && (tzRejected(*req.TZ) || rawTzEscaped(body)) {
 		why = "tz rejected"
 	}
@@ -472,6 +553,106 @@ func (o *Orb) serveWifiJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, `{"state":"joining"}`)
+}
+
+// tryBusySay and tryPassSay are §2.4's two sentences, the words the firmware's
+// orb.err.wifi_trying and orb.err.pass_rejected carry.
+const (
+	tryBusySay = "the orb is already trying a network; wait for its answer"
+	tryPassSay = "password rejected"
+)
+
+// trySSIDRejected is §1.3's ssid arm: empty, over 32 bytes, or a byte below 0x20 or
+// 0x7f.
+func trySSIDRejected(ssid string) bool {
+	if ssid == "" || len(ssid) > SSIDMax {
+		return true
+	}
+	for i := 0; i < len(ssid); i++ {
+		if ssid[i] < 0x20 || ssid[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// tryPassRejected is §1.3's pass arm: a pass that is present and not open must be
+// 8 to 63 bytes free of bytes below 0x20 and 0x7f, or exactly 64 hex digits (a WEP
+// hex key). Anything else — 7 bytes, 65 bytes, 64 non-hex, a control byte — is the
+// 400 the design refuses before the radio ever moves.
+func tryPassRejected(pass string) bool {
+	if pass == "" {
+		return false // an open network is a join the firmware still answers
+	}
+	if len(pass) == 64 {
+		hex := true
+		for i := 0; i < len(pass); i++ {
+			c := pass[i]
+			if !(('0' <= c && c <= '9') || ('a' <= c && c <= 'f') || ('A' <= c && c <= 'F')) {
+				hex = false
+				break
+			}
+		}
+		return !hex
+	}
+	if len(pass) < 8 || len(pass) > 63 {
+		return true
+	}
+	for i := 0; i < len(pass); i++ {
+		if pass[i] < 0x20 || pass[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// --- wifi/try (h_wifi_try, wm-design §1.1; the fake's machine is §5.2) ---------------
+
+func (o *Orb) serveWifiTry(w http.ResponseWriter, r *http.Request) {
+	o.mu.Lock()
+	d := o.deviceLocked()
+	if d.trySt == "trying" && time.Since(d.tryAt) >= d.TryDelay {
+		d.trySettleLocked(time.Now())
+	}
+	var body string
+	switch d.trySt {
+	case "trying":
+		left := 30 - int(time.Since(d.tryAt).Seconds())
+		if left < 0 {
+			left = 0
+		}
+		body = fmt.Sprintf(`{"state":"trying","ssid":"%s","from":"%s","left_s":%d}`,
+			jsonSafe(d.trySSID), jsonSafe(d.tryFrom), left)
+	case "joined":
+		body = fmt.Sprintf(`{"state":"joined","ssid":"%s","ip":"%s"}`,
+			jsonSafe(d.trySSID), jsonSafe(d.tryAddr))
+	case "back":
+		body = fmt.Sprintf(`{"state":"back","ssid":"%s","from":"%s","ip":"%s","why":"%s"}`,
+			jsonSafe(d.trySSID), jsonSafe(d.tryFrom), jsonSafe(d.tryAddr), jsonSafe(d.tryWhy))
+	default:
+		body = `{"state":"idle"}`
+	}
+	o.mu.Unlock()
+	writeJSON(w, 200, body)
+}
+
+// trySettleLocked is §5.2's one step: the first read after the delay ends the try. A
+// refused SSID comes back to the old pair — nothing was ever committed — and reports
+// its map's why; anything else leases at TryIP and commits, which in the fake means
+// Joined becomes the new pair.
+func (d *device) trySettleLocked(now time.Time) {
+	if why, refused := d.TryRefuse[d.trySSID]; refused {
+		d.trySt, d.tryWhy, d.tryAddr = "back", why, d.IP
+		d.AssocFails = 0 // the old pair went back on: the ladder restarts with it
+		return
+	}
+	d.trySt, d.tryAddr = "joined", d.TryIP
+	if d.tryAddr == "" {
+		d.tryAddr = d.IP
+	}
+	d.Joined.SSID, d.Joined.Pass = d.trySSID, d.tryPass
+	d.AssocFails = 0
+	d.tryPass = "" // the password has done its one job; it outlives nothing
 }
 
 // --- wifi/ap (h_wifi_ap) --------------------------------------------------------
@@ -1523,12 +1704,14 @@ func readBounded(w http.ResponseWriter, r *http.Request, max int, coded bool) ([
 // main/net/words.en.json, which the orb's pages draw): the double's coded refusals carry the
 // same code, so a body here is the device's byte for byte.
 var errCodes = map[string]string{
-	"content-length required":              "content_length_required",
-	"body too large":                       "body_too_large",
-	"body read failed":                     "body_read_failed",
-	"scan timed out":                       "scan_timed_out",
-	"scan failed":                          "scan_failed",
-	"ssid required or too long":            "ssid_required",
+	"content-length required":   "content_length_required",
+	"body too large":            "body_too_large",
+	"body read failed":          "body_read_failed",
+	"scan timed out":            "scan_timed_out",
+	"scan failed":               "scan_failed",
+	"ssid required or too long": "ssid_required",
+	"password rejected":         "pass_rejected",
+	"the orb is already trying a network; wait for its answer": "wifi_trying",
 	"tz rejected":                          "tz_rejected",
 	"name rejected":                        "name_rejected",
 	"no lease — the AP is the only way in": "no_lease",

@@ -342,6 +342,9 @@ def main():
           "om-settings §7: hosted, homeTip returns at once")
     check('$("keysSec").hidden = !paired || !KEYS_ON || HOSTED;' in fns.get("authView", ""),
           "om-settings §7: hosted, no API keys fold")
+    check(re.search(r"if \(HOSTED\) \$\(\"wifiSec\"\)\.hidden = true;", fns.get("authView", "")) is not None
+          and js.count('$("wifiSec").hidden') == 1,
+          "wm-design §4.1: hosted, the Wi-Fi fold is hidden from inside authView alone")
     src = open(SRC, encoding="utf-8").read()
     words = json.load(open(WORDS, encoding="utf-8"))
     for k in ("orb.settings.paired-you-manager", "orb.settings.paired-remove-manager-ask",

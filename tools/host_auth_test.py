@@ -81,6 +81,18 @@ DRIVER_C = r"""
    orb_auth.c answers it; orb_auth.h is the firmware's header, so the driver — like the writer in
    orb_net.c — declares the half it calls. */
 bool orb_auth_refusal_close(const char *code);
+/* wm-1: the one live invite. orb_auth.h keeps these behind the same guard the reset machine's
+   already needed for, so the driver declares its own half. */
+#if defined(ORB_TEST_MAIN)
+extern int orb_auth_invite_mint(orb_auth_t *a, int caller, const char *nonce_hex, bool json_ct,
+                                const char *body, size_t n, int64_t now, char *out, size_t cap);
+extern int orb_auth_invite_wait(orb_auth_t *a, int json_ct, int64_t now, char *out, size_t cap);
+extern int orb_auth_invite_cancel(orb_auth_t *a, int json_ct, int64_t now, char *out, size_t cap);
+extern bool orb_auth_invite_glass(orb_auth_t *a, int64_t now, char hex[33]);
+extern bool orb_auth_invite_glass_live(orb_auth_t *a, int64_t now);
+extern void orb_auth_invite_glass_cancel(orb_auth_t *a);
+extern bool orb_auth_paired_note_take(orb_auth_t *a, char name[ORB_AUTH_NAME_MAX + 1]);
+#endif
 
 #define CLASS_COUNT 18
 static const char *const CLASS_NAMES[CLASS_COUNT] = {
@@ -97,7 +109,8 @@ static char S0[64], S1[4200], S2[4200];
 static void rng_pop(uint8_t *out, size_t n)
 {
     size_t i;
-    for (i = 0; i < n; i++) out[i] = RQ_N ? RQ[RQ_I++ % RQ_N] : (uint8_t)(i + 1);
+    for (i = 0; i < n; i++)
+        out[i] = RQ_N ? RQ[RQ_I++ % RQ_N] : (uint8_t)(31 * (RQ_I + 1) + 7 * i + 3);
 }
 static void reset(void) { S0[0] = '0'; S0[1] = 0; S1[0] = 0; S2[0] = 0; }
 static void emit(void) { printf("%s|%s|%s\n", S0, S1, S2); fflush(stdout); }
@@ -303,6 +316,52 @@ static void v_ans(void)
     CL = (uint64_t)LL();
     orb_auth_pair_answer(&A, *w == 'y', (int64_t)CL);
     say("%d", A.p_st);
+}
+/* wm-1: the three invite routes, the glass, and the note. The clock is the driver's `cl`, ms. */
+static void v_imin(void)
+{
+    char out[400], nonce[80], body[1200];
+    int ci = (int)LL(), ct = (int)LL(), st;
+    const char *nc = TK_();
+    strncpy(nonce, nc, sizeof nonce - 1);
+    nonce[sizeof nonce - 1] = 0;
+    txt(body, sizeof body, TK_());
+    st = orb_auth_invite_mint(&A, ci, nonce, ct != 0, body, strlen(body), (int64_t)CL,
+                              out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", out);
+    emit();
+}
+static void v_iiact(void)
+{
+    const char *w = TK[0];
+    int ci = (int)LL(), ct = (int)LL();
+    char body[100], out[400];
+    int st;
+    CL = (uint64_t)LL();
+    txt(body, sizeof body, TK_());
+    st = (w[1] == 'w') ? orb_auth_invite_wait(&A, ci, ct != 0, body, strlen(body),
+                                              (int64_t)CL, out, sizeof out)
+                       : orb_auth_invite_cancel(&A, ci, ct != 0, body, strlen(body),
+                                                (int64_t)CL, out, sizeof out);
+    reset();
+    snprintf(S0, sizeof S0, "%d", st);
+    snprintf(S1, sizeof S1, "%s", st ? out : "");
+    emit();
+}
+static void v_igl(void)
+{
+    char hex[33];
+    CL = (uint64_t)LL();
+    if (!orb_auth_invite_glass(&A, (int64_t)CL, hex)) { say("-"); return; }
+    say("%s", hex);
+}
+static void v_inote(void)
+{
+    char nm[ORB_AUTH_NAME_MAX + 1];
+    nm[0] = 0;
+    say(orb_auth_paired_note_take(&A, nm) ? "TAKEN %s" : "NONE", nm);
 }
 /* The three reset routes, the card and the physical knob (K2b §3). */
 static void v_reset(void)
@@ -622,6 +681,16 @@ int main(void)
             say("%d:%s", orb_auth_portal_url(pap, pp, pu, sizeof pu), pu);
         }
         else if (!strcmp(w, "begin") || !strcmp(w, "reveal") || !strcmp(w, "wait")) v_pair();
+        else if (!strcmp(w, "imin")) v_imin();
+        else if (!strcmp(w, "iwait") || !strcmp(w, "icancel")) v_iiact();
+        else if (!strcmp(w, "igl")) v_igl();
+        else if (!strcmp(w, "igll")) say("%d", orb_auth_invite_glass_live(&A, (int64_t)CL) ? 1 : 0);
+        else if (!strcmp(w, "iglc")) { orb_auth_invite_glass_cancel(&A); say("ok"); }
+        /* the invite's own state, unpinned by any clock: what §2.1's one-at-a-time rule left up */
+        else if (!strcmp(w, "ist")) say("%s", A.i_st == ORB_INVITE_NONE ? "none" :
+                                        A.i_st == ORB_INVITE_USED ? "used" :
+                                        A.i_glass ? "glass" : "route");
+        else if (!strcmp(w, "inote")) v_inote();
         else if (!strcmp(w, "glass")) v_glass();
         else if (!strcmp(w, "ans")) v_ans();
         else if (!strcmp(w, "rreq") || !strcmp(w, "rwait") || !strcmp(w, "rcancel")) v_reset();
@@ -684,7 +753,10 @@ def compile_cc(out="orb_auth_host_driver", extra=None, src=None, keys=True):
     """Builds the driver against orb_auth.c, or against the text in `src` (a mutation). `keys`
     turns the API-key switch on (-DORB_AUTH_KEYS=1, the suite's own default: every key test
     below is the switch on); keys=False builds the firmware's v1.9.8 default, no define at all."""
-    d = os.path.join(tempfile.gettempdir(), "orbauth-host")
+    d = os.path.join(tempfile.gettempdir(), "orbauth-host-%d" % os.getpid())
+    # Per process, not one shared path: the mutants run in forked workers now, and two suites
+    # (this one's workers, or two worktrees' runs) writing one orb_auth_under_test.c read each
+    # other's half-written file. The exe was already named per mutant; the source is per worker.
     os.makedirs(d, exist_ok=True)
     src_c = os.path.join(d, "auth_driver.c")
     with open(src_c, "w") as f:
@@ -887,6 +959,33 @@ def t_vectors():
     check(o.pair_secret(bytes.fromhex(p["shared"]), bytes.fromhex(p["pk_caller"]),
                         bytes.fromhex(p["pk_orb"])) == bytes.fromhex(p["secret"]),
           "the SDK's pairing secret is not the fixture's")
+    # wm-1 §7: the invite carry-on, the same two oracles. The mint itself (a fresh id from the
+    # core's rng each run) is t_invite_flow's; the vector freezes the wrap and the proof.
+    IV = V["invite"]
+    iv = bytes.fromhex(IV["invite"])
+    check(o.wrap16(iv, bytes.fromhex(IV["creator_secret"]), IV["invite_id"], IV["nonce"]).hex()
+          == IV["wrapped"], "the twin's invite wrap drifted")
+    check(IV["invite_id"] != w["key_id"] and IV["nonce"] != w["nonce"] and IV["wrapped"] !=
+          IV["invite"], "the invite vector reuses the wrap vector's inputs or says the invite")
+    check(o.invite_proof(iv, bytes.fromhex(IV["pair_id"]), bytes.fromhex(IV["pk_caller"]),
+                         bytes.fromhex(IV["pk_orb"]), IV["name"]).hex() == IV["proof"],
+          "the twin's invite proof drifted")
+    check(o.invite_proof(iv, bytes.fromhex(IV["pair_id"]), bytes.fromhex(p["pk_orb"]),
+                         bytes.fromhex(IV["pk_caller"]), IV["name"]).hex() != IV["proof"],
+          "the invite proof does not care which key is which")
+    check(o.invite_proof(iv, bytes.fromhex(IV["pair_id"]), bytes.fromhex(IV["pk_caller"]),
+                         bytes.fromhex(IV["pk_orb"]), "Someone else").hex() != IV["proof"],
+          "the invite proof does not care what the caller is called")
+    # ... and the core's mint reproduces the vector byte for byte: the caller laid down with the
+    # vector's creator secret, a queue that says the vector's id then the vector's invite, the
+    # vector's nonce. The mint draws the id first, so the queue is laid out in that order.
+    P.v("setc", 0, MGR_ID, "Test-Cell", "phone", 0, 31,
+        hx(bytes.fromhex(IV["creator_secret"])), EPOCH, 0)
+    P.v("push", IV["invite_id"] + IV["invite"])
+    st, s1 = P.v("imin", 0, 1, IV["nonce"], hx(b"{}"))[:2]
+    check(st == "200" and json.loads(s1) == {"id": IV["invite_id"], "wrapped": IV["wrapped"],
+                                             "expires": IV["expires"]},
+          "the core's mint is not the vector's: %s %s" % (st, s1))
 
 
 def t_host():
@@ -2455,6 +2554,8 @@ MSGS = {  # design §8's table, verbatim, and the one thing the page shows the u
     "not_app_on_glass": (409, "knob input goes to an app; show one first"),
     "not_armed":        (409, "a turn goes to an app that owns the knob; press first"),
     "keys_off":         (403, "API keys are not available on this orb"),   # v1.9.8
+    "no_invite":        (410, "that invite is not valid any more"),        # wm-1 §2.4
+    "bad_proof":        (403, "the invite did not check out; ask for a new one"),  # wm-1 §2.4
 }
 
 
@@ -2931,7 +3032,376 @@ def t_page_lint():
 
 
 # --------------------------------------------------------------------- the run
-TESTS = [t_vectors, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair, t_pair_device,
+MNC = "99887766554433221100ffeeddccbbaa"        # the suite's invite-mint nonce
+
+
+def _person(slot=0, cid=MGR_ID, secret=MGR_SEC, name="Kitchen", scopes=31):
+    """§2.1's mint belongs to a person, so one has to be on the list to mint. `clean_list` leaves
+    the settings page's manager at slot 0 — a minter under §2.1 too, but the suite's invite tests
+    pair as a phone, so this lays a phone row down under the same id and saves, the same way the
+    wrap vector's test seeds its creator."""
+    P.v("setc", slot, cid, name, "phone", 0, scopes, hx(secret), EPOCH, 0)
+    P.v("save")
+
+
+def _imint(invite=None, person=0, nonce=MNC, body=b"{}"):
+    """One mint through the driver. A queued invite makes the minted id and the wrap knowable:
+    the core draws the 8-byte id first, so the queue is the id then the whole 16 invite bytes."""
+    if invite is not None:
+        P.v("push", invite[:8].hex() + invite.hex())
+    st, s1 = P.v("imin", person, 1, nonce, hx(body))[:2]
+    return st, (json.loads(s1) if s1.startswith("{") else s1)
+
+
+def _iwait(caller=0, invite_id="", ms=T0 + 5000, ct=1):
+    st, s1 = P.v("iwait", caller, ct, ms, hx(('{"id":"%s"}' % invite_id).encode()))[:2]
+    return st, s1
+
+
+def _icancel(caller=0, invite_id="", ms=T0 + 5000, ct=1):
+    st, s1 = P.v("icancel", caller, ct, ms, hx(('{"id":"%s"}' % invite_id).encode()))[:2]
+    return st, s1
+
+
+def _ipair(invite, pkc, name="Kitchen phone"):
+    """begin plus a proof-carrying reveal, both over the suite's clock. (status, answer, begin)."""
+    _, s1 = P.v("begin", 1, bodj({"name": name, "kind": "phone", "commit": o.commit(pkc)}))[:2]
+    b = json.loads(s1)
+    proof = o.invite_proof(invite, bytes.fromhex(b["pair"]), pkc,
+                           bytes.fromhex(b["orb_pub"]), name)
+    st, s2 = P.v("reveal", 1, bodj({"pair": b["pair"], "pub": hx(pkc), "proof": proof.hex()}))[:2]
+    return st, (json.loads(s2) if s2.startswith("{") else s2), b
+
+
+def t_invite_flow():
+    """wm-1 §2: mint, prove, pair, receipt, note — the machine's one good day."""
+    clean_list()
+    _person()
+    P.v("clock", T0 + 5000)
+    iv = bytes(range(0x10, 0x20))
+    st, j = _imint(iv)
+    check(st == "200" and sorted(j) == ["expires", "id", "wrapped"] and j["expires"] == 120,
+          "the mint answer's shape: %s %r" % (st, j))
+    check(j["id"] == iv[:8].hex(), "the mint drew its id from anywhere but the queue: %r" % j)
+    got = o.unwrap16(j["wrapped"], MGR_SEC, j["id"], MNC)
+    check(got == iv, "the wrapped invite unwraps to %r, not the invite" % got)
+    # §2.2: the invited reveal — a fresh pairing, the proof that same invite computes.
+    skc, pkc = o.keypair()
+    st, rev, b = _ipair(iv, pkc)
+    check(st == "200" and rev.get("state") == "paired" and len(rev.get("id", "")) == 16,
+          "the invited reveal answered %s %r" % (st, rev))
+    rows = json.loads(P.v("paired", 1)[1])["callers"]
+    check(any(r["name"] == "Kitchen phone" and r["kind"] == "phone" for r in rows),
+          "the invited caller is not on the paired list: %r" % rows)
+    # the invite says used, once, for as long as the paired list's promise keeps it.
+    P.v("clock", T0 + 30000)
+    st, s1 = _iwait(invite_id=j["id"], ms=T0 + 30000)
+    check(st == "200" and json.loads(s1) == {"state": "used", "name": "Kitchen phone"},
+          "the used receipt: %s %s" % (st, s1))
+    st, s1 = _iwait(invite_id=j["id"], ms=T0 + 30000)
+    check(st == "200" and json.loads(s1) == {"state": "used", "name": "Kitchen phone"},
+          "the second poll says the same true thing: %s %s" % (st, s1))
+    # a second reveal on the burned pairing: K2's own 410, ahead of the invite's.
+    st, s1 = P.v("reveal", 1, bodj({"pair": b["pair"], "pub": hx(pkc)}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "no_pairing",
+          "a reveal after the fact: %s %s" % (st, s1))
+    # pair/wait reads the same story the invite wrote.
+    w = json.loads(P.v("wait", 1, bodj({"pair": b["pair"]}))[1])
+    check(w.get("state") == "paired" and w.get("id") == rev["id"],
+          "pair/wait after an invited pairing: %r" % w)
+    # §3.2's note: once, then gone.
+    check(P.v("inote")[1] == "TAKEN Kitchen phone", "the glass note did not come up")
+    check(P.v("inote")[1] == "NONE", "the glass note stayed up after being taken")
+    # and the blob never saw any of it: mint, save, read the bytes back.
+    iv2 = bytes.fromhex("d1d2d3d4d5d6d7d8d9dadbdcdddedfe0")
+    st, j2 = _imint(iv2)
+    P.v("save")
+    blob = P.v("blob", "w")[2]
+    check(iv2[:8].hex() not in blob and iv2.hex() not in blob and st == "200",
+          "the invite reached the blob after all")
+    check(P.v("iwait", 0, 1, T0 + 31000,
+              hx(('{"id":"%s"}' % j2["id"]).encode()))[0] == "200",
+          "the live invite went missing after a save")
+    # §2.1's owner rule from the other side: another caller's wait on this invite learns nothing.
+    st, s1 = _iwait(caller=1, invite_id=j2["id"], ms=T0 + 31000)
+    check(st == "410", "a caller waited on an invite that is not its own: %s %s" % (st, s1))
+    # §2.1's cancel: this caller's live invite, said once, and dead from that moment.
+    st, s1 = _icancel(invite_id=j2["id"], ms=T0 + 40000)
+    check(st == "200" and json.loads(s1) == {"state": "cancelled"}, "the cancel: %s %s" % (st, s1))
+    check(P.v("ist")[1] == "none", "the cancelled invite stayed up")
+    st, s1 = _icancel(invite_id=j2["id"], ms=T0 + 40100)
+    check(st == "410", "the cancel answered twice: %s %s" % (st, s1))
+    st, s1 = _iwait(invite_id=j2["id"], ms=T0 + 40200)
+    check(st == "410" and json.loads(s1)["code"] == "no_invite",
+          "a cancelled invite is still waitable: %s %s" % (st, s1))
+    # and its proof is dead with it: §2.2's order, no invite ahead of the pairing.
+    st, rev, b = _ipair(iv2, o.keypair()[1])
+    check(st == "410" and rev.get("code") == "no_invite",
+          "a cancelled invite still paired: %s %r" % (st, rev))
+    # Two invited pairings with nobody at the glass in between: the note that is up
+    # afterwards is the second pairing's name, whole, with none of the first one's
+    # left behind in it. (The clock first: the pairing that just finished is still
+    # remembered for 30 s, and a begin inside that window is pairing_busy.)
+    P.v("clock", T0 + 60000)
+    ivA = bytes.fromhex("b1b1b1b1b1b1b1b1b2b2b2b2b2b2b2b2")
+    _imint(ivA)
+    sA, _jA, _bA = _ipair(ivA, o.keypair()[1])
+    check(sA == "200", "the note's first invited pairing: %s" % sA)
+    ivB = bytes.fromhex("c3c3c3c3c3c3c3c3c4c4c4c4c4c4c4c4")
+    P.v("clock", T0 + 92000)                    # the first pairing is remembered for 30 s
+    _imint(ivB)
+    sB, _jB, _bB = _ipair(ivB, o.keypair()[1], "Ann")
+    check(sB == "200", "the note's second invited pairing: %s" % sB)
+    note = P.v("inote")[1]
+    check(note == "TAKEN Ann", "the second note kept the first one's name: %r" % note)
+    check(P.v("inote")[1] == "NONE", "two notes came up for two pairings")
+
+
+def t_invite_refusals():
+    """§2.2's ladder: no invite, wrong proof, misshapen proof, full list — and what each leaves
+    standing. §2.1's rule that only a person mints."""
+    clean_list()
+    _person()
+    P.v("clock", T0 + 4000)
+    iv = bytes.fromhex("a5a5a5a55a5a5a5aa3a3a3a33a3a3a3a")
+    skc, pkc = o.keypair()
+    # (a) a proof with no invite out: 410, and the pairing is burned with the nothing.
+    st, rev, b = _ipair(iv, pkc)
+    check(st == "410" and rev.get("code") == "no_invite", "a proof with no invite: %s %r" % (st, rev))
+    st, s1 = P.v("wait", 1, bodj({"pair": b["pair"]}))[:2]
+    check(st == "410" and json.loads(s1)["code"] == "no_pairing",
+          "the burned pairing still answers wait: %s %s" % (st, s1))
+    # (b) wrong proof, one honest guess per invite: 403, both machines gone.
+    st, j = _imint(iv)
+    _, s1 = P.v("begin", 1, bodj({"name": "Desk", "kind": "phone", "commit": o.commit(pkc)}))[:2]
+    b = json.loads(s1)
+    st, s2 = P.v("reveal", 1, bodj({"pair": b["pair"], "pub": hx(pkc),
+                                   "proof": bytes(32).hex()}))[:2]
+    check(st == "403" and json.loads(s2)["code"] == "bad_proof",
+          "an HMAC of the wrong key: %s %s" % (st, s2))
+    check(P.v("wait", 1, bodj({"pair": b["pair"]}))[0] == "410",
+          "the pairing survived a bad proof")
+    st, s2 = _iwait(invite_id=j["id"], ms=T0 + 4000)
+    check(st == "410" and json.loads(s2)["code"] == "no_invite",
+          "a bad proof left the invite redeemable — one guess only, §2.2")
+    # (c) a misshapen proof is this route's bad request, and nothing is burned: the same
+    # pairing still takes the ordinary (proofless) reveal, and the invite is none the worse.
+    _, s1 = P.v("begin", 1, bodj({"name": "Desk", "kind": "phone", "commit": o.commit(pkc)}))[:2]
+    b = json.loads(s1)
+    st, j = _imint(iv)
+    st, s2 = P.v("reveal", 1, bodj({"pair": b["pair"], "pub": hx(pkc), "proof": "00112233"}))[:2]
+    check(st == "400" and json.loads(s2)["code"] == "bad_request",
+          "a short proof is not a bad request: %s %s" % (st, s2))
+    st, s2 = P.v("reveal", 1, bodj({"pair": b["pair"], "pub": hx(pkc)}))[:2]
+    check(st == "200" and json.loads(s2) == {"state": "confirm"},
+          "the pairing did not survive a misshapen proof intact: %s %s" % (st, s2))
+    check(_iwait(invite_id=j["id"], ms=T0 + 4000)[0] == "200",
+          "a misshapen proof burned the invite")
+    # (d) that proofless reveal under a live invite was still plain K2, and the pairing
+    # finishes on the glass exactly as §3 of K2 has it.
+    P.v("ans", "yes", T0 + 9000)
+    w = json.loads(P.v("wait", 1, bodj({"pair": b["pair"]}))[1])
+    check(w.get("state") == "paired", "the ordinary glass pairing broke: %r" % w)
+    check(_iwait(invite_id=j["id"], ms=T0 + 10000)[0] == "200",
+          "the glass's own answer dropped a route invite it does not own")
+    # (e) a full list: K2's begin already says full, before any of the invite's business — and
+    # the invite lives to pair the caller who gets a slot.
+    P.v("clock", T0 + 40000)             # the paired answer ages out of the pairing's own state
+    for i in range(1, 8):
+        P.v("setc", i, "%016x" % (0xf0000 + i), "Fill-%d" % i, "key", 1, 16,
+            hx(bytes([i + 0x20] * 32)), EPOCH, 0)
+    _, s1 = P.v("begin", 1, bodj({"name": "Kitchen phone", "kind": "phone",
+                                 "commit": o.commit(pkc)}))[:2]
+    check(json.loads(s1).get("code") == "full", "begin did not stop an invited pairing on a full list: %s" % s1[:60])
+    check(_iwait(invite_id=j["id"], ms=T0 + 40000)[0] == "200", "full burned the invite")
+    check(P.v("rmidx", 7)[1] == "1", "the filler would not come off")
+    st, rev, b = _ipair(iv, pkc)
+    check(st == "200" and rev.get("state") == "paired",
+          "the freed list would not take the invited caller: %s %r" % (st, rev))
+    # (f) the same refusal at the reveal itself, for the list that filled up while the pairing was
+    # already in flight: §2.2 has full before the proof, so even a wrong proof under a full list is
+    # full, and the invite lives to be redeemed by whoever frees a slot.
+    clean_list()
+    _person()
+    P.v("clock", T0 + 80000)
+    st, j = _imint(iv)
+    _, s1 = P.v("begin", 1, bodj({"name": "Kitchen phone", "kind": "phone",
+                                 "commit": o.commit(pkc)}))[:2]
+    b = json.loads(s1)
+    for i in range(1, 8):
+        P.v("setc", i, "%016x" % (0xe0000 + i), "FillB-%d" % i, "key", 1, 16,
+            hx(bytes([i + 0x40] * 32)), EPOCH, 0)
+    st, s2 = P.v("reveal", 1, bodj({"pair": b["pair"], "pub": hx(pkc),
+                                   "proof": bytes(32).hex()}))[:2]
+    check(st == "409" and json.loads(s2)["code"] == "full",
+          "a wrong proof under a full list is not full first: %s %s" % (st, s2))
+    check(P.v("ist")[1] == "route", "the full refusal burned the invite")
+    check(P.v("rmidx", 7)[1] == "1", "the filler would not come off")
+    st, rev, _b = _ipair(iv, pkc)
+    check(st == "200" and rev.get("state") == "paired",
+          "the freed list would not take the invited reveal: %s %r" % (st, rev))
+    # §2.1: not every caller may mint — a rotating key may not, and a slot the list does not have
+    # is nobody at all.
+    P.v("rmidx", 6)
+    P.v("setc", 6, ROWS["key"][0], "Kettle", "key", 1, 31, hx(ROWS["key"][1]), EPOCH, 0)
+    check(_imint(None, person=6)[0] == "403", "a key minted an invite")
+    P.v("rmidx", 5)
+    check(_imint(None, person=5)[0] == "403", "a caller the list does not have minted an invite")
+    # and the mint's own body rules: only the empty object, JSON only.
+    check(_imint(None, person=0, body=b'{"name":"x"}')[0] == "400", "a body that is not {} minted")
+    check(_imint(None, person=0, body=b"")[0] == "400", "a bodyless mint got through")
+    check(_imint(None, person=0, nonce="z1887766554433221100ffeeddccbbaa")[0] == "400",
+          "a nonce that is not hex minted anyway")
+    check(P.v("ist")[1] == "used", "a refused mint changed what the last good mint left up")
+    # §2.3's body: wait and cancel name the invite they mean, and a well-formed id that is not
+    # this invite's does not touch it — from the right caller, in either direction.
+    st, j2 = _imint(bytes.fromhex("b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6"))
+    check(st == "200" and P.v("ist")[1] == "route", "no invite out to test the id with")
+    wrong = "%016x" % (int(j2["id"], 16) ^ 0xFFFF)
+    check(_iwait(invite_id=wrong, ms=T0 + 81000)[0] == "410",
+          "a wait naming another invite answered")
+    check(_icancel(invite_id=wrong, ms=T0 + 81000)[0] == "410",
+          "a cancel naming another invite answered")
+    check(P.v("ist")[1] == "route", "an id that is not the invite's cancelled it")
+    check(_iwait(invite_id=j2["id"], ms=T0 + 81000)[0] == "200",
+          "the right id does not wait on the minted invite")
+    check(_icancel(invite_id=j2["id"], ms=T0 + 81000)[0] == "200",
+          "the right id does not cancel the minted invite")
+    check(P.v("ist")[1] == "none", "the cancel did not cancel")
+    # the class the routes were registered under, and who the door lets near them.
+    check(P.v("rclass", "/api/v1/pair/invite", "POST")[1] == "pairadmin" and
+          P.v("rclass", "/api/v1/pair/invite/wait", "POST")[1] == "pairadmin" and
+          P.v("rclass", "/api/v1/pair/invite/cancel", "POST")[1] == "pairadmin",
+          "the invite routes are not PAIRADMIN")
+    v = gate("POST", "/api/v1/pair/invite", body=b"{}")
+    check(v.status == 401 and v.code == "unpaired", "an unsigned invite mint: %r" % v)
+    v = gate("POST", "/api/v1/pair/invite", body=b"{}", cid=ROWS["key"][0], secret=ROWS["key"][1])
+    check(v.status == 403 and v.code == "forbidden", "a key reached the invite door: %r" % v)
+    # §2.1's kind rule, at the core: every paired person may mint — the settings page's own
+    # manager included, since Orb Manager's hosted page mints through the hub's pairing, which
+    # is a manager — and a key may not. The door's own class rule (§6) is next, through the gate.
+    P.v("setc", 5, ROWS["sdk"][0], "Page", "manager", 1, 31, hx(ROWS["sdk"][1]), EPOCH, 0)
+    st, _ = _imint(None, person=5)
+    check(st == "200", "the settings page's own manager could not mint an invite: %s" % st)
+    check(P.v("rmidx", 5)[1] == "1" and P.v("ist")[1] == "none",
+          "a manager's invite outlived the manager")
+    # A person with the pair scope gets through the door, and the door arms the mint's body;
+    # and that nonce may not come back: the replay rule is the door's, not the mint's.
+    v = gate("POST", "/api/v1/pair/invite", body=b"{}", cid=MGR_ID,
+             secret=MGR_SEC, nonce="aa11bb22cc33dd44ee55ff0011223344")
+    check(v.status == 0 and v.armed, "the phone's mint through the door: %r" % v)
+    v = gate("POST", "/api/v1/pair/invite", body=b"{}", cid=MGR_ID,
+             secret=MGR_SEC, nonce="aa11bb22cc33dd44ee55ff0011223344")
+    check(v.status == 401 and v.code == "replayed", "a replayed mint went through: %r" % v)
+
+
+def t_invite_window():
+    """§2.1's 120 s, §3 step 4's 30 s of used receipt, and the owner rule underneath both."""
+    clean_list()
+    _person()
+    iv = bytes.fromhex("55555555666666667777777788888888")
+    P.v("clock", T0 + 1000)
+    st, j = _imint(iv)
+    check(st == "200", "mint at the window's opening: %s" % st)
+    P.v("clock", T0 + 120999)
+    check(P.v("ist")[1] == "route" and _iwait(invite_id=j["id"], ms=T0 + 120999)[0] == "200",
+          "the invite died a second inside its 120 s")
+    st, rev, b = _ipair(iv, o.keypair()[1])
+    check(st == "200" and rev.get("state") == "paired", "the last-second redeem: %s %r" % (st, rev))
+    check(json.loads(_iwait(invite_id=j["id"], ms=T0 + 150999)[1]).get("state") == "used",
+          "the used receipt did not last §3 step 4's 30 s")
+    check(_iwait(invite_id=j["id"], ms=T0 + 151001)[0] == "410",
+          "the used receipt outlasted its 30 s")
+    # the other shape of it: a live invite that simply ages out.
+    P.v("clock", T0 + 200000)
+    iv2 = bytes.fromhex("9999aaaa555566667777888811112222")
+    st, j2 = _imint(iv2)
+    check(st == "200", "a mint after the last window: %s" % st)
+    P.v("clock", T0 + 320001)                     # one second past the 120 s
+    check(_iwait(invite_id=j2["id"], ms=T0 + 320001)[0] == "410" and P.v("ist")[1] == "none",
+          "a 120 s-old invite is still alive")
+    st, rev, b = _ipair(iv2, o.keypair()[1])
+    check(st == "410" and rev.get("code") == "no_invite",
+          "revealing the aged-out invite: %s %r" % (st, rev))
+    # §2.1's owner rule: removing the minter removes what it minted.
+    P.v("clock", T0 + 321000)
+    iv3 = bytes.fromhex("deadbeefcafebabe0123456789abcdef")
+    _imint(iv3)
+    check(P.v("ist")[1] == "route", "the third mint did not come up live")
+    check(P.v("rmidx", 0)[1] == "1", "the minter cannot be removed")
+    check(P.v("ist")[1] == "none", "the removed caller's invite lived on")
+    st, s1 = _iwait(invite_id=iv3[:8].hex(), ms=T0 + 321000)
+    check(st == "403", "wait answered for a dead caller's invite: %s %s" % (st, s1))
+    # an owner-change purge takes it too, and so does the factory reset.
+    clean_list()
+    _person()
+    P.v("clock", T0 + 400000)
+    _imint(bytes.fromhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"))
+    P.v("cepoch", 0, EPOCH + 1)
+    P.v("purge")
+    check(P.v("ist")[1] == "none", "the invite outlived the owner epoch")
+    clean_list()
+    _person()
+    P.v("clock", T0 + 400001)
+    _imint(bytes.fromhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"))
+    check(P.v("ist")[1] == "route", "no invite out to test the clear with")
+    check(P.v("clear")[1] == "0", "the factory clear left callers behind")
+    check(P.v("ist")[1] == "none", "the invite outlived a factory reset")
+
+
+def t_invite_glass():
+    """§2.3 and §3.2: the glass's own invite, one at a time everywhere, and the note."""
+    clean_list()
+    _person()
+    P.v("clock", T0 + 2000)
+    check(P.v("ist")[1] == "none" and P.v("igll")[1] == "0",
+          "something is up with nothing minted")
+    iv = bytes.fromhex("c0c0c0c0c0c0c0c0c1c1c1c1c1c1c1c1")
+    P.v("push", iv[:8].hex() + iv.hex())
+    check(P.v("igl", T0 + 2000)[1] == iv.hex(), "the glass drew an invite from anywhere but the queue")
+    check(P.v("ist")[1] == "glass" and P.v("igll")[1] == "1", "a glass invite is not live")
+    # the picture is the invite: the same bytes off the queue paint the same picture
+    P.v("push", iv[:8].hex() + iv.hex())
+    check(P.v("igl", T0 + 2100)[1] == iv.hex(), "the glass paints twice with two different paints")
+    # §2.3: it is nobody's, so no route caller may wait or cancel it — and a refused cancel
+    # leaves the picture up.
+    st, s1 = _iwait(invite_id=iv[:8].hex(), ms=T0 + 2200)
+    check(st == "410", "a route wait reached the glass's invite: %s %s" % (st, s1))
+    st, s1 = _icancel(invite_id=iv[:8].hex(), ms=T0 + 2200)
+    check(st == "410", "a route cancel reached the glass's invite: %s %s" % (st, s1))
+    check(P.v("igll")[1] == "1", "a refused cancel took the glass's invite down")
+    P.v("iglc")                                  # the settings page's own cancel
+    check(P.v("ist")[1] == "none" and P.v("igll")[1] == "0", "the page cancel did not take it down")
+    # a route invite replaces the glass's, and vice versa: one at a time, whoever minted.
+    st, j = _imint(iv)
+    check(st == "200" and P.v("ist")[1] == "route" and P.v("igll")[1] == "0",
+          "the glass lost its route invite")
+    P.v("iglc")                                  # the button's cancel, at a caller's invite
+    check(P.v("ist")[1] == "route" and P.v("igll")[1] == "0",
+          "the settings page's cancel took down a caller's invite")
+    iv2 = bytes.fromhex("c2c2c2c2c2c2c2c2c3c3c3c3c3c3c3c3")
+    P.v("push", iv2[:8].hex() + iv2.hex())
+    check(P.v("igl", T0 + 2300)[1] == iv2.hex() and
+          _iwait(invite_id=j["id"], ms=T0 + 2300)[0] == "410",
+          "a glass mint left the route invite live")
+    st, j2 = _imint(iv2)
+    check(st == "200" and j2["id"] == iv2[:8].hex() and P.v("ist")[1] == "route",
+          "the route came back after the glass")
+    # The pairing's glass and the invite's glass are different paintings: a
+    # pairing in flight neither eats the invite nor is eaten by it. A reveal
+    # under a live invite still makes its own caller, under an id that is not
+    # the invite's and not the pairing's.
+    skc, pkc = o.keypair()
+    st2, j2, b2 = _ipair(iv2, pkc, "Desk")
+    check(P.v("ist")[1] == "used", "a pairing ate the invite off the glass")
+    check(st2 == "200" and j2.get("state") == "paired",
+          "a reveal with a route invite live: %s %s" % (st2, j2))
+    check(j2.get("id") not in (iv2[:8].hex(), b2["pair"]),
+          "the invite's id, the pairing's id and the new caller's id are not three ids")
+
+
+# <<INVITE-TESTS>>
+TESTS = [t_vectors, t_invite_flow, t_invite_refusals, t_invite_window, t_invite_glass, t_host, t_host, t_portal, t_sdwipe, t_rights, t_keys, t_time_and_nonce, t_replay_store, t_glass_gate, t_body, t_pair, t_pair_device,
          t_pair_refusals, t_paired, t_control, t_slow_down, t_cable, t_blob, t_owner_epoch,
          t_reset_card, t_reset_knob, t_reset_polls, t_factory_reset, t_one_card,
          t_vocab, t_may, t_boot, t_page_sessions, t_page_lifecycle, t_page_target, t_page_cases,
@@ -3082,7 +3552,7 @@ MUTATIONS = [
      ''),
     ("F18: a read is closed by a card",
      '    if (!target || method != ORB_AUTH_M_POST) return false;',
-     '    if (!target) return false;'),
+     '    (void)method;\n    if (!target) return false;'),
     ("F18: the stem echoes any byte",
      "                      c == '-' || c == '_' || c == '.')) { k = 0; break; }",
      "                      c == '-' || c == '_' || c == '.' || c == '\"')) { k = 0; break; }"),
@@ -3302,56 +3772,169 @@ MUTATIONS = [
     ("page: the target's path token takes upper case",
      "                          (target[k] >= 'a' && target[k] <= 'f'))) break;",
      "                          (target[k] >= 'a' && target[k] <= 'f') || (target[k] >= 'A' && target[k] <= 'F'))) break;"),
+    # wm-1 §2: the one live invite and the proof that reveals it.
+    ("wm-1 a wrong invite proof leaves the invite live",
+     '        orb_wipe(want, sizeof want);\n        invite_drop(a);                 /* one guess per invite',
+     '        orb_wipe(want, sizeof want);\n                                    /* one guess per invite'),
+    ("wm-1 an invite proof is accepted when it does not match",
+     '    if (!orb_ct_eq(want, proof, sizeof want)) {',
+     '    if (orb_ct_eq(want, proof, sizeof want)) {'),
+    ("wm-1 the invite proof is not checked over the name",
+     '    orb_hmac_update(&hm, a->p_name, strlen(a->p_name));',
+     '    orb_hmac_update(&hm, a->p_name, 0);'),
+    ("wm-1 an invite never expires",
+     'now - a->i_begin > (int64_t)ORB_AUTH_INVITE_TTL_S * 1000)',
+     'now - a->i_begin > INT64_MAX)'),
+    ("wm-1 a used invite never stops reading as used",
+     'now - a->i_used_at > (int64_t)ORB_AUTH_PAIRED_KEEP_S * 1000)',
+     'now - a->i_used_at > INT64_MAX)'),
+    ("wm-1 a caller waits or cancels somebody else's invite",
+     '    if (memcmp(a->i_owner, a->callers[caller].id, sizeof a->i_owner) != 0) return 0;',
+     '    if (memcmp(a->i_owner, a->callers[caller].id, sizeof a->i_owner) == 0) return 0;'),
+    ("wm-1 a rotating key mints an invite",
+     '     * saying it here too is what makes the answer true whichever way it came. */\n'
+     '    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||\n'
+     '        a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);',
+     '     * saying it here too is what makes the answer true whichever way it came. */\n'
+     '    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||\n'
+     '        false) return deny(a, now, "forbidden", out, cap);'),
+    ("wm-1 the settings page's own manager may not mint",
+     '     * saying it here too is what makes the answer true whichever way it came. */\n'
+     '    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||\n'
+     '        a->callers[caller].kind == ORB_KIND_KEY) return deny(a, now, "forbidden", out, cap);',
+     '     * saying it here too is what makes the answer true whichever way it came. */\n'
+     '    if (caller < 0 || caller >= ORB_AUTH_MAX_CALLERS || !a->callers[caller].used ||\n'
+     '        (a->callers[caller].kind != ORB_KIND_PHONE &&\n'
+     '         a->callers[caller].kind != ORB_KIND_SDK)) return deny(a, now, "forbidden", out, cap);'),
+    ("wm-1 the invite pairing's receipt names the invite instead of the caller",
+     '    sb_str(&b, "{\\"state\\":\\"paired\\",\\"id\\":\\"");\n    sb_hex(&b, a->p_cid, 8);',
+     '    sb_str(&b, "{\\"state\\":\\"paired\\",\\"id\\":\\"");\n    sb_hex(&b, a->i_id, 8);'),
+    ("wm-1 a mint does not replace the invite that is live",
+     '    invite_prune(a, now);\n    invite_drop(a);                             /* §2.1: one at a time'
+     ', so what was live — the\n'
+     '                                                 * glass\'s included — is dead from this moment */\n'
+     '    a->rng(a->i_id, 8);\n    a->rng(inv, 16);\n    memcpy(a->i_key, inv, sizeof a->i_key);\n'
+     '    memcpy(a->i_owner, a->callers[caller].id, sizeof a->i_owner);\n    a->i_glass = false;',
+     '    invite_prune(a, now);\n    a->rng(a->i_id, 8);\n    a->rng(inv, 16);\n'
+     '    memcpy(a->i_key, inv, sizeof a->i_key);\n'
+     '    memcpy(a->i_owner, a->callers[caller].id, sizeof a->i_owner);'),
+    ("wm-1 a factory reset leaves an invite live",
+     '    invite_drop(a);               /* wm-design §2.3: and every invite with it, below the dirty line\n'
+     '                                   * only because the two lines above it are mutation anchors. */\n',
+     '                                  /* wm-design §2.3: the invite outlives the factory reset */\n'),
+    ("wm-1 a full caller list is reported after the proof is checked",
+     '    if (count_callers(a) >= ORB_AUTH_MAX_CALLERS) {       /* §8: the list is full, which is not the',
+     '    if (0) {                                              /* §8: the list is full, which is not the'),
+    ("wm-1 wait or cancel acts on an invite whose body names another id",
+     '    if (memcmp(a->i_id, id, sizeof a->i_id) != 0) return 0;\n',
+     '    (void) id;\n    if (0) return 0;\n'),
+    ("wm-1 the note is raised with no name in it",
+     '    memcpy(a->n_name, a->p_name, sizeof a->n_name);\n    a->n_up = true;',
+     '    a->n_up = true;'),
+    ("wm-1 a note nobody took is left behind in the next one's name",
+     '    memcpy(a->n_name, a->p_name, sizeof a->n_name);',
+     '    memcpy(a->n_name, a->p_name, strlen(a->p_name));'),
+    ("wm-1 the wait's used answer has no name to give",
+     '    memcpy(a->i_name, a->p_name, sizeof a->i_name);       /* wait gets the name it is waiting for */',
+     '    (void)0;                                              /* wait gets the name it is waiting for */'),
+    ("wm-1 a route invite reads to the button as a glass invite",
+     '    return a->i_st == ORB_INVITE_LIVE && a->i_glass;',
+     '    return a->i_st == ORB_INVITE_LIVE;'),
+    ("wm-1 the mint takes a nonce of any shape at all",
+     '    if (!hex_field(nonce_hex, nonce, sizeof nonce)) return deny(a, now, "bad_request", out, cap);\n'
+     '    /* §2.1: any paired person',
+     '    if (!a->rng && !hex_field(nonce_hex, nonce, sizeof nonce))\n'
+     '        return deny(a, now, "bad_request", out, cap);\n'
+     '    /* §2.1: any paired person'),
+    ("wm-1 a mint whose body is not the empty object mints",
+     '    if (!body_is_empty_obj(body, n)) return deny(a, now, "bad_request", out, cap);',
+     '    if (body_is_empty_obj(body, n)) return deny(a, now, "bad_request", out, cap);'),
+    ("wm-1 the minted reply carries the invite key itself",
+     '    for (i = 0; i < 16; i++) out[i] = (uint8_t)(invite[i] ^ ks[i]);',
+     '    for (i = 0; i < 16; i++) out[i] = invite[i];'),
+    ("wm-1 the button's cancel takes a caller's invite too",
+     "    if (a->i_glass) invite_drop(a);             /* a caller's invite is that caller's business */",
+     '    invite_drop(a);                             /* a caller\'s invite is that caller\'s business */'),
+    ("wm-1 removing the person who minted leaves the invite live",
+     '        memcmp(a->i_owner, id, sizeof a->i_owner) == 0) invite_drop(a);',
+     '        memcmp(a->i_owner, id, sizeof a->i_owner) != 0) invite_drop(a);'),
+    ("wm-1 a pairing that came from an invite raises no note",
+     '    a->n_up = true;',
+     '    a->n_up = false;'),
 ]
 
 G_ZERO = "static const uint8_t g_zero32[32];\n"
 G_ZERO_AT = '#include "orb_json.h"\n'
 
 
+_MUT_ORIG = ""      # orb_auth.c as it stands, read before the pool forks so workers inherit it
+
+
+def _mutation_one(i):
+    """One mutant, end to end, in a forked worker: build it, run the whole suite over it, and
+    say whether anything noticed. The globals the suite moves (the driver's P, the failure list,
+    the checks counter) are this worker's own copy of what run_all left behind — and each task
+    still restores them after itself, because one worker may be handed several mutants and every
+    one of them has to start level, exactly as it did in the serial loop."""
+    global P
+    desc, want, have = MUTATIONS[i]
+    seen = _MUT_ORIG.count(want)
+    if seen != 1:
+        return (i, False, "stale anchor: %s (anchor seen %d times)" % (desc, seen))
+    text = _MUT_ORIG.replace(want, have, 1)
+    if "g_zero32" in text and "static const uint8_t g_zero32" not in text:
+        # The declaration rides on this include. Without the check a moved include
+        # would leave g_zero32 undeclared, the build would fail, and the except
+        # below would count that as a catch for a mutant that never ran.
+        if text.count(G_ZERO_AT) != 1:
+            return (i, False, "stale anchor: %s (the include G_ZERO rides on is seen %d times)"
+                    % (desc, text.count(G_ZERO_AT)))
+        text = text.replace(G_ZERO_AT, G_ZERO_AT + G_ZERO, 1)
+    try:
+        exe = compile_cc(out="mut%d" % i, src=text)
+    except SystemExit:
+        return (i, True, "")                    # it does not even build: caught
+    SRC_TEXT[0] = text                          # t_page_lint reads the mutant, not the file
+    before = CHECKS[0], len(FAILURES)
+    died = False
+    try:
+        P = Pipe(exe)
+        for t in TESTS:
+            t()
+    except BaseException:
+        died = True                             # it died mid-suite
+    finally:
+        if P:
+            P.close()
+        P = None
+    SRC_TEXT[0] = None
+    caught = died or len(FAILURES) > before[1]
+    del FAILURES[before[1]:]
+    CHECKS[0] = before[0]
+    return (i, caught, "" if caught else desc)
+
+
 def mutations():
+    """Every named check weakened in turn — one mutant per worker, since mutants are independent
+    by construction, and reported in the table's order whatever finished first. ORB_MUTATION_JOBS
+    pins the width (0 leaves it to the machine, 1 means the serial loop); the knob moves no
+    semantics: same table, same builds, same rule for what counts as caught."""
+    global _MUT_ORIG
     with open(SRC, encoding="utf-8") as f:
-        orig = f.read()
+        _MUT_ORIG = f.read()
+    jobs = int(os.environ.get("ORB_MUTATION_JOBS") or "0") or min(8, max(1, (os.process_cpu_count() or 4) // 2))
+    if jobs > 1:
+        from multiprocessing import get_context
+        with get_context("fork").Pool(jobs) as pool:
+            results = pool.map(_mutation_one, range(len(MUTATIONS)), chunksize=1)
+    else:
+        results = [_mutation_one(i) for i in range(len(MUTATIONS))]
     caught, missed = 0, []
-    for i, (desc, want, have) in enumerate(MUTATIONS):
-        if orig.count(want) != 1:
-            missed.append("stale anchor: %s (anchor seen %d times)" % (desc, orig.count(want)))
-            continue
-        text = orig.replace(want, have, 1)
-        if "g_zero32" in text and "static const uint8_t g_zero32" not in text:
-            # The declaration rides on this include. Without the check a moved include
-            # would leave g_zero32 undeclared, the build would fail, and the except
-            # below would count that as a catch for a mutant that never ran.
-            if text.count(G_ZERO_AT) != 1:
-                missed.append("stale anchor: %s (the include G_ZERO rides on is seen %d times)"
-                              % (desc, text.count(G_ZERO_AT)))
-                continue
-            text = text.replace(G_ZERO_AT, G_ZERO_AT + G_ZERO, 1)
-        try:
-            exe = compile_cc(out="mut%d" % i, src=text)
-        except SystemExit:
-            caught += 1                       # it does not even build: caught
-            continue
-        SRC_TEXT[0] = text                    # t_page_lint reads the mutant, not the file
-        global P
-        before = CHECKS[0], len(FAILURES)
-        died = False
-        try:
-            P = Pipe(exe)
-            for t in TESTS:
-                t()
-        except BaseException:
-            died = True                         # it died mid-suite
-        finally:
-            if P:
-                P.close()
-            P = None
-        SRC_TEXT[0] = None
-        if died or len(FAILURES) > before[1]:
+    for _i, got, note in sorted(results):
+        if got:
             caught += 1
         else:
-            missed.append(desc)
-        del FAILURES[before[1]:]
-        CHECKS[0] = before[0]
+            missed.append(note)
     return caught, missed
 
 

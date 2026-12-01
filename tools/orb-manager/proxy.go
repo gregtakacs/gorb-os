@@ -280,8 +280,16 @@ func isIPv4(host string) bool {
 // is the origin the page talks to, so only the payload's own type is the browser's
 // business. Content-Length and Connection are excluded as before, since the hub's
 // reply has its own framing.
+//
+// One more passes, by shape only: X-Orb-Nonce, the orb's echo of the nonce the hub signed a
+// wrap-carrying request with (/api/v1/keys, /api/v1/pair/invite; k2-design §5, wm-design
+// §2.1). It is no secret (the request carried it on the LAN), and the settings relay needs it
+// to open the invite's wrap; that relay strips it before its page sees the answer.
 func copyProxyHeaders(w http.ResponseWriter, resp *http.Response) {
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
+	}
+	if n := resp.Header.Get("X-Orb-Nonce"); hexLen(n, 32) == nil && strings.ToLower(n) == n {
+		w.Header().Set("X-Orb-Nonce", n)
 	}
 }

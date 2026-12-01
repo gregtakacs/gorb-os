@@ -25,6 +25,9 @@ import orb_page_words  # noqa: E402  the build's own step: the page as the orb s
 PAGE = orb_page_words.built("settings")
 VECTORS = json.loads((ROOT / "tests/fixtures/k2-auth-vectors.json").read_text(encoding="utf-8"))
 BLOCK = re.search(r"// ---- orbauth\.js.*?// ---- end orbauth\.js", PAGE, re.S)
+# wm-design §2.1/§2.2: the two invite primitives extend OA right after the block (the K2-5
+# library budget keeps them out of it); the vectors below must run through them too.
+EXT = re.search(r"OA\.unwrap16 = function.*?OA\.inviteProof = function.*?\n\};\n", PAGE, re.S)
 JS = re.search(r"<script>(.*)</script>", PAGE, re.S).group(1)
 
 fails = []
@@ -47,7 +50,9 @@ def node(driver_text, env):
     """Run one node driver with the library spliced in ahead of it."""
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
         # the library says its refusals in the page's words: W comes with it (words-all)
-        f.write(js_fn(JS, "W") + "\n" + BLOCK.group(0) + "\nglobalThis.OA = OA; globalThis.cat = cat;\n" + driver_text)
+        f.write(js_fn(JS, "W") + "\n" + BLOCK.group(0) + "\n"
+                + (EXT.group(0) if EXT else "")
+                + "\nglobalThis.OA = OA; globalThis.cat = cat;\n" + driver_text)
         path = f.name
     try:
         p = subprocess.run(["node", path], capture_output=True, text=True, timeout=300,
@@ -97,6 +102,11 @@ try { if (hx(OA.unwrap(w.wrapped, w.creator_secret, w.key_id, "0".repeat(32))) =
 ["0A", "abc", "zz", "00 11", "", "0g", "ABCDEF"].forEach(function (t) {
   try { OA.unhex(t); fails.push("unhex took " + JSON.stringify(t)); } catch (e) { }
 });
+var iv = V.invite;
+want("invite.unwrap16", hx(OA.unwrap16(iv.wrapped, iv.creator_secret, iv.invite_id, iv.nonce)), iv.invite);
+want("invite.proof", hx(OA.inviteProof(un(iv.invite), iv.pair_id, un(iv.pk_caller), un(iv.pk_orb), iv.name)), iv.proof);
+if (hx(OA.unwrap16(iv.wrapped, iv.creator_secret, iv.invite_id, "0".repeat(32))) === iv.invite)
+  fails.push("a foreign nonce must not unwrap the invite");
 done();
 """
 

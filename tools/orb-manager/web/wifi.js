@@ -1,0 +1,379 @@
+// wifi.js — the Firmware tab's Wi-Fi panel (wm-design §6, slice wm-6).
+//
+// The panel lives under the firmware rows of the manage view's Firmware face and
+// moves this orb to another network by whichever route the board answers on:
+// proxied doors over LAN, the serial door over the cable, and the orb's own
+// hotspot as the last resort. A try is the orb's promise (wm-design §1.2): the
+// new pair is committed only once it has a lease, so every flow here ends on a
+// state the board itself reported — joined, back, or an honest timeout.
+//
+// One flow at a time, the pairFlow rule: every watcher carries wfGen, and any
+// cancel, board switch or new flow bumps it, making the old watcher's next
+// answer belong to nobody. The password lives in one variable inside a running
+// flow, is never rendered, never logged, and is dropped the moment the flow ends.
+
+let wfGen = 0;
+let wfTimer = null;        // the pending wake-up, when a watch is running
+let wfPass = "";           // one flow's password, kept out of the DOM after send
+let wfScanTimer = null;    // the scan poll, while the orb is still looking
+let wfRoute = "net";       // which route the running flow took, for the MAC hunt
+let wfLastMac = "";        // the board the last paint drew
+
+function wfStop() {
+  wfGen++;                 // any answer still in flight belongs to the old flow
+  wfPass = "";
+  if (wfTimer) { clearTimeout(wfTimer); wfTimer = null; }
+  if (wfScanTimer) { clearTimeout(wfScanTimer); wfScanTimer = null; }
+}
+
+// wifiPassOk is the try's password rule, told before anything is sent
+// (wm-design §1.3, and the orb itself enforces the same rule): 8 to 63
+// characters, or exactly 64 hex digits for a WPA3 enterprise pair. The empty
+// password is open, which is legal and what an open network must carry.
+function wifiPassOk(p) {
+  if (p === "") return true;
+  if (p.length >= 8 && p.length <= 63) return true;
+  return p.length === 64 && /^[0-9a-fA-F]{64}$/.test(p);
+}
+
+// wifiOutcome is the ending a try state carries: back, joined or returning are
+// the three the panel has a sentence for, and everything else (no answer, idle,
+// a try still running) is not an ending yet.
+function wifiOutcome(s) {
+  if (!s || !s.state) return null;
+  if (s.state === "back" || s.state === "joined" || s.state === "returning") return s.state;
+  return null;
+}
+
+// wifiTryLine reads one console line. A running orb answers TRY with exactly one
+// `TRY-STATE <json>` line (wm-design §1.1); wifiTryLine returns that line's
+// decoded state, and null for every other line the console carries, so a whole
+// captured console can be read for its verdict without trusting anything else.
+function wifiTryLine(line) {
+  const i = String(line).indexOf("TRY-STATE ");
+  if (i < 0) return null;
+  try { return JSON.parse(String(line).slice(i + 10)); } catch (e) { return null; }
+}
+
+function wfSay(text) {
+  $("#mn-wifi-status").textContent = text;
+}
+
+// wfOrbCall is one proxied call to the board on view — GET with body undefined,
+// POST with it — answered as {status, d} so the caller can read the code behind
+// the sentence (409 while a try runs is a fact with its own words here).
+async function wfOrbCall(route, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+  const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + route, opts);
+  let d = null;
+  try { d = await r.json(); } catch (e) { d = null; }
+  return { status: r.status, d: d };
+}
+
+// wfRefusal is the sentence a door's answer carries, or null when it answered well.
+function wfRefusal(c) {
+  if (c.status === 409) return W("hub.wifi.busy");
+  if (c.status >= 200 && c.status < 300) return null;
+  return said(c.d) || W("hub.pair.http-status", { status: c.status });
+}
+
+// wifiPaint answers the panel from the card as it stands: the network route when
+// the hub has an address, the USB route beside it while a cable is attached, and
+// the plug-in sentence when the board answers on neither. Opening another board
+// (openOrbByIP repaints the headline) or pressing the Firmware tab re-runs it; a
+// running flow is stopped when the board under it changes.
+function wifiPaint() {
+  const pane = $("#mn-fwcard");
+  if (!pane || pane.hidden) return;              // dormancy: an unseen face says nothing
+  if (!current.mac) { $("#mn-wifi").hidden = true; return; }
+  if (wfLastMac && wfLastMac !== current.mac) wfCloseFlow();
+  wfLastMac = current.mac;
+  $("#mn-wifi").hidden = false;
+  const net = !!current.ip, usb = !!current.port;
+  $("#mn-wifi-change").hidden = !net;
+  $("#mn-wifi-usb").hidden = !usb;
+  $("#mn-wifi-hotspot").hidden = !net;
+  $("#mn-wifi-plug").hidden = !!(net || usb);
+}
+
+// The card's headline is what app.js repaints when the board on view changes, so
+// its text is the seam: a change there re-fires the paint without app.js knowing.
+new MutationObserver(wifiPaint).observe($("#mn-orbname"), { childList: true, characterData: true, subtree: true });
+document.querySelectorAll("#orb-tabs .tab").forEach((b) => b.addEventListener("click", wifiPaint));
+wifiPaint();
+
+// wfShowChooser opens the fold under whichever route the press came from, and
+// wfCloseFlow is the only way out of it — cancel, an ending, or a board switch —
+// so the password field is cleared on every exit (the pairFlow rule).
+function wfShowChooser(route) {
+  wfRoute = route;
+  $("#mn-wifi-chooser").hidden = false;
+  $("#mn-wifi-pass").value = "";
+  $("#mn-wifi-net").textContent = "";
+  wfSay(W("hub.wifi.scanning"));
+}
+
+function wfCloseFlow() {
+  wfStop();
+  $("#mn-wifi-chooser").hidden = true;
+  $("#mn-wifi-pass").value = "";
+  $("#mn-wifi-net").textContent = "";
+}
+
+// wfDrawNets fills the picker: every SSID once, a lock's word for a closed one,
+// and the closed network keeping focus for the password rule's sake.
+function wfDrawNets(nets) {
+  const sel = $("#mn-wifi-net");
+  sel.textContent = "";
+  const seen = new Set();
+  for (const n of nets || []) {
+    if (seen.has(n.ssid)) continue;
+    seen.add(n.ssid);
+    const o = document.createElement("option");
+    o.value = o.textContent = n.ssid;
+    o.dataset.wifiOpen = n.open ? "1" : "";
+    sel.appendChild(o);
+  }
+  if (!sel.children.length) wfSay(W("hub.wifi.none"));
+  else wfSay("");
+}
+
+// wfScan runs the network route's look: the proxy's scan door, polled while the
+// orb says it is still looking, and a Rescan asking for a fresh one. A scan
+// during a try is the orb's 409, which is this panel's own busy sentence.
+async function wfScan(gen, fresh) {
+  if (gen !== wfGen) return;
+  wfSay(W("hub.wifi.scanning"));
+  let c;
+  try {
+    c = await wfOrbCall("/api/v1/wifi/scan" + (fresh ? "?fresh=1" : ""));
+  } catch (e) {
+    if (gen === wfGen) wfSay(String((e && e.message) || e));
+    return;
+  }
+  if (gen !== wfGen) return;
+  const refused = wfRefusal(c);
+  if (refused) { wfSay(refused); return; }
+  if (c.d && c.d.state === "scanning") {
+    if (!wfScanTime) wfScanTime = Date.now();
+    if (Date.now() - wfScanTime < wfScanMax) {
+      wfScanTimer = setTimeout(() => wfScan(gen, false), wfScanEvery);
+      return;
+    }
+  }
+  wfScanTime = 0;
+  wfDrawNets(c.d && c.d.networks);
+}
+let wfScanTime = 0;
+const wfScanEvery = 1500;          // while the orb says "scanning", ask again (wm-design §4.1)
+const wfScanMax = 20000;           // for at most this long
+const wfTryEvery = 2000;           // the try's outcome poll on the network route
+const wfTryMax = 90000;            // for at most this long
+const wfUsbEvery = 3000;           // the cable route's answers cost a round-trip each
+const wfFindEvery = 3000;          // the MAC hunt, after a joined or a silence
+const wfFindMax = 90000;
+
+// wfTry runs the shared Try press for either route: the password rule first,
+// then the move ask (§7's warning, through the hub's own modal), then the
+// network's own join door or the cable's PROV line. What follows is a watch:
+// §4.1's outcomes, in hub.wifi.* words, and §6's MAC hunt when a joined or a
+// silence says the board is on the new network now.
+async function wfTry() {
+  const sel = $("#mn-wifi-net");
+  const ssid = sel.value;
+  if (!ssid) return;
+  const pass = $("#mn-wifi-pass").value;
+  if (!wifiPassOk(pass)) { wfSay(W("hub.wifi.pass-rule")); return; }
+  wfStop();                          // one flow at a time: an old watch does not outrank this press
+  const gen = wfGen;                 // this press speaks for the new epoch only
+  if (!(await askConfirm({ body: W("hub.wifi.move-ask", { ssid: ssid }) }))) return;
+  if (gen !== wfGen) return;               // the ask was dismissed after this line went away
+  wfPass = pass;
+  $("#mn-wifi-pass").value = "";
+  wfSay(W("hub.wifi.trying", { ssid: ssid }));
+  if (wfRoute === "usb") { await wfUsbTry(gen, ssid); return; }
+  const c = await wfOrbCall("/api/v1/wifi/join", { ssid: ssid, pass: wfPass });
+  wfPass = "";
+  if (gen !== wfGen) return;
+  const refused = wfRefusal(c);
+  if (refused) { wfSay(refused); return; }
+  wfWatchTry(gen, () => wfNetTryState(gen));
+}
+
+// wfWatchTry is §4.1's one watch, shared by both routes: a state read every so
+// often, for at most wfTryMax, network errors and refusals both counted as the
+// silence they are — the board is off this network during a try, so an orb that
+// does not answer yet is the expected answer. `back` and `joined` end it;
+// `returning` ends it too, in the panel's words.
+function wfWatchTry(gen, read) {
+  const stop = Date.now() + wfTryMax;
+  let last = null;
+  const step = async () => {
+    wfTimer = null;
+    if (gen !== wfGen) return;
+    const s = await read();
+    if (gen !== wfGen) return;
+    if (s) last = s;
+    const end = wifiOutcome(last);
+    if (end) { wfReport(gen, last); return; }
+    if (Date.now() >= stop) { wfRanOut(gen, last); return; }
+    wfTimer = setTimeout(step, wfTryEvery);
+  };
+  step();
+}
+
+function wfNetTryState() {
+  return wfOrbCall("/api/v1/wifi/try").then((c) => (c.status === 200 ? c.d : null), () => null);
+}
+
+// wfReport speaks an ending the board itself reported (§4.1): back keeps the
+// chooser open for another go, joined starts the MAC hunt, and returning says
+// what the board said it was doing.
+function wfReport(gen, s) {
+  if (s.state === "back") {
+    wfPass = "";
+    wfSay(W("hub.wifi.back", { ssid: s.ssid, why: s.why, from: s.from }));
+    return;
+  }
+  if (s.state === "joined") {
+    wfSay(W("hub.wifi.joined", { ssid: s.ssid, ip: s.ip }));
+    wfFind(gen);
+    return;
+  }
+  wfSay(W("hub.wifi.returning", { ssid: s.ssid, why: s.why, from: s.from }));
+}
+
+// wfRanOut is the watch's deadline: the board never said. A board that last said
+// returning is going back (the ladder keeps working); a board silent all along
+// most likely joined and is simply out of reach from here (§4.1's lost, told as
+// §6's hunt).
+function wfRanOut(gen, last) {
+  if (last && last.state === "returning") {
+    wfSay(W("hub.wifi.returning", { ssid: last.ssid, why: last.why, from: last.from }));
+    return;
+  }
+  wfFind(gen, null);
+}
+
+// wfFind is §6's MAC hunt: /api/orb/where every 3 s for at most 90. Found, the
+// card opens at the new address and the panel says so — the opening repaints the
+// panel through wifiPaint, so the chooser closes with the watch.
+function wfFind(gen) {
+  wfPass = "";
+  const ssid = $("#mn-wifi-net").value || "";
+  const stop = Date.now() + wfFindMax;
+  const step = async () => {
+    wfTimer = null;
+    if (gen !== wfGen) return;
+    wfSay(W("hub.wifi.looking"));
+    let d = null;
+    try {
+      const r = await hubFetch("/api/orb/where?mac=" + encodeURIComponent(current.mac));
+      d = await r.json().catch(() => null);
+      if (r.status !== 200) d = null;
+    } catch (e) { d = null; }
+    if (gen !== wfGen) return;
+    if (d && d.ip) {
+      openOrbByIP(d.ip, current.mac, current.row);
+      wfSay(W("hub.wifi.found", { ip: d.ip }));
+      return;
+    }
+    if (Date.now() >= stop) {
+      wfCloseFlow();
+      wfSay(W("hub.wifi.not-found", { ssid: ssid }));
+      return;
+    }
+    wfTimer = setTimeout(step, wfFindEvery);
+  };
+  step();
+}
+
+// wfUsbCmd drives one serial command through the hub's wired door and returns its
+// result frame — the same NDJSON stream the forget dialog and the join form read,
+// read here for the one frame that carries the verdict. A stream error (a hub
+// answer of "log" frames with no result, a refused port) comes back as null.
+async function wfUsbCmd(command, extra) {
+  let result = null, error = null;
+  await streamPost("/api/orb/cmd", Object.assign({ port: current.port, command: command }, extra || {}), (ev) => {
+    if (ev.result) result = ev.result;
+    else if (ev.error) error = said(ev) || String(ev.error);
+  });
+  if (!result && error) throw new Error(error);
+  return result;
+}
+
+// wfUsbScan is the cable's look: one SCAN round-trip, its answer the PROVSCAN
+// rows the hub already parsed.
+async function wfUsbScan(gen) {
+  if (gen !== wfGen) return;
+  wfSay(W("hub.wifi.scanning"));
+  const res = await wfUsbCmd("scan");
+  if (gen !== wfGen) return;
+  wfDrawNets(res && res.networks);
+}
+
+// wfUsbTry writes the pair over the lead and watches TRY on the same door: the
+// board's own PROV-NAK is the only refusal it gives, `trying` among them.
+async function wfUsbTry(gen, ssid) {
+  const res = await wfUsbCmd("try", { mac: current.mac, ssid: ssid, pass: wfPass });
+  wfPass = "";
+  if (gen !== wfGen) return;
+  if (!res || !res.ack) {
+    wfSay(res && res.nak === "trying" ? W("hub.wifi.busy")
+      : W("hub.wifi.failed", { why: (res && res.nak) || W("hub.pair.http-status", { status: 0 }) }));
+    return;
+  }
+  wfWatchTry(gen, () => wfUsbTryState());
+}
+
+function wfUsbTryState() {
+  return wfUsbCmd("trystate").then((res) => (res && res.try) || null, () => null);
+}
+
+// The hotspot is the last resort, and it is the orb page's own door: restart as
+// its own access point with a code on the glass. The hub only relays it, and the
+// ask is the panel's (§7), never the browser's.
+async function wfHotspot() {
+  wfStop();                    // the last resort outranks a running flow, and takes its watchers down
+  const gen = wfGen;
+  if (!(await askConfirm({ body: W("hub.wifi.hotspot-ask") }))) return;
+  if (gen !== wfGen) return;
+  const c = await wfOrbCall("/api/v1/reprov", {});
+  if (gen !== wfGen) return;
+  const refused = wfRefusal(c);
+  wfSay(refused || (said(c.d) || W("hub.wifi.looking")));
+}
+
+$("#mn-wifi-change").onclick = () => {
+  wfStop();
+  const gen = wfGen;
+  wfShowChooser("net");
+  wfScan(gen, true).catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
+};
+$("#mn-wifi-usb").onclick = () => {
+  wfStop();
+  const gen = wfGen;
+  wfShowChooser("usb");
+  wfUsbScan(gen).catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
+};
+$("#mn-wifi-hotspot").onclick = wfHotspot;
+$("#mn-wifi-rescan").onclick = () => {
+  const gen = wfGen;
+  if (wfRoute === "usb") wfUsbScan(gen).catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
+  else wfScan(gen, true).catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
+};
+$("#mn-wifi-try").onclick = () => wfTry().catch((e) => {
+  wfPass = "";
+  wfSay(String((e && e.message) || e));
+});
+$("#mn-wifi-cancel").onclick = wfCloseFlow;
+// The password is hidden until a closed network is picked; an open one says so
+// by hiding the field, which is §4.1's rule kept in the DOM rather than a sentence.
+$("#mn-wifi-net").onchange = () => {
+  const o = $("#mn-wifi-net").selectedOptions[0];
+  $("#mn-wifi-pass").hidden = !!(o && o.dataset.wifiOpen === "1");
+};

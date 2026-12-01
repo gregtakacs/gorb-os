@@ -1016,10 +1016,10 @@ func TestSettingsRoutesMatchOrbAuth(t *testing.T) {
 	}
 	refused := map[string]bool{"ORB_AUTH_PAIRING": true, "ORB_AUTH_PAGEOPEN": true, "ORB_AUTH_PAGE": true,
 		"ORB_AUTH_FIRMWARE": true, "ORB_AUTH_DEBUG": true, "ORB_AUTH_CONTROL": true,
-		"ORB_AUTH_WIFI_SETUP": true, "ORB_AUTH_CAPTIVE": true, "ORB_AUTH_NEVER": true}
+		"ORB_AUTH_WIFI_SETUP": true, "ORB_AUTH_WIFI": true, "ORB_AUTH_CAPTIVE": true, "ORB_AUTH_NEVER": true}
 	rows := settingsRows()
-	if len(rows) != 42 {
-		t.Errorf("settingsRoutes holds %d (path, method) rows, want design §5.2's 42", len(rows))
+	if len(rows) != 44 {
+		t.Errorf("settingsRoutes holds %d (path, method) rows, want 44 after wm-4 (§5.2's 42, minus reprov, plus the invite's three; the hosted page relays no Wi-Fi route)", len(rows))
 	}
 	if len(settingsRouteClass) != len(rows) {
 		t.Errorf("settingsRouteClass has %d rows, settingsRoutes %d", len(settingsRouteClass), len(rows))
@@ -1056,7 +1056,11 @@ func TestSettingsRoutesCoverThePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused := map[string]bool{"/api/v1/pair/begin": true, "/api/v1/pair/reveal": true, "/api/v1/pair/wait": true,
-		"/api/v1/keys": true, "/api/v1/pages/open": true}
+		"/api/v1/keys": true, "/api/v1/pages/open": true,
+		// wm-design §4.1/§5.3: the Wi-Fi fold's doors. The page calls them only when it is the
+		// orb's own (not hosted); hosted, the fold is hidden and the relay carries none of them.
+		"/api/v1/reprov": true, "/api/v1/wifi/scan": true, "/api/v1/wifi/join": true, "/api/v1/wifi/try": true}
+	ahead := map[string]bool{}
 	seen := map[string]bool{}
 	for _, m := range regexp.MustCompile(`/api/v1/[A-Za-z0-9_./-]*`).FindAll(raw, -1) {
 		p := strings.TrimRight(string(m), "/.")
@@ -1070,7 +1074,7 @@ func TestSettingsRoutesCoverThePage(t *testing.T) {
 	}
 	// and the reverse, least privilege: nothing is relayed that the page never asks for
 	for p := range settingsRoutes {
-		if !seen[p] {
+		if !seen[p] && !ahead[p] {
 			t.Errorf("%s is relayed but settings.html never calls it", p)
 		}
 	}
@@ -1153,7 +1157,14 @@ func TestSettingsRelayPassesEveryRoute(t *testing.T) {
 			"Cookie": "orb_manager=1", "Referer": h.s.settingsOrigin(settingsTestMAC) + "/", "Sec-Fetch-Mode": "cors",
 		})
 		what := method + " " + path
-		if rec.Code != http.StatusOK {
+		// wm-4: the mint is the one answer this door rewrites, and this board's
+		// default echo is not a mint answer — the hub's own refusal is what passes
+		// through here. The orb's request being signed and dial-shaped is asserted
+		// below like every row, and the readable answer's pass-through is
+		// invite_relay_test.go's.
+		if path == "/api/v1/pair/invite" {
+			settingsWantRefusal(t, rec, http.StatusBadGateway, "hub.refuse.settings-invite-unreadable", what)
+		} else if rec.Code != http.StatusOK {
 			t.Errorf("%s: status %d body %.300s", what, rec.Code, rec.Body)
 			continue
 		}
@@ -1242,7 +1253,11 @@ func TestSettingsH2RelayHoldsNoSecret(t *testing.T) {
 		}
 	}
 	for _, s := range h.fake.api {
-		if s.path == "/api/v1/pages/open" || s.path == "/api/v1/keys" || strings.HasPrefix(s.path, "/api/v1/pair/") {
+		// wm-4: the invite's three are the pair/ rows this door carries, by design
+		// (§2.5). Everything else under /api/v1/pair/ — and keys and the page open —
+		// must still never reach the orb through a browser's hand.
+		if (s.path == "/api/v1/pages/open" || s.path == "/api/v1/keys" ||
+			strings.HasPrefix(s.path, "/api/v1/pair/")) && !settingsRelayed(s.path, s.method) {
 			t.Errorf("the orb was asked %s %s through the relay", s.method, s.path)
 		}
 	}

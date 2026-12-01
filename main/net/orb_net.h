@@ -240,6 +240,38 @@ bool orb_net_pair_on_glass(char code[7], char name[33], const char **kind);
  *  A yes past the eight-caller cap ends the pairing the way §3 step 4 says. */
 void orb_net_pair_answer(bool yes);
 
+/* ---- wm-1: the glass's invite and its one note, for the on-device UI (wm-3) --
+ *
+ * The same posture again: the invite is orb_auth's state, the lock is orb_net's,
+ * and the card that shows a QR has no business reading anything else. In a build with
+ * CONFIG_ORB_NET_ENABLE=n there is no card to paint and no core to ask: the two reads answer
+ * false, the note answers false with an empty name, and the cancel does nothing. */
+
+/** Put the glass's own invite on the glass: true and hex (32 lower-case characters, the
+ *  invite itself, for the QR that asks a phone to come closer) when one was minted, false and
+ *  hex "" when there is no invite to offer. It replaces whatever invite was live, it is gone
+ *  after ORB_AUTH_INVITE_TTL_S, and it never crosses the network in the clear: it is on this
+ *  machine's glass and nowhere else. */
+bool orb_net_invite_glass(char hex[33]);
+
+/** Whether the live invite is this glass's, right now (pruned against its own 120 s): whether
+ *  the card should paint a QR and its countdown at all. */
+bool orb_net_invite_glass_live(void);
+
+/** The card's own back out: drops the glass's invite if that is what is live. A caller's invite
+ *  over the LAN is that caller's business, and this leaves it alone. */
+void orb_net_invite_glass_cancel(void);
+
+/** The one note an invited pairing leaves: true once, with the new caller's name, and false
+ *  every time after that — taking it is the only way it goes away. */
+bool orb_net_paired_note_take(char name[33]);
+
+/** WM (docs/specs/wm-design.md §2.4): true once, to the first caller after a try JOINED a new
+ *  network, and `ip` (16 bytes, may be NULL) holds the address that lease vouched for. A take,
+ *  not a peek: the second question must answer honestly. wm-3's glass card is the first caller;
+ *  with networking compiled out this is a constant false. */
+bool orb_net_wifi_moved_take(char ip[16]);
+
 /** Callers currently paired (0..8) — the PAIRED page's row count. */
 int orb_net_paired_count(void);
 

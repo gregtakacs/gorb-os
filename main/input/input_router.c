@@ -722,6 +722,13 @@ static void poll_timer_cb(lv_timer_t *timer)
      * only asks it. */
     if (menu_view_reset_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }
 
+    /* WM §3.1: the moved card, last of the three and on the same physical stream. It
+     * is news rather than a question, so it outranks nothing that asks; it is also the
+     * only card whose gate takes a once-flag from the network (the moved address, and
+     * the paired note), which is why it is asked on every poll and not only when the
+     * dial shows a menu. */
+    if (menu_view_moved_gate(phys_delta, phys_pressed, phys_lpress)) { s_card_held = true; return; }
+
     /* F21 (bench integration-7, console-05 13:22:13): a screen request recorded while a
      * question card held the glass is stale the moment the card hands the glass back —
      * the card's own exit already put back what stood under it (input_router_menu_exit),

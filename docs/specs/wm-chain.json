@@ -65,7 +65,8 @@
         "main/net/words.en.json",
         "tools/orb_page_words.py",
         "tools/host_menu_test.py",
-        "tools/host_wifi_try_test.py"
+        "tools/host_wifi_try_test.py",
+        "tools/host_card_request_test.py"
       ],
       "verify": "set -o pipefail && python3 tools/host_menu_test.py | tail -2 && python3 tools/host_wifi_try_test.py | tail -2 && python3 tools/orb_page_words.py --check && python3 tools/host_auth_gate_test.py | tail -2 && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && idf.py build 2>&1 | tail -3 && make check-closed"
     },

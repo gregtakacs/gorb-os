@@ -40,6 +40,7 @@ card when an invite pairing lands (§3.2), and adds the `orb.glass.*` words with
 - modify: `tools/orb_page_words.py` — exempt `orb.glass.*`
 - modify: `tools/host_menu_test.py` — the moved-card and note tests
 - modify: `tools/host_wifi_try_test.py` — the word table pinned both ways
+- modify: `tools/host_card_request_test.py` — its lifted router poll now holds the moved gate (stub, case 6)
 
 ## Contract
 

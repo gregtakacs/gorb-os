@@ -67,7 +67,7 @@ newest published release (today v1.8.3, which predates the release flow and is r
    the string and the list shape.
 1c. **The site's strict reader stays satisfied.** The Orb Studio site reads the zip with
    orb-os-net `src/lib/shelf-zip.ts` (read-only in your sandbox at
-   `/home/greg/docker/worktrees/orb-os-net-v1916-lead/src/lib/shelf-zip.ts`; read it). Its
+   `/home/greg/scratch/claude/v1916/site-ref/shelf-zip.ts`, a copy of orb-os-net main's; read it). Its
    rules, which the zip `orb-shelf.py` writes must keep passing: `shelf.json` is the FIRST member;
    its keys are exactly `format` (= 1), `tag`, `apps`, `themes`; an app entry's keys are exactly
    `slug, file, version, stamp, sha256, body_sha256, signed`; a theme entry's exactly

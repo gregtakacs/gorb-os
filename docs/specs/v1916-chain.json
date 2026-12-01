@@ -6,7 +6,7 @@
   "step_gate": "make check-host",
   "read": [
     "/home/greg/scratch/claude/v1916/closed-mirror",
-    "/home/greg/docker/worktrees/orb-os-net-v1916-lead"
+    "/home/greg/scratch/claude/v1916/site-ref"
   ],
   "retries": 2,
   "timeout": 9000,
@@ -40,7 +40,12 @@
         "tools/orb-manager/library_test.go",
         "tools/orb-manager/vendored_test.go",
         "tools/orb-manager/ui_test.go",
-        "tools/orb-manager/builtin_test.go"
+        "tools/orb-manager/builtin_test.go",
+        "tools/bench/heap_soak.py",
+        "tools/host_make_embeds_test.py",
+        "tools/make_embeds.py",
+        "tools/orb-manager/editor_gate_test.go",
+        "tools/orb-manager/web/index.html"
       ],
       "verify": "set -o pipefail && (cd tools/orb-manager && GOFLAGS=-buildvcs=false go test -count=1 -run 'Seed|Restor|Builtin|Closed|Library|Vendored|NoRoute' . | tail -3) && ORB_VENDOR_MIRROR=/home/greg/scratch/claude/v1916/closed-mirror make check-sandbox"
     },

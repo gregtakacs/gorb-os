@@ -559,7 +559,7 @@ const quiet = () => advance(20000);
     down = true;
     await edits(a, 1);
     await advance(2100);
-    ok(a.ses.journalStatus().warn && /can’t be reached — keep this page open/.test(a.ses.journalStatus().text), 'a failed write says the hub can’t be reached', a.ses.journalStatus().text);
+    ok(a.ses.journalStatus().warn && /can’t be reached; keep this page open/.test(a.ses.journalStatus().text), 'a failed write says the hub can’t be reached', a.ses.journalStatus().text);
     const tries = [];
     const real = global.fetch;
     global.fetch = async (u, o) => { if (/journal\/put/.test(u)) tries.push(NOW); return real(u, o); };

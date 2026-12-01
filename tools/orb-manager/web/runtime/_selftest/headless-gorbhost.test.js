@@ -164,7 +164,7 @@ async function scenario(host, pathname, themeQuery, map) {
     const blob = p.downloads[0].b, bb = new Uint8Array(await blob.arrayBuffer());
     ok(blob.type === 'application/octet-stream' && bb.length === 4096 && bb.every((v) => v === 0), 'the download carries the exact bake bytes', blob.type + '/' + bb.length);
     ok(p.downloads[0].n === 'clock-dial-000000000000.orbtheme', 'named from the stem', p.downloads[0].n);
-    ok(p.status === 'Downloaded "Dial" as clock-dial-000000000000.orbtheme — import it in Orb Manager to send it to an orb', 'and the exact status line', p.status);
+    ok(p.status === 'Downloaded "Dial" as clock-dial-000000000000.orbtheme: import it in Orb Manager to send it to an orb', 'and the exact status line', p.status);
     const pn = mkH();
     await pn.s.post(bake(8), { name: 'Glider', stem: null, summary: '' }, false);
     ok(pn.downloads[0].n === 'Glider.orbtheme', 'a null stem names it from the name', pn.downloads[0].n);

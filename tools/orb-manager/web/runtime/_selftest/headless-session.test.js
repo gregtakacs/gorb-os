@@ -254,7 +254,7 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     // the hub's word on the orb's release
     fh.source = { source: 'orb', relation: 'newer', hub_version: 'v1.3.0+6a5c661', orb_version: 'v1.2.9+0000000' };
     const n = mk(); await n.ses.boot();
-    ok(/this is the orb’s own tint v1\.2\.9\+0000000 editor; the hub has v1\.3\.0\+6a5c661 — update the app on the orb to edit with it/.test(n.ses.orbNote) && said(n.state.status) === 'session.heads-up-orbnote', 'an orb behind the hub is edited with its own editor, and says the hub has a newer one', n.ses.orbNote);
+    ok(/this is the orb’s own tint v1\.2\.9\+0000000 editor; the hub has v1\.3\.0\+6a5c661; update the app on the orb to edit with it/.test(n.ses.orbNote) && said(n.state.status) === 'session.heads-up-orbnote', 'an orb behind the hub is edited with its own editor, and says the hub has a newer one', n.ses.orbNote);
     fh.source = { source: 'library', relation: 'same', hub_version: 'v1.3.0+6a5c661', orb_version: 'v1.3.0+6a5c661' };
     const sm = mk(); await sm.ses.boot();
     ok(sm.ses.orbNote === '', 'and the same release says nothing');
@@ -525,8 +525,8 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     global.fetch = keepFetch; if (keepVer) window.__ORB_APP = keepVer; else delete window.__ORB_APP;
     ok(JSON.stringify(said) === JSON.stringify(hubbed), 'every session line is the same string with no GorbHost as with kind "hub"');
     const HUB_SED = {
-      refused: 'that design was made by tint v9.9.9 (design schema 9); this editor (v1.3.0) reads schema 1 — update the app on this orb',
-      savedChanged: 'Saved “One” to the library as unsent changes to its theme — Send to orb bakes them in',
+      refused: 'that design was made by tint v9.9.9 (design schema 9); this editor (v1.3.0) reads schema 1; update the app on this orb',
+      savedChanged: 'Saved “One” to the library as unsent changes to its theme: Send to orb bakes them in',
       savedDraft: 'Saved “Two” to the library as a draft',
       missing: 'Could not open “Missing”: the hub has no design for “Missing”',
       refreshFail: 'The library could not be read from the hub: the hub answered 500',
@@ -536,8 +536,8 @@ const edit = (app, p) => { app.set(p); app.ses.track(); };
     ok(Object.keys(HUB_SED).every((k) => hubbed[k] === HUB_SED[k]), 'and each of them is the hub’s sentence, byte for byte',
       Object.keys(HUB_SED).map((k) => k + '=' + hubbed[k]).join(' | '));
     const WEB_SED = {
-      refused: 'that design was made by tint v9.9.9 (design schema 9); this editor (v1.3.0) reads schema 1 — update the app on your orb to read it',
-      savedChanged: 'Saved “One” to the library as unsent changes to its theme — Download .orbtheme bakes them in',
+      refused: 'that design was made by tint v9.9.9 (design schema 9); this editor (v1.3.0) reads schema 1; update the app on your orb to read it',
+      savedChanged: 'Saved “One” to the library as unsent changes to its theme: Download .orbtheme bakes them in',
       savedDraft: 'Saved “Two” to the library as a draft',
       missing: 'Could not open “Missing”: the server has no design for “Missing”',
       refreshFail: 'The library could not be read: the server answered 500',

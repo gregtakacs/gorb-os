@@ -98,7 +98,7 @@ const busyTargets = () => posted.filter((p) => p.m.type === 'theme.busy').map((p
        'the verdict frees the hub and drops the guard, and stays up as the send\u2019s outcome', JSON.stringify(h.sending));
     s.cancel();
     ok(h.sending === null, 'until its button closes it');
-    ok(/Sent to 192\.0\.2\.7 as "Dial" \(clock-dial-000000000000\) — still · 3 KB · stored into the one slot, and the orb is back drawing it/.test(h.status),
+    ok(/Sent to 192\.0\.2\.7 as "Dial" \(clock-dial-000000000000\): still · 3 KB · stored into the one slot, and the orb is back drawing it/.test(h.status),
       'the verdict carries the app’s summary and the store witness', h.status);
   }
 
@@ -111,7 +111,7 @@ const busyTargets = () => posted.filter((p) => p.m.type === 'theme.busy').map((p
     xhr.upload.onprogress({ loaded: 1024, total: 4096 });
     s.cancel();
     await run;
-    ok(h.sending === null && /cancelled — nothing was sent/.test(h.status), 'a cancel part way to the hub aborts and says nothing reached the orb', h.status);
+    ok(h.sending === null && /cancelled: nothing was sent/.test(h.status), 'a cancel part way to the hub aborts and says nothing reached the orb', h.status);
     xhr = null; calls = [];
     const b = mk();
     await b.s.send('Dial', async () => { b.s.cancel(); await b.s.post(bake(), meta, false); });
@@ -188,7 +188,7 @@ const busyTargets = () => posted.filter((p) => p.m.type === 'theme.busy').map((p
     await s.replace();
     const cm = calls.find((c) => /theme\/commit/.test(c[0]));
     ok(cm && JSON.parse(cm[1]).commit === 'tok123' && xhr === null, 'Replace spends the token on an empty POST: the bytes do not cross again');
-    ok(/the new build replaced the old copy on its card · stored — rebooting onto it/.test(h.status), 'and says the new build landed', h.status);
+    ok(/the new build replaced the old copy on its card · stored, rebooting onto it/.test(h.status), 'and says the new build landed', h.status);
     // a refused commit falls back to shipping the bytes
     const b = mk();
     const run2 = b.s.send('Dial', () => b.s.post(bytes, meta, false));

@@ -44,6 +44,7 @@ into its hotspot; after this step it is back on its old network within about 30 
 - modify: `main/net/words.en.json` — `orb.err.wifi_trying`, `orb.err.pass_rejected`
 - modify: `tools/host_auth_gate_test.py`, `tools/host_auth_test.py` — the new route's class
 - modify: `tools/orb-manager/internal/orbauth/orbauth.go` — the route row only
+- modify: `tools/orb-manager/internal/orbauth/orbauth_test.go`, `tools/orb-manager/internal/orbfake/auth_test.go`, `tools/orb-manager/device_contract_test.go` — only the guards that pin the Go refusal table, the design docs it reads (add `wm-design.md`) and the device route set, for this step's new rows
 
 ## Contract
 

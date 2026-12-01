@@ -22,7 +22,10 @@
         "tests/fixtures/k2-auth-vectors.json",
         "tools/host_auth_test.py",
         "tools/host_auth_gate_test.py",
-        "tools/orb-manager/internal/orbauth/orbauth.go"
+        "tools/orb-manager/internal/orbauth/orbauth.go",
+        "tools/orb-manager/internal/orbauth/orbauth_test.go",
+        "tools/orb-manager/internal/orbfake/auth_test.go",
+        "tools/orb-manager/device_contract_test.go"
       ],
       "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_auth_test.py | tail -2 && python3 tools/host_auth_test.py --mutations | tail -3 && python3 tools/host_auth_gate_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && python3 tools/host_page_auth_test.py | tail -1 && python3 apps/sdk/orbauth.py --vectors | diff - tests/fixtures/k2-auth-vectors.json && (cd tools/orb-manager && go test ./internal/orbauth/ ./internal/orbfake/ 2>&1 | tail -3) && make check-sandbox"
     },
@@ -42,7 +45,10 @@
         "main/net/words.en.json",
         "tools/host_auth_gate_test.py",
         "tools/host_auth_test.py",
-        "tools/orb-manager/internal/orbauth/orbauth.go"
+        "tools/orb-manager/internal/orbauth/orbauth.go",
+        "tools/orb-manager/internal/orbauth/orbauth_test.go",
+        "tools/orb-manager/internal/orbfake/auth_test.go",
+        "tools/orb-manager/device_contract_test.go"
       ],
       "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && python3 tools/host_wifi_try_test.py | tail -2 && python3 tools/host_wifi_try_test.py --mutations | tail -2 && python3 tools/host_auth_test.py | tail -2 && python3 tools/host_auth_gate_test.py | tail -2 && python3 tools/host_err_words_test.py | tail -1 && python3 tools/host_scan_test.py | tail -1 && python3 tools/host_captive_routes_test.py | tail -1 && (cd tools/orb-manager && go test ./internal/orbauth/ ./internal/orbfake/ 2>&1 | tail -3) && make check-sandbox"
     },
@@ -81,7 +87,10 @@
         "tools/orb-manager/settingsdoor_test.go",
         "tools/orb-manager/security_test.go",
         "tools/orb-manager/invite_relay_test.go",
-        "tools/orb-manager/web/words.en.js"
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/internal/orbauth/orbauth_test.go",
+        "tools/orb-manager/internal/orbfake/auth_test.go",
+        "tools/orb-manager/device_contract_test.go"
       ],
       "verify": "set -o pipefail && export GOFLAGS=-buildvcs=false && (cd tools/orb-manager && go test ./internal/orbauth/ ./internal/orbfake/ 2>&1 | tail -3 && go test -run 'Settings|Invite|Security|ResetLan' . 2>&1 | tail -3 && go vet ./...) && make check-sandbox"
     },

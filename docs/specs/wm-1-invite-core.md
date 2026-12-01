@@ -51,6 +51,7 @@ mutation behind it.
 - modify: `tools/host_auth_test.py` — invite tests and mutations
 - modify: `tools/host_auth_gate_test.py` — the new routes' classes
 - modify: `tools/orb-manager/internal/orbauth/orbauth.go` — the two codes and the three route rows only
+- modify: `tools/orb-manager/internal/orbauth/orbauth_test.go`, `tools/orb-manager/internal/orbfake/auth_test.go`, `tools/orb-manager/device_contract_test.go` — only the guards that pin the Go refusal table, the design docs it reads (add `wm-design.md`) and the device route set, for this step's new rows
 
 ## Contract
 

@@ -42,6 +42,7 @@ secret: the relay signs), and stops carrying `/api/v1/reprov`.
 - modify: `tools/orb-manager/settingsdoor_test.go`, `tools/orb-manager/security_test.go` — the doors' tests
 - create: `tools/orb-manager/invite_relay_test.go` — the hosted invite end to end
 - modify: `tools/orb-manager/web/words.en.js` — the one entry `hub.refuse.settings-invite-unreadable`
+- modify: `tools/orb-manager/internal/orbauth/orbauth_test.go`, `tools/orb-manager/internal/orbfake/auth_test.go`, `tools/orb-manager/device_contract_test.go` — only the guards that pin the Go refusal table, the design docs it reads (add `wm-design.md`) and the device route set, for this step's new rows
 
 ## Contract
 

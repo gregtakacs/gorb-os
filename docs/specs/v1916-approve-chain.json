@@ -1,0 +1,54 @@
+{
+  "name": "v1916-approve",
+  "repo": "../..",
+  "base": "v1916-approve",
+  "gate": "make dev && make check EMBED_FROM=dist/dev",
+  "step_gate": "make check-host",
+  "retries": 2,
+  "timeout": 9000,
+  "worker": "auto",
+  "steps": [
+    {
+      "name": "v1916-approve-1-core",
+      "spec": "docs/specs/v1916-approve-1-core.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio_core.h",
+        "main/net/orb_studio_core.c",
+        "main/net/words.en.json",
+        "tools/host_studio_test.py",
+        "tools/host_om_words_test.py"
+      ],
+      "verify": "set -o pipefail && { test -z \"$(git status --porcelain)\" || { git status --short | head -20; echo \"uncommitted changes: commit first, make dev refuses a dirty tree\"; exit 1; }; } && python3 tools/host_studio_test.py --mutations 2>&1 | tail -6 && python3 tools/host_om_words_test.py --mutations 2>&1 | tail -3 && git diff --exit-code v1916-approve -- main/net/orb_studio.c main/net/orb_ota_stage.c tools/orb-manager && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && export PYTHON=/usr/bin/python3 && rm -rf dist/dev && make dev && make check EMBED_FROM=dist/dev && $PYTHON tools/stack_budget.py build"
+    },
+    {
+      "name": "v1916-approve-2-glue",
+      "spec": "docs/specs/v1916-approve-2-glue.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio.c",
+        "main/net/orb_ota_stage.h",
+        "main/net/orb_ota_stage.c",
+        "tools/host_studio_test.py",
+        "tools/host_ota_stage_test.py"
+      ],
+      "verify": "set -o pipefail && { test -z \"$(git status --porcelain)\" || { git status --short | head -20; echo \"uncommitted changes: commit first, make dev refuses a dirty tree\"; exit 1; }; } && python3 tools/host_studio_test.py --mutations 2>&1 | tail -6 && python3 tools/host_ota_stage_test.py 2>&1 | tail -4 && python3 tools/host_om_words_test.py 2>&1 | tail -2 && git diff --exit-code delegate/v1916-approve-1-core -- main/net/orb_studio_core.c main/net/orb_studio_core.h main/net/words.en.json tools/orb-manager && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && export PYTHON=/usr/bin/python3 && rm -rf dist/dev && make dev && make check EMBED_FROM=dist/dev && $PYTHON tools/stack_budget.py build"
+    },
+    {
+      "name": "v1916-approve-3-manager",
+      "spec": "docs/specs/v1916-approve-3-manager.md",
+      "scope": [
+        "tools/orb-manager/web/tabs.js",
+        "tools/orb-manager/web/app.js",
+        "tools/orb-manager/web/words.en.js",
+        "tools/orb-manager/installconfirm_ui_test.go",
+        "main/app/orb_app_manifest.h",
+        "main/net/orb_net.c",
+        "tools/host_orbapp_reader_test.py",
+        "tools/host_orbapp_scan_test.py",
+        "tools/orb-manager/web/runtime/_selftest/hub-text-before.json"
+      ],
+      "verify": "set -o pipefail && { test -z \"$(git status --porcelain)\" || { git status --short | head -20; echo \"uncommitted changes: commit first, make dev refuses a dirty tree\"; exit 1; }; } && python3 tools/host_orbapp_reader_test.py 2>&1 | tail -2 && python3 tools/host_orbapp_scan_test.py 2>&1 | tail -2 && (cd tools/orb-manager && go test -count=1 -run 'Confirm|Install|JS|UI|Words' ./... 2>&1 | tail -15) && git diff --exit-code delegate/v1916-approve-2-glue -- main/net/orb_studio.c main/net/orb_studio_core.c main/net/orb_ota_stage.c && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && export PYTHON=/usr/bin/python3 && rm -rf dist/dev && make dev && make check EMBED_FROM=dist/dev && $PYTHON tools/stack_budget.py build && make web && make check-web"
+    }
+  ]
+}

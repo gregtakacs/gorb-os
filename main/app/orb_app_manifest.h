@@ -76,6 +76,18 @@ extern "C" {
 #define ORBAPP_ID_MAX      16u   /* settings id bytes; NVS key limit is 15+NUL */
 #define ORBAPP_DEFSTR_MAX  32u
 
+/* The width of orbapp_caps_names' answer: every owner cap declared at once, in the
+ * table's order and joined by ", ", is "power, net, sd_read, themes, sound, location,
+ * ring, press, photos" — 65 bytes, plus the NUL 66. A disclosure buffer smaller than
+ * this is a disclosure that goes MISSING, not one that goes short: the helper answers
+ * -1 rather than tear a capability name off, and every caller then prints the empty
+ * list, which reads as "uses nothing beyond its own screen". The apps rows and the
+ * install confirm both print this answer, so both size their buffer here: 72, the 66
+ * the nine names cost rounded up into the row's word alignment. D53 is why the number
+ * is a constant and not a literal 40 in a handler: an app that declares everything
+ * must not be the app whose disclosure disappears. */
+#define ORBAPP_CAPS_NAMES_MAX 72
+
 #define ORBAPP_SETTINGS_MAX   18u
 #define ORBAPP_SCHEMA_MAX     6144u  /* §57: the settings schema region, its JSON's bytes */
 #define ORBAPP_EDITOR_MAX     0x200000u  /* D37: 2 MiB of editor, and no more. The

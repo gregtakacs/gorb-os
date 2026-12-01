@@ -162,6 +162,10 @@ typedef struct {
      * dropped and the item kept: the install then refuses a paid file for want of it. */
     bool     has_licence;
     char     licence[ORB_STUDIO_LIC_TEXT_MAX + 1];
+    /* D53 (app-platform-plan §0.17): the owner approved this item on the page that queued it.
+     * True only for the literal JSON true, once, on an app or firmware item; anything else
+     * costs the approval, never the item (it is asked on the glass as before). */
+    bool     approved;
 } orb_studio_delivery_t;
 
 typedef struct {
@@ -180,6 +184,18 @@ typedef struct {
  *  a broken known item is A_BAD whole, an unknown kind is kept with takeable false. */
 int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme_max,
                          uint32_t app_max, uint32_t fw_max, orb_studio_work_t *w);
+
+#define ORB_STUDIO_NOTICE_MS 10000   /* D53: the approved firmware's restart notice, on the glass */
+
+/* D53: what the glue does with an item. True when the item carries the owner's approval and
+ * is an app or firmware item: the glue then does not ask on the glass (an app) or shows the
+ * restart notice instead of the question (a firmware). NULL is false. */
+bool orb_studio_core_work_approved(const orb_studio_delivery_t *dv);
+
+/* D53: the restart notice's answer, read. `answer` is an orb_confirm_t value as an int (the
+ * core includes no orb_confirm.h). */
+enum { ORB_STUDIO_NOTICE_GO = 0, ORB_STUDIO_NOTICE_DECLINE, ORB_STUDIO_NOTICE_DEFER };
+int orb_studio_core_notice_verdict(int answer);
 
 typedef struct {
     char     id[ORB_STUDIO_ID_MAX + 1];
@@ -261,6 +277,11 @@ typedef struct {
         bool withdrawn;                         /* the value was null                       */
         char text[ORB_STUDIO_LIC_TEXT_MAX + 1];
     } lic[ORB_STUDIO_LIC_MAX];
+    /* D54 (plan §0.18): the answer's `accepts` list named "themeApp" — the site reads an app
+     * on every theme item, so the bodies may carry it. Anything that is not one well-formed
+     * list of at most 8 strings of 1..32 bytes leaves this false and costs nothing else: a
+     * broken `accepts` never makes the answer A_BAD (the seed's and the licences' rule). */
+    bool                 accepts_theme_app;
 } orb_studio_updates_t;
 
 /** The session answer: A_WORK with u filled (u->n may be 0), or A_BAD (the session goes
@@ -395,13 +416,20 @@ const char *orb_studio_dl_verdict(const orb_studio_dl_t *dl, const uint8_t diges
 
 typedef struct { const char *slug; const char *version; bool held; } orb_studio_app_t;   /* BF8: held */
 /* baked_s (SH §10): when the theme was baked, Unix seconds, 0 = unstated — the check-in's
- * holds go newest-first by it; the session and report bodies do not read it. */
-typedef struct { const char *id; uint32_t serial; uint32_t baked_s; } orb_studio_theme_t;
+ * holds go newest-first by it; the session and report bodies do not read it.
+ * app (D54, plan §0.18): which app wears the theme — the card listing's own answer, NULL or ""
+ * when unknown. It reaches the wire only for a site that accepted the key (holds' theme_app),
+ * and only in the slug grammar; otherwise every theme item is today's bytes. */
+typedef struct { const char *id; uint32_t serial; uint32_t baked_s; const char *app; } orb_studio_theme_t;
 
 typedef struct {
     const char              *firmware;
     const orb_studio_app_t  *apps;   int n_apps;
     const orb_studio_theme_t *themes; int n_themes;
+    /* D54 (plan §0.18): the site's last answer listed "themeApp" in its `accepts`, so every
+     * theme item that knows its app carries "app":"<slug>". False = today's bytes exactly,
+     * including the cut point. */
+    bool                     theme_app;
     uint32_t                 free_kb;
     /* OM F1 (§3.1): the station's IPv4 (private only, else the `lan` key is left out) and
      * whether this orb fetches app and firmware beyond themes (the session body's `fetch`). */
@@ -477,9 +505,10 @@ typedef struct {
 
 /** {"firmware","apps","freeKb","reach"?,"wake"?,"telemetry"}: telemetry false, or exactly §3.6's four fields.
  *  SH (sh-design §10): with h->face_s set and the card listed, `holds` takes the place of the
- *  top-level `themes` - {"themes":[{"id","serial","faceS"?}]}, the held pairs verbatim, no id
+ *  top-level `themes` - {"themes":[{"id","serial","app"?,"faceS"?}]}, the held pairs verbatim, no id
  *  twice, newest bake first, at most 64, cut whole from the back to fit cap; `faceS` only for
- *  a measured number (0..86400). A card that cannot be listed (n_themes -1) sends no `holds`. */
+ *  a measured number (0..86400), `app` only for a site that accepted it (h->theme_app) and a slug
+ *  in the grammar (D54). A card that cannot be listed (n_themes -1) sends no `holds`. */
 int orb_studio_core_checkin_body(char *out, size_t cap, const orb_studio_holds_t *h,
                                  const orb_studio_telemetry_t *t);
 

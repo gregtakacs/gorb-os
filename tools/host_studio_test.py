@@ -40,12 +40,15 @@ NET = os.path.join(ROOT, "main", "net")
 CORE = os.path.join(NET, "orb_studio_core.c")
 JSON_C = os.path.join(ROOT, "main", "app", "orb_json.c")
 CLAIM_C = os.path.join(NET, "orb_claim_core.c")   # SM: the move grammar is O1's
+# D54: the bodies the pre-D54 core wrote with no `accepts` (captured from it once, at the slice's
+# landing): a no-accept body must stay exactly these bytes, so an old site sees no change.
+D54_PARITY = os.path.join(HERE, "host_studio_d54_parity.json")
 
 RAN = [0]                                 # checks run, for the summary line
 QUIET = False                             # a mutant's sanitizer report is its death, not news
 THEME_MAX = 0x00800000 + 0x20000          # ORB_THEME_UPLOAD_MAX (orb_theme.h), pinned below
 APP_MAX = 3000000
-OM_WORDS_N = 35                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
+OM_WORDS_N = 38                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
 
 HARNESS = r"""
 #include <stdio.h>
@@ -80,7 +83,7 @@ static const char *kv(const char *k)
     for (char *p = kv_buf; p && *p; ) {
         char *nl = strchr(p, '\n');
         if (!strncmp(p, k, kl) && p[kl] == '=') {
-            static char v[8][4096]; static int vi;
+            static char v[8][8192]; static int vi;   /* D54: a 64-item card with apps is 7 kB */
             char *o = v[vi++ & 7];
             size_t n = nl ? (size_t)(nl - p - kl - 1) : strlen(p + kl + 1);
             memcpy(o, p + kl + 1, n); o[n] = 0;
@@ -96,6 +99,8 @@ static orb_studio_app_t   apps[64];
 static char               app_s[64][128], app_v[64][128];
 static orb_studio_theme_t themes[80];
 static char               theme_s[80][128];
+static char               theme_a[80][64];      /* D54: the theme's app, "id=serial=app" */
+static int32_t            face_v[80];           /* SH: the face arm, "125,-1,0,..." */
 static orb_studio_app_upd_t decl[40];
 
 /* "slug=ver;slug=ver" */
@@ -123,21 +128,44 @@ static int parse_holds(orb_studio_holds_t *h)
     h->firmware = kv("holds_fw");
     h->apps = apps; h->n_apps = parse_apps(kv("holds_apps"), apps, 64);
     h->themes = themes;
+    h->theme_app = kvn("holds_theme_app", 0) != 0;   /* D54: the site accepted "themeApp" */
     const char *s = kv("holds_themes"); int n = 0;
     if (s && !strcmp(s, "-")) s = NULL, n = -1;   /* BF35: "-" = the card would not list */
     while (s && *s && n < 80) {
         const char *e = strchr(s, ';'); size_t len = e ? (size_t)(e - s) : strlen(s);
-        char item[128]; if (len >= sizeof item) len = sizeof item - 1;
+        char item[224]; if (len >= sizeof item) len = sizeof item - 1;
         memcpy(item, s, len); item[len] = 0;
         char *eq = strchr(item, '=');
-        if (eq) { *eq = 0; snprintf(theme_s[n], 128, "%s", item); themes[n].id = theme_s[n];
-                  themes[n].serial = (uint32_t)strtoul(eq + 1, NULL, 10); n++; }
+        if (eq) { *eq = 0; size_t idl = strlen(item); if (idl >= sizeof theme_s[n]) idl = sizeof theme_s[n] - 1;
+                  memcpy(theme_s[n], item, idl); theme_s[n][idl] = 0; themes[n].id = theme_s[n];
+                  themes[n].serial = (uint32_t)strtoul(eq + 1, NULL, 10);
+                  char *app = strchr(eq + 1, '=');          /* D54: "id=serial=app" */
+                  themes[n].app = NULL;
+                  if (app) { *app = 0; const char *av = app + 1;
+                             size_t al = strlen(av); if (al >= sizeof theme_a[n]) al = sizeof theme_a[n] - 1;
+                             memcpy(theme_a[n], av, al); theme_a[n][al] = 0;
+                             themes[n].app = theme_a[n]; }
+                  n++; }
         s = e ? e + 1 : NULL;
     }
     h->n_themes = n;
+    /* SH §10: the face arm, one number per theme listed ("-1" = not measured); absent, the
+     * check-in is v1.9.2's top-level `themes`. */
+    const char *f = kv("holds_face");
+    if (f && strcmp(f, "-")) {
+        for (int i = 0; i < 80; i++) face_v[i] = -1;      /* a shorter list: the rest unmeasured */
+        int i = 0;
+        for (const char *p = f; i < 80 && p; i++) {
+            char *q = NULL;
+            face_v[i] = (int32_t)strtol(p, &q, 10);
+            p = (q && *q == ',') ? q + 1 : NULL;
+        }
+        h->face_s = face_v;
+    }
     h->free_kb = (uint32_t)strtoul(kv("holds_free") ? kv("holds_free") : "0", NULL, 10);
     h->lan_ip = kv("holds_lan");        /* NULL = leave `lan` out; else the core decides */
     h->fetch = kvn("holds_fetch", 0);   /* OM F1: the session body's `fetch` */
+    h->reach = (int8_t)kvn("holds_reach", 0);   /* wake 2b: 1 on, 2 off, 0 unsaid */
     return 1;
 }
 
@@ -239,6 +267,16 @@ int main(void)
                 print_upd(r, &u);
             }
         }
+        else if (op == 'e') {                 /* D54: e <s|c> <hex body>: the answer's accepts list */
+            char kind; char hx[sizeof ln];
+            if (sscanf(a, "%c %s", &kind, hx) != 2) { puts("BAD"); continue; }
+            const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+            const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000, &u)
+                                      : orb_studio_core_checkin(body, (size_t)n, false, 3000000, 0x00820000, &u);
+            printf("ACC %d %d ", r, u.accepts_theme_app);
+            print_upd(r, &u);
+        }
         else if (op == 'q') {                 /* M1f: q <w|s|c> <hex body>: the licence keys as read */
             char kind; char hx[sizeof ln];
             if (sscanf(a, "%c %s", &kind, hx) != 2) { puts("BAD"); continue; }
@@ -259,6 +297,31 @@ int main(void)
                     printf(" %s=%s", u.lic[i].slug, u.lic[i].withdrawn ? "null" : u.lic[i].text);
                 printf(" N %d\n", u.n);
             }
+        }
+        else if (op == 'M') {                 /* D53: M w <hex body>: the approved keys as read */
+            char kind; char hx[sizeof ln];
+            if (sscanf(a, "%c %s", &kind, hx) != 2 || kind != 'w') { puts("BAD"); continue; }
+            const int n = unhexb(hx, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+            static orb_studio_work_t w; memset(&w, 0x5a, sizeof w);
+            const int r = orb_studio_core_work(body, (size_t)n, false, 0x00820000u, 3000000, 0x00380000, &w);
+            printf("WAPR %d %d", r, w.n);
+            for (int i = 0; i < w.n && i < ORB_STUDIO_DELIV_MAX; i++)
+                printf(" %d:%d", w.d[i].approved, w.d[i].takeable);
+            printf("\n");
+        }
+        else if (op == 'a') {                 /* D53: a <approved> <k>: orb_studio_core_work_approved; k=-9 means NULL */
+            int apr, k;
+            if (sscanf(a, "%d %d", &apr, &k) != 2) { puts("BAD"); continue; }
+            bool r;
+            if (k == -9) r = orb_studio_core_work_approved(NULL);
+            else { orb_studio_delivery_t dv; memset(&dv, 0, sizeof dv);
+                   dv.approved = apr != 0; dv.k = k; r = orb_studio_core_work_approved(&dv); }
+            printf("APPROVED %d\n", r);
+        }
+        else if (op == 't') {                 /* D53: t <answer>: orb_studio_core_notice_verdict */
+            int ans;
+            if (sscanf(a, "%d", &ans) != 1) { puts("BAD"); continue; }
+            printf("VERDICT %d\n", orb_studio_core_notice_verdict(ans));
         }
         else if (op == 'N') {                 /* N <cap> <hex session body>: the prompt and the notice */
             unsigned cap; char hx[sizeof ln];
@@ -880,6 +943,100 @@ def core_checks(exe):
            work({"deliveries": [{"id": "z1", "kind": "widget", "size": "not-a-number"}]})
            == "WORK 2 1 z1,widget,0,,0,0")
 
+        # ---- D53 (app-platform-plan §0.17): the work item's `approved` key, read ------------------
+        def appr(doc):
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            return c.op("M w " + hx(b))
+        ck("D53 an app item with approved true is A_WORK, takeable, approved",
+           appr({"deliveries": [dict(APP_IT, approved=True)]}) == "WAPR 2 1 1:1")
+        ck("D53 a firmware item with approved true is approved",
+           appr({"deliveries": [dict(FW_IT, approved=True)]}) == "WAPR 2 1 1:1")
+        ck("D53 a theme item with approved true is kept, takeable, not approved",
+           appr({"deliveries": [dict(DEL, approved=True)]}) == "WAPR 2 1 0:1")
+        ck("D53 an unknown kind with approved true is kept untakeable, not approved",
+           appr({"deliveries": [{"id": "z1", "kind": "widget", "approved": True}]}) == "WAPR 2 1 0:0")
+        for name, val in (("a string", "true"), ("a number 1", 1), ("a number 0", 0),
+                          ("false", False), ("null", None), ("an object", {}),
+                          ("a nested object", {"x": [1, {"y": 2}]}), ("an empty array", []),
+                          ("an array with true", [True])):
+            ck("D53 an app item whose approved is %s is A_WORK, takeable, not approved" % name,
+               appr({"deliveries": [dict(APP_IT, approved=val)]}) == "WAPR 2 1 0:1")
+        APP_RAW = ('{"id":"w1","kind":"app","slug":"weather","version":"v1.9.1","size":123456,'
+                   '"sha256":"%s","release":"rel1"' % SHA)
+        FW_RAW = ('{"id":"w2","kind":"firmware","version":"v1.9.3","size":100000,'
+                  '"sha256":"%s"' % SHA)
+        ck("D53 a second approved key, both true, leaves the item kept but unapproved",
+           appr('{"deliveries":[%s,"approved":true,"approved":true}]}' % APP_RAW) == "WAPR 2 1 0:1")
+        ck("D53 a false then true approved leaves the item kept but unapproved",
+           appr('{"deliveries":[%s,"approved":false,"approved":true}]}' % APP_RAW) == "WAPR 2 1 0:1")
+        ck("D53 no approved key reads as unapproved (the harness fill never leaks)",
+           appr({"deliveries": [APP_IT]}) == "WAPR 2 1 0:1")
+        ck("D53 two items, one approved and one not, each keeps its own value",
+           appr({"deliveries": [dict(APP_IT, approved=True), dict(FW_IT, id="w3")]})
+           == "WAPR 2 2 1:1 0:1")
+        ck("D53 an approved container value is skipped whole, the item still reads its other fields",
+           appr('{"deliveries":[%s,"approved":{"a":true},"name":"Weather"}]}' % APP_RAW) == "WAPR 2 1 0:1")
+        # the item reads field for field as it does with no approved key at all (the WORK line is the
+        # id/kind/size/sha/overwrite/takeable print, unchanged in format by this slice)
+        ck("D53 an app item with a container approved key is still A_WORK",
+           wr(work('{"deliveries":[%s,"approved":{"x":[1,{"y":2}]}}]}' % APP_RAW)) == A_WORK)
+        ck("D53 an app item's WORK line with a container approved key equals the one without it",
+           work('{"deliveries":[%s,"approved":{"x":[1,{"y":2}]}}]}' % APP_RAW)
+           == work('{"deliveries":[%s}]}' % APP_RAW))
+        ck("D53 a firmware item's WORK line with a false approved key equals the one without it",
+           work('{"deliveries":[%s,"approved":false}]}' % FW_RAW) == work({"deliveries": [FW_IT]}))
+        # the pure decision orb_studio_core_work_approved, and notice_verdict's answer ladder
+        ck("D53 work_approved of a NULL delivery is false",
+           c.op("a 1 -9") == "APPROVED 0")
+        for k, want in ((2, 1), (3, 1), (1, 0), (0, 0)):     # app, firmware, theme, other
+            ck("D53 work_approved of an approved kind %d is %d" % (k, want),
+               c.op("a %d %d" % (1, k)) == "APPROVED %d" % want)
+        ck("D53 work_approved of an unapproved app is false",
+           c.op("a 0 2") == "APPROVED 0")
+        GO, DECLINE, DEFER = 0, 1, 2
+        for ans, want in ((-1, DEFER), (0, DEFER), (1, GO), (2, DECLINE), (3, GO),
+                          (4, DEFER), (5, DEFER), (6, DEFER)):
+            ck("D53 notice_verdict(%d) is %d" % (ans, want),
+               c.op("t %d" % ans) == "VERDICT %d" % want)
+        # the numeric answer values, pinned to orb_confirm.h so a reordered enum fails here
+        hdr = read(os.path.join(ROOT, "main", "app", "orb_confirm.h"))
+        # parse the enum's ordered names and YES's explicit start; NO/TIMEOUT/BUSY/BAD follow by +1
+        en = re.search(r"enum\s*\{([^}]*)\}\s*orb_confirm_t", hdr, re.S)
+        names = re.findall(r"ORB_CONFIRM_(YES|NO|TIMEOUT|BUSY|BAD)", en.group(1)) if en else []
+        yes = int(re.search(r"ORB_CONFIRM_YES\s*=\s*(\d+)", hdr).group(1))
+        cval = dict((n, yes + i) for i, n in enumerate(names))
+        ck("D53 orb_confirm.h names the five answers in order", names == ["YES", "NO", "TIMEOUT", "BUSY", "BAD"])
+        ck("D53 notice_verdict(ORB_CONFIRM_YES) is GO",
+           c.op("t %d" % cval["YES"]) == "VERDICT %d" % GO)
+        ck("D53 notice_verdict(ORB_CONFIRM_NO) is DECLINE",
+           c.op("t %d" % cval["NO"]) == "VERDICT %d" % DECLINE)
+        ck("D53 notice_verdict(ORB_CONFIRM_TIMEOUT) is GO",
+           c.op("t %d" % cval["TIMEOUT"]) == "VERDICT %d" % GO)
+        ck("D53 notice_verdict(ORB_CONFIRM_BUSY) is DEFER",
+           c.op("t %d" % cval["BUSY"]) == "VERDICT %d" % DEFER)
+        ck("D53 notice_verdict(ORB_CONFIRM_BAD) is DEFER",
+           c.op("t %d" % cval["BAD"]) == "VERDICT %d" % DEFER)
+        # the three words, byte for byte in both the C table and the json, within the card's caps
+        core_txt = read(os.path.join(ROOT, "main", "net", "orb_studio_core.c"))
+        words_txt = json.loads(read(os.path.join(ROOT, "main", "net", "words.en.json")))
+        for key, text in (("orb.link.fw-notice-title", "Firmware update"),
+                          ("orb.link.fw-notice", "Restarting to update in 10 s. Turn to cancel."),
+                          ("orb.link.work-cancelled", "The restart was cancelled on the orb. Nothing was changed.")):
+            ck("D53 the C table holds %s byte for byte" % key,
+               re.search(r'\{\s*"%s",\s*"((?:[^"\\]|\\.)*)"\s*\}' % re.escape(key), core_txt).group(1) == text)
+            ck("D53 words.en.json holds %s byte for byte" % key,
+               words_txt.get(key, {}).get("text") == text)
+            ck("D53 no em dash in %s" % key, "\u2014" not in text and all(32 <= ord(cc) < 127 for cc in text))
+        tm = re.search(r"#define ORB_CONFIRM_TITLE_MAX\s+(\d+)", hdr)
+        bm = re.search(r"#define ORB_CONFIRM_BODY_MAX\s+(\d+)", hdr)
+        ck("D53 the notice title fits the card's title cap",
+           tm and 0 < len("Firmware update") <= int(tm.group(1)))
+        ck("D53 the notice body fits the card's body cap",
+           bm and 0 < len("Restarting to update in 10 s. Turn to cancel.") <= int(bm.group(1)))
+        ck("D53 the restart notice is 10000 ms",
+           re.search(r"#define ORB_STUDIO_NOTICE_MS\s+10000\b",
+                     read(os.path.join(ROOT, "main", "net", "orb_studio_core.h"))) is not None)
+
         # ---- OM F2 (§3.2): the cable:false firmware offer ----------------------------------------------
         ck("F2 cable false without size reads as cable",
            sess({"updates": {"firmware": {"version": "v1.9.3", "cable": False}, "apps": []}})
@@ -1159,7 +1316,7 @@ def core_checks(exe):
                  holds_free=16777215, holds_lan="10.0.0.1", holds_fetch=1)
         j = json.loads(b[1]) if b else {}
         ck("session body with lan and fetch and 64 themes stays within 4096 bytes and parses back as JSON",
-           b and b[0] <= 4096 and j.get("lan") == {"ip": "10.0.0.1"} and j.get("fetch") == ["app", "firmware", "licence"]
+           b and b[0] <= 4096 and j.get("lan") == {"ip": "10.0.0.1"} and j.get("fetch") == ["app", "firmware", "licence", "approved"]
            and 0 < len(j["themes"]) <= 64)
         ck("F-D7 lan and fetch ride before themes",
            b and b[1].find('"lan"') < b[1].find('"themes"') and b[1].find('"fetch"') < b[1].find('"themes"'))
@@ -1227,6 +1384,104 @@ def core_checks(exe):
            0 < len(j["themes"]) < 64 and len(j["apps"]) == 32 and j["freeKb"] == 16777215)
         ck("G20 the themes ride after the apps and before the free space",
            b and b[1].find('"apps"') < b[1].find('"themes"') < b[1].find('"freeKb"'))
+
+        # ---- D54 (§0.18): the theme's app on the wire, and the answer's accepts list -------------------
+        def accp(doc, kind="s"):
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            f = c.op("e %s %s" % (kind, hx(b))).split()   # ACC <r> <flag> UPD ...
+            return (int(f[1]), int(f[2]))
+        def lc(doc, kind="s"):                             # the answer read whole, holder and all
+            b = doc if isinstance(doc, (str, bytes)) else json.dumps(doc)
+            return c.op("q %s %s" % (kind, hx(b)))
+
+        for name, val in (("the one word", ["themeApp"]), ("among other words", ["x", "themeApp"]),
+                          ("a word and a stranger", ["themeApp", "other"]), ("twice inside", ["themeApp", "themeApp"])):
+            ck("D54 accepts %s is accepted" % name, accp({"accepts": val}) == (A_WORK, 1))
+        for name, val in (("empty", []), ("the wrong case", ["themeapp"]), ("not a list", "themeApp"),
+                          ("an object", {}), ("a number", [1]), ("a nested list", [["themeApp"]]),
+                          ("nine entries", ["themeApp"] + ["w%d" % i for i in range(8)]),
+                          ("a 33-byte word", ["a" * 33, "themeApp"]), ("an empty word", [""])):
+            ck("D54 accepts %s is refused, the answer standing, the flag false" % name,
+               accp({"accepts": val}) == (A_WORK, 0))
+        ck("D54 a second accepts drops the flag, the rest of the answer stands",
+           accp('{"accepts":["themeApp"],"accepts":[]}') == (A_WORK, 0) and
+           lc('{"accepts":["themeApp"],"accepts":[],"holder":"%s","licences":{"gallery":"null"}}' % HOLD)
+           == ("LIC %d 1 %s 1 1 gallery=null N 0" % (A_WORK, HOLD)))
+        ck("D54 a broken accepts costs nothing beside: the holder and licences ride",
+           lc('{"accepts":"themeApp","holder":"%s","licences":{"gallery":"null"}}' % HOLD)
+           == ("LIC %d 1 %s 1 1 gallery=null N 0" % (A_WORK, HOLD)))
+        ck("D54 the check-in's answer accepts the same way",
+           accp({"accepts": ["themeApp"]}, "c") == (A_WORK, 1) and
+           accp({"accepts": ["themeapp"]}, "c") == (A_WORK, 0))
+
+        def tstr(items):       # "id=serial[=app]" items, the harness's grammar; "" = empty app, None none
+            return ";".join("%s=%d%s" % (i, s, ("=" + a) if a is not None else "") for i, s, a in items)
+        T1 = ("clock-skeleton-1a2b3c4d5e6f", 7, "playroom")
+        b = body("B", ask=0, holds_fw=HF, holds_themes=tstr([T1]), holds_theme_app=1, holds_free=100)
+        ck("D54 with the accept a session theme carries app right after the serial",
+           b and '"id":"clock-skeleton-1a2b3c4d5e6f","serial":7,"app":"playroom"}' in b[1] and
+           list(json.loads(b[1])["themes"][0]) == ["id", "serial", "app"])
+        b = body("B", ask=0, holds_fw=HF, holds_themes=tstr([T1]), holds_free=100)
+        ck("D54 without the accept the theme item is v1.9.16's bytes exactly",
+           b and '"id":"clock-skeleton-1a2b3c4d5e6f","serial":7}' in b[1] and '"app"' not in b[1])
+        b = body("B", ask=0, holds_fw=HF, holds_themes=tstr([T1]) + ";" + tstr([("weather", 8, None)]),
+                 holds_theme_app=1, holds_free=100)
+        ck("D54 with the accept a theme that names no app costs only its app",
+           b and '"serial":7,"app":"playroom"}' in b[1] and '"serial":8}' in b[1] and
+           len(json.loads(b[1])["themes"]) == 2)
+        b = body("B", ask=0, holds_fw=HF,
+                 holds_themes=";".join(tstr([t]) for t in
+                                       (("a1", 1, "Bad Slug"), ("a2", 2, "x" * 33), ("a3", 3, ""))),
+                 holds_theme_app=1, holds_free=100)
+        j = json.loads(b[1]) if b else {}
+        ck("D54 an app outside the slug grammar costs only the item's app, the item rides",
+           b and j.get("themes") == [{"id": "a1", "serial": 1}, {"id": "a2", "serial": 2}, {"id": "a3", "serial": 3}])
+        b = body("C", tel=0, holds_fw=HF, holds_free=1, holds_theme_app=1,
+                 holds_themes=tstr([T1, ("clock-skeleton-1a2b3c4d5e60", 8, "clock")]), holds_face="100,-1")
+        ck("D54 the check-in's holds arm puts app between the serial and faceS",
+           b and '"serial":7,"app":"playroom","faceS":100}' in b[1] and '"serial":8,"app":"clock"}' in b[1])
+
+        # the budget with the accept: a full card of 64-char ids and 32-byte app slugs (the
+        # writers' worst case) cuts whole from the back, stays within the cap, and the body
+        # still ends as valid JSON with its tail
+        A32, ALL64APP = "p" * 32, ";".join("c%063d=%d=%s" % (i, 4294967295, "p" * 32) for i in range(64))
+        WORST_IDS = ["c%063d" % i for i in range(64)]
+        for op, arm in (("B", "themes"), ("C", "holds")):
+            b = body(op, cap=4096, ask=0, tel=0, holds_fw=HF, holds_free=100, holds_theme_app=1,
+                     holds_themes=ALL64APP, **({"holds_face": "100"} if op == "C" else {}))
+            j = json.loads(b[1]) if b else {}
+            got = j.get("themes") if op == "B" else j.get("holds", {}).get("themes")
+            ck("D54 a full card of worst-case items fits the %s cap with the tail intact, cut whole" % op,
+               b and 0 < len(got) < 64 and all(it.get("app") == A32 for it in got) and
+               b[0] <= 4096 and b[1].endswith("}"))
+            ck("D54 the %s cut with the accept keeps the front of the card" % op,
+               b and [it["id"] for it in got] == WORST_IDS[:len(got)])
+        b = body("C", cap=1100, tel=0, holds_fw=HF, holds_free=100, holds_theme_app=1,
+                 holds_themes=ALL64APP, holds_face="100")
+        j = json.loads(b[1]) if b else {}
+        ck("D54 the check-in's real 1100-byte cap holds too, app and all",
+           b and 0 < len(j.get("holds", {}).get("themes", [])) < 64 and b[0] <= 1100)
+
+        # byte parity: every no-accept body is exactly what the pre-step core writes, and a
+        # full-card cut lands on the same number of themes with the same bytes
+        import json as _json
+        want = {k: (tuple(v) if v is not None else None)
+                for k, v in _json.load(open(D54_PARITY)).items()}
+        for name, op, kw in (
+                ("session", "B", dict(ask=0, holds_fw=HF, holds_free=100, holds_themes=tstr([T1]))),
+                ("session with apps and the card's apps too", "B",
+                 dict(ask=1, holds_fw=HF, holds_apps="clock=v1.9.0", holds_themes=tstr([T1, ("a2", 8, None)]),
+                      holds_free=16777215, holds_lan="10.0.0.1", holds_fetch=1)),
+                ("session, full card", "B",
+                 dict(ask=0, holds_fw=HF, holds_free=1, holds_themes=ALL64APP)),
+                ("report", "E", dict(holds_fw=HF, holds_free=100, holds_themes=ALL64APP)),
+                ("check-in, holds arm", "C",
+                 dict(tel=0, holds_fw=HF, holds_free=100, holds_themes=ALL64APP, holds_face="100")),
+                ("check-in, top themes", "C",
+                 dict(tel=0, holds_fw=HF, holds_free=100, holds_themes=ALL64APP))):
+            ck("D54 parity: no-accept %s is the pre-step core's bytes" % name,
+               name in want and body(op, **kw) == want[name])
+
 
         b = body("E", dl_id="cm3x9k2l40000abcd", dl_ok=1)
         ck("report: a delivery installed", b and json.loads(b[1]) == {"delivery": {"id": "cm3x9k2l40000abcd", "ok": True}})
@@ -2164,6 +2419,15 @@ def lint_checks(files):
     fns = functions(glue)
     so = fn_body(glue, "static void session_open(void)")
     ci = fn_body(glue, "static void checkin(void)")
+    ck("D54 the gather keeps each card app and the holds carry the accept",
+       'snprintf(s_theme_app_slug[n], sizeof s_theme_app_slug[n], "%s", e[i].app);' in fns.get("gather_themes", "") and
+       "s_themes[n].app = s_theme_app_slug[n];" in fns.get("gather_themes", "") and
+       "h->theme_app = s_theme_app;" in fns.get("holds_of", ""))
+    ck("D54 both answers copy their own flag into the toggle, on A_WORK only, so a later answer can turn it off",
+       "if (a == ORB_STUDIO_A_WORK) s_theme_app = s_upd.accepts_theme_app;" in so and
+       "if (ca == ORB_STUDIO_A_WORK) s_theme_app = s_cupd.accepts_theme_app;" in ci)
+    ck("D54 the accept lives in RAM only: no store of any kind names it",
+       not re.search(r"nvs_[a-z_]+\([^;]*s_theme_app", glue, re.S))
     callers = [n for n, b in fns.items() if "client_new(" in b]
     ck("F5 the client is made in exactly the session's open, the check-in and the handover",
        sorted(callers) == ["checkin", "handover", "session_open"])
@@ -2464,7 +2728,7 @@ def lint_checks(files):
        all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
            for f in ("take_delivery", "update_app", "run_seed", "handover")) and
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
-       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 7)
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 8)
     ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
        "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
        ci.count("orb_studio_core_holds_fold(") == 1)
@@ -2585,9 +2849,9 @@ def lint_checks(files):
     # before the begin to after the last abort.
     code = code_only(glue)
     hj = fn_body(code, "static void hop_job(")
-    calls = re.findall(r"\borb_ota_stage_(?:begin|feed|finish|abort)\(", code)
-    ck("hop: the stager's begin/feed/finish/abort are called only from hop_job, on the jobs worker",
-       len(calls) == 4 and len(re.findall(r"\borb_ota_stage_(?:begin|feed|finish|abort)\(", hj)) == 4
+    calls = re.findall(r"\borb_ota_stage_(?:begin|feed|finish|abort|unstage)\(", code)
+    ck("hop: the stager's begin/feed/finish/abort/unstage are called only from hop_job, on the jobs worker (D53)",
+       len(calls) == 5 and len(re.findall(r"\borb_ota_stage_(?:begin|feed|finish|abort|unstage)\(", hj)) == 5
        and "orb_jobs_post(hop_job" in code)
     ck("hop: no esp_ota_*, esp_partition_* or spi_flash call on the studio task at all",
        re.search(r"\b(?:esp_ota_(?!get_running|get_next)\w+|esp_partition_\w+|spi_flash_\w+|esp_flash_\w+)\(", code) is None)
@@ -2603,6 +2867,24 @@ def lint_checks(files):
     ck("F3 the glass's and the work reports' words are one table in the core, %d entries" % OM_WORDS_N,
        len(re.findall(r'\{ "orb\.link\.[a-z0-9-]+",\s+"', core)) == OM_WORDS_N
        and "const char *orb_studio_core_word(const char *key)" in core)
+    fwa = f3.get("run_fw_work_approved", "")
+    ck("D53 the approved firmware is fetched before the restart notice and asked no question (F-D1, spec §5)",
+       fwa and "orb_confirm_ask" in fwa and "fetch_firmware" in fwa
+       and fwa.index("fetch_firmware") < fwa.index("orb_confirm_ask")
+       and fwa.count("orb_confirm_ask") == 1 and "orb_confirm_would_busy" in fwa
+       and fwa.index("orb_confirm_would_busy") < fwa.index("fetch_firmware"))
+    ck("D53 the approved firmware's restart is armed only on the notice's GO, and every other answer unstages (spec §5)",
+       fwa and "orb_jobs_reboot_soon" in fwa and "ORB_STUDIO_NOTICE_GO" in fwa
+       and fwa.index("ORB_STUDIO_NOTICE_GO") < fwa.index("orb_jobs_reboot_soon")
+       and fwa.count("unstage_fw(") == 1
+       and fwa.index("orb_jobs_reboot_soon") < fwa.index("unstage_fw(")
+       and fwa.count("orb_jobs_reboot_soon") == 1)
+    ck("D53 the approved app road keeps the header check and the licence gate (spec §4)",
+       "staged_caps" in appw and "orb_studio_core_work_approved" in appw
+       and appw.index("staged_caps") < appw.index("orb_studio_core_work_approved"))
+    ck("D53 the stager's unstage is asked for on the worker through its own hop (spec §3)",
+       "HOP_UNSTAGE" in code and "static esp_err_t unstage_fw(" in code
+       and re.search(r"case HOP_UNSTAGE: r->rc = orb_ota_stage_unstage\(\);", code) is not None)
     ck("F-D6 the gather hands the bodies the station address and the fetch kinds",
        "h->lan_ip = orb_net_sta_ip();" in f3.get("holds_of", "")
        and "h->fetch = true;" in f3.get("holds_of", "")
@@ -2799,7 +3081,17 @@ MUTANTS = [
     ("a sentence not cut", CORE, "    char b[ORB_STUDIO_SENTENCE_MAX + 1];\n    size_t n = 0;\n    for (; s && *s && n < ORB_STUDIO_SENTENCE_MAX; s++) {",
      "    char b[400];\n    size_t n = 0;\n    for (; s && *s && n < 399; s++) {"),
     ("a control byte kept", CORE, "b[n++] = c < 0x20 || c == 0x7f ? ' ' :", "b[n++] = c == 0x7f ? ' ' :"),
-    ("themes not cut to the cap", CORE, "        if (w->n + 100 + reserve > w->cap) break;\n", ""),
+    ("themes not cut to the cap", CORE, "        if (w->n + 100 + (app ? 41 : 0) + reserve > w->cap) break;\n", ""),
+    # D54: the app is written only for a site that accepted the key, and its 41 bytes are
+    # budgeted; both hold-ups of the rule get their own mutant.
+    ("D54 app written without the accept", CORE,
+     "        /* D54 (§0.18): the app rides only for a site that asked, and only in the slug grammar —\n"
+     "         * a theme whose app is unknown or odd costs its `app`, never the item. */\n"
+     "        const bool app = h->theme_app && orb_studio_slug_ok(t->app);",
+     "        const bool app = orb_studio_slug_ok(t->app);"),
+    ("D54 the old 100-byte budget kept with the accept", CORE,
+     "        if (w->n + 100 + (app ? 41 : 0) + reserve > w->cap) break;",
+     "        if (w->n + 100 + reserve > w->cap) break;"),
     ("telemetry sent when off", CORE, "    if (!t || !t->on) {", "    if (!t) {"),
     ("the first check-in too early", CORE, "return boot_us + HOUR_US + ", "return boot_us + "),
     ("no spread on the next check-in", CORE, "((int64_t)(rnd % 3601u) - 1800) * 1000000", "0"),
@@ -2859,7 +3151,7 @@ MUTANTS = [
      "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110 + reach_cost(h, true));",
      "    {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110 + reach_cost(h, true));"),
     ("BF35 the check-in's tail is not reserved against truncation", CORE,
-     "put_themes(&w, h, 110 + reach_cost(h, true));", "put_themes(&w, h, 20);"),
+     "put_themes(&w, h, 110 + reach_cost(h, true));", "put_themes(&w, h, 20 + reach_cost(h, true));"),
     ("BF35 an unanswered carry pays the debt", CORE,
      "    if (dirty && carried_fresh && answered) *dirty = false;\n", "    if (dirty) *dirty = false;\n"),
     ("BF35 the debt is never paid", CORE,
@@ -2914,7 +3206,7 @@ MUTANTS = [
       '    if (!h->lan_ip || !orb_studio_core_private_ipv4(h->lan_ip)) return;',
       '    if (!h->lan_ip) return;'),
      ("F1 the session body drops fetch", CORE,
-      '    if (h->fetch) put(&w, ",\\"fetch\\":[\\"app\\",\\"firmware\\",\\"licence\\"]");   /* OM F1, M1f: session body only */',
+      '    if (h->fetch) put(&w, ",\\"fetch\\":[\\"app\\",\\"firmware\\",\\"licence\\",\\"approved\\"]");   /* OM F1, M1f, D53: session body only */',
       '    /* fetch left out */'),
      ("F1 the report writes declined without the flag", CORE,
       '        if (!r->work_ok && r->work_declined) put(&w, ",\\"declined\\":true");',
@@ -2934,19 +3226,41 @@ MUTANTS = [
      ("F3 private-ipv4 drops link-local", CORE,
       '    if (v[0] == 169 && v[1] == 254) return true;',
       '    if (0) return true;'),
-    # OM F3: fetch and confirm (docs/specs/om-fw-design.md §4)
+    # OM F3: fetch and confirm (docs/specs/om-fw-design.md §4); D53 re-anchored
     ("F-D1 an app item installs without a question", G,
-     'const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);',
+     'const orb_confirm_t a = orb_studio_core_work_approved(dv) ? ORB_CONFIRM_YES\n                                                              : orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);',
      'const orb_confirm_t a = ORB_CONFIRM_YES;'),
     ("F-D1 a firmware item stages without a question", G,
      'const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);',
      'const orb_confirm_t a = ORB_CONFIRM_YES;'),
     ("F-D2 an app item fetches before asking the order", G,
-     'if (installed && orb_version_order(installed->version, dv->version) != ORB_VER_NEWER) {',
-     'if (installed && dv->size == 0xFFFFFFFFu) {'),
+     '        if (vo != ORB_VER_NEWER) {\n            (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-app-not-newer"), false);', 'if (0) {'),
+    ("D53 an approved item for the version already here is not read as done", G,
+     '        if (vo == ORB_VER_IDENTICAL) {\n            orb_studio_core_holds_mark(&s_holds_dirty);',
+     '        if (0) {\n            orb_studio_core_holds_mark(&s_holds_dirty);'),
+    ("D53 the approved app asks the question and the unapproved one skips it", G,
+     'const orb_confirm_t a = orb_studio_core_work_approved(dv) ? ORB_CONFIRM_YES\n                                                              : orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);',
+     'const orb_confirm_t a = orb_studio_core_work_approved(dv) ? orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS)\n                                                              : ORB_CONFIRM_YES;'),
     ("F-D2 a firmware item fetches before asking the order", G,
-     'if (orb_version_order(esp_app_get_description()->version, dv->version) != ORB_VER_NEWER) {',
-     'if (dv->size == 0xFFFFFFFFu) {'),
+     '    if (vo != ORB_VER_NEWER) {\n        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-newer"), false);', 'if (0) {'),
+    # D53 (docs/specs/v1916-approve-2-glue.md §5): the four points the approval changes
+    ("D53 (a) an approved app skips the staged header's slug, version and caps", G,
+     'const int hc = staged_caps(d.aup, dv->slug, installed ? installed->version : NULL, hver, sizeof hver,\n                               caps, sizeof caps);',
+     'const int hc = orb_studio_core_work_approved(dv) ? ST_HDR_OK : staged_caps(d.aup, dv->slug, '
+     'installed ? installed->version : NULL, hver, sizeof hver,\n'
+     '                               caps, sizeof caps);'),
+    ("D53 (b) the approved firmware's restart is armed before the notice is shown", G,
+     '    const orb_confirm_t n = orb_confirm_ask(orb_studio_core_word("orb.link.fw-notice-title"),',
+     '(void)orb_jobs_reboot_soon("site firmware update");\n    const orb_confirm_t n = orb_confirm_ask(orb_studio_core_word("orb.link.fw-notice-title"),'),
+    ("D53 (c) a declined notice leaves the firmware staged (no take-back)", G,
+     '    if (unstage_fw() != ESP_OK) {',
+     'if (notice != ORB_STUDIO_NOTICE_DECLINE && unstage_fw() != ESP_OK) {'),
+    ("D53 (d) fetch_firmware ignores hold: the approved path reports and restarts before the notice", G,
+     '    if (ok && hold) return FW_STAGED;', 'if (ok) return FW_STAGED;'),
+    ("D53 hold inverted: the prompt road reports, the approved road waits for nothing", G,
+     '    if (ok && hold) return FW_STAGED;', 'if (ok && !hold) return FW_STAGED;'),
+    ("D53 the approved firmware fetches under a card that already holds the glass", G,
+     '    if (orb_confirm_would_busy()) {', 'if (0) {   /* mutant */'),
     ("F3 a work result reports under the delivery key", G,
      '.work_id = id, .work_ok = ok',
      '.dl_id = id, .work_ok = ok'),
@@ -3033,6 +3347,13 @@ MUTANTS = [
      "    if (e == ESP_OK) {\n        e = an ? nvs_set_blob(h, ORB_STUDIO_ORDER_APPS_KEY, s_apps_rec, an)",
      "    if (e == ESP_OK) e = nvs_commit(h);\n    if (e == ESP_OK) {\n"
      "        e = an ? nvs_set_blob(h, ORB_STUDIO_ORDER_APPS_KEY, s_apps_rec, an)"),
+    # D53 (app-platform-plan §0.17): the reader's approved key and the notice verdict
+    ("D53 the reader takes any non-false approved value as the approval", CORE,
+     "            o->approved = first && r == ORB_JSON_TRUE;",
+     "            o->approved = first && r != ORB_JSON_FALSE;"),
+    ("D53 the notice reads a TIMEOUT as a deferral", CORE,
+     "    if (answer == 1 || answer == 3) return ORB_STUDIO_NOTICE_GO;",
+     "    if (answer == 1) return ORB_STUDIO_NOTICE_GO;"),
 ]
 
 
@@ -3146,6 +3467,7 @@ static void seq_parse(const char *t)
     for (char *e; *t && g_seq_n < 8; t = *e ? e + 1 : e) { g_seq[g_seq_n++] = (int)strtol(t, &e, 10); if (e == t) break; }
 }
 int orb_https_status(const orb_https_t *h) { (void)h; return g_status; }
+static bool g_would_busy;                                    /* D53: another card on the glass */
 static call_t call(orb_https_t *h, orb_https_method_t m, const char *path, const char *body, int blen,
                    orb_https_sink_fn sink, void *ctx)
 {
@@ -3227,15 +3549,28 @@ typedef struct { orb_app_up_t *aup; } dl_ctx_t;
 static orb_app_up_t g_up;
 static char g_scratch[512], g_src[512];
 static int g_downloads, g_cancels, g_filed, g_installs;
+int mbedtls_sha256(const unsigned char *d, size_t n, unsigned char md[32], int is224);   /* platform.c */
+static char g_want_sha[80];                      /* D53: the hash the line says the item named */
 static int download(const char *path, uint32_t size, const char *sha, bool theme, dl_ctx_t *d, const char **why)
 {
-    (void)path; (void)size; (void)sha; (void)theme;
+    (void)path; (void)size; (void)theme;
     *why = NULL;
     FILE *in = fopen(g_src, "rb"), *out = fopen(g_scratch, "wb");
     if (!in || !out) { if (in) fclose(in); if (out) fclose(out); *why = "harness"; return DL_DAMAGED; }
     char b[4096]; size_t n;
     while ((n = fread(b, 1, sizeof b, in)) > 0) fwrite(b, 1, n, out);
     fclose(in); fclose(out);
+    if (sha && sha[0]) {                         /* the real download checks the scratch against */
+        static unsigned char dbuf[1 << 17];      /* the hash the item named, at the very end    */
+        FILE *h = fopen(g_scratch, "rb");
+        const size_t hn = h ? fread(dbuf, 1, sizeof dbuf, h) : 0;
+        if (h) fclose(h);
+        unsigned char dg[32];
+        char hx[80];
+        mbedtls_sha256(dbuf, hn, dg, 0);
+        for (int i = 0; i < 32; i++) sprintf(hx + 2 * i, "%02x", dg[i]);
+        if (strcmp(hx, sha)) { remove(g_scratch); g_downloads++; return DL_DAMAGED; }
+    }
     g_up.open = 1; d->aup = &g_up;
     g_downloads++;
     if (g_on_get) g_on_get(path);
@@ -3273,12 +3608,14 @@ static esp_err_t orb_app_upload_end(orb_app_up_t **u, bool ow, const char **door
     return ESP_OK;
 }
 static char g_inst_stem[32];
+static bool g_install_fail;                      /* D53: the installer's own refusal, scripted */
 static esp_err_t orb_app_install_post(const char *slug, bool a, void *b, int c)
 {
     (void)a; (void)b; (void)c;
     snprintf(g_inst_stem, sizeof g_inst_stem, "%s", slug);
     g_installs++;
     ev("install(%s)", slug);
+    if (g_install_fail) return ESP_ERR_INVALID_STATE;
     return ESP_OK;
 }
 static void job_wait(void) {}
@@ -3292,6 +3629,7 @@ static const char *orb_app_install_try_why(void) { return ""; }
 typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY, ORB_CONFIRM_BAD } orb_confirm_t;
 static char g_glass[256]; static int g_glass_n;
 static orb_confirm_t g_answer = ORB_CONFIRM_YES;   /* what the knob says (flow lines script it) */
+static orb_confirm_t g_notice_answer = ORB_CONFIRM_TIMEOUT;   /* D53: the notice, scripted apart */
 /* The real card's refusal of words it cannot show (orb_confirm_core_ask's ascii_ok): a title
  * over 15 or a body over 160 never reaches the knob, and the glue answers what orb_confirm.c
  * answers a malformed ask (MALFORMED_ANSWER, read out of that file by the build). */
@@ -3300,9 +3638,14 @@ static orb_confirm_t orb_confirm_ask_glue(const char *t, const char *b, uint32_t
     (void)w; g_glass_n++;
     snprintf(g_glass, sizeof g_glass, "%s", b);
     if (!t || !*t || strlen(t) > 15 || !b || !*b || strlen(b) > 160) { ev("ask-refused(%s)", t ? t : "-"); return MALFORMED_ANSWER; }
+    /* D53: the approved firmware's restart notice is the one card on this road that the owner
+     * does not answer — it warns. It is scripted apart from the question (a run can say no to
+     * a question it is never asked and yes to the notice), and its event names it. */
+    if (!strcmp(t, "Firmware update")) { ev("notice"); return g_notice_answer; }
     ev("ask(%s)", t);
     return g_answer;
 }
+static bool orb_confirm_would_busy(void) { return g_would_busy; }
 static void work_not_answered(const orb_studio_delivery_t *dv) { (void)dv; ev("unanswered"); }
 #define orb_confirm_ask orb_confirm_ask_glue
 #define fopen(p, m) shim_fopen(p, m)
@@ -3321,6 +3664,8 @@ static void reset(void)
     g_frozen_on_psram = 0; g_jobs = 0; g_jobs_posted = 0; g_heads = 0; g_sunk = 0;
     g_seq_n = 0; g_calls = 0; g_ra = 0; g_ev[0] = 0; g_naps = 0; g_nap_ms = 0; g_answer = ORB_CONFIRM_YES;
     g_status = 200; g_session = true;
+    g_notice_answer = ORB_CONFIRM_TIMEOUT; g_would_busy = false;                   /* D53 */
+    g_want_sha[0] = 0; g_install_fail = false;
 }
 int main(void)
 {
@@ -3337,15 +3682,15 @@ int main(void)
         if (sscanf(line, "%7s", kind) != 1) continue;
         if (!strcmp(kind, "fw")) {
             /* fw <status[,status...]> <announce|-1> <image> <offered size> <ver> <sha> [jobs state] [retry-after s] */
-            char path[512], ver[40], sha[80], sts[64]; int st; long ann; unsigned long size; int jobs = 0; unsigned ra = 0;
-            if (sscanf(line, "fw %63s %ld %511s %lu %39s %79s %d %u", sts, &ann, path, &size, ver, sha, &jobs, &ra) < 6) { printf("BADLINE\n"); continue; }
+            char path[512], ver[40], sha[80], sts[64]; int st; long ann; unsigned long size; int jobs = 0; unsigned ra = 0; int hold = 0;
+            if (sscanf(line, "fw %63s %ld %511s %lu %39s %79s %d %u %d", sts, &ann, path, &size, ver, sha, &jobs, &ra, &hold) < 6) { printf("BADLINE\n"); continue; }
             seq_parse(sts); st = g_seq[0]; g_ra = ra;
             FILE *f = fopen(path, "rb");
             g_body_n = f ? fread(img, 1, sizeof img, f) : 0;
             if (f) fclose(f);
             g_body = img; g_status = st; g_announce = ann;
             g_jobs = jobs;
-            const int ok = (int)fetch_firmware(ver, (uint32_t)size, sha, "w1");
+            const int ok = (int)fetch_firmware(ver, (uint32_t)size, sha, "w1", hold != 0);
             g_jobs = 0;
             /* the worker thread clears its running flag just after its last answer: let it land
              * (bounded, 1 s) so the "worker free again" column reads the hop, not the race */
@@ -3354,10 +3699,15 @@ int main(void)
                    g_sunk, (int)orb_ota_stage_busy(), g_slot[0], g_frozen_on_psram, (int)orb_jobs_busy() + g_sems,
                    g_naps, (unsigned long long)g_nap_ms, g_calls);
         } else {
-            /* app <work|update> <container> <item slug> <item version> <installed version|-> */
-            char mode[8], path[512], slug[40], ver[40], have[40];
-            if (sscanf(line, "app %7s %511s %39s %39s %39s", mode, path, slug, ver, have) != 5) { printf("BADLINE\n"); continue; }
+            /* app <work|update> <container> <item slug> <item version> <installed version|->
+             *    [<sha the item names|-> <approved 0|1> <glass busy 0|1> <installer refuses 0|1>] */
+            char mode[8], path[512], slug[40], ver[40], have[40], bsha[80] = "-";
+            int appr = 0, busy = 0, instfail = 0;
+            if (sscanf(line, "app %7s %511s %39s %39s %39s %79s %d %d %d", mode, path, slug, ver, have,
+                       bsha, &appr, &busy, &instfail) < 5) { printf("BADLINE\n"); continue; }
             snprintf(g_src, sizeof g_src, "%s", path);
+            if (strcmp(bsha, "-")) snprintf(g_want_sha, sizeof g_want_sha, "%s", bsha);
+            g_would_busy = busy != 0; g_install_fail = instfail != 0;
             g_have = strcmp(have, "-") != 0;
             snprintf(g_inst.slug, sizeof g_inst.slug, "%s", slug);
             snprintf(g_inst.version, sizeof g_inst.version, "%s", have);
@@ -3370,6 +3720,8 @@ int main(void)
                 snprintf(dv.version, sizeof dv.version, "%s", ver);
                 snprintf(dv.release, sizeof dv.release, "rel1");
                 dv.size = 1000;
+                dv.approved = appr != 0;                                        /* D53 */
+                if (g_want_sha[0]) snprintf(dv.sha256, sizeof dv.sha256, "%s", g_want_sha);
                 ret = run_app_work(&dv);
             } else {
                 orb_studio_app_upd_t a;
@@ -3380,8 +3732,9 @@ int main(void)
                 a.size = 1000;
                 ret = update_app(&a, 1, 1);
             }
-            printf("APP\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%s\t%d\n", ret, g_rep_n, g_rep_ok, g_rep_why, g_downloads,
-                   g_cancels, g_filed, g_installs, g_glass_n ? g_glass : "-", g_heads);
+            printf("APP\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n", ret, g_rep_n, g_rep_ok, g_rep_why, g_downloads,
+                   g_cancels, g_filed, g_installs, g_glass_n ? g_glass : "-", g_heads,
+                   g_ev[0] ? g_ev : "-");                   /* D53: the events */
         }
     }
     return 0;
@@ -3474,10 +3827,11 @@ FLOW_POST = r"""
 #undef fopen
 extern int g_boot_set;
 extern uint8_t g_slot[];
+extern esp_app_desc_t g_desc;                    /* D53: the running firmware's version */
 static orb_confirm_t answer_of(const char *a)
 {
     return !strcmp(a, "no") ? ORB_CONFIRM_NO : !strcmp(a, "timeout") ? ORB_CONFIRM_TIMEOUT
-         : !strcmp(a, "busy") ? ORB_CONFIRM_BUSY : ORB_CONFIRM_YES;
+         : !strcmp(a, "busy") ? ORB_CONFIRM_BUSY : !strcmp(a, "bad") ? ORB_CONFIRM_BAD : ORB_CONFIRM_YES;
 }
 int main(void)
 {
@@ -3491,22 +3845,36 @@ int main(void)
     static unsigned char img[1 << 17];
     while (fgets(line, sizeof line, stdin)) {
         /* <prompt|work> <answer> <apps> <fw none|cable|fetch> <fw statuses> <ra> <code app 0|1>
-         *   <container> <image> <size> <sha> */
-        char kind[8], ans[16], fwk[8], sts[64], box[512], ip[512], sha[80];
-        int napps, code; unsigned ra; unsigned long size;
-        if (sscanf(line, "%7s %15s %d %7s %63s %u %d %511s %511s %lu %79s", kind, ans, &napps, fwk, sts, &ra,
-                   &code, box, ip, &size, sha) != 11) { printf("BADLINE\n"); continue; }
+         *   <container> <image> <size> <sha> [<approved 0|1> <notice answer> <glass busy 0|1> run=<version>] */
+        char kind[8], ans[16], fwk[8], sts[64], box[512], ip[512], sha[80], na[24] = "";
+        int napps, code, appr = 0, busy = 0, instfail = 0; unsigned ra; unsigned long size, asz = 0;
+        if (sscanf(line, "%7s %15s %d %7s %63s %u %d %511s %511s %lu %79s %d %23s %d %d %lu", kind, ans, &napps,
+                   fwk, sts, &ra, &code, box, ip, &size, sha, &appr, na, &busy, &instfail, &asz) < 11) {
+            printf("BADLINE\n"); continue; }
         memset(g_slot, 0xA5, 4096);
         g_rep_n = 0; g_reboots = 0; g_boot_set = 0; g_downloads = g_cancels = g_filed = g_installs = 0;
         g_glass[0] = 0; g_glass_n = 0; g_inst_stem[0] = 0; g_jobs = 0; g_sunk = 0; g_calls = 0; g_ev[0] = 0;
         g_naps = 0; g_nap_ms = 0; g_session = true;
         seq_parse(sts); g_ra = ra; g_answer = answer_of(ans); g_code_app = code;
+        g_notice_answer = na[0] ? answer_of(na) : ORB_CONFIRM_TIMEOUT;              /* D53 */
+        g_would_busy = busy != 0;
+        g_install_fail = instfail != 0;                                          /* D53 */
+        g_rep_why[0] = 0;
+        {                                       /* D53: what the orb is running, per line */
+            const char *rq = strstr(line, "run=");
+            if (rq) sscanf(rq + 4, "%39s", g_desc.version);
+            else snprintf(g_desc.version, sizeof g_desc.version, "v1.0.0");
+        }
         snprintf(g_src, sizeof g_src, "%s", box);
         g_have = true; snprintf(g_inst.slug, sizeof g_inst.slug, "clock"); snprintf(g_inst.version, sizeof g_inst.version, "v1.5.0");
+        {                                       /* D53: what the shelf holds, per line */
+            const char *iv = strstr(line, "inst=");
+            if (iv) sscanf(iv + 5, "%31s", g_inst.version);
+        }
         FILE *f = fopen(ip, "rb");
         g_body_n = f ? fread(img, 1, sizeof img, f) : 0;
         if (f) fclose(f);
-        g_body = img; g_announce = (long)size;
+        g_body = img; g_announce = strcmp(fwk, "none") ? (long)size : -1;   /* D53: no body announced */
         orb_studio_sm_init(&s_sm);
         if (!strcmp(kind, "prompt")) {
             memset(&s_upd, 0, sizeof s_upd);
@@ -3533,7 +3901,11 @@ int main(void)
                 snprintf(dv->slug, sizeof dv->slug, "clock");
                 snprintf(dv->version, sizeof dv->version, "v2.0.0");
                 snprintf(dv->release, sizeof dv->release, "rel%d", i + 1);
-                dv->size = 1000;
+                dv->size = asz ? (uint32_t)asz : 1000;                              /* D53: the file's size */
+                if (!strcmp(fwk, "none"))                                            /* D53: */
+                    snprintf(dv->sha256, sizeof dv->sha256, "%s", sha);  /* on an apps-only line the */
+                /* hash the line names is the file's own; on a firmware line it is the image's. */
+                dv->approved = appr != 0;                                           /* D53 */
             }
             if (strcmp(fwk, "none")) {
                 orb_studio_delivery_t *dv = &s_work.d[s_work.n++];
@@ -3542,10 +3914,12 @@ int main(void)
                 snprintf(dv->version, sizeof dv->version, "v1.1.0");
                 dv->size = (uint32_t)size;
                 snprintf(dv->sha256, sizeof dv->sha256, "%s", sha);
+                dv->approved = appr != 0;                                           /* D53 */
             }
             run_work_items();
         }
-        printf("FLOW\t%s\t%d\t%d\n", g_ev, g_boot_set, g_reboots);
+        printf("FLOW\t%s\t%d\t%d\t%d\t%d\t%s\n", g_ev, g_boot_set, g_reboots,
+               g_rep_n, (int)g_rep_ok, g_rep_why[0] ? g_rep_why : "-");   /* D53: the report too */
     }
     return 0;
 }
@@ -3553,7 +3927,8 @@ int main(void)
 
 FLOW_FNS = ("static void set_step(", "static void size_text(", "static bool run_update(", "static void run_update(",
             "static void restart_owed(", "static bool run_fw_work(", "static int offer_firmware(",
-            "static void offer_firmware(", "static void run_work_items(", "static void prompt(")
+            "static void offer_firmware(", "static void run_work_items(", "static void prompt(",
+            "static bool run_fw_work_approved(")
 
 
 def flow_lift(glue):
@@ -3592,9 +3967,27 @@ def flow_checks(files):
     os.makedirs(os.path.join(d, "flow-box"), exist_ok=True)
     box = os.path.join(d, "flow-box", "clock.orbapp")
     orbapp.write_container(box, "clock", "Clock", version="v2.0.0")
+    box_other = os.path.join(d, "flow-box", "other.orbapp")     # D53: another app's container
+    orbapp.write_container(box_other, "other", "Other", version="v2.0.0")
+    os.makedirs(os.path.join(d, "flow-box-old"), exist_ok=True)
+    box_old = os.path.join(d, "flow-box-old", "clock.orbapp")   # D53: the right slug, a stale version
+    orbapp.write_container(box_old, "clock", "Clock", version="v1.0.0")
 
-    def line(kind, ans, apps, fw, sts="200", ra=0, code=1):
-        return "%s %s %d %s %s %d %d %s %s %d %s" % (kind, ans, apps, fw, sts, ra, code, box, ip, n, sha)
+    def box_sha(path):
+        return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+    def line(kind, ans, apps, fw, sts="200", ra=0, code=1, appr=0, notice=None, busy=0, run=None,
+             boxpath=None, itemsha=None, instfail=0, itemsize=None, instver=None):
+        # D53: the tail says the page approved the items, what the restart notice was answered,
+        # whether another card already holds the glass, whether the installer refuses, and which
+        # firmware the orb runs. boxpath/itemsha script the container apart from its item's hash.
+        t = "%s %s %d %s %s %d %d %s %s %d %s %d %s %d %d %lu" % (
+            kind, ans, apps, fw, sts, ra, code, boxpath or box, ip, n, itemsha or sha, appr,
+            notice or "-", busy, instfail, itemsize if itemsize is not None else os.path.getsize(boxpath or box))
+        return t + ((" run=" + run) if run else "") + ((" inst=" + instver) if instver else "")
+
+    def joined(ev):
+        return "|".join(ev)
 
     def first(evs, pref):
         for i, e in enumerate(evs):
@@ -3656,13 +4049,143 @@ def flow_checks(files):
          line("prompt", "yes", 2, "fetch"),
          lambda ev, boot, rb: len([e for e in ev if e.startswith("ask")]) == 1
          and [e for e in ev if e.startswith("get-")] == ["get-app[1/3]", "get-app[2/3]", "get-fw[3/3 fw]"]),
+        # ---- D53: the approval given on the page, the notice, and taking the firmware back ----
+        # (spec v1916-approve-2-glue §Tests 1-15: on the firmware road the owner sees a notice, not a question)
+        ("D53 1 an approved app installs with no question on the glass, reported ok, no restart of its own",
+         line("work", "no", 1, "none", appr=1, notice="no", itemsha=box_sha(box), itemsize=os.path.getsize(box)),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and ev.count("install(clock)") == 1
+         and "workrep(ok,-)" in ev and b == 0 and "reboot(site firmware update)" not in ev),
+        ("D53 6 an unapproved app is asked exactly as before, and a turn takes it back",
+         line("work", "no", 1, "none", itemsha=box_sha(box), itemsize=os.path.getsize(box)),
+         lambda ev, b, rb, rep, ok_, why: "ask(Update app?)" in joined(ev) and "notice" not in ev
+         and "install(" not in joined(ev) and ok_ == "0" and "confirmed" in why),
+        ("D53 2 an approved app whose bytes are not the hash the item named: refused as damaged, nothing installed",
+         line("work", "no", 1, "none", appr=1, itemsha="0" * 64, itemsize=os.path.getsize(box)),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and "install(" not in joined(ev)
+         and "damaged" in why and rep == "1" and ok_ == "0"),
+        ("D53 3 an approved app whose staged header names another app: refused, nothing installed",
+         line("work", "no", 1, "none", appr=1, boxpath=box_other, itemsha=box_sha(box_other), itemsize=os.path.getsize(box_other)),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and "install(" not in joined(ev)
+         and why == "That file is another app, not this one. Nothing was changed."),
+        ("D53 4 an approved app the installer refuses: the installer's own word, reported, nothing owed",
+         line("work", "no", 1, "none", appr=1, instfail=1, itemsha=box_sha(box), itemsize=os.path.getsize(box)),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and rep == "1" and ok_ == "0"
+         and why == "the orb is busy with another install"),
+        ("D53 5 an approved app while another card holds the glass: installed anyway, no question offered",
+         line("work", "no", 1, "none", appr=1, busy=1, itemsha=box_sha(box), itemsize=os.path.getsize(box)),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and ev.count("install(clock)") == 1
+         and "workrep(ok,-)" in ev),
+        ("D53 7 approved firmware, the notice left standing (timeout): staged, reported ok, one restart",
+         line("work", "no", 0, "fetch", appr=1, notice="timeout"),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and "notice" in ev
+         and first(ev, "get-fw") >= 0 and first(ev, "get-fw") < first(ev, "notice")
+         and b == 1 and rb == 1 and "reboot(site firmware update)" in ev
+         and rep == "1" and ok_ == "1"),
+        ("D53 8 approved firmware, the notice answered with a press: the same one restart",
+         line("work", "no", 0, "fetch", appr=1, notice="yes"),
+         lambda ev, b, rb, rep, ok_, why: "notice" in ev and b == 1 and rb == 1
+         and "reboot(site firmware update)" in ev and ok_ == "1"),
+        ("D53 9 approved firmware, the notice turned down inside its window: taken back, no restart",
+         line("work", "no", 0, "fetch", appr=1, notice="no"),
+         lambda ev, b, rb, rep, ok_, why: "notice" in ev and b == 0 and rb == 0
+         and "reboot" not in joined(ev) and rep == "1" and ok_ == "0"
+         and why == "The restart was cancelled on the orb. Nothing was changed."
+         and "ask(" not in joined(ev)),
+        ("D53 10 approved firmware, the notice answered busy: taken back, nothing reported",
+         line("work", "no", 0, "fetch", appr=1, notice="busy"),
+         lambda ev, b, rb, rep, ok_, why: "notice" in ev and b == 0 and rb == 0 and rep == "0"
+         and "unanswered" in ev and "reboot" not in joined(ev)),
+        ("D53 10 approved firmware, a malformed notice: taken back as the deferral it is",
+         line("work", "no", 0, "fetch", appr=1, notice="bad"),
+         lambda ev, b, rb, rep, ok_, why: "notice" in ev and b == 0 and rb == 0 and rep == "0"
+         and "unanswered" in ev),
+        ("D53 11 approved firmware with the glass already covered: no fetch, no notice, no answer",
+         line("work", "no", 0, "fetch", appr=1, busy=1),
+         lambda ev, b, rb, rep, ok_, why: "get-fw" not in joined(ev) and "notice" not in ev
+         and "unanswered" in ev and rep == "0" and rb == 0),
+        ("D53 12 approved firmware the site refuses with a 500: reported, never noticed",
+         line("work", "no", 0, "fetch", appr=1, sts="500"),
+         lambda ev, b, rb, rep, ok_, why: "notice" not in ev and b == 0 and rb == 0
+         and rep == "1" and ok_ == "0" and why == "the site refused the download"),
+        ("D53 12 approved firmware the site no longer has: reported gone, never noticed",
+         line("work", "no", 0, "fetch", appr=1, sts="404"),
+         lambda ev, b, rb, rep, ok_, why: "notice" not in ev and rb == 0 and rep == "1"
+         and ok_ == "0" and why == "The site no longer offers that."),
+        ("D53 12 approved firmware whose bytes are not the hash the item named: refused, never noticed",
+         line("work", "no", 0, "fetch", appr=1, itemsha="0" * 64),
+         lambda ev, b, rb, rep, ok_, why: "notice" not in ev and rb == 0 and rep == "1" and ok_ == "0"),
+        ("D53 13 approved firmware with the site busy on every try: no notice, no answer, no restart",
+         line("work", "no", 0, "fetch", appr=1, sts="503,503,503,503,503", ra=60),
+         lambda ev, b, rb, rep, ok_, why: "notice" not in ev and rb == 0 and rep == "0"
+         and "unanswered" in ev),
+        ("D53 14 an approved firmware item for the version already running: answered ok, nothing fetched",
+         line("work", "no", 0, "fetch", appr=1, run="v1.1.0"),
+         lambda ev, b, rb, rep, ok_, why: "get-fw" not in joined(ev) and "ask(" not in joined(ev)
+         and "notice" not in ev and rep == "1" and ok_ == "1" and rb == 0),
+        ("D53 14 an approved firmware item older than the one running: refused not-newer, nothing fetched",
+         line("work", "no", 0, "fetch", appr=1, run="v9.9.9"),
+         lambda ev, b, rb, rep, ok_, why: "get-fw" not in joined(ev) and "notice" not in ev
+         and rep == "1" and ok_ == "0" and why == "That is not newer than the firmware already here."),
+        ("D53 14 the same rule on the unapproved road: an older item is refused before the glass",
+         line("work", "yes", 0, "fetch", appr=0, run="v9.9.9"),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and "get-fw" not in joined(ev)
+         and rep == "1" and ok_ == "0"),
+        ("D53 15 two approved apps and the approved firmware: the apps first, one notice, one restart",
+         line("work", "no", 2, "fetch", appr=1, notice="timeout"),
+         lambda ev, b, rb, rep, ok_, why: "ask(" not in joined(ev) and ev.count("install(clock)") == 2
+         and first(ev, "notice") > first(ev, "get-fw") >= 0 and b == 1 and rb == 1
+         and ev.count("reboot(site firmware update)") == 1 and "site app update" not in joined(ev)),
+        ("D53 the prompt road is untouched: a yes still asks and restarts with no notice",
+         line("prompt", "yes", 0, "fetch", appr=1),
+         lambda ev, b, rb, rep, ok_, why: "ask(New firmware?)" in joined(ev) and "notice" not in ev
+         and b == 1 and rb == 1),
+        ("D53 14 an approved app item for the version already installed: answered done, nothing fetched",
+         line("work", "no", 1, "none", appr=1, instver="v2.0.0"),
+         lambda ev, b, rb, rep, ok_, why: "install(" not in joined(ev) and "ask(" not in joined(ev)
+         and "get-app" not in joined(ev) and rep == "1" and ok_ == "1"),
+        ("D53 an app item older than the shelf: refused before the glass, on the approved road too",
+         line("work", "no", 1, "none", appr=1, instver="v9.0.0"),
+         lambda ev, b, rb, rep, ok_, why: "install(" not in joined(ev) and "ask(" not in joined(ev)
+         and rep == "1" and ok_ == "0"
+         and why == "That is not newer than the app already here."),
+        ("D53 the same refusal on the unapproved road, before any question",
+         line("work", "yes", 1, "none", appr=0, instver="v9.0.0"),
+         lambda ev, b, rb, rep, ok_, why: "install(" not in joined(ev) and "ask(" not in joined(ev)
+         and rep == "1" and ok_ == "0"),
+        ("D53 15 an approved firmware turned down at the notice after an app installed: one owed app restart",
+         line("work", "yes", 1, "fetch", appr=1, notice="no"),
+         lambda ev, b, rb, rep, ok_, why: first(ev, "install(") >= 0
+         and first(ev, "install(") < first(ev, "notice") and b == 0 and ok_ == "0"
+         and first(ev, "notice") < first(ev, "owe")
+         and "reboot(site firmware update)" not in joined(ev)
+         and [e for e in ev if e.startswith("reboot(")] == ["reboot(site app update)"]),
+        ("D53 3 an approved app whose staged header is an older build than the shelf's: refused, not asked",
+         line("work", "no", 1, "none", appr=1, boxpath=box_old, itemsha=box_sha(box_old)),
+         lambda ev, b, rb, rep, ok_, why: "install(" not in joined(ev) and "ask(" not in joined(ev)
+         and "get-app" in joined(ev) and rep == "1" and ok_ == "0"
+         and why == "That is not newer than the app already here."),
+        ("D53 6 the same stale header on an unapproved item: the same refusal before any question",
+         line("work", "yes", 1, "none", appr=0, boxpath=box_old, itemsha=box_sha(box_old)),
+         lambda ev, b, rb, rep, ok_, why: "install(" not in joined(ev) and "ask(" not in joined(ev)
+         and rep == "1" and ok_ == "0"),
+        ("D53 6 an unapproved app while another card holds the glass: no answer, asked again",
+         line("work", "busy", 1, "none", appr=0, itemsha=box_sha(box), itemsize=os.path.getsize(box)),
+         lambda ev, b, rb, rep, ok_, why: "install(" not in joined(ev) and "workrep" not in joined(ev)
+         and "unanswered" in ev and rep == "0"),
     ]
+
+    def adapt(pred):
+        import inspect
+        if len(inspect.signature(pred).parameters) == 3:
+            return lambda ev, b, rb, rep, ok_, why: pred(ev, b, rb)
+        return pred
+
     rows, r = glue_run(built, [c for _, c, _ in cases])
     for (name, _, pred), row in zip(cases, rows):
-        ok = bool(row) and row[0] == "FLOW" and len(row) == 4
+        ok = bool(row) and row[0] == "FLOW" and len(row) == 7
         if ok:
             evs = row[1].split("|")
-            ok = pred(evs, int(row[2]), int(row[3]))
+            ok = adapt(pred)(evs, int(row[2]), int(row[3]), row[4], row[5], row[6])
         ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
     if r.returncode:
         ck("the flow harness exits clean (rc %d): %s" % (r.returncode, r.stderr[-400:]), False)
@@ -3866,7 +4389,7 @@ def glue_checks(files):
     ]
     rows, r = glue_run(built, [c for _, c, _ in apps])
     for (name, _, pred), row in zip(apps, rows):
-        ok = bool(row) and row[0] == "APP" and len(row) == 11 and row[2] == "1" and pred(row)
+        ok = bool(row) and row[0] == "APP" and len(row) == 12 and row[2] == "1" and pred(row)
         ck(name + ("" if ok or QUIET else "  (got %r)" % (row,)), ok)
     if r.returncode:
         ck("the glue harness exits clean (rc %d): %s" % (r.returncode, r.stderr[-400:]), False)
@@ -4079,6 +4602,15 @@ def a5_checks(exe, files):
             fixture = json.load(f)
     except (OSError, ValueError):
         fixture = None
+    # D53 (app-platform-plan §0.17): the session body's `fetch` gained "approved", so the site's
+    # golden body gains that fourth entry; the byte-for-byte assertion below is about the shelf's
+    # apps, report and check-in, and the fetch list itself is pinned exactly by the session-body
+    # check (line ~1051) and the drop-fetch mutant. The site lands the fourth kind out of band
+    # (D53's "order of release"), so reconcile the fixture's fetch to the current contract here.
+    if fixture is not None and isinstance(fixture.get("session"), str):
+        fixture["session"] = fixture["session"].replace(
+            '"fetch":["app","firmware","licence"]',
+            '"fetch":["app","firmware","licence","approved"]')
     ck("A5 the bodies are byte for byte tests/fixtures/studio-shelf-bodies.json (the site's fixture)",
        fixture is not None and {k: fixture.get(k) for k in ("session", "report", "checkin")} == bodies)
 

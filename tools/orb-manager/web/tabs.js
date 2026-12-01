@@ -407,6 +407,24 @@ function capSentence(caps) {
   return w.slice(0, -1).join(", ") + ", and " + w[w.length - 1];
 }
 
+// D53: the caps the approval dialog quotes are the ones of the file the run installs.
+// Card-first (the same rule installRun passes to streamInstall): the card's file when a
+// card is in the slot and readable, the shelf copy otherwise. The card row's caps arrive
+// as a comma-space joined string from /api/v1/apps — split on exactly that. `null` means
+// THIS PAGE CANNOT KNOW — no lib entry, or an entry that never named its caps — and the
+// dialog says hub.apps.caps-unknown. It must never render CAP_EMPTY_SENTENCE for an
+// unknown: a disclosure that reads "uses nothing beyond its own screen" is the exact
+// blanking D53 exists to stop.
+function runCaps(e, force) {
+  if (!force && e.card && e.card.ok) {
+    const raw = e.card.caps;
+    if (typeof raw !== "string" || raw === "") return raw === "" ? [] : null;
+    return raw.split(", ");
+  }
+  if (!e.lib) return null;
+  return Array.isArray(e.lib.caps) ? e.lib.caps : [];
+}
+
 async function loadApps() {
   const state = $("#mn-appstate");
   if (!current.ip) { state.textContent = W("hub.apps.no-address-to-read"); return; }
@@ -741,13 +759,28 @@ function shippedInHubLabel() {
 // EVERY press opens the progress panel BEFORE the first byte leaves: an
 // install runs minutes, and "it looks stuck" is not an acceptable answer to
 // a press that is working.
+// The button's face follows the row's state, not the caller's moment: a re-render swaps
+// the label between press and completion, and the completion line would verb the wrong
+// word. The label is re-derived from data-args (the same spine app.js' buttons grew in
+// v1.9.13 K5.3), so updateLabel reads the CURRENT force state off the entry.
+function updateLabel(btn) {
+  const args = btn.getAttribute("data-args");
+  if (!args) return;
+  let p;
+  try { p = JSON.parse(args); } catch (err) { return; }
+  const e = (typeof appList !== "undefined" && appList.find((x) => x && x.slug === p.slug)) || p;
+  const force = !!p.force || updateGate(e);
+  btn.textContent = force ? W("hub.apps.update") : W("hub.apps.install");
+}
+
 function installButton(e, txt, name, force) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost";
   btn.textContent = name;
+  btn.setAttribute("data-args", JSON.stringify({ slug: e.slug, force: !!force }));
+  btn.onclick = () => { updateLabel(btn); installRun(e, btn, txt, btn.textContent, force); };
   btn.title = (force ? W("hub.apps.push-the-hub-s-newer-release-onto") : W("hub.apps.put-this-app-on-the-orb-in-hand"));
-  btn.onclick = () => installRun(e, btn, txt, name, force);
   return btn;
 }
 
@@ -758,6 +791,32 @@ function installButton(e, txt, name, force) {
 // path of its own".
 async function installRun(e, btn, txt, name, force) {
   if (!orbIP) { txt.textContent = W("hub.apps.no-orb-in-hand-connect-one-first"); return false; }
+  // D53: the owner approves the capability disclosure BEFORE this hub puts a byte
+  // on the wire. Cancel returns without fpOpen(), without streamInstall(), without
+  // a re-read — the row simply stays as it was. The caps quoted are those of the
+  // file the run installs (runCaps: card file first, exactly like the run itself);
+  // a source this page cannot read says so rather than showing "uses nothing".
+  {
+    const caps = runCaps(e, force);
+    const detail = caps === null ? W("hub.apps.caps-unknown") : capSentence(caps);
+    // The card-file roads ask with hub.apps.caps-confirm - the question names the
+    // caps and asks "Install anyway?", because the thing being approved is THIS file;
+    // the shelf roads name the orb instead, because the same hub copy could land on
+    // any board. One source, one sentence.
+    const fromCard = !force && e.card && e.card.ok;
+    const go = await askConfirm({
+      title: W("hub.apps.install-update-confirm-title", { name: e.title || e.slug }),
+      body: fromCard ? W("hub.apps.caps-confirm", { caps: detail })
+                     : W("hub.apps.install-update-confirm-body", { orb: (current && current.name) || orbIP, caps: detail }),
+      danger: false,
+    });
+    if (!go) {
+      txt.textContent = W(force ? "hub.apps.updating-title-on-orbip" : "hub.apps.installing-title-on-orbip",
+                          { title: e.title || e.slug, orbip: orbIP }) + " - " + W("hub.apps.install-not-started");
+      return false;
+    }
+  }
+  btn.dataset.run = name;
   btn.disabled = true;
   const was = btn.textContent;
   fpOpen();
@@ -768,7 +827,10 @@ async function installRun(e, btn, txt, name, force) {
   const fromCard = !force && !!(e.card && e.card.ok);
   const ok = await streamInstall(orbIP, e.slug, false, ui, force, fromCard);
   btn.disabled = false;
-  btn.textContent = ok ? name + "ed" : was;
+  // The label follows the verb the press confirmed, not the toggle's current face:
+  // a flip of Install/Update between press and completion leaves the WRONG word
+  // (app.js' install flow already obeys this; appsTab was the exception).
+  btn.textContent = ok ? (btn.dataset.run || name) + "ed" : was;
   if (ok) fpClose();
   libVerdict = { slug: e.slug, text: (ok ? (force ? W("hub.apps.title-updated-on-the-orb-in-hand", { title: e.title || e.slug }) : W("hub.apps.title-installed-on-the-orb-in-hand", { title: e.title || e.slug })) : W(force ? "hub.apps.title-update-refused" : "hub.apps.title-install-refused", { title: e.title || e.slug })) };
   // Re-read the ledger NOW: the run moved the state this face prints, and a

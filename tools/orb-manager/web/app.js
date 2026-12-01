@@ -5060,7 +5060,7 @@ function themeLibraryRows(app, deviceRows, state, entries) {
         if (typeof askConfirm === "function" && !await askConfirm({
           title: (newer ? W("hub.editor.update-title", { title: f.title || f.file }) : (unsure ? W("hub.editor.replace-title", { title: f.title || f.file }) : W("hub.editor.install-title", { title: f.title || f.file }))),
           body: (keep ? W("hub.editor.orbname-s-card-gets-the-newer-title", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : (newer ? W("hub.editor.orbname-gets-the-newer-title", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : (unsure ? W("hub.editor.orbname-s-copy-of-title-is-replaced", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) }) : W("hub.editor.orbname-gets-title-themeapptitle", { orbname: orbName, title: f.title || f.file, themeapptitle: themeAppTitle(app) })))),
-          detail: W("hub.editor.no-restart-the-app-changes-its-look"),
+          detail: W("hub.editor.no-restart-the-app-changes-its-look") + " " + W("hub.editor.theme-install-confirm-body", { orb: orbName, caps: (function () { const ta = ((libCache && libCache.apps) || []).find((x) => x.slug === app); if (!ta) return W("hub.apps.caps-unknown"); return Array.isArray(ta.caps) ? capSentence(ta.caps) : capSentence([]); })() }),
           yes: (newer ? W("hub.apps.update") : (unsure ? W("hub.editor.replace") : W("hub.apps.install"))),
         })) return;
         btn.disabled = true;
@@ -5107,7 +5107,7 @@ function themeLibraryRows(app, deviceRows, state, entries) {
           if (a && typeof askConfirm === "function" && await askConfirm({
             title: W("hub.editor.install-atitle-2", { atitle: aTitle }),
             body: W("hub.editor.title-is-on-orbname-s-card-but", { title: f.title || f.file, orbname: orbName, atitle: aTitle }),
-            detail: W("hub.editor.installing-it-puts-atitle-on-the", { atitle: aTitle }),
+            detail: W("hub.editor.installing-it-puts-atitle-on-the", { atitle: aTitle }) + " " + W("hub.editor.app-install-confirm-body", { orb: orbName, caps: a ? (Array.isArray(a.caps) ? capSentence(a.caps) : capSentence([])) : W("hub.apps.caps-unknown") }),
             yes: W("hub.editor.install-atitle", { atitle: aTitle }),
           })) {
             state.textContent = W("hub.editor.installing-atitle-on-themeip", { atitle: aTitle, themeip: themeIP });

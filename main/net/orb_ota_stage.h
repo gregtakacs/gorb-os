@@ -77,6 +77,18 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s);
  * from every state, including after finish. */
 void orb_ota_stage_abort(orb_ota_stage_t *s);
 
+/* Take back a staged-but-unbooted firmware (D53: the owner turned the knob during the
+ * approved item's restart notice). When the next boot is not the running image, point
+ * it back: esp_ota_set_boot_partition(running); when that call fails, erase the first
+ * sector of the boot partition the stage still names, so the bootloader cannot boot it
+ * and falls back to the running image — the same guard every refusal pays. Nothing
+ * staged (boot == running) is ESP_OK with no flash call at all; a partition lookup
+ * that returns NULL is ESP_ERR_INVALID_STATE, as is a stage open on the ladder. The
+ * success path marks the restart record's stage word "unstaged". Runs flash
+ * operations: callers off the jobs worker's internal stack reach it only through
+ * orb_studio.c's flash hop, never directly. */
+esp_err_t orb_ota_stage_unstage(void);
+
 /* True once the ladder has its answer, however it landed: feed() may refuse
  * mid-chunk, and the caller must stop recv-ing and send. */
 bool orb_ota_stage_answered(const orb_ota_stage_t *s);
@@ -103,7 +115,7 @@ bool orb_ota_stage_busy(void);
  * every caller ends with). The formatter is pure, so the host suite runs it without a board. */
 typedef struct {
     bool        site;         /* the Studio download (SITE policy), else the LAN door          */
-    const char *res;          /* "staged", "refused" or "aborted"                             */
+    const char *res;          /* "staged", "refused", "aborted" or "unstaged" (D53)         */
     int         status;       /* the answer's HTTP status, 0 when none was chosen             */
     uint32_t    bytes;        /* body bytes that reached the slot                             */
     uint32_t    ms;           /* begin to release                                             */

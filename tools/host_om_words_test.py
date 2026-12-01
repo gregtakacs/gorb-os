@@ -63,6 +63,10 @@ PIN = {
     "orb.link.seed-removed": "APPNAME was removed from this orb, so the seed left it off",
     "orb.link.seed-newer": "this orb has a newer APPNAME than the seed",
     "orb.link.seed-theme-other-app": "that theme file is for another app; nothing was worn",
+    # D53 (app-platform-plan §0.17): the approved firmware's restart notice and its cancel report
+    "orb.link.fw-notice-title": "Firmware update",
+    "orb.link.fw-notice": "Restarting to update in 10 s. Turn to cancel.",
+    "orb.link.work-cancelled": "The restart was cancelled on the orb. Nothing was changed.",
 }
 
 # Review F6: the sentences a work report (or a firmware fetch) sends the site, moved out of
@@ -105,7 +109,7 @@ def all_checks(core_src, words_obj, glue_src):
     # the other direction for the json: every word of this flow's families is a pinned one
     # (the ota-*, row-* and studio-* entries are other tests' pins)
     fam = ("orb.link.work-", "orb.link.add-app", "orb.link.update-app", "orb.link.firmware",
-           "orb.link.updates-", "orb.link.pill-", "orb.link.seed-")
+           "orb.link.updates-", "orb.link.pill-", "orb.link.seed-", "orb.link.fw-")
     extra = sorted(k for k in words_obj if k.startswith(fam) and k not in PIN)
     say(not extra, "words.en.json holds no unpinned word of this flow%s" % ("" if not extra else " (%s)" % ", ".join(extra)))
     for key, text in sorted(PIN.items()):

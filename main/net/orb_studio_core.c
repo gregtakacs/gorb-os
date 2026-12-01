@@ -436,6 +436,7 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
     unsigned seen = 0;
     bool dup_soft = false;                  /* a non-(id|kind) known key, twice */
     bool lic_seen = false;                   /* M1f: a licence came (kept only once, and good) */
+    bool appr_seen = false;                   /* D53: an approved key came (kept only once, and true) */
     bool soft = false;                       /* a known member off grammar */
     double size_raw = 0;                     /* size checked against the kind's max at the end */
     bool over_raw = false;
@@ -473,6 +474,16 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
             o->has_licence = first && take_b64_long(j, r, o->licence, sizeof o->licence);
             if (!o->has_licence) o->licence[0] = '\0';
             if (!skip_value(j, r)) return false;
+        } else if (key_is(&t, "approved")) {
+            /* D53 (app-platform-plan §0.17): the owner's approval, untrusted input read like the
+             * licence: before the unknown-kind skip and for every kind. Only a lone literal JSON
+             * true counts; a second approved key (whatever either value) or any other value costs
+             * the approval, never the item. A container value is skipped whole. It sets no seen
+             * bit, so it is never a foreign key that breaks a known kind's answer. */
+            const bool first = !appr_seen;
+            appr_seen = true;
+            o->approved = first && r == ORB_JSON_TRUE;
+            if (!skip_value(j, r)) return false;
         } else if ((seen & K_KIND) && o->k == ORB_STUDIO_K_OTHER) {
             if (!skip_value(j, r)) return false;  /* an unknown kind: everything else skipped */
         } else if (key_is(&t, "size")) {          /* a number kept raw, its door named by kind */
@@ -505,6 +516,7 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
     if ((seen & K_ID) == 0 || (seen & K_KIND) == 0) return false;
     if (o->k == ORB_STUDIO_K_OTHER) {             /* kept, never fetched, other keys ignored */
         o->takeable = false;
+        o->approved = false;                     /* D53: an untakeable item is never approved */
         return true;
     }
     /* A known kind: any soft fault, a doubled member, a foreign key or a missing one, is whole-
@@ -529,6 +541,7 @@ static bool read_delivery(orb_json_t *j, int d, uint32_t theme_max, uint32_t app
     o->overwrite = over_raw;
     o->takeable = true;
     if (o->k != ORB_STUDIO_K_APP) { o->has_licence = false; o->licence[0] = '\0'; }
+    if (o->k != ORB_STUDIO_K_APP && o->k != ORB_STUDIO_K_FIRMWARE) o->approved = false;  /* D53: only an app or firmware keeps it */
     return true;
 }
 
@@ -587,6 +600,24 @@ int orb_studio_core_work(const char *body, size_t len, bool over, uint32_t theme
 bad:
     memset(w, 0, sizeof *w);
     return ORB_STUDIO_A_BAD;
+}
+
+/* D53 (app-platform-plan §0.17): the reader already forced `approved` false for every kind
+ * that is not app or firmware, so this reads the field directly; a NULL has no approval. */
+bool orb_studio_core_work_approved(const orb_studio_delivery_t *dv)
+{
+    if (!dv) return false;
+    return dv->approved && (dv->k == ORB_STUDIO_K_APP || dv->k == ORB_STUDIO_K_FIRMWARE);
+}
+
+/* D53: the restart notice's answer, read. `answer` is an orb_confirm_t value as an int: 1 YES
+ * (a press) and 3 TIMEOUT (nobody turned) both let the restart go on; 2 NO (a turn or a long
+ * press) declines it; 4 BUSY and 5 BAD, and every other value, defer it to the next session. */
+int orb_studio_core_notice_verdict(int answer)
+{
+    if (answer == 1 || answer == 3) return ORB_STUDIO_NOTICE_GO;      /* ORB_CONFIRM_YES / _TIMEOUT */
+    if (answer == 2) return ORB_STUDIO_NOTICE_DECLINE;               /* ORB_CONFIRM_NO */
+    return ORB_STUDIO_NOTICE_DEFER;                                  /* BUSY, BAD, or anything else */
 }
 
 /* ---- the session and check-in answers (§3.1, §3.6) -------------------------------------------- */
@@ -965,6 +996,39 @@ static bool read_licences(const char *b, size_t n, orb_studio_updates_t *u)
     return true;
 }
 
+/* D54 (plan §0.18): the answer's `accepts` — the site's list of wire keys it reads. At most 8
+ * entries of 1..32 bytes, each one string; `themeApp` among them says the bodies may name the app
+ * of every theme. Read as a document of its own, exactly like the licences: anything else (not an
+ * array, one entry too many, a non-string, an empty or over-long entry, a nested value, the key
+ * twice) costs the flag alone — the answer stands as if the key had never come. Unknown words are
+ * ignored: a site that accepts other things is not a broken site. */
+#define ORB_STUDIO_ACCEPTS_MAX 8
+#define ORB_STUDIO_ACCEPT_WORD 32
+
+static bool read_accepts(const char *b, size_t n, bool *theme_app)
+{
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, b, n);
+    if (orb_json_next(&j, &t) != ORB_JSON_ARR || t.depth != 0) return false;
+    int items = 0;
+    bool hit = false;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_ARR_END && t.depth == 0) break;
+        if (r != ORB_JSON_STR) return false;          /* a number, a nested value, a bool */
+        if (++items > ORB_STUDIO_ACCEPTS_MAX) return false;
+        if (t.str_trunc) return false;
+        const size_t k = strlen(t.str);
+        if (k < 1 || k > ORB_STUDIO_ACCEPT_WORD) return false;
+        if (!strcmp(t.str, "themeApp")) hit = true;
+    }
+    if (!tail_clean(&j)) return false;
+    *theme_app = hit;
+    return true;
+}
+
 static bool read_orb(orb_json_t *j, char *name, bool *has)
 {
     unsigned seen = 0;
@@ -997,6 +1061,9 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
     bool seed_twice = false;
     const char *lic_at = NULL;
     size_t lic_n = 0;
+    const char *acc_at = NULL;                        /* D54: `accepts`, read alone after */
+    size_t acc_n = 0;
+    bool acc_twice = false;
     memset(u, 0, sizeof *u);
     if (!doc_begin(&j, body, len, over)) goto bad;
     for (;;) {
@@ -1041,6 +1108,18 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
                 lic_at = at;
                 lic_n = (size_t)(j.p - at);
             }
+        } else if (key_is(&t, "accepts")) {  /* D54 (§0.18): the site's wire-key list */
+            /* Skipped whole here and read alone after, like the seed: a broken list drops the
+             * flag, never the answer. A second `accepts` drops both. */
+            if (seen & 128) acc_twice = true;
+            seen |= 128;
+            const char *at = j.p;
+            while (r == ORB_JSON_ARR && at > body && *at != '[') at--;
+            if (!skip_value(&j, r)) goto bad;
+            if (!acc_twice && !acc_at && r == ORB_JSON_ARR && at >= body && *at == '[') {
+                acc_at = at;
+                acc_n = (size_t)(j.p - at);
+            }
         } else if (key_is(&t, "work")) {      /* OM F1 (§3.2): the check-in's work-is-waiting */
             if (!once(&seen, 16) || (r != ORB_JSON_TRUE && r != ORB_JSON_FALSE)) goto bad;
             u->work = r == ORB_JSON_TRUE;
@@ -1072,6 +1151,10 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
         u->has_licences = false;
         u->n_lic = 0;
         memset(u->lic, 0, sizeof u->lic);
+    }
+    if (acc_at && !acc_twice) {
+        bool ta = false;
+        if (read_accepts(acc_at, acc_n, &ta)) u->accepts_theme_app = ta;
     }
     return ORB_STUDIO_A_WORK;
 bad:
@@ -1450,6 +1533,8 @@ static uint32_t clamp_kb(uint32_t kb) { return kb > ORB_STUDIO_FREEKB_MAX ? ORB_
 /* The themes held on the card, in the shape the site's Apps row already shows for apps: the
  * id the site named the theme by, and the serial it carries. One writer for both bodies that
  * carry them - a report's `holds` (§3.5) and, since BF20 (§20), the session's own `themes`.
+ * Since D54 (plan §0.18) an item may name its app too, and only for a site that accepted the
+ * key: without it every byte and the cut point are exactly what they were.
  * Cut from the back to leave `reserve` bytes for the tail: a body too full for the array
  * says so by being short, and the site still learns what it can believe. */
 static void put_themes(wr_t *w, const orb_studio_holds_t *h, size_t reserve)
@@ -1459,13 +1544,21 @@ static void put_themes(wr_t *w, const orb_studio_holds_t *h, size_t reserve)
     for (int i = 0; i < h->n_themes && sent < ORB_STUDIO_THEMES_MAX && !w->bad; i++) {
         const orb_studio_theme_t *t = &h->themes[i];
         if (!orb_studio_theme_id_ok(t->id)) continue;
-        /* {"id":"<64>","serial":4294967295} and the comma between: at most 99 bytes. */
-        if (w->n + 100 + reserve > w->cap) break;
+        /* D54 (§0.18): the app rides only for a site that asked, and only in the slug grammar —
+         * a theme whose app is unknown or odd costs its `app`, never the item. */
+        const bool app = h->theme_app && orb_studio_slug_ok(t->app);
+        /* {"id":"<64>","serial":4294967295} and the comma between: at most 99 bytes, plus
+         * ,"app":"<32>" — 41 more — on the item that carries one. */
+        if (w->n + 100 + (app ? 41 : 0) + reserve > w->cap) break;
         if (sent++) put(w, ",");
         put(w, "{\"id\":");
         put_str(w, t->id);
         put(w, ",\"serial\":");
         putf_u(w, t->serial);
+        if (app) {
+            put(w, ",\"app\":");
+            put_str(w, t->app);
+        }
         put(w, "}");
     }
     put(w, "]");
@@ -1522,7 +1615,7 @@ int orb_studio_core_session_body(char *out, size_t cap, const orb_studio_holds_t
     put(&w, ",\"apps\":");
     put_apps(&w, h->apps, h->n_apps);
     put_lan(&w, h);
-    if (h->fetch) put(&w, ",\"fetch\":[\"app\",\"firmware\",\"licence\"]");   /* OM F1, M1f: session body only */
+    if (h->fetch) put(&w, ",\"fetch\":[\"app\",\"firmware\",\"licence\",\"approved\"]");   /* OM F1, M1f, D53: session body only */
     /* BF20 (§20): what themes the card holds, in the shape the Apps row already reads for
      * apps. A card that cannot be listed now (`n_themes` is -1) says nothing about its
      * themes at all rather than an empty list the site would believe.
@@ -2202,7 +2295,7 @@ const char *orb_studio_core_show_row(bool found, bool installed, bool is_app)
 }
 
 /* SH (orb-os-net docs/specs/sh-design.md §10): the check-in's `holds` arm,
- * {"themes":[{"id","serial","faceS"?},...]}. The pairs are the ones the card listed, verbatim
+ * {"themes":[{"id","serial","app"?,"faceS"?},...]}. The pairs are the ones the card listed, verbatim
  * (an id outside the grammar left out, an id twice sent once - the site refuses a theme named
  * twice), newest bake first (an unstated bake last, ties in the card's order), at most 64, cut
  * whole from the back to leave `reserve` bytes for the tail. `faceS` rides only when measured:
@@ -2232,13 +2325,21 @@ static void put_checkin_holds(wr_t *w, const orb_studio_holds_t *h, size_t reser
     int sent = 0;
     for (int k = 0; k < n && sent < ORB_STUDIO_THEMES_MAX && !w->bad; k++) {
         const orb_studio_theme_t *t = &h->themes[ord[k]];
-        /* {"id":"<64>","serial":4294967295,"faceS":86400} and the comma: at most 108 bytes. */
-        if (w->n + 110 + reserve > w->cap) break;
+        /* D54 (§0.18): the app rides after the serial and before the face seconds, for a site
+         * that accepted it and for a theme whose app passes the slug grammar. */
+        const bool app = h->theme_app && orb_studio_slug_ok(t->app);
+        /* {"id":"<64>","serial":4294967295,"faceS":86400} and the comma: at most 108 bytes,
+         * plus ,"app":"<32>" — 41 more — on the item that carries one. */
+        if (w->n + 110 + (app ? 41 : 0) + reserve > w->cap) break;
         if (sent++) put(w, ",");
         put(w, "{\"id\":");
         put_str(w, t->id);
         put(w, ",\"serial\":");
         putf_u(w, t->serial);
+        if (app) {
+            put(w, ",\"app\":");
+            put_str(w, t->app);
+        }
         const int32_t fs = h->face_s[ord[k]];
         if (fs >= 0) {
             put(w, ",\"faceS\":");
@@ -2392,6 +2493,12 @@ static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.seed-removed",      "APPNAME was removed from this orb, so the seed left it off" },
     { "orb.link.seed-newer",        "this orb has a newer APPNAME than the seed" },
     { "orb.link.seed-theme-other-app", "that theme file is for another app; nothing was worn" },
+    /* D53 (app-platform-plan §0.17): the approved firmware's restart notice, and the sentence a
+     * cancelled restart reports. The title is the glass's 15-char cap; the body is the owner's
+     * own words, byte for byte. */
+    { "orb.link.fw-notice-title",   "Firmware update" },
+    { "orb.link.fw-notice",         "Restarting to update in 10 s. Turn to cancel." },
+    { "orb.link.work-cancelled",    "The restart was cancelled on the orb. Nothing was changed." },
 };
 
 const char *orb_studio_core_word(const char *key)

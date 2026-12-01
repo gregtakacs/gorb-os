@@ -1086,6 +1086,36 @@ void orb_ota_stage_abort(orb_ota_stage_t *s)
     st_stats_close(s, was_answered);   /* OTA1, once: the release every caller ends with */
 }
 
+/* ---- unstage: taking a staged image back (D53) ---------------------------------
+ *
+ * The one cancel that runs AFTER a finish committed the slot: the owner approved the
+ * install on the site, the notice came up over the staged slot, and the knob turned
+ * against it within its 10 s. Boot goes back to the image running now; the staged
+ * slot keeps its bytes until the erase, and a set_boot_partition that will not take
+ * them pays the first-sector erase every unbootable slot must pay, so the fallback
+ * to the running image is the bootloader's own rule rather than a hope. No stage
+ * opens, nothing sends, no glass parks. */
+esp_err_t orb_ota_stage_unstage(void)
+{
+    if (s_ota_busy)                       /* a stage is open on the ladder: not ours to take back */
+        return ESP_ERR_INVALID_STATE;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *boot = esp_ota_get_boot_partition();
+    if (!run || !boot)
+        return ESP_ERR_INVALID_STATE;
+    if (boot == run)
+        return ESP_OK;                    /* nothing staged: no flash call, as if it never began */
+    const esp_err_t e = esp_ota_set_boot_partition(run);
+    if (e != ESP_OK) {
+        (void)esp_partition_erase_range(boot, 0, 4096);   /* cannot boot what it must not boot */
+        if (!esp_ota_get_boot_partition())
+            return ESP_ERR_INVALID_STATE;
+    }
+    orb_restart_ota_mark("unstaged");
+    ESP_LOGI(TAG, "ota: staged image taken back; boot slot -> %s", run->label);
+    return ESP_OK;
+}
+
 /* ---- getters ------------------------------------------------------------------
  *
  * The answer is recorded once; every read below is a pointer to the word the

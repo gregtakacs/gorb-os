@@ -223,8 +223,19 @@ def stager_shape_checks():
 
     # F8 marks, the moved ladder's words
     marks = set(m.group(1) for m in re.finditer(r"orb_restart_ota_(?:mark|stage)\(\"([a-z]+)\"", src))
-    for w in ("receiving", "asking", "erasing", "writing", "verifying", "staged", "refused"):
+    for w in ("receiving", "asking", "erasing", "writing", "verifying", "staged", "refused", "unstaged"):
         say(w in marks, "the F8 stage word %r moved with the ladder" % w)
+
+    # D53: the take-back keeps the same promises every terminal path makes
+    un = src[src.find("esp_err_t orb_ota_stage_unstage"):]
+    un = un[:un.find("\n}\n") + 3]
+    say("if (s_ota_busy)" in un and "esp_ota_set_boot_partition(run)" in un
+        and "esp_partition_erase_range(boot, 0, 4096)" in un
+        and 'orb_restart_ota_mark("unstaged")' in un
+        and "if (boot == run)" in un,
+        "orb_ota_stage_unstage refuses an open stage, boots back to the running image, erases "
+        "the staged slot's first sector when that call fails, marks the take-back, and touches "
+        "no flash when nothing is staged (D53)")
 
 
 def caller_checks():
@@ -354,6 +365,7 @@ esp_err_t esp_ota_write(esp_ota_handle_t h, const void *buf, size_t n);
 esp_err_t esp_ota_end(esp_ota_handle_t h);
 esp_err_t esp_ota_abort(esp_ota_handle_t h);
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p);
+const esp_partition_t *esp_ota_get_boot_partition(void);
 """,
     "mbedtls/sha256.h": r"""#pragma once
 #include <stddef.h>
@@ -378,8 +390,10 @@ const char *orb_boot_word(orb_boot_word_id_t id);
 #include <stdint.h>
 #define ORB_CONFIRM_WAIT_MS 60000
 #define ORB_CONFIRM_BODY_MAX 160
+#include <stdbool.h>
 typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY } orb_confirm_t;
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t wait_ms);
+bool orb_confirm_would_busy(void);
 """,
     "orb_restart.h": r"""#pragma once
 #include <stdint.h>
@@ -459,6 +473,11 @@ uint8_t g_slot[SLOT_SIZE];
 static const esp_partition_t P0 = { 0x10, 0x10000, SLOT_SIZE, "ota_0" };
 static const esp_partition_t P1 = { 0x11, 0x30000, SLOT_SIZE, "ota_1" };
 int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
+/* D53: the boot partition moves (set_boot_partition), a take-back marks its stage
+ * word, and the call itself can be scripted to fail (g_set_boot_fail). */
+static const esp_partition_t *g_boot = &P0;
+int g_set_boot_fail;
+char g_mark[16];
 /* IDF's stack check, stubbed: every main-flash operation freezes the cache and asserts the
  * caller's stack is internal (esp_cache_utils.c s_task_stack_is_sane_when_cache_frozen). A
  * harness thread that stands for a PSRAM-stack task sets g_psram_stack; each flash shim below
@@ -533,12 +552,14 @@ esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, si
 esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n)
 {
     FLASH_OP();
-    if (p != &P1 || off > SLOT_SIZE || n > SLOT_SIZE - off) return ESP_FAIL;
+    if (p != &P1 && p != &P0) return ESP_FAIL;      /* D53: unstage erases the staged slot */
+    if (off > SLOT_SIZE || n > SLOT_SIZE - off) return ESP_FAIL;
     memset(g_slot + off, 0xFF, n);
     g_erases++;
     return ESP_OK;
 }
 const esp_partition_t *esp_ota_get_running_partition(void) { return &P0; }
+const esp_partition_t *esp_ota_get_boot_partition(void) { return g_boot; }
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *s) { (void)s; return &P1; }
 esp_err_t esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *out)
 {
@@ -577,8 +598,10 @@ esp_err_t esp_ota_abort(esp_ota_handle_t h)
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p)
 {
     FLASH_OP();
-    if (p != &P1) return ESP_FAIL;
-    g_boot_set = 1;
+    if (p != &P1 && p != &P0) return ESP_ERR_INVALID_ARG;
+    if (g_set_boot_fail && p == &P0) return ESP_FAIL;   /* D53: the take-back, scripted to stick */
+    g_boot = p;
+    g_boot_set = p == &P1;
     return ESP_OK;
 }
 
@@ -690,7 +713,7 @@ const char *orb_boot_word(orb_boot_word_id_t id) { (void)id; return "updating"; 
 int g_ask_lent;   /* the knob asked while the ring was lent: its card could not be drawn */
 orb_confirm_t orb_confirm_ask(const char *t, const char *b, uint32_t w) { (void)t; (void)b; (void)w; g_asks++; if (g_lent) g_ask_lent++; return g_knob; }
 void orb_restart_ota_stage(const char *s, uint32_t d, uint32_t t) { (void)s; (void)d; (void)t; }
-void orb_restart_ota_mark(const char *s) { (void)s; }
+void orb_restart_ota_mark(const char *s) { snprintf(g_mark, sizeof g_mark, "%s", s); }
 void orb_sigstore_downlog(const char *k, const char *f, const char *t) { (void)k; (void)f; (void)t; }
 bool orb_theme_upload_park(uint32_t t, const char *s) { (void)t; (void)s; g_parked++; if (g_lent) g_ring_parked_when_lent++; return true; }
 void orb_theme_upload_progress(uint32_t d, uint32_t t) { (void)d; (void)t; }
@@ -714,6 +737,9 @@ STAGE_DRIVER_C = r"""
 #include "mbedtls/sha256.h"
 extern uint8_t g_slot[];
 extern int g_open_handles, g_boot_set, g_asks, g_parked, g_erases;
+extern char g_mark[];
+extern int g_set_boot_fail, g_frozen_on_psram;
+extern __thread int g_psram_stack;
 extern orb_confirm_t g_knob;
 extern esp_app_desc_t g_desc;
 extern size_t g_ring_lend, g_wr_max, g_wr_calls;
@@ -734,6 +760,60 @@ static void line_case(void)
     printf("LINE\t%d\t%s\t%d\t%s\t%d\n", n, b, k, c, orb_ota_stage_line(b, sizeof b, NULL));
 }
 
+/* D53: the take-back, driven. Line:
+ *   unstage <none|stage|open> <image> <want_ver> <want_sha> <opts>
+ * opts: "-" or setfail (esp_ota_set_boot_partition back to the running image fails),
+ * psram (call it from a thread standing where a PSRAM-stack task stands: the flash-op
+ * shims record the cache-freeze the real IDF asserts on). "stage" runs a whole good
+ * SITE stage first; "open" feeds half a body and never finishes. */
+static void unstage_case(char *line)
+{
+    char how[8], path[512], wv[40], ws[80], op[32];
+    if (sscanf(line, "unstage %7s %511s %39s %79s %31s", how, path, wv, ws, op) != 5) {
+        printf("BADLINE\n");
+        return;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("NOFILE\n"); return; }
+    static unsigned char img[1 << 17];
+    const size_t clen = fread(img, 1, sizeof img, f);
+    fclose(f);
+    g_knob = ORB_CONFIRM_YES;
+    g_ring_lend = 18640; g_mon_busy = 0; g_ring_nested = 0;
+    g_lends = 0; g_ring_parked_when_lent = 0; g_ask_lent = 0; g_wr_max = 0; g_wr_calls = 0;
+    g_wr_off_grid = 0; g_ota1 = 0; g_ota1_line[0] = '\0';
+    g_boot_set = 0; g_asks = 0; g_erases = 0; g_set_boot_fail = 0; g_mark[0] = '\0';
+    g_frozen_on_psram = 0; g_psram_stack = 0;
+    memset(g_slot, 0xA5, 64 * 1024);
+    snprintf(g_desc.version, sizeof g_desc.version, "%s", "v1.0.0");
+    for (char *t = strtok(op, ","); t; t = strtok(NULL, ",")) {
+        if (!strcmp(t, "setfail")) g_set_boot_fail = 1;
+        else if (!strcmp(t, "psram")) g_psram_stack = 1;
+    }
+    orb_ota_stage_t *s = NULL;
+    if (!strcmp(how, "stage") || !strcmp(how, "open")) {
+        if (orb_ota_stage_begin(&s, (int)clen, ORB_OTA_SITE, wv, ws) == ESP_OK) {
+            for (size_t got = 0; got < clen; ) {
+                size_t n = clen - got < 1024 ? clen - got : 1024;
+                if (!strcmp(how, "open")) { if (n > clen / 2) n = clen / 2; }
+                orb_ota_stage_feed(s, img + got, n);
+                got += n;
+                if (!strcmp(how, "open")) break;      /* half a body, no finish: a stage open */
+            }
+            if (!strcmp(how, "stage") && !orb_ota_stage_answered(s)) orb_ota_stage_finish(s);
+        }
+    }
+    const int rc = orb_ota_stage_unstage();
+    const int busy_now = (int)orb_ota_stage_busy();     /* before the release, if a stage is open */
+    char mk[16];
+    snprintf(mk, sizeof mk, "%s", g_mark[0] ? g_mark : "-");   /* the take-back's own mark, before
+                                                                  the release marks its answer */
+    g_psram_stack = 0;
+    if (s) orb_ota_stage_abort(s);
+    printf("UNS\t%d\t%d\t%02x\t%d\t%s\t%d\t%d\n", rc, g_boot_set, g_slot[0], g_erases,
+           mk, g_frozen_on_psram, busy_now);
+}
+
 static void hex32(const unsigned char *d, char *o) { for (int i = 0; i < 32; i++) sprintf(o + 2 * i, "%02x", d[i]); }
 
 int main(void)
@@ -742,6 +822,7 @@ int main(void)
     setvbuf(stdout, NULL, _IOLBF, 0);
     while (fgets(line, sizeof line, stdin)) {
         if (!strncmp(line, "LINE", 4)) { line_case(); continue; }
+        if (!strncmp(line, "unstage", 7)) { unstage_case(line); continue; }
         char pol[8], mode[8], path[512], chunks[256], wv[40], ws[80], run[32], opts[64];
         if (sscanf(line, "%7s %7s %511s %255s %39s %79s %31s %63s", pol, mode, path, chunks, wv, ws, run, opts) != 8) {
             printf("BADLINE\n");
@@ -768,7 +849,7 @@ int main(void)
             else if (!strcmp(t, "knob=busy")) g_knob = ORB_CONFIRM_BUSY;
         }
         snprintf(g_desc.version, sizeof g_desc.version, "%s", run);
-        g_boot_set = 0; g_asks = 0; g_erases = 0;
+        g_boot_set = 0; g_asks = 0; g_erases = 0; g_mark[0] = '\0';
         memset(g_slot, 0xA5, 64 * 1024);          /* not erased, not the image: a stale slot */
 
         orb_ota_stage_t *s = NULL;
@@ -813,11 +894,11 @@ int main(void)
         unsigned char d[32]; char hx[65];
         mbedtls_sha256(g_slot, clen, d, 0);
         hex32(d, hx);
-        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%d\t%d\t%d\t%s\n",
+        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%d\t%d\t%d\t%s\t%s\n",
                be, fe, stb, jsb, whyb, hx,
                g_boot_set, (int)orb_ota_stage_busy(), g_slot[0], g_open_handles, g_asks, g_parked,
                g_ota1, g_lent, g_lends, g_ring_parked_when_lent, (unsigned)g_wr_max, g_wr_off_grid, g_mon,
-               g_ask_lent, g_ota1_line[0] ? g_ota1_line : "-");
+               g_ask_lent, g_ota1_line[0] ? g_ota1_line : "-", g_mark[0] ? g_mark : "-");
     }
     return 0;
 }
@@ -875,14 +956,19 @@ def run_stage_cases(exe, lines):
         if f[0] == "LINE" and len(f) == 6:
             rows.append(dict(line_n=int(f[1]), line=f[2], cut_n=int(f[3]), cut=f[4], null_n=int(f[5])))
             continue
-        if f[0] != "RES" or len(f) != 22:
+        if f[0] == "UNS" and len(f) == 8:
+            rows.append(dict(rc=int(f[1]), boot=f[2] == "1", head=f[3], erases=int(f[4]),
+                             mark=f[5], frozen=int(f[6]), busy=f[7] == "1", slot="", body="",
+                             ota1_line=""))
+            continue
+        if f[0] != "RES" or len(f) != 23:
             rows.append(None)
             continue
         rows.append(dict(begin=int(f[1]), finish=int(f[2]), status=f[3], body=f[4], why=f[5], slot=f[6],
                          boot=f[7] == "1", busy=f[8] == "1", head=f[9], handles=int(f[10]),
                          asks=int(f[11]), parked=int(f[12]), ota1=int(f[13]), lent=int(f[14]),
                          lends=int(f[15]), park_lent=int(f[16]), wr_max=int(f[17]), off_grid=int(f[18]),
-                         mon=int(f[19]), ask_lent=int(f[20]), ota1_line=f[21]))
+                         mon=int(f[19]), ask_lent=int(f[20]), ota1_line=f[21], mark=f[22]))
     while len(rows) < len(lines):
         rows.append(None)
     if r.returncode:
@@ -1082,6 +1168,45 @@ def drive_checks(stager_src=None, quiet=False):
             say(ok, name + ("" if ok or quiet else "  (got %r)" % (row and {k: row[k] for k in
                                                                               ("status", "why", "boot", "head", "busy", "handles", "parked", "asks")})))
 
+        # D53: taking a staged image back, driven (the knob turned during the restart notice)
+        uns = [
+            ("unstage: with nothing staged: ESP_OK and no flash call at all",
+             "unstage none %s v1.1.0 %s -" % (gp, gsha),
+             lambda r: r["rc"] == 0 and not r["boot"] and r["head"] == "a5" and r["erases"] == 0
+             and r["mark"] == "-" and not r["busy"]),
+            ("unstage: after a finished stage: the boot slot is the running image's again, marked unstaged",
+             "unstage stage %s v1.1.0 %s -" % (gp, gsha),
+             lambda r: r["rc"] == 0 and not r["boot"] and r["mark"] == "unstaged" and r["erases"] == 0
+             and r["head"] == "e9" and not r["busy"]),
+            ("unstage: a stage open on the ladder is refused, its slot, boot order and mark untouched, "
+             "and the door still held for it",
+             "unstage open %s v1.1.0 %s -" % (gp, gsha),
+             lambda r: r["rc"] == 259 and not r["boot"] and r["head"] == "a5" and r["erases"] == 0
+             and r["mark"] == "-" and r["busy"]),
+            ("unstage: set_boot_partition failing: the staged slot's first sector erased, the bootable "
+             "staged image gone, still ESP_OK and marked",
+             "unstage stage %s v1.1.0 %s setfail" % (gp, gsha),
+             lambda r: r["rc"] == 0 and r["erases"] >= 1 and r["head"] == "ff"
+             and r["mark"] == "unstaged"),
+            ("unstage: its flash calls are cache-freeze calls: made on a PSRAM-stack task they count "
+             "(the studio task may only reach them through the hop)",
+             "unstage stage %s v1.1.0 %s psram" % (gp, gsha),
+             lambda r: r["rc"] == 0 and r["frozen"] >= 1),
+        ]
+        rows = run_stage_cases(exe, [c for _, c, _ in uns])
+        for (name, _, pred), row in zip(uns, rows):
+            ok = row is not None and pred(row)
+            say(ok, name + ("" if ok or quiet else "  (got %r)" % (row,)))
+        # the take-back's first sector guard, on the same bytes a refusal erases
+        rows = run_stage_cases(exe, ["site push %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha),
+                                     "unstage stage %s v1.1.0 %s setfail" % (gp, gsha),
+                                     "site push %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha)])
+        say(len(rows) == 3 and rows[0] and rows[0]["boot"] and rows[1] and rows[1]["rc"] == 0
+            and rows[2] and rows[2]["boot"] and rows[2]["slot"] == gsha,
+            "a staged image, taken back with the call stuck and its slot erased, stages again whole "
+            "afterwards (D53: the take-back leaves the ladder and the door exactly as they were)%s"
+            % ("" if len(rows) == 3 else "  (got %r)" % (rows,)))
+
 
 # ---- mutations ---------------------------------------------------------------------
 
@@ -1179,6 +1304,21 @@ def mutate_all():
          lambda: sub1(STAGER, stager, 'was_answered ? "refused" : "aborted"', '"refused"')),
         ("stager: a site offer's hash is never compared",
          lambda: sub1(STAGER, stager, "return memcmp(hex, s->want_sha, 65) == 0;", "return hex[0] != 1;")),
+        ("stager (D53): unstage leaves the boot partition where the stage put it",
+         lambda: sub1(STAGER, stager, "    const esp_err_t e = esp_ota_set_boot_partition(run);",
+                      "    (void)run; const esp_err_t e = ESP_OK;")),
+        ("stager (D53): a failing set_boot_partition leaves the staged slot bootable",
+         lambda: sub1(STAGER, stager, "        (void)esp_partition_erase_range(boot, 0, 4096);",
+                      "        ;")),
+        ("stager (D53): unstage takes back a stage that is still open",
+         lambda: sub1(STAGER, stager,
+                      "    if (s_ota_busy)                       /* a stage is open on the ladder: "
+                      "not ours to take back */",
+                      "    if (0)                       /* a stage is open on the ladder: not ours "
+                      "to take back */")),
+        ("stager (D53): nothing staged still pays a flash call",
+         lambda: sub1(STAGER, stager, "    if (boot == run)\n        return ESP_OK;",
+                      "    if (0)\n        return ESP_OK;")),
         ("CMakeLists: the stager is left out of the build",
          lambda: sub1(CMAKE, cmake, '        "net/orb_ota_stage.c"', '#       "net/orb_ota_stage.c"')),
     ]

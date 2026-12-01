@@ -9132,9 +9132,10 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * all-or-nothing error body, because there is no partial to protect. */
 /* One streamed row. The widest form is a card row's and every field in it is bounded:
  * slug and title are capped by ORB_APP_*_MAX with JSON escapes doubled (64 B each), cap
- * names top out under 40, and D37's five identity words cost 5 * (10 digits + 14 B of key,
- * quotes and comma) = 120 B. 1024 carried the row before those words with room to spare;
- * 1152 carries this one, and the handler's PSRAM block sizing follows the macro.
+ * names top out at ORBAPP_CAPS_NAMES_MAX, and D37's five identity words cost
+ * 5 * (10 digits + 14 B of key, quotes and comma) = 120 B. 1024 carried the row before
+ * those words with room to spare; the macro below carries this one, and the handler's
+ * PSRAM block sizing follows the macro.
  *
  * S6 added a sixth word to the installed tier — "version", a 32-byte field whose grammar
  * admits no character needing an escape beyond '-' and '.', so its worst cell is
@@ -9160,8 +9161,19 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * sentence, which admits no escapable character). 1050 + 71 = 1121 < 1152: the row
  * bound was re-measured and does not move. The integration-9 merge puts both words on the
  * row: gal46's "editor" (at most 15 B) beside K1-3's 71 B, 1050 + 71 + 15 = 1136 < 1152.
- * M1f adds `,"paid":true` (12 B) to a paid row: 1136 + 12 = 1148 < 1152. */
-#define APPS_ROW_MAX 1152
+ * M1f adds `,"paid":true` (12 B) to a paid row: 1136 + 12 = 1148 < 1152.
+ *
+ * D53 moves the caps term, and this time the row moves with it. The cell was sized 40 while
+ * the owner's nine cap names joined by ", " are 65 B, so an app that declares them all
+ * printed an EMPTY caps string — a disclosure that reads as "uses nothing beyond its own
+ * screen". Both buffers now read ORBAPP_CAPS_NAMES_MAX (72), and the scratch is re-measured
+ * at that term: the card tier 2 * (56 + 24 + 32 + 256) = 736, caps 72, hex 8, five digits 50,
+ * ok 12, skeleton 162, version cell 2 * 31 + 13 = 75 — 1115 B; the INSTALLED tier, which
+ * K1-3 last priced with caps at 40, is 1148 - 40 + 72 = 1180 B. 1216 carries the wider of
+ * the two with the three words of the tail owed after it, and the handler's PSRAM block
+ * sizing follows the macro. tools/host_orbapp_scan_test.py recomputes the card tier from the
+ * shipped headers and goes red if this arithmetic ever stops holding. */
+#define APPS_ROW_MAX 1216
 
 /* P4a's installed tier — streamed by h_apps_list on every response, card or
  * no card: what is ON the dial does not depend on what is in the socket. One
@@ -9172,7 +9184,8 @@ static esp_err_t h_sd_rescan(httpd_req_t *req)
  * about before the device does. */
 static void apps_send_installed(httpd_req_t *req, char *row, size_t rowsz)
 {
-    char e_slug[2 * ORB_APP_SLUG_MAX], e_title[2 * ORB_APP_TITLE_MAX], caps[40];
+    char e_slug[2 * ORB_APP_SLUG_MAX], e_title[2 * ORB_APP_TITLE_MAX],
+         caps[ORBAPP_CAPS_NAMES_MAX];
     /* S6: the version's escape bound is the slug's rule at the version's width. The
      * grammar refuses every character JSON would need to escape except '-' and '.',
      * both escape-free, so the doubled width is arithmetic headroom and not a
@@ -9512,7 +9525,7 @@ static esp_err_t h_apps_list(httpd_req_t *req)
     char e_stem[2 * sizeof ent[0].stem], e_slug[2 * sizeof ent[0].slug],
          e_title[2 * sizeof ent[0].title], e_why[2 * sizeof ent[0].why],
          e_version[2 * sizeof ent[0].version];
-    char caps[40];
+    char caps[ORBAPP_CAPS_NAMES_MAX];
     for (int i = 0; i < n; i++) {
         /* stem is the handle every later call comes back with — the same
          * device-issued-name rule as a theme id. The three escape buffers
@@ -9526,10 +9539,13 @@ static esp_err_t h_apps_list(httpd_req_t *req)
         json_put(e_why,   sizeof e_why,   e->why);
         json_put(e_version, sizeof e_version, e->version);   /* D38 */
         if (orbapp_caps_names(e->caps, caps, sizeof caps) < 0)
-            caps[0] = '\0';        /* unreachable post-check_header: it bounds
-                                    * caps to the four owner bits, and their
-                                    * names total 27 B. Never show a torn-off
-                                    * disclosure line. */
+            caps[0] = '\0';        /* a belt, not a door: the buffer is
+                                    * ORBAPP_CAPS_NAMES_MAX, which is the whole
+                                    * owner list joined, so an answer that fits
+                                    * the header's caps word fits this one too.
+                                    * Never show a torn-off disclosure line, and
+                                    * never an empty one for an app that declared
+                                    * everything (D53). */
         const int w = snprintf(row, APPS_ROW_MAX,
             "%s{\"stem\":\"%s\",\"slug\":\"%s\",\"title\":\"%s\",\"app_id\":\"0x%08" PRIx32 "\","
             "\"caps\":\"%s\",\"period_ms\":%" PRIu32 ",\"serial\":%" PRIu32 ","

@@ -182,6 +182,11 @@ EXT_RAM_BSS_ATTR static char     s_app_slug[ORB_STUDIO_APPS_MAX][ORB_STUDIO_SLUG
 EXT_RAM_BSS_ATTR static char     s_app_ver[ORB_STUDIO_APPS_MAX][ORB_STUDIO_STAMP_MAX + 1];  /* A5: the stamp */
 EXT_RAM_BSS_ATTR static orb_studio_app_t   s_apps[ORB_STUDIO_APPS_MAX];
 EXT_RAM_BSS_ATTR static char     s_theme_id[ORB_STUDIO_THEMES_MAX][ORB_THEME_HANDLE_MAX + 1];
+/* D54 (plan §0.18): which app wears each theme, from the card's own listing, in a buffer of the
+ * wire grammar's own size; and the site's answer about reading it, RAM only (no NVS): false at
+ * boot, so the first bodies after a boot are today's bytes until an answer says otherwise. */
+EXT_RAM_BSS_ATTR static char     s_theme_app_slug[ORB_STUDIO_THEMES_MAX][ORB_STUDIO_SLUG_MAX + 1];
+static bool                      s_theme_app;
 EXT_RAM_BSS_ATTR static orb_studio_theme_t s_themes[ORB_STUDIO_THEMES_MAX];
 
 static orb_https_t *s_cli;                 /* the session's one kept-open client */
@@ -374,6 +379,10 @@ static int gather_themes(void)
         s_themes[n].id = s_theme_id[n];
         s_themes[n].serial = e[i].serial;
         s_themes[n].baked_s = e[i].baked_s;   /* SH §10: the check-in's newest-first order */
+        /* D54 (§0.18): the app the card's own stem names, kept in a buffer of the wire
+         * grammar's size — an over-long one is cut here and the writer then refuses it. */
+        snprintf(s_theme_app_slug[n], sizeof s_theme_app_slug[n], "%s", e[i].app);
+        s_themes[n].app = s_theme_app_slug[n];
         n++;
     }
     heap_caps_free(e);
@@ -389,6 +398,7 @@ static void holds_of(orb_studio_holds_t *h, bool themes)
     h->free_kb = free_kb();
     h->lan_ip = orb_net_sta_ip();                   /* OM F3 (F-D6): the builder gates it private */
     h->fetch = true;                                /* this orb fetches app and firmware work too */
+    h->theme_app = s_theme_app;                     /* D54 (§0.18): only what the last answer said */
     /* Wake 2b (wake2b-design §2.1): the owner's switch rides the session and check-in bodies */
     h->reach = orb_reach_reachable() ? ORB_STUDIO_REACH_ON : ORB_STUDIO_REACH_OFF;
     if (themes) {
@@ -1365,6 +1375,12 @@ static void restart_owed(bool apps_owed, bool fw_staged)
 
 /* ---- OM F3: app and firmware work items, confirmed on the glass (§4, F-D1, F-D2) ----------- */
 
+/* D53 (docs/app-platform-plan.md §0.17, owner 2026-12-01): an item the owner approved on the
+ * page that queued it (`"approved": true`, sent only because this firmware lists "approved" in
+ * its session body's `fetch`) is not asked on the glass: an app installs after every check
+ * below, a firmware stages and then shows a 10 s restart notice a turn declines. An item
+ * without that approval keeps the glass question described here. */
+
 /* A question the person did not answer (a timeout, or the glass busy with another question):
  * F-D1 — nothing reported, and the item is not asked about again inside this session. A ring
  * of ids, the arrivals card's own shape. */
@@ -1430,7 +1446,7 @@ static void size_text(char *out, size_t cap, uint32_t bytes)
  * job holds the worker for the whole fetch (hop_open .. hop_close) and serves each call
  * synchronously, so fw_sink keeps its streaming shape: a chunk is written before the sink
  * returns. */
-typedef enum { HOP_BEGIN = 0, HOP_FEED, HOP_FINISH, HOP_ABORT, HOP_CLOSE } hop_op_t;
+typedef enum { HOP_BEGIN = 0, HOP_FEED, HOP_FINISH, HOP_ABORT, HOP_UNSTAGE, HOP_CLOSE } hop_op_t;
 
 typedef struct {
     hop_op_t          op;
@@ -1463,6 +1479,7 @@ static void hop_job(void *arg)
         case HOP_FEED:   r->rc = orb_ota_stage_feed(r->st, r->buf, r->n); break;
         case HOP_FINISH: r->rc = orb_ota_stage_finish(r->st); break;
         case HOP_ABORT:  orb_ota_stage_abort(r->st); r->rc = ESP_OK; break;
+        case HOP_UNSTAGE: r->rc = orb_ota_stage_unstage(); break;
         default:         r->rc = ESP_OK; last = true; break;
         }
         (void)xSemaphoreGive(s_hop_done);
@@ -1544,6 +1561,19 @@ static void stage_abort(orb_ota_stage_t *st)
     hop_req_t r = { .op = HOP_ABORT, .st = st };
     (void)hop_call(&r);
 }
+
+/* D53: take a staged site firmware back — boot to the running image plus the refusal's
+ * first-sector guard, on the jobs worker like every other flash call. Its own hop: the
+ * fetch that staged the image closed its hop when it ended. ESP_ERR_INVALID_STATE: the
+ * worker could not be taken, and the slot stays staged. */
+static esp_err_t unstage_fw(void)
+{
+    if (!hop_open()) return ESP_ERR_INVALID_STATE;
+    hop_req_t r = { .op = HOP_UNSTAGE };
+    const esp_err_t rc = hop_call(&r);
+    hop_close();
+    return rc;
+}
 /* ---- end of the flash-hop block ---- */
 
 /* fetch_firmware's sink: the site's bytes, pushed at the ladder. Only a 200's body reaches it
@@ -1590,8 +1620,15 @@ enum { FW_FAILED = 0, FW_STAGED = 1, FW_BUSY = 2 };
  * `id` reports the result under the work key; NULL is the session's own offer, whose result
  * the site reads from the next check-in's firmware string. A busy site (429/503) is tried again
  * after its Retry-After; each try is a whole stager run (hop_open .. hop_close), so a wait never
- * holds the jobs worker, and a busy answer feeds no byte, so nothing is erased before one lands. */
-static int fetch_firmware(const char *ver, uint32_t size, const char *sha, const char *id)
+ * holds the jobs worker, and a busy answer feeds no byte, so nothing is erased before one lands.
+ *
+ * `hold` (D53): false keeps this shape whole — a landed stage is reported done and reboots
+ * straight away, because on these paths the yes came at the glass and accepting the download
+ * IS the answer. true is the approved-firmware path, where the site's request was the yes but
+ * the glass still owes its 10 s restart notice: nothing is reported and no restart is armed
+ * here; the caller answers under `id` and arms the restart itself, after the notice. Failure
+ * and busy answers are identical in both modes — only the success report is held. */
+static int fetch_firmware(const char *ver, uint32_t size, const char *sha, const char *id, bool hold)
 {
     orb_io_heavy_begin();
     const char *sentence = NULL;
@@ -1648,6 +1685,7 @@ static int fetch_firmware(const char *ver, uint32_t size, const char *sha, const
         return FW_BUSY;                               /* nothing final reported (the caller's) */
     }
     if (!ok && !sentence) sentence = orb_studio_core_word("orb.link.work-damaged");
+    if (ok && hold) return FW_STAGED;                /* D53: the caller owns report and restart */
     if (id) (void)work_report(id, ok, sentence, false);
     else if (!ok) ESP_LOGW(TAG, "the offered firmware did not land: %s", sentence);
     if (ok) {
@@ -1657,15 +1695,71 @@ static int fetch_firmware(const char *ver, uint32_t size, const char *sha, const
     return ok ? FW_STAGED : FW_FAILED;
 }
 
+/* D53, approved firmware: the site's download request was the yes, so nothing asks before the
+ * bytes land. The glass shows the 10 s restart notice only AFTER the image finished staging —
+ * before the first byte the item was cancellable without touching flash, and a cancel at the
+ * notice takes the staged slot back through the hop. When the slot will not go back the item
+ * is refused with the OTA-busy sentence, no restart is armed, and the session goes on: the
+ * stage then belongs to the next boot, loudly logged, which is what the site approval covered. */
+static bool run_fw_work_approved(const orb_studio_delivery_t *dv, bool *staged)
+{
+    if (orb_confirm_would_busy()) {            /* the notice needs the glass: ask nothing, stage
+                                                * nothing — the next session brings it round */
+        work_not_answered(dv);
+        return session_on();
+    }
+    ESP_LOGI(TAG, "work %s: approved on the site; fetching firmware %s without asking",
+             dv->id, dv->version);
+    const int got = fetch_firmware(dv->version, dv->size, dv->sha256, dv->id, true);
+    if (got == FW_BUSY) {                      /* a busy site is no answer: asked again */
+        work_not_answered(dv);
+        return session_on();
+    }
+    if (got != FW_STAGED) return session_on(); /* refused: fetch reported it under the id */
+    const orb_confirm_t n = orb_confirm_ask(orb_studio_core_word("orb.link.fw-notice-title"),
+                                            orb_studio_core_word("orb.link.fw-notice"),
+                                            ORB_STUDIO_NOTICE_MS);
+    const int notice = orb_studio_core_notice_verdict(n);
+    ESP_LOGI(TAG, "work %s: approved on the site; the restart notice answered %s", dv->id,
+             notice == ORB_STUDIO_NOTICE_GO ? "go"
+               : notice == ORB_STUDIO_NOTICE_DECLINE ? "declined" : "deferred");
+    if (notice == ORB_STUDIO_NOTICE_GO) {
+        if (staged) *staged = true;
+        (void)work_report(dv->id, true, NULL, false);
+        (void)orb_jobs_reboot_soon("site firmware update");   /* armed only after the notice */
+        return session_on();
+    }
+    if (unstage_fw() != ESP_OK) {
+        ESP_LOGE(TAG, "work %s: the staged firmware would not go back; the next boot applies it",
+                 dv->id);
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-ota-busy"), false);
+        return session_on();
+    }
+    if (notice == ORB_STUDIO_NOTICE_DECLINE) {
+        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-cancelled"), true);
+        return session_on();
+    }
+    work_not_answered(dv);                     /* DEFER: the glass refused the words mid-notice */
+    return session_on();
+}
+
 /* One firmware item, and the session's own fetchable offer through the same door: F-D2 first
- * (not a byte before the order says strictly newer), then the glass, then the fetch. */
+ * (not a byte before the order says strictly newer), then the glass, then the fetch. D53: an
+ * approved item skips the glass question, not the order — and an item for the version running
+ * now is the restart having already happened, so it is done, not a refusal. */
 static bool run_fw_work(const orb_studio_delivery_t *dv, bool *staged)
 {
     if (work_asked(dv->id)) return true;
-    if (orb_version_order(esp_app_get_description()->version, dv->version) != ORB_VER_NEWER) {
+    const orb_ver_order_t vo = orb_version_order(esp_app_get_description()->version, dv->version);
+    if (vo == ORB_VER_IDENTICAL) {             /* already running: answered before the glass */
+        (void)work_report(dv->id, true, NULL, false);
+        return session_on();
+    }
+    if (vo != ORB_VER_NEWER) {
         (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-newer"), false);
         return session_on();
     }
+    if (orb_studio_core_work_approved(dv)) return run_fw_work_approved(dv, staged);
     char body[ORB_CONFIRM_BODY_MAX + 1], sz[16];
     size_text(sz, sizeof sz, dv->size);
     orb_studio_core_word_fill(body, sizeof body, "orb.link.firmware",
@@ -1673,7 +1767,7 @@ static bool run_fw_work(const orb_studio_delivery_t *dv, bool *staged)
     const char *wft = orb_studio_core_word("orb.link.firmware-title");
     const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_YES) {
-        const int got = fetch_firmware(dv->version, dv->size, dv->sha256, dv->id);
+        const int got = fetch_firmware(dv->version, dv->size, dv->sha256, dv->id, false);
         if (got == FW_STAGED && staged) *staged = true;
         if (got == FW_BUSY) work_not_answered(dv);    /* a busy site is no answer: asked again */
         return session_on();
@@ -1694,9 +1788,20 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
 {
     if (work_asked(dv->id)) return true;
     const orb_app_t *installed = orb_app_find_slug(dv->slug);
-    if (installed && orb_version_order(installed->version, dv->version) != ORB_VER_NEWER) {
-        (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-app-not-newer"), false);
-        return session_on();
+    if (installed) {
+        const orb_ver_order_t vo = orb_version_order(installed->version, dv->version);
+        /* D53: an item for the version already on the shelf is the install having already
+         * happened: done, not a refusal, answered before the glass is touched. The manifest
+         * stays dirty until the site's re-ask closes the row. */
+        if (vo == ORB_VER_IDENTICAL) {
+            orb_studio_core_holds_mark(&s_holds_dirty);
+            (void)work_report(dv->id, true, NULL, false);
+            return session_on();
+        }
+        if (vo != ORB_VER_NEWER) {
+            (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-app-not-newer"), false);
+            return session_on();
+        }
     }
     if (!installed && orb_app_count() >= (size_t)ORB_APP_CAP) {
         (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-no-slot"), false);
@@ -1757,7 +1862,14 @@ static bool run_app_work(const orb_studio_delivery_t *dv)
     orb_studio_core_word_fill(body, sizeof body, installed ? "orb.link.update-app" : "orb.link.add-app",
                               "APPNAME", dv->slug, "VERSION", hver, "{caps}", caps);
     const char *title = orb_studio_core_word(installed ? "orb.link.update-app-title" : "orb.link.add-app-title");
-    const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+    /* D53: an approved install is already yes — the glass shows the activity line, never a
+     * question, and a turn cannot take it back. Everything above and below is untouched, the
+     * staged header's slug, version and caps included. */
+    const orb_confirm_t a = orb_studio_core_work_approved(dv) ? ORB_CONFIRM_YES
+                                                              : orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+    if (orb_studio_core_work_approved(dv))
+        ESP_LOGI(TAG, "work %s: approved on the site; installing %s version %s with caps %s",
+                 dv->id, dv->slug, hver, caps);
     if (a == ORB_CONFIRM_NO) {
         dl_cancel(&d);                                 /* the scratch goes, the card's app stays */
         (void)work_report(dv->id, false, orb_studio_core_word("orb.link.work-not-now"), true);
@@ -1805,7 +1917,7 @@ static int offer_firmware(int x, int n)
     s_step_fw = true;
     s_step_more = 0;
     set_step(x, n);
-    const int got = fetch_firmware(s_upd.fw_version, s_upd.fw_size, s_upd.fw_sha256, NULL);
+    const int got = fetch_firmware(s_upd.fw_version, s_upd.fw_size, s_upd.fw_sha256, NULL, false);
     set_step(0, 0);
     s_step_fw = false;
     lock();
@@ -2278,6 +2390,10 @@ static void session_open(void)
                                           ORB_THEME_UPLOAD_MAX, &s_upd);
     wipe(s_resp, sizeof s_resp);
     if (a == ORB_STUDIO_A_WORK) site_wait(s_upd.wait);   /* SV 2a */
+    /* D54 (§0.18): the answer also says whether this site reads an app on every theme —
+     * remembered for the next body only on an answer that works, so a site that stops
+     * saying it stops getting the key. RAM only, never stored. */
+    if (a == ORB_STUDIO_A_WORK) s_theme_app = s_upd.accepts_theme_app;
     s_fresh_handover = false;                        /* the new token answered: the handover is over */
     lock();
     orb_studio_sm_opened(&s_sm, now_us(), esp_random());
@@ -2471,7 +2587,8 @@ static void checkin(void)
         s_fresh_handover = false;
         const int ca = orb_studio_core_checkin(s_resp, s_resp_n, s_resp_over, ORB_APP_UPLOAD_MAX,
                                                ORB_THEME_UPLOAD_MAX, &s_cupd);
-        if (ca == ORB_STUDIO_A_WORK) site_wait(s_cupd.wait);   /* SV 2a */
+        if (ca == ORB_STUDIO_A_WORK) site_wait(s_cupd.wait);   /* SV 2a; D54 (§0.18): the key list too */
+        if (ca == ORB_STUDIO_A_WORK) s_theme_app = s_cupd.accepts_theme_app;
         if (s_forget_after) {
             orb_https_free(h);
             h = NULL;

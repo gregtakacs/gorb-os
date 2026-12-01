@@ -91,6 +91,8 @@ int mbedtls_sha256(const unsigned char *in, size_t ilen, unsigned char out[32], 
 # stdout lines: "caseN.STAGE OK" | "caseN.STAGE|reason"; "caseN.hash CALLS
 # IS224 hexin"; "caseN.set IDX TYPE IDHEX MIN MAX DEF DEFSTRHEX"; the
 # caps battery prints "caps HEX RET NAMESHEX" for fixed inputs at the end.
+# D53 adds "caps ALLCAPS": every owner bit, into a buffer exactly
+# ORBAPP_CAPS_NAMES_MAX wide — the caller's real row buffer, not a padded one.
 
 HARNESS_C = r"""
 #include <stdio.h>
@@ -240,6 +242,16 @@ int main(int argc, char **argv)
     }
     const int tr = orbapp_caps_names(0xF0u, names, 5);   /* too small: -1, never */
     printf("caps TRUNC %d\n", tr);                        /* a truncated line     */
+    /* D53: the disclosure bug lived in the CALLER's buffer, not in this
+     * function — every cap bit set, into a buffer the size the caller's row
+     * macro commits to, and the whole joined list must come back. An
+     * oversized buffer here (128) hid the failure mode; this line cannot.
+     * Mirrored in python against orbapp.caps_names. */
+    char allcaps[ORBAPP_CAPS_NAMES_MAX];
+    const int ar = orbapp_caps_names(0x1FF0u, allcaps, ORBAPP_CAPS_NAMES_MAX);
+    printf("caps ALLCAPS %d ", ar);
+    if (ar >= 0) puthex((const unsigned char *)allcaps, (size_t)ar);
+    printf("\n");
     return 0;
 }
 """
@@ -1071,6 +1083,25 @@ def compare(cases, out, sets_out):
             fails.append("caps battery %02X: want %r" % (bits, want))
     if "caps TRUNC -1" not in out:
         fails.append("caps truncation must return -1, never a torn-down line")
+    # D53: the disclosure bug lived in the CALLER's buffer, not in this
+    # function. The all-owner-caps line above must come back WHOLE, and the
+    # buffer it was written into is exactly ORBAPP_CAPS_NAMES_MAX wide — the
+    # width both apps-row caps buffers use, read from the shipping header so
+    # this test cannot drift from the row macro's arithmetic.
+    with open(READER_H) as f:
+        mh = f.read()
+    mw = re.search(r"#define\s+ORBAPP_CAPS_NAMES_MAX\s+(\d+)", mh)
+    if not mw:
+        fails.append("ORBAPP_CAPS_NAMES_MAX missing from orb_app_manifest.h")
+    else:
+        allnine = ", ".join(orbapp.caps_names(0x1FF0))
+        if len(allnine) + 1 > int(mw.group(1)):
+            fails.append("ORBAPP_CAPS_NAMES_MAX=%s cannot fit the nine owner caps (%d B + NUL)"
+                         % (mw.group(1), len(allnine)))
+        want_ac = "caps ALLCAPS %d %s" % (len(allnine), allnine.encode("utf-8").hex())
+        if want_ac not in out:
+            fails.append("caps ALLCAPS: want %r — a cap-heavy app must disclose "
+                         "every owner cap it asks for, into the exactly-sized buffer" % want_ac)
     return fails
 
 
@@ -1171,6 +1202,9 @@ def lint_asset_mirror(hc, hh, ah):
 
 
 MUTATIONS = [
+    # D53: the buffer width the apps row commits to must fit all nine owner caps.
+    ("caps_names_width_shrunk", "h", "#define ORBAPP_CAPS_NAMES_MAX 72",
+     "#define ORBAPP_CAPS_NAMES_MAX 40"),
     # §57: the settings schema's guards
     ("schema_cap_doubled", "h", "ORBAPP_SCHEMA_MAX     6144u", "ORBAPP_SCHEMA_MAX     12288u"),
     ("schema_pairing_dropped", "c", "if ((h->schema_size != 0) != (h->n_settings != 0))", "if (0)"),

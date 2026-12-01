@@ -723,8 +723,19 @@ def lint():
     ver_w = int(re.search(r"ORBAPP_VERSION_MAX\s+(\d+)u", man_hdr).group(1))
     assert ver_cell and ver_w, ("the card row's version cell is gone (D38): the Update "
                                 "button cannot age a card file the listing does not stamp")
+    # D53: the caps cell stopped being a hand-typed 40 and became the disclosure width the
+    # READER declares, for the same reason the stem cell did under P5.1 — a width typed in
+    # two places is two numbers, and the second one silently blanks the disclosure. The
+    # lint reads it from the header, so a resized caps list moves this arithmetic with it.
+    caps_w = int(re.search(r"#define ORBAPP_CAPS_NAMES_MAX\s+(\d+)", man_hdr).group(1))
+    assert "caps[ORBAPP_CAPS_NAMES_MAX]" in nn, \
+        ("a caps buffer in orb_net.c is sized by a literal again (D53): nine owner caps are "
+         " 65 B, and an app that declares them all reads as one that declares nothing")
+    assert nn.count("caps[ORBAPP_CAPS_NAMES_MAX]") == 2, \
+        ("the two disclosure sites (the installed tier and the card tier) no longer share one "
+         "width: the row bound below is arithmetic about one buffer, not about two")
     worst = (2 * (stem_n + slug_n + title_n + why_n)      # all four escaped ×2
-             + 40 + 8 + 5 * 10 + 12 + 160 + 2             # caps, hex, digits, ok, skeleton
+             + caps_w + 8 + 5 * 10 + 12 + 160 + 2         # caps, hex, digits, ok, skeleton
              + (2 * (ver_w - 1) + 13))                    # version cell, escaped worst
     assert worst < cap_scratch, \
         ("the worst-case apps row is %d B against an APPS_ROW_MAX of %d — "
@@ -736,12 +747,16 @@ def lint():
 # go red on the arithmetic (the harness itself never recompiles — the shipped
 # handler is Python-parsed here, so these mutate the TEXT the lint reads).
 CALLER_MUTATIONS = [
-    ("scratch lowered", "#define APPS_ROW_MAX 1024", "#define APPS_ROW_MAX 900"),
+    # D53: the anchor carries the macro's CURRENT value, and the mutation drops it under
+    # the worst row the lint above prices (~1115 B with caps at 72). P7 moved this number
+    # once without moving the anchor and the road died here saying so, which is the deal.
+    ("scratch lowered", "#define APPS_ROW_MAX 1216", "#define APPS_ROW_MAX 900"),
     ("scan call dropped", "orb_app_scan(ent, ORB_APP_SCAN_MAX)", "orb_app_scan(ent, 4)"),
-    # P4b note: the installed tier added a second legitimate caps cell, so the
-    # anchor now spans the slot field — unique to h_apps_list's row format.
-    ("second caps list appears", "\\\"slot\\\":%d,\\\"caps\\\":\\\"%s\\\"",
-     "\\\"slot\\\":%d,\\\"caps\\\":\\\"power\\\",\\\"caps2\\\":\\\"%s\\\""),
+    # P4b note: the installed tier added a second legitimate caps cell, and D53
+    # found both installed rows carrying the slot-prefixed cell, so the anchor
+    # spans the card tier's own serial field — the one segment no installed row has.
+    ("second caps list appears", '"\\\"caps\\\":\\\"%s\\\",\\\"period_ms\\\":%" PRIu32 ",\\\"serial\\\":%"',
+     '"\\\"caps\\\":\\\"power\\\",\\\"caps2\\\":\\\"%s\\\",\\\"period_ms\\\":%" PRIu32 ",\\\"serial\\\":%"'),
     ("page re-cuts the reason", "CANNOT INSTALL: '+esc(a.why)",
      "CANNOT INSTALL: 'see the log'"),
     ("page stops drawing", "'bad');return;}data=r.d;draw();", "'bad');return;}data=r.d;"),

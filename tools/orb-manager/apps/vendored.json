@@ -18,14 +18,14 @@
     },
     {
       "slug": "pomodoro",
-      "version": "v1.9.6",
-      "sha256": "3bdfc9f73d49a2ce84ff53f0a1705fa91e6674494c2056b6d6addbd565bb5b4c",
-      "release": "pomodoro-v1.9.6",
-      "commit": "efeea0fa95c3155d8e798cdad27ede5a47662c0a",
-      "mirror": "pomodoro-v1.9.6.orbapp",
+      "version": "v1.9.7",
+      "sha256": "f4c5cb18d2e948e6f1238eaeb83b33ccf1170d2a3c6877fbb1fbd655c34148a4",
+      "release": "pomodoro-v1.9.7",
+      "commit": "38413e925511bf80df319f24571b5857a5e7e273",
+      "mirror": "pomodoro-v1.9.7.orbapp",
       "notices": {
-        "mirror": "pomodoro-v1.9.6-NOTICES.txt",
-        "sha256": "76732e06928c1a6869cb829745d920d0a41363d014727a4eeb862adfe8873381"
+        "mirror": "pomodoro-v1.9.7-NOTICES.txt",
+        "sha256": "e6127da704a881c3747feecccfbd41d4f67b3a92933e29de870393b1761b8258"
       },
       "editor_modules": [
         "pomodoro-bake.js",
@@ -36,14 +36,14 @@
     },
     {
       "slug": "radar",
-      "version": "v1.9.6",
-      "sha256": "9659183323ec311ad8955882fc17dcc2422caa43f5866ca1403736b270848dc0",
-      "release": "radar-v1.9.6",
-      "commit": "efeea0fa95c3155d8e798cdad27ede5a47662c0a",
-      "mirror": "radar-v1.9.6.orbapp",
+      "version": "v1.9.7",
+      "sha256": "d7b4dc1401564690151af4b2b7d16c8bb187868351015b0ef4bbd880b468ec0f",
+      "release": "radar-v1.9.7",
+      "commit": "38413e925511bf80df319f24571b5857a5e7e273",
+      "mirror": "radar-v1.9.7.orbapp",
       "notices": {
-        "mirror": "radar-v1.9.6-NOTICES.txt",
-        "sha256": "d4da4f58930e0889bc24d83f96e86363a8f6706f4c5a9508ec224b70df269c11"
+        "mirror": "radar-v1.9.7-NOTICES.txt",
+        "sha256": "bc777f79a78ab539b7e22a0f47efd16e8e837c51546b8ed33ecd79692d7971ae"
       },
       "editor_modules": [
         "radar-bake.js",
@@ -54,14 +54,14 @@
     },
     {
       "slug": "weather",
-      "version": "v1.9.6",
-      "sha256": "572c4433d4ec43712df53c6d3f62ca5cbfdcf1c72070a00a8a3c4e82be52855e",
-      "release": "weather-v1.9.6",
-      "commit": "efeea0fa95c3155d8e798cdad27ede5a47662c0a",
-      "mirror": "weather-v1.9.6.orbapp",
+      "version": "v1.9.7",
+      "sha256": "dd3d658bf99d23c699a9bd38858e9d5fe13cd3b81a6e7b0a40d7a58aa250b2dc",
+      "release": "weather-v1.9.7",
+      "commit": "38413e925511bf80df319f24571b5857a5e7e273",
+      "mirror": "weather-v1.9.7.orbapp",
       "notices": {
-        "mirror": "weather-v1.9.6-NOTICES.txt",
-        "sha256": "2fa2dfcd0b26b4fe2aecd673c3fb1fbf63d42c3f2dbc0b3ad470cd8e771e85d5"
+        "mirror": "weather-v1.9.7-NOTICES.txt",
+        "sha256": "bad34aba2c3d64f9a3683d4b857c88346b5a50376a7bdf9b566e5a3ba534e48b"
       },
       "editor_modules": [
         "fx.js",

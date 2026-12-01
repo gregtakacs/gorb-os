@@ -67,7 +67,10 @@ static const char *TAG = "orb_studio";
 #define ST_KEY_CHECKIN   "checkin"     /* u8: "Check for updates", default 1 */
 /* "telemetry" (u8) was the opt-in until R1 bound usage data to the link; nothing reads it now. */
 #define ST_KEY_RESETS    "resets"      /* u8: boots since the last check-in */
-#define ST_KEY_SEED      "seed"        /* u8 (B8): 1 = the seed installed the clock; its theme is owed */
+#define ST_KEY_SEED      "seed"        /* u8 (B8): 1 = the seed installed the clock; its theme is owed.
+                                        * v1916: the mirror of the clock's bit in seedmk, kept for a
+                                        * firmware downgraded back to the one-app seed's meaning */
+#define ST_KEY_SEEDMK    "seedmk"      /* u16 (v1916): the seed's resume mark, one bit per file */
 #define ST_KEY_SITENAME  "sitename"    /* str (B11): the last site name this orb applied */
 #define ST_KEY_ORDER     ORB_STUDIO_ORDER_KEY   /* str (BF13): the seed order, kept across a reset */
 #define ST_KEY_HELDSEED  "heldseed"    /* str (BF8): the firmware that last ordered a held clock replaced */
@@ -119,7 +122,11 @@ static int                s_step_more;     /* v1.9.10: steps after the apps' (a 
 static bool               s_bad_logged;    /* a malformed answer is logged once a session */
 /* B8, B11, B12: the radio task's further turns (its internal stack writes the flash) */
 static volatile bool      s_pend_seed;     /* write s_seed_mark */
-static volatile uint8_t   s_seed_mark;     /* 1 = the seed installed the clock; its theme is owed */
+/* v1916 (app-platform-plan §72): the seed's resume mark, one bit per seeded file — bit i for app i
+ * (ORB_STUDIO_SEED_MK_APP), bit 3+2i+k for its theme slot k (ORB_STUDIO_SEED_MK_THEME). It rides
+ * NVS as the u16 "seedmk", with the clock's bit mirrored into the legacy u8 "seed" so a firmware
+ * downgraded after this one still reads the half-run the way it was written to read it. */
+static volatile uint16_t  s_seed_mark;
 static volatile bool      s_pend_name;     /* apply s_name_to, remember it as the site's */
 static volatile bool      s_pend_sitename_clear;
 static volatile bool      s_pend_relink;   /* store s_new_link (the handover's) */
@@ -190,6 +197,15 @@ static volatile bool      s_alone;         /* a seed runs with no session: the c
 static volatile bool      s_anon;          /* ... from SEED's origin: no Authorization, no report */
 static bool               s_order_checkin; /* this check-in is the order's (made at once, once) */
 static char               s_unlinked_seed_host[ORB_STUDIO_MOVE_MAX + 1];
+/* v1916 (app-platform-plan §72): the other apps the cable's SEEDAPP lines bring, and the record
+ * they and the order live in. s_seed_stage and s_commit_apps belong to the cable alone (both
+ * serial verbs, and only them, on the radio task: no lock); s_order_apps is the order's list this
+ * boot, kept under the lock with s_order. */
+EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_seed_stage;
+EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_commit_apps;   /* the list this SEED is committing */
+EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_order_apps;    /* this boot's copy; n 0 = the clock alone */
+EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_pend_apps;     /* the radio task's snapshot of it */
+EXT_RAM_BSS_ATTR static char s_apps_rec[ORB_STUDIO_ORDER_APPS_REC_MAX + 1];   /* its record buffer: never a stack's */
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 
@@ -1871,44 +1887,92 @@ static char s_seed_trouble[64];
 
 /* ---- B8: the seed (docs/specs/o3-extras-firmware.md §1) --------------------------------------------- */
 
-static void seed_mark(uint8_t m)
+static void seed_mark(uint16_t m)
 {
     s_seed_mark = m;
     s_pend_seed = true;
     if (s_hooks.post_nvs) (void)s_hooks.post_nvs();
 }
 
-/* The clock app, from the seed door into the app door, then the installer (K1-3's signature check:
- * the site serves the release-signed container). NULL on success. */
-static const char *seed_app(const orb_studio_seed_t *sd, bool *end)
+/* v1916 (app-platform-plan §72): one sentence of the words file with APPNAME filled in, for a step
+ * that refuses by name. The studio task writes it and reads it whole before the next step runs. */
+static char s_seed_word[ORB_LINK_NOTE_MAX + 1];
+
+/* What the card holds of one seeded app, for the planner (v1916). No row is nothing; a row the
+ * load rule does not hold is the owner's own app, and neither it nor its themes are ever touched;
+ * a held row (BF8 §8.4) is the seed's to replace, unless the card's own stamp is strictly newer
+ * than the offered one. The card row's version comes through orb_app_card_version, never through
+ * orb_app_find_slug: that resolves the compiled tier first, so for the clock it is the firmware's
+ * own row, not the card's, that it names. */
+static int seed_have(const orb_studio_seed_app_t *a)
 {
+    if (!orb_app_card_has(a->slug)) return ORB_STUDIO_SEED_HAVE_NONE;
+    if (!orb_app_card_held(a->slug)) return ORB_STUDIO_SEED_HAVE_OWNERS;
+    int c = 0;
+    const char *held = orb_app_card_version(a->slug);
+    if (a->version[0] && held && held[0] && orb_version_cmp(held, a->version, &c) == 0 && c > 0)
+        return ORB_STUDIO_SEED_HAVE_HELD_NEWER;
+    return ORB_STUDIO_SEED_HAVE_HELD;
+}
+
+/* One seeded app (v1916), from its seed door into the app door, then the installer (K1-3's
+ * signature check: the site serves the release-signed container). The container is held to its own
+ * header before a byte is filed, exactly as a work app is (F-D1): it must name the slug the seed's
+ * entry named, and over a held row it must not name an older version than the card's. i indexes
+ * sd->apps; held says the row is the seed's own to replace. NULL on success. */
+static const char *seed_app(const orb_studio_seed_t *sd, int i, bool held, bool *end)
+{
+    const orb_studio_seed_app_t *a = &sd->apps[i];
+    char path[sizeof P_SEED_APP + 64];
+    if (!orb_studio_core_seed_path(sd, a->sha256, path, sizeof path))
+        return "the seed named a file this orb cannot fetch";
     dl_ctx_t d;
     const char *why = NULL;
-    const int got = seed_fetch(P_SEED_APP, sd->app_size, sd->app_sha256, false, &d, &why);
+    const int got = seed_fetch(path, a->size, a->sha256, false, &d, &why);
     if (got == DL_END) { *end = true; return "the session ended"; }
     if (got == DL_GONE) return "the site no longer offers the seed";
     if (got != DL_OK) return why ? why : "the download was damaged";
+    char ver[ORBAPP_VERSION_MAX], caps[32];
+    const int hc = staged_caps(d.aup, a->slug, NULL, ver, sizeof ver, caps, sizeof caps);
+    if (hc != ST_HDR_OK) { dl_cancel(&d); return staged_word(hc); }   /* another app: never filed */
+    int c = 0;
+    const char *here = held ? orb_app_card_version(a->slug) : NULL;
+    if (here && here[0] && ver[0] && orb_version_cmp(here, ver, &c) == 0 && c > 0) {
+        dl_cancel(&d);                    /* the card's copy is newer: the seed's goes, it stays */
+        orb_studio_core_word_fill(s_seed_word, sizeof s_seed_word, "orb.link.seed-newer",
+                                  "APPNAME", a->slug, NULL, NULL, NULL, NULL);
+        return s_seed_word;
+    }
     const char *door = NULL;
     const esp_err_t ee = orb_app_upload_end(&d.aup, true, &door);
     dl_release();
     if (ee != ESP_OK && ee != ORB_APP_UPLOAD_KEPT) return door ? door : "not a valid app file";
     input_router_page_activity(NULL, false);
-    if (orb_app_install_post(ST_SEED_SLUG, true, NULL, 0) != ESP_OK) return "the orb is busy with another install";
+    if (orb_app_install_post(a->slug, true, NULL, 0) != ESP_OK) return "the orb is busy with another install";
     job_wait();
     const char *err = orb_app_install_try_error();
-    if (!strcmp(orb_app_install_try_stem(), ST_SEED_SLUG) && err && err[0])
+    if (!strcmp(orb_app_install_try_stem(), a->slug) && err && err[0])
         return orb_app_install_try_why()[0] ? orb_app_install_try_why() : err;
     return NULL;
 }
 
-/* The seed theme, from the seed door into the store door, then the store job: the hub send's road.
- * A different theme of that name already on the card is the owner's and is kept. NULL on success;
- * *note a sentence that rides an ok. */
-static const char *seed_theme(const orb_studio_seed_t *sd, bool *end, const char **note)
+/* One seeded theme (v1916), from its seed door into the store door: the hub send's road, and the
+ * hash is what makes the filing legal. A different theme of that name already on the card is the
+ * owner's and is kept. The file's own stem must name the app the seed's entry named — the committed
+ * id is "<slug>-<token>-<hex12>" — or nothing is chosen and the run says so; the file stays filed.
+ * wear (slot 0, the seed's own design) then posts it: the store job wears it for its app, and no
+ * reboot is asked for here. A slot-1 theme is only filed, never posted (orb_net.c's ?keep=1).
+ * NULL on success; *note a sentence that rides an ok. */
+static const char *seed_theme(const orb_studio_seed_t *sd, int i, int k, bool wear, bool *end, const char **note)
 {
+    const orb_studio_seed_app_t *a = &sd->apps[i];
+    const orb_studio_seed_file_t *f = &a->themes[k];
+    char path[sizeof P_SEED_THEME + 64];
+    if (!orb_studio_core_seed_path(sd, f->sha256, path, sizeof path))
+        return "the seed named a file this orb cannot fetch";
     dl_ctx_t d;
     const char *why = NULL;
-    const int got = seed_fetch(P_SEED_THEME, sd->theme_size, sd->theme_sha256, true, &d, &why);
+    const int got = seed_fetch(path, f->size, f->sha256, true, &d, &why);
     if (got == DL_END) { *end = true; return "the session ended"; }
     if (got == DL_GONE) return "the site no longer offers the seed";
     if (got != DL_OK) return why ? why : "the download was damaged";
@@ -1918,6 +1982,10 @@ static const char *seed_theme(const orb_studio_seed_t *sd, bool *end, const char
     dl_release();
     if (ee == ORB_THEME_UPLOAD_E_DUP) { *note = "a theme with that name is already on this orb"; return NULL; }
     if (ee != ESP_OK && ee != ORB_THEME_UPLOAD_KEPT) return door ? door : "not a valid theme file";
+    const size_t sl = strlen(a->slug);
+    if (strncmp(committed, a->slug, sl) != 0 || committed[sl] != '-')
+        return orb_studio_core_word("orb.link.seed-theme-other-app");
+    if (!wear) return NULL;                              /* filed, not chosen: slot 1's rule */
     esp_err_t pe = orb_theme_post_bundle(committed);
     for (int w = 0; pe == ESP_ERR_INVALID_STATE && w < 40; w++) {
         vTaskDelay(pdMS_TO_TICKS(250));
@@ -1935,6 +2003,7 @@ static void order_clear(const char *why)
     lock();
     const bool had = s_order.kind != ORB_STUDIO_ORDER_NONE;
     memset(&s_order, 0, sizeof s_order);
+    memset(&s_order_apps, 0, sizeof s_order_apps);   /* v1916: the list goes with the order */
     unlock();
     ESP_LOGI(TAG, "seed order: %s%s", why, had ? "" : " (none was held this boot)");
     s_pend_order = true;
@@ -1951,25 +2020,31 @@ static bool seed_has_clock(void)
 enum { SEED_R_DONE = 0, SEED_R_FAIL, SEED_R_END };
 
 /* A seed was offered (the site holds this orb's seed as pending after a claim or a takeover, or
- * the cable ordered one). Never over a clock this seed did not bring; the clock first, then its
- * theme; one report (none from SEED's doors, which hold no key to report with). DONE (nothing
- * left to do: the order, if any, is cleared), FAIL (try again at a later boot), END. */
+ * the cable ordered one). Never over a clock this seed did not bring; v1916 (§72) it may bring the
+ * site's default apps too, and the core's plan says which files are still owed against the resume
+ * mark. One report (none from SEED's doors, which hold no key to report with). DONE (nothing left
+ * to do: the order, if any, is cleared), FAIL (try again at a later boot: the steps done stay
+ * done), END. */
 static int run_seed(const orb_studio_seed_t *sd)
 {
-    const bool has_clock = seed_has_clock();
-    const int plan = orb_studio_core_seed_plan(sd, has_clock, s_seed_mark);
-    if (plan == ORB_STUDIO_SEED_NONE) return SEED_R_DONE;
-    const char *why = NULL, *note = NULL;
+    int have[ORB_STUDIO_SEED_APPS_MAX], kept[ORB_STUDIO_SEED_APPS_MAX];
+    orb_studio_seed_step_t steps[ORB_STUDIO_SEED_STEPS_MAX];
+    char note_buf[128];                 /* the report's ok-sentence; note is the pointer into it */
+    if (!sd->on) return SEED_R_DONE;    /* nothing offered: nothing to do or report */
+    for (int i = 0; i < ORB_STUDIO_SEED_APPS_MAX; i++) have[i] = seed_have(&sd->apps[i]);
+    const int n = orb_studio_core_seed_steps(sd, have, s_seed_mark, steps, kept);
+    orb_studio_core_seed_note(sd, kept, note_buf, sizeof note_buf);
+    const char *note = note_buf[0] ? note_buf : NULL;
+    const char *why = NULL, *tnote = NULL;
     bool end = false;
-    if (plan == ORB_STUDIO_SEED_SKIP) {
-        note = "this orb already has a clock";
-        ESP_LOGI(TAG, "seed: %s; nothing fetched", note);
-    } else if (plan == ORB_STUDIO_SEED_DONE) {
-        ESP_LOGI(TAG, "seed: the clock is here and no theme is offered");
+    if (n == 0) {
+        ESP_LOGI(TAG, "seed: nothing this orb does not owe%s", note ? "; nothing fetched" : "");
     } else {
-        const bool app = plan == ORB_STUDIO_SEED_BOTH;
-        const int n = (app ? 1 : 0) + (sd->theme ? 1 : 0);
-        uint64_t need = (app ? sd->app_size : 0) + (sd->theme ? sd->theme_size : 0);
+        uint64_t need = 0;
+        for (int i = 0; i < n; i++)
+            need += steps[i].kind == ORB_STUDIO_STEP_APP
+                        ? sd->apps[steps[i].app].size
+                        : sd->apps[steps[i].app].themes[steps[i].slot].size;
         uint64_t total = 0;
         orb_sd_space(&total, NULL);
         if (!s_alone) {
@@ -1979,31 +2054,35 @@ static int run_seed(const orb_studio_seed_t *sd)
         }
         if (total == 0) why = "there is no card in the orb";
         else if ((uint64_t)free_kb() * 1024u < need + ST_CARD_SPARE) why = "not enough room on the card";
-        ESP_LOGI(TAG, "seed: %s%s (%u B)", app ? "the clock" : "", sd->theme ? (app ? " and its theme" : "the clock's theme") : "",
-                 (unsigned)need);
-        int x = 0;
+        ESP_LOGI(TAG, "seed: %s %d file%s (%u B)", sd->full ? "the apps:" : "the clock:", n,
+                 n == 1 ? "" : "s", (unsigned)need);
         char gnote[ORB_LINK_NOTE_MAX + 1];       /* the glass's line; note is the report's */
-        if (!why && app) {
-            set_step(++x, n);
-            snprintf(gnote, sizeof gnote, ORB_STUDIO_W_SEED_GETTING, x, n);
+        for (int x = 0; !why && x < n; x++) {
+            const orb_studio_seed_step_t *st = &steps[x];
+            const orb_studio_seed_app_t *a = &sd->apps[st->app];
+            const int b = orb_studio_core_seed_app_index(a->slug);
+            set_step(x + 1, n);
+            snprintf(gnote, sizeof gnote,
+                     sd->full ? ORB_STUDIO_W_SEED_GETTING_APPS : ORB_STUDIO_W_SEED_GETTING, x + 1, n);
             orb_link_badge_note(gnote, 8000);
             input_router_page_activity(NULL, false);
-            why = seed_app(sd, &end);
-            if (!why) {
-                seed_mark(1);                           /* a later try owes only the theme */
-                orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: an app is now on the card */
-                ESP_LOGI(TAG, "seed: clock %s installed", sd->app_version);
-            }
-        }
-        if (!why && sd->theme) {
-            set_step(++x, n);
-            snprintf(gnote, sizeof gnote, ORB_STUDIO_W_SEED_GETTING, x, n);
-            orb_link_badge_note(gnote, 8000);
-            input_router_page_activity(NULL, false);
-            why = seed_theme(sd, &end, &note);
-            if (!why) {
-                orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: a theme is now on the card */
-                ESP_LOGI(TAG, "seed: \"%s\" stored for the clock", sd->theme_name);
+            if (st->kind == ORB_STUDIO_STEP_APP) {
+                why = seed_app(sd, (int)st->app, have[st->app] == ORB_STUDIO_SEED_HAVE_HELD, &end);
+                if (!why) {
+                    seed_mark(s_seed_mark | ORB_STUDIO_SEED_MK_APP(b));   /* a later try owes only its themes */
+                    orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: an app is now on the card */
+                    ESP_LOGI(TAG, "seed: %s %s installed", a->slug, a->version);
+                }
+            } else {
+                const bool wear = st->kind == ORB_STUDIO_STEP_WEAR;
+                const orb_studio_seed_file_t *f = &a->themes[st->slot];
+                why = seed_theme(sd, (int)st->app, (int)st->slot, wear, &end, &tnote);
+                if (!why) {
+                    seed_mark(s_seed_mark | ORB_STUDIO_SEED_MK_THEME(b, st->slot));
+                    orb_studio_core_holds_mark(&s_holds_dirty);   /* BF35: a theme is now on the card */
+                    ESP_LOGI(TAG, "seed: \"%s\" %s for %s", f->name[0] ? f->name : "(cable)",
+                             wear ? "worn" : "filed", a->slug);
+                }
             }
         }
         set_step(0, 0);
@@ -2020,20 +2099,24 @@ static int run_seed(const orb_studio_seed_t *sd)
     } else {
         ESP_LOGW(TAG, "seed: %s", why);
     }
-    snprintf(s_seed_trouble, sizeof s_seed_trouble, "%s", why ? why : "");   /* v1.9.8: the empty landing */
+    /* v1916: why can now be a whole words-file sentence (s_seed_word, ORB_LINK_NOTE_MAX), which
+     * the 64-byte landing cannot hold; the precision makes the truncation the deliberate one and
+     * quiets -Werror=format-truncation, the way orb_stage's 96-byte headroom does. */
+    snprintf(s_seed_trouble, sizeof s_seed_trouble, "%.63s", why ? why : "");   /* v1.9.8: the empty landing */
     if (!s_anon) {
         /* BF20 (§20): with the holdings, the way a delivery reports: after a factory reset this
          * is the first thing the orb says, and the site's picture of it starts here. */
         orb_studio_holds_t hd;
         holds_of(&hd, true);
         const orb_studio_report_t r = { .has_seed = true, .seed_ok = why == NULL,
-                                        .seed_sentence = why ? why : note, .holds = &hd };
+                                        .seed_sentence = why ? why : (note ? note : tnote), .holds = &hd };
         (void)report(&r);
     }
     const char *owed[1];
     if (!why && orb_app_install_owed(owed, 1) > 0) {
         if (!s_anon) orb_studio_owe_session();
-        ESP_LOGI(TAG, "seed: the clock loads after a restart%s", s_anon ? "" : "; the session goes on after it");
+        ESP_LOGI(TAG, "seed: %s load after a restart%s", sd->full ? "the apps" : "the clock",
+                 s_anon ? "" : "; the session goes on after it");
         (void)orb_jobs_reboot_soon("site seed");
     }
     return why ? SEED_R_FAIL : SEED_R_DONE;
@@ -2088,9 +2171,14 @@ static int seed_alone(const orb_studio_seed_t *sd, orb_https_t *cli, bool anon)
 static void checkin(void);
 static void run_order(void)
 {
+    /* v1916 (v1916-seed-3): both copies are PSRAM statics - neither an order nor its app list
+     * belongs on this task's stack, which is measured for the fetches, not for the seed's list. */
+    EXT_RAM_BSS_ATTR static orb_studio_order_t o;
+    EXT_RAM_BSS_ATTR static orb_studio_order_apps_t apps;
     lock();
     const bool ok = orb_studio_core_order_boot(&s_order);
-    const orb_studio_order_t o = s_order;
+    o = s_order;
+    apps = s_order_apps;                            /* v1916: the list beside it, one lock */
     unlock();
     if (!ok) return;
     s_pend_order = true;                                /* this boot's try, counted first */
@@ -2105,7 +2193,7 @@ static void run_order(void)
         return;
     }
     EXT_RAM_BSS_ATTR static orb_studio_seed_t sd;
-    orb_studio_core_order_seed(&o, &sd);
+    orb_studio_core_order_seed(&o, apps.n ? &apps : NULL, &sd);   /* v1916: the cable's whole seed */
     (void)seed_alone(&sd, client_anon(o.origin), true);
 }
 
@@ -2559,6 +2647,26 @@ static esp_err_t nvs_put_u8(const char *k, uint8_t v)
     return e;
 }
 
+/* v1916: the seed's resume mark, u16 (the u8 pair above cannot hold one bit per seeded file). */
+static uint16_t nvs_u16(nvs_handle_t h, const char *k, uint16_t def, bool *found)
+{
+    uint16_t v = def;
+    const esp_err_t e = nvs_get_u16(h, k, &v);
+    if (found) *found = e == ESP_OK;
+    return e == ESP_OK ? v : def;
+}
+
+static esp_err_t nvs_put_u16(const char *k, uint16_t v)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_set_u16(h, k, v);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
 static void nvs_put_str(const char *k, const char *v)
 {
     nvs_handle_t h;
@@ -2569,20 +2677,46 @@ static void nvs_put_str(const char *k, const char *v)
 }
 
 /* BF13: the order's record, written (o) or erased (NULL); ESP_OK once committed. The radio
- * task's, or init's (both flash-safe stacks). */
-static esp_err_t order_put(const orb_studio_order_t *o)
+ * task's, or init's (both flash-safe stacks).
+ * v1916 (v1916-seed-3): the cable's app list rides with the order, in the SAME commit - a power
+ * loss between the two writes cannot happen. `x` NULL or empty erases "seedapps" beside it, so a
+ * SEED that brought no SEEDAPP line leaves no stale list behind. The apps record's buffer is the
+ * file's static: 640 bytes do not belong on the radio task's stack. */
+static esp_err_t order_put(const orb_studio_order_t *o, const orb_studio_order_apps_t *x)
 {
     char rec[ORB_STUDIO_ORDER_REC_MAX + 1];
     size_t n = 0;
     if (o && !(n = orb_studio_core_order_write(o, rec, sizeof rec))) return ESP_ERR_INVALID_ARG;
+    const size_t an = (o && x && x->n) ? orb_studio_core_order_apps_write(x, s_apps_rec, sizeof s_apps_rec) : 0;
+    if (o && x && x->n && !an) return ESP_ERR_INVALID_ARG;   /* a list that will not fit is no order */
     nvs_handle_t h;
     esp_err_t e = nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h);
     if (e != ESP_OK) return e;
     e = o ? nvs_set_blob(h, ST_KEY_ORDER, rec, n) : nvs_erase_key(h, ST_KEY_ORDER);
     if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    if (e == ESP_OK) {
+        e = an ? nvs_set_blob(h, ORB_STUDIO_ORDER_APPS_KEY, s_apps_rec, an) : nvs_erase_key(h, ORB_STUDIO_ORDER_APPS_KEY);
+        if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    }
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e;
+}
+
+/* v1916: the "seedapps" record, read. 1 it parsed into *apps, 0 there is none, -1 there is one
+ * that cannot stand (torn, hostile, past the cap) and the caller erases it. The radio task's and
+ * init's: the buffer is the file's static and the core parses it in place. */
+static int order_apps_get(nvs_handle_t h, orb_studio_order_apps_t *apps)
+{
+    if (apps) memset(apps, 0, sizeof *apps);
+    size_t n = 0;
+    if (nvs_get_blob(h, ORB_STUDIO_ORDER_APPS_KEY, NULL, &n) != ESP_OK) return 0;   /* none */
+    if (n < 1 || n > ORB_STUDIO_ORDER_APPS_REC_MAX) return -1;                      /* a shape no write makes */
+    n = sizeof s_apps_rec;
+    if (nvs_get_blob(h, ORB_STUDIO_ORDER_APPS_KEY, s_apps_rec, &n) != ESP_OK) return -1;
+    if (orb_studio_core_order_apps_read(s_apps_rec, n, apps)) return 1;
+    memset(apps, 0, sizeof *apps);
+    return -1;
 }
 
 /* v192 §5: the owed report's blob, on the radio task's stack. NULL = no debt: erase the key,
@@ -2602,16 +2736,31 @@ static esp_err_t journal_put(const orb_studio_rpt_t *r)
     return e;
 }
 
-/* The order's record as stored: false when there is none (or none readable). */
-static bool order_get(nvs_handle_t h, orb_studio_order_t *o, bool *garbage)
+/* The order's record as stored: false when there is none (or none readable).
+ * v1916 (v1916-seed-3): with `apps` non-NULL it takes the app list beside an UNLINKED order too,
+ * and `*apps_bad` says a record is there that cannot stand - one that will not read, or one beside
+ * a LINKED order, whose seed is the claim's check-in's - for the caller to erase. A caller that
+ * asks only whether an order is held (the serial verb, on a read-only handle) passes NULL for both. */
+static bool order_get(nvs_handle_t h, orb_studio_order_t *o, bool *garbage,
+                      orb_studio_order_apps_t *apps, bool *apps_bad)
 {
     char rec[ORB_STUDIO_ORDER_REC_MAX + 1];
     size_t n = sizeof rec;
     *garbage = false;
+    if (apps_bad) *apps_bad = false;
     memset(o, 0, sizeof *o);
     const esp_err_t e = nvs_get_blob(h, ST_KEY_ORDER, rec, &n);
     if (e == ESP_ERR_NVS_NOT_FOUND) return false;
-    if (e == ESP_OK && orb_studio_core_order_read(rec, n, ST_ALLOW_HTTP, o)) return true;
+    if (e == ESP_OK && orb_studio_core_order_read(rec, n, ST_ALLOW_HTTP, o)) {
+        if (apps) {
+            const int ar = order_apps_get(h, apps);
+            if (ar < 0 || (ar > 0 && o->kind != ORB_STUDIO_ORDER_UNLINKED)) {
+                if (ar > 0) memset(apps, 0, sizeof *apps);
+                if (apps_bad) *apps_bad = true;
+            }
+        }
+        return true;
+    }
     *garbage = true;
     return false;
 }
@@ -2648,7 +2797,8 @@ void orb_studio_nvs_on_radio(void)
     }
     if (s_pend_seed) {
         s_pend_seed = false;
-        nvs_put_u8(ST_KEY_SEED, s_seed_mark);
+        (void)nvs_put_u16(ST_KEY_SEEDMK, s_seed_mark);                        /* v1916: the real mark */
+        nvs_put_u8(ST_KEY_SEED, (s_seed_mark & ORB_STUDIO_SEED_MK_APP(0)) ? 1 : 0);   /* the legacy mirror */
     }
     if (s_pend_wake) {                               /* SV 2a: the site's last word on waiting */
         s_pend_wake = false;
@@ -2659,8 +2809,11 @@ void orb_studio_nvs_on_radio(void)
         s_pend_order = false;
         lock();
         const orb_studio_order_t o = s_order;
+        s_pend_apps = s_order_apps;                  /* v1916: the list with it, same lock */
         unlock();
-        (void)order_put(o.kind == ORB_STUDIO_ORDER_NONE ? NULL : &o);
+        /* v1916: both keys, one commit; the snapshot is a static, not this task's stack */
+        (void)order_put(o.kind == ORB_STUDIO_ORDER_NONE ? NULL : &o,
+                        o.kind == ORB_STUDIO_ORDER_NONE ? NULL : (s_pend_apps.n ? &s_pend_apps : NULL));
     }
     if (s_pend_report) {                             /* v192 §5: the owed report, or its erase */
         s_pend_report = false;
@@ -2706,19 +2859,38 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
     nvs_handle_t h;
     if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
         s_checkin_on = nvs_u8(h, ST_KEY_CHECKIN, 1) != 0;
-        s_seed_mark = nvs_u8(h, ST_KEY_SEED, 0) == 1 ? 1 : 0;
+        /* v1916: the resume mark is the u16 now; a card that only ever wrote the legacy u8
+         * migrates here (its 1 was the clock installed and its theme owed). */
+        bool mk_seen = false;
+        s_seed_mark = nvs_u16(h, ST_KEY_SEEDMK, 0, &mk_seen);
+        if (!mk_seen) s_seed_mark = nvs_u8(h, ST_KEY_SEED, 0) == 1 ? ORB_STUDIO_SEED_MK_APP(0) : 0;
         s_wake_site = nvs_u8(h, ST_KEY_WAKE, 0) == 1;
         size_t sz = sizeof s_site_name;
         if (nvs_get_str(h, ST_KEY_SITENAME, s_site_name, &sz) != ESP_OK) s_site_name[0] = '\0';
         /* BF13: an order kept across the reset; given up (and said so) after its three boots */
         bool garbage = false;
+        bool apps_bad = false;                            /* v1916: a list that cannot ride with it */
         orb_studio_order_t o;
-        if (order_get(h, &o, &garbage)) {
+        if (order_get(h, &o, &garbage, &s_order_apps, &apps_bad)) {
+            /* v1916: an order that carried the cable's app list gives up its own word, and both
+             * records go with it - one commit each, and only where a record was there. */
             if (o.tries >= ORB_STUDIO_ORDER_TRIES) {
                 if (nvs_erase_key(h, ST_KEY_ORDER) == ESP_OK) (void)nvs_commit(h);
                 ESP_LOGW(TAG, "seed order: %d boots could not get the clock; given up", ORB_STUDIO_ORDER_TRIES);
-                orb_link_badge_note(ORB_STUDIO_W_SEED_GAVE_UP, 10000);
+                orb_link_badge_note(s_order_apps.n ? ORB_STUDIO_W_SEED_GAVE_UP_APPS : ORB_STUDIO_W_SEED_GAVE_UP, 10000);
+                if (nvs_erase_key(h, ORB_STUDIO_ORDER_APPS_KEY) == ESP_OK) (void)nvs_commit(h);
+                memset(&s_order_apps, 0, sizeof s_order_apps);
             } else {
+                /* v1916: a record that cannot ride with this order goes here: an unreadable one
+                 * beside the cable's order (the order stands, the clock alone), and any record
+                 * beside a LINKED one - that seed is the claim's check-in's, none of the cable's. */
+                if (apps_bad) {
+                    if (nvs_erase_key(h, ORB_STUDIO_ORDER_APPS_KEY) == ESP_OK) (void)nvs_commit(h);
+                    if (o.kind == ORB_STUDIO_ORDER_LINKED)
+                        ESP_LOGW(TAG, "seed order: an app list is beside a claim's order; erased");
+                    else
+                        ESP_LOGW(TAG, "seed order: the app list is unreadable; the clock alone");
+                }
                 s_order = o;
                 s_order_due = true;
             }
@@ -2915,39 +3087,68 @@ void orb_studio_set_checkin(bool on)
 /* R1: on while linked, off once released or unlinked; the link record is the only state. */
 bool orb_studio_telemetry_enabled(void) { return orb_studio_linked(); }
 
+/* v1916 (v1916-seed-3, app-platform-plan §72): SEEDAPP <slug> <sha-app>[ <sha-theme>[
+ * <sha-theme>]] from the cable, on the radio task. One app of the seed joins the list the NEXT
+ * SEED commits; nothing here goes to flash - not the order, not a record - so a page that sends
+ * the lines and no SEED leaves nothing behind, and a firmware that does not know the verb (the
+ * page sends no lines) or a page that does not send them (a firmware that knows the verb) both
+ * still take SEED and get the clock. The list is RAM only, so it lives this boot. */
+const char *orb_studio_seedapp_serial(const char *operand)
+{
+    if (orb_studio_core_seedapp_line(operand, &s_seed_stage)) return "SEEDAPP-NAK bad-app";
+    return "SEEDAPP-ACK";
+}
+
 /* §5/§13: SEED <hex-origin> <sha-app> <sha-theme> from the cable, on the radio task (flash-safe).
  * The order goes to NVS, so neither the setup boot's reboot nor a chip reset loses it; it is
- * acted on at the next normal boot with a lease (now, in a normal boot). */
+ * acted on at the next normal boot with a lease (now, in a normal boot).
+ * v1916: what the SEEDAPP lines staged before this one ride with it, in the same commit, and the
+ * stage is empty on every way out of here - one SEED answers for one page's lines. */
 const char *orb_studio_seed_serial(const char *operand, bool setup_boot)
 {
     orb_studio_order_t o;
-    if (orb_studio_core_seed_line(operand, ST_ALLOW_HTTP, &o)) return "SEED-NAK bad-origin";
+    if (orb_studio_core_seed_line(operand, ST_ALLOW_HTTP, &o)) {
+        memset(&s_seed_stage, 0, sizeof s_seed_stage);
+        return "SEED-NAK bad-origin";
+    }
+    /* the cable's list, if the page brought one, must be the order's clock plus apps that fit the
+     * card's grammar; a refusal writes nothing and the stage goes with it */
+    if (s_seed_stage.n && orb_studio_core_order_apps_check(&o, &s_seed_stage)) {
+        memset(&s_seed_stage, 0, sizeof s_seed_stage);
+        return "SEED-NAK bad-app";
+    }
+    s_commit_apps = s_seed_stage;                        /* what this SEED commits, and nothing after it */
+    memset(&s_seed_stage, 0, sizeof s_seed_stage);
     if (seed_has_clock()) return "SEED-NAK has-clock";        /* the owner's own: never touched */
     if (!setup_boot && !orb_sd_mounted()) return "SEED-NAK no-card";   /* a setup boot never mounts it */
     nvs_handle_t h;
     if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
         bool garbage = false;
         orb_studio_order_t cur;
-        const bool held = order_get(h, &cur, &garbage) && cur.kind == ORB_STUDIO_ORDER_LINKED;
+        const bool held = order_get(h, &cur, &garbage, NULL, NULL) && cur.kind == ORB_STUDIO_ORDER_LINKED;
         nvs_close(h);
         if (held) {                                          /* §13: the claim's order wins */
             ESP_LOGI(TAG, "seed: a claim's order is held already; the cable's is not needed");
             return "SEED-ACK";
         }
     }
-    if (order_put(&o) != ESP_OK) {
+    if (order_put(&o, s_commit_apps.n ? &s_commit_apps : NULL) != ESP_OK) {
+        memset(&s_commit_apps, 0, sizeof s_commit_apps);
         ESP_LOGW(TAG, "seed: the order could not be written");
         return "SEED-NAK orb-error";
     }
     host_of(o.origin, s_unlinked_seed_host, sizeof s_unlinked_seed_host);
-    ESP_LOGI(TAG, "seed: ordered from %s, kept until it is done", s_unlinked_seed_host);
+    ESP_LOGI(TAG, "seed: ordered from %s%s, kept until it is done", s_unlinked_seed_host,
+             s_commit_apps.n ? " with the cable's apps" : "");
     if (s_mu && !s_setup) {
         lock();
         s_order = o;
+        s_order_apps = s_commit_apps;                        /* v1916: the two together, one lock */
         unlock();
         s_order_due = true;
         if (s_task) xTaskNotifyGive(s_task);
     }
+    memset(&s_commit_apps, 0, sizeof s_commit_apps);
     return "SEED-ACK";
 }
 
@@ -2983,5 +3184,6 @@ void orb_studio_set_checkin(bool on) { (void)on; }
 bool orb_studio_telemetry_enabled(void) { return false; }
 void orb_studio_notice(char *out, unsigned outsz) { if (out && outsz) out[0] = '\0'; }
 const char *orb_studio_seed_serial(const char *operand, bool setup_boot) { (void)operand; (void)setup_boot; return "SEED-NAK bad-origin"; }
+const char *orb_studio_seedapp_serial(const char *operand) { (void)operand; return "SEEDAPP-NAK bad-app"; }
 
 #endif

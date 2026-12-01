@@ -1,0 +1,52 @@
+{
+  "name": "v1916-seed",
+  "repo": "../..",
+  "base": "v1916-seed",
+  "gate": "make dev && make check EMBED_FROM=dist/dev",
+  "step_gate": "make check-host",
+  "retries": 2,
+  "timeout": 9000,
+  "worker": "auto",
+  "steps": [
+    {
+      "name": "v1916-seed-1-core",
+      "spec": "docs/specs/v1916-seed-1-core.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio_core.h",
+        "main/net/orb_studio_core.c",
+        "main/net/orb_studio.c",
+        "main/net/words.en.json",
+        "tools/host_studio_test.py",
+        "tools/host_om_words_test.py"
+      ],
+      "verify": "set -o pipefail && { test -z \"$(git status --porcelain)\" || { git status --short | head -20; echo \"uncommitted changes: commit first, make dev refuses a dirty tree\"; exit 1; }; } && python3 tools/host_studio_test.py --mutations 2>&1 | tail -6 && python3 tools/host_om_words_test.py 2>&1 | tail -2 && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && export PYTHON=/usr/bin/python3 && rm -rf dist/dev && make dev && make check EMBED_FROM=dist/dev && $PYTHON tools/stack_budget.py build"
+    },
+    {
+      "name": "v1916-seed-2-run",
+      "spec": "docs/specs/v1916-seed-2-run.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_studio.c",
+        "main/net/orb_claim_words.h",
+        "main/app/orb_app.c",
+        "main/app/orb_app.h",
+        "tools/host_studio_test.py"
+      ],
+      "verify": "set -o pipefail && { test -z \"$(git status --porcelain)\" || { git status --short | head -20; echo \"uncommitted changes: commit first, make dev refuses a dirty tree\"; exit 1; }; } && python3 tools/host_studio_test.py --mutations 2>&1 | tail -6 && python3 tools/host_om_words_test.py 2>&1 | tail -2 && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && export PYTHON=/usr/bin/python3 && rm -rf dist/dev && make dev && make check EMBED_FROM=dist/dev && $PYTHON tools/stack_budget.py build"
+    },
+    {
+      "name": "v1916-seed-3-cable",
+      "spec": "docs/specs/v1916-seed-3-cable.md",
+      "hard": true,
+      "scope": [
+        "main/net/orb_net.c",
+        "main/net/orb_studio.h",
+        "main/net/orb_studio.c",
+        "main/net/orb_claim_words.h",
+        "tools/host_studio_test.py"
+      ],
+      "verify": "set -o pipefail && { test -z \"$(git status --porcelain)\" || { git status --short | head -20; echo \"uncommitted changes: commit first, make dev refuses a dirty tree\"; exit 1; }; } && python3 tools/host_studio_test.py --mutations 2>&1 | tail -6 && python3 tools/host_om_words_test.py 2>&1 | tail -2 && . \"$IDF_PATH/export.sh\" >/dev/null 2>&1 && export PYTHON=/usr/bin/python3 && rm -rf dist/dev && make dev && make check EMBED_FROM=dist/dev && $PYTHON tools/stack_budget.py build"
+    }
+  ]
+}

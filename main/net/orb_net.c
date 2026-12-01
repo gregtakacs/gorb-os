@@ -5789,6 +5789,14 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         return true;
     }
 
+    if (vlen == 7 && !memcmp(line, "SEEDAPP", 7)) {
+        /* v1916 (app-platform-plan §72, bf-v191 firmware §5): the seed's other apps, staged in RAM
+         * for the SEED that follows. Nothing goes to flash here, so firmware without the verb
+         * ignores the lines and SEED still brings the clock on its own. */
+        ESP_LOGI(TAG, "%s", orb_studio_seedapp_serial(vlen < strlen(line) ? operand : NULL));
+        return true;
+    }
+
     if (vlen == 4 && !memcmp(line, "SEED", 4)) {
         /* BF5/BF13 (bf-v191 firmware §5, §13): the first face without the account; the order
          * goes to NVS from this radio task, so a reboot or a chip reset keeps it. */

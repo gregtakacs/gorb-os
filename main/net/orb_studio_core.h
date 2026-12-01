@@ -192,6 +192,30 @@ typedef struct {
 /* B8 (docs/specs/o3-extras-firmware.md §1): the seed a freshly set-up orb is offered — the
  * clock app (required) and, when the site has one, its seed theme (Skeleton). */
 #define ORB_STUDIO_SEED_NAME_MAX 64
+
+/* v1916 (app-platform-plan §72): the default apps a seed may bring, in this order. A slug's
+ * index here is its bit in the resume mark; no other slug is ever seeded. */
+#define ORB_STUDIO_SEED_APPS_MAX    3
+#define ORB_STUDIO_SEED_THEMES_MAX  2
+#define ORB_STUDIO_SEED_STEPS_MAX   (ORB_STUDIO_SEED_APPS_MAX * (1 + ORB_STUDIO_SEED_THEMES_MAX))
+/** "clock" 0, "news" 1, "flights" 2; -1 for any other string (NULL included). */
+int orb_studio_core_seed_app_index(const char *slug);
+
+typedef struct {
+    char     name[ORB_STUDIO_SEED_NAME_MAX + 1];  /* "" when it came over the cable          */
+    uint32_t size;                                /* 0 when it came over the cable           */
+    char     sha256[65];
+} orb_studio_seed_file_t;
+
+typedef struct {
+    char     slug[ORB_STUDIO_SLUG_MAX + 1];
+    char     version[ORB_STUDIO_VER_MAX + 1];     /* "" when it came over the cable          */
+    uint32_t size;                                /* 0 when it came over the cable           */
+    char     sha256[65];
+    int      n_themes;                            /* 0..2: themes[0] worn, themes[1] stored  */
+    orb_studio_seed_file_t themes[ORB_STUDIO_SEED_THEMES_MAX];
+} orb_studio_seed_app_t;
+
 typedef struct {
     bool     on;                                /* a well-formed seed was offered           */
     char     app_version[ORB_STUDIO_VER_MAX + 1];
@@ -201,6 +225,12 @@ typedef struct {
     char     theme_name[ORB_STUDIO_SEED_NAME_MAX + 1];
     uint32_t theme_size;
     char     theme_sha256[65];
+    /* v1916: every seed fills apps[] — from `seed.apps` when it passed every rule (full), else
+     * the legacy pair as one app (apps[0] the clock, its one theme when the pair has one).
+     * n_apps is 1..3 whenever on, 0 when !on; callers only ever walk apps[]. */
+    bool                  full;
+    int                   n_apps;
+    orb_studio_seed_app_t apps[ORB_STUDIO_SEED_APPS_MAX];
 } orb_studio_seed_t;
 
 typedef struct {
@@ -261,6 +291,46 @@ enum {
 /** What to do with an offered seed. has_clock: a card row named clock exists. mark: the NVS
  *  seed mark (1 = the seed itself installed the clock and the theme is owed; else 0). */
 int orb_studio_core_seed_plan(const orb_studio_seed_t *s, bool has_clock, int mark);
+
+/* The resume mark (NVS u16, step 2 stores it): bit i = default app i was installed by the seed;
+ * bit 3 + 2*i + k = its theme slot k is done. */
+#define ORB_STUDIO_SEED_MK_APP(i)       ((uint16_t)(1u << (i)))
+#define ORB_STUDIO_SEED_MK_THEME(i, k)  ((uint16_t)(1u << (3 + 2 * (i) + (k))))
+
+/* What the card holds of a seeded app, as the glue reports it to the planner. */
+enum {
+    ORB_STUDIO_SEED_HAVE_NONE = 0,   /* no card row                                              */
+    ORB_STUDIO_SEED_HAVE_OWNERS,     /* a row the load rule does not hold: the owner's app        */
+    ORB_STUDIO_SEED_HAVE_HELD,       /* a held, replaceable row (BF8 §8.4) not newer than offered */
+    ORB_STUDIO_SEED_HAVE_HELD_NEWER, /* a held row whose version is newer than the one offered    */
+};
+/* Why an app is left alone (kept[i]); 0 = it is not. */
+enum {
+    ORB_STUDIO_SEED_KEPT_OWNERS = 1, /* the owner's own app: never touched, nor its themes */
+    ORB_STUDIO_SEED_KEPT_REMOVED,    /* the seed brought it and it is gone: the owner removed it */
+    ORB_STUDIO_SEED_KEPT_NEWER,      /* the card's copy is newer: never replaced */
+};
+enum { ORB_STUDIO_STEP_APP = 1, ORB_STUDIO_STEP_WEAR, ORB_STUDIO_STEP_FILE };
+typedef struct { uint8_t app; uint8_t kind; uint8_t slot; } orb_studio_seed_step_t;  /* app: index into s->apps */
+
+/** v1916 (app-platform-plan §72): the steps of an on seed, in order, into
+ *  out[ORB_STUDIO_SEED_STEPS_MAX]; returns their count (0 when !s or !s->on). have[i] is what
+ *  the card holds of s->apps[i]; mark is the resume mark; kept[i] (array of
+ *  ORB_STUDIO_SEED_APPS_MAX, may be NULL) gets why app i is left alone. */
+int orb_studio_core_seed_steps(const orb_studio_seed_t *s, const int *have, uint16_t mark,
+                               orb_studio_seed_step_t *out, int *kept);
+
+/** The door a seed file is fetched from: "/api/orb/v1/seed/app" for the clock's file
+ *  (sha == s->app_sha256), "/api/orb/v1/seed/theme" for the clock's worn theme
+ *  (s->theme && sha == s->theme_sha256), else "/api/orb/v1/seed/<sha>". false (out "") when
+ *  sha is not 64 lowercase hex or out is too small. */
+bool orb_studio_core_seed_path(const orb_studio_seed_t *s, const char *sha, char *out, size_t cap);
+
+/** The report's ok-sentence for the first kept app (in apps order), or out "" when none was kept.
+ *  The kept clock that is the owner's keeps today's bytes "this orb already has a clock"; every
+ *  other case is its orb.link.seed-* word with APPNAME = the slug. */
+void orb_studio_core_seed_note(const orb_studio_seed_t *s, const int *kept, char *out, size_t cap);
+
 
 /** The wait before resume n (1-based) of a broken seed fetch: 2, 4, 8, 16, 30, 30 s; 0 past
  *  ORB_STUDIO_SEED_RESUMES (give it up). */
@@ -502,9 +572,42 @@ bool orb_studio_core_order_read(const char *rec, size_t n, bool allow_http, orb_
 /** This boot acts on the order: true with tries counted, false when ORB_STUDIO_ORDER_TRIES
  *  boots already did (the order is given up: erase it, say so on the glass). */
 bool orb_studio_core_order_boot(orb_studio_order_t *o);
+/* v1916: SEEDAPP lines stage the seed's other apps before SEED commits the order (the page sends
+ * them first; firmware without the verb ignores them and takes SEED as before). */
+typedef struct {
+    int n;
+    struct {
+        char slug[ORB_STUDIO_SLUG_MAX + 1];
+        char sha_app[65];
+        int  n_themes;                                   /* 0..2 */
+        char sha_theme[ORB_STUDIO_SEED_THEMES_MAX][65];
+    } a[ORB_STUDIO_SEED_APPS_MAX];
+} orb_studio_order_apps_t;
+#define ORB_STUDIO_ORDER_APPS_KEY     "seedapps"   /* storage / orb.studio: beside seedord      */
+#define ORB_STUDIO_ORDER_APPS_REC_MAX 640          /* the apps record's bytes, at most          */
+
 /** An unlinked order as a seed: the clock (required) and its theme, sizes 0 (taken from each
- *  answer's Content-Length, orb_studio_dl_adopt), the hashes the cable's. */
-void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s);
+ *  answer's Content-Length, orb_studio_dl_adopt), the hashes the cable's. v1916: x, when it holds
+ *  the SEEDAPP lines the page sent first, brings the seed's other apps (NULL or x->n 0: the pair
+ *  alone). The legacy fields say exactly what they said before. */
+void orb_studio_core_order_seed(const orb_studio_order_t *o, const orb_studio_order_apps_t *x,
+                                orb_studio_seed_t *s);
+
+/** SEEDAPP's operand "<slug> <sha-app>[ <sha-theme>[ <sha-theme>]]": NULL with the app staged
+ *  into *x (a slug already staged is replaced in place; hashes lowercased), else "bad-app"
+ *  (a slug outside the three, a hash that is not 64 hex digits, a third theme, a missing or extra
+ *  field, a double space, a NULL operand). x is left as it was on any refusal. */
+const char *orb_studio_core_seedapp_line(const char *operand, orb_studio_order_apps_t *x);
+/** The staged list against SEED's order: NULL when it fits, else "bad-app" (a staged clock whose
+ *  app hash is not the order's sha_app, or whose first theme is not the order's sha_theme, or that
+ *  has no theme; any two files of the list sharing a hash). */
+const char *orb_studio_core_order_apps_check(const orb_studio_order_t *o, const orb_studio_order_apps_t *x);
+/** The apps record "<slug>:<sha>[:<sha>[:<sha>]]" per app, joined by one space, in staged order:
+ *  its length, 0 when x->n is 0, it does not fit cap, or any entry breaks the rules above. */
+size_t orb_studio_core_order_apps_write(const orb_studio_order_apps_t *x, char *out, size_t cap);
+/** A record read back (n bytes, not NUL-terminated, parsed in place: no copy of it on the stack):
+ *  true only for one order_apps_write could have written. */
+bool orb_studio_core_order_apps_read(const char *rec, size_t n, orb_studio_order_apps_t *x);
 
 /* ---- v1.9.2 §5: the owed report (docs/specs/v192-fw-design.md §5) ---------------------------------
  * A delivery report the site never heard is kept in NVS and tried again, so the editor's `Queued`

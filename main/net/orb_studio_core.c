@@ -736,12 +736,170 @@ static bool read_seed_part(orb_json_t *j, int d, bool app, uint32_t max, orb_stu
     return seen == 14u;
 }
 
+/* v1916 (app-platform-plan §72): the seed's list of default apps, in order. A slug's index here
+ * is its bit in the resume mark; no other slug is ever seeded. */
+int orb_studio_core_seed_app_index(const char *slug)
+{
+    static const char *const kSlugs[ORB_STUDIO_SEED_APPS_MAX] = { "clock", "news", "flights" };
+    if (!slug) return -1;
+    for (int i = 0; i < ORB_STUDIO_SEED_APPS_MAX; i++)
+        if (!strcmp(slug, kSlugs[i])) return i;
+    return -1;
+}
+
+/* The legacy pair as apps[] (v1916): the list IS the pair, apps[0] the clock. Every seed answers
+ * with apps[]; a seed whose apps half fails any rule answers with this, full false. */
+static void seed_pair_fill(orb_studio_seed_t *s)
+{
+    memset(s->apps, 0, sizeof s->apps);
+    orb_studio_seed_app_t *a = &s->apps[0];
+    s->full = false;
+    s->n_apps = 1;
+    memcpy(a->slug, "clock", 6);
+    memcpy(a->version, s->app_version, sizeof s->app_version);
+    a->size = s->app_size;
+    memcpy(a->sha256, s->app_sha256, 65);
+    if (s->theme) {
+        a->n_themes = 1;
+        memcpy(a->themes[0].name, s->theme_name, sizeof s->theme_name);
+        a->themes[0].size = s->theme_size;
+        memcpy(a->themes[0].sha256, s->theme_sha256, 65);
+    }
+}
+
+/* One themes[] entry of seed.apps, opened at depth d: name, size, sha256, each once - the same
+ * fields and rules as the seed.theme part's, size against the store door's ceiling. */
+static bool read_seed_theme_file(orb_json_t *j, int d, uint32_t max, orb_studio_seed_file_t *f)
+{
+    unsigned seen = 0;
+    orb_json_tok_t t;
+    for (;;) {
+        const int32_t r = orb_json_next(j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == d) break;
+        if (key_is(&t, "name")) {
+            if (!once(&seen, 2) || !take_str(&t, r, f->name, sizeof f->name) || !f->name[0])
+                return false;
+            for (const char *c = f->name; *c; c++)
+                if ((unsigned char)*c < 0x20 || *c == 0x7f) return false;
+        } else if (key_is(&t, "size")) {
+            if (!once(&seen, 4) || !take_size(&t, r, max, &f->size)) return false;
+        } else if (key_is(&t, "sha256")) {
+            if (!once(&seen, 8) || !take_str(&t, r, f->sha256, sizeof f->sha256) || !sha_ok(f->sha256))
+                return false;
+        } else if (!skip_value(j, r)) {
+            return false;
+        }
+    }
+    return seen == 14u;                     /* the name, the size and the hash, each once */
+}
+
+/* One apps[] entry: an object with slug, version, size, sha256 and themes, each once (seen's
+ * bits 1, 2, 4, 8, 16). A slug off the three is a defect. */
+static bool read_seed_apps_entry(orb_json_t *j, int d, uint32_t app_max, uint32_t theme_max,
+                                 orb_studio_seed_app_t *a)
+{
+    unsigned seen = 0;
+    orb_json_tok_t t;
+    for (;;) {
+        const int32_t r = orb_json_next(j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_OBJ_END && t.depth == d) break;
+        if (key_is(&t, "slug")) {
+            if (!once(&seen, 1) || !take_str(&t, r, a->slug, sizeof a->slug) ||
+                orb_studio_core_seed_app_index(a->slug) < 0)
+                return false;
+        } else if (key_is(&t, "version")) {
+            if (!once(&seen, 2) || !take_str(&t, r, a->version, sizeof a->version) ||
+                !orb_studio_version_ok(a->version))
+                return false;
+        } else if (key_is(&t, "size")) {
+            if (!once(&seen, 4) || !take_size(&t, r, app_max, &a->size)) return false;
+        } else if (key_is(&t, "sha256")) {
+            if (!once(&seen, 8) || !take_str(&t, r, a->sha256, sizeof a->sha256) || !sha_ok(a->sha256))
+                return false;
+        } else if (key_is(&t, "themes")) {
+            if (!once(&seen, 16)) return false;                 /* required, and an array */
+            if (r != ORB_JSON_ARR) return false;
+            for (;;) {
+                const int32_t q = orb_json_next(j, &t);
+                if (q == ORB_JSON_ARR_END && t.depth == d + 1) break;
+                if (q != ORB_JSON_OBJ || a->n_themes >= ORB_STUDIO_SEED_THEMES_MAX) return false;
+                if (!read_seed_theme_file(j, d + 2, theme_max, &a->themes[a->n_themes])) return false;
+                a->n_themes++;
+            }
+        } else if (!skip_value(j, r)) {
+            return false;
+        }
+    }
+    return seen == 31u;
+}
+
+/* No file hash twice, across the whole list read so far. */
+static bool seed_sha_seen(const orb_studio_seed_t *s, const orb_studio_seed_app_t *a)
+{
+    for (int k = 0; k < s->n_apps; k++) {
+        if (!strcmp(s->apps[k].sha256, a->sha256)) return true;
+        for (int t = 0; t < s->apps[k].n_themes; t++)
+            if (!strcmp(s->apps[k].themes[t].sha256, a->sha256)) return true;
+    }
+    for (int t = 0; t < a->n_themes; t++) {
+        if (!strcmp(a->sha256, a->themes[t].sha256)) return true;
+        for (int u = 0; u < t; u++)
+            if (!strcmp(a->themes[t].sha256, a->themes[u].sha256)) return true;
+    }
+    return false;
+}
+
+/* seed.apps (v1916): the array of app manifests, its own captured text. True with s->apps
+ * filled and s->full set; false on any defect, which drops apps alone - the caller keeps the
+ * pair. The entry reader writes straight into s->apps: pair_fill clears what a half-read left. */
+static bool read_seed_apps(const char *b, size_t n, uint32_t app_max, uint32_t theme_max,
+                           orb_studio_seed_t *s)
+{
+    orb_json_t j;
+    orb_json_tok_t t;
+    orb_json_begin(&j, b, n);
+    if (orb_json_next(&j, &t) != ORB_JSON_ARR || t.depth != 0) return false;
+    for (;;) {
+        const int32_t r = orb_json_next(&j, &t);
+        if (r == ORB_JSON_ERROR || r == ORB_JSON_END) return false;
+        if (r == ORB_JSON_ARR_END && t.depth == 0) break;
+        if (r != ORB_JSON_OBJ || s->n_apps >= ORB_STUDIO_SEED_APPS_MAX) return false;
+        orb_studio_seed_app_t *a = &s->apps[s->n_apps];
+        memset(a, 0, sizeof *a);
+        if (!read_seed_apps_entry(&j, 1, app_max, theme_max, a)) return false;
+        for (int k = 0; k < s->n_apps; k++)            /* one app offered twice */
+            if (!strcmp(s->apps[k].slug, a->slug)) return false;
+        if (seed_sha_seen(s, a)) return false;         /* one file hash twice */
+        s->n_apps++;
+    }
+    if (!tail_clean(&j) || s->n_apps < 1) return false;
+    /* Cross-rules with the pair: apps[0] is the clock and must say what seed.app and seed.theme
+     * said; a theme the pair has is the clock's themes[0], and the clock brings no other theme
+     * when the pair has none (the site's V16 answers agree, or apps is not trusted). */
+    const orb_studio_seed_app_t *clk = &s->apps[0];
+    if (strcmp(clk->slug, "clock") || strcmp(clk->version, s->app_version) ||
+        clk->size != s->app_size || strcmp(clk->sha256, s->app_sha256))
+        return false;
+    if (s->theme != (clk->n_themes > 0)) return false;
+    if (s->theme && (strcmp(clk->themes[0].name, s->theme_name) ||
+                     clk->themes[0].size != s->theme_size ||
+                     strcmp(clk->themes[0].sha256, s->theme_sha256)))
+        return false;
+    s->full = true;
+    return true;
+}
+
 /* The seed object's own text (one object, already skipped whole by the answer's reader). */
 static bool read_seed(const char *b, size_t n, uint32_t app_max, uint32_t theme_max, orb_studio_seed_t *s)
 {
     orb_json_t j;
     orb_json_tok_t t;
     unsigned seen = 0;
+    const char *apps_at = NULL;
+    size_t apps_n = 0;
+    bool apps_twice = false;
     memset(s, 0, sizeof *s);
     orb_json_begin(&j, b, n);
     if (orb_json_next(&j, &t) != ORB_JSON_OBJ || t.depth != 0) return false;
@@ -756,12 +914,25 @@ static bool read_seed(const char *b, size_t n, uint32_t app_max, uint32_t theme_
             if (r == ORB_JSON_NULL) continue;
             if (r != ORB_JSON_OBJ || !read_seed_part(&j, 1, false, theme_max, s)) return false;
             s->theme = true;
+        } else if (key_is(&t, "apps")) {              /* v1916: read alone after, like the answer's seed */
+            /* Skipped whole here: a broken apps half drops apps alone (the pair answer stands).
+             * A second apps drops both. 'apps: null' is no apps. */
+            if (seen & 8) apps_twice = true;
+            seen |= 8;
+            const char *at = j.p;                     /* the opening bracket, behind any blanks */
+            while (r == ORB_JSON_ARR && at > b && *at != '[') at--;
+            if (!skip_value(&j, r)) return false;
+            if (r == ORB_JSON_ARR && at >= b && *at == '[') {
+                apps_at = at;
+                apps_n = (size_t)(j.p - at);
+            }
         } else if (!skip_value(&j, r)) {
             return false;
         }
     }
     if (!(seen & 1) || !tail_clean(&j)) return false;
     s->on = true;
+    if (!(apps_at && !apps_twice && read_seed_apps(apps_at, apps_n, app_max, theme_max, s))) seed_pair_fill(s);
     return true;
 }
 
@@ -926,6 +1097,118 @@ int orb_studio_core_seed_plan(const orb_studio_seed_t *s, bool has_clock, int ma
     if (!has_clock) return ORB_STUDIO_SEED_BOTH;
     if (mark != 1) return ORB_STUDIO_SEED_SKIP;          /* the owner's own clock: never touched */
     return s->theme ? ORB_STUDIO_SEED_THEME : ORB_STUDIO_SEED_DONE;
+}
+
+/* v1916 (app-platform-plan §72): the install steps of a seed, against what the card holds and the
+ * resume mark. The planning table, per app i with b its slug's index:
+ *   NONE      + APP(b) clear  APP step, then one step per theme slot whose THEME(b,k) is clear
+ *   NONE      + APP(b) set    no step, kept REMOVED (the owner removed what the seed brought)
+ *   OWNERS    + APP(b) set    no APP step, the theme slots still owed (and only they may be owed)
+ *   OWNERS    + APP(b) clear  no step, kept OWNERS
+ *   HELD      + any           APP step, then the slots whose THEME(b,k) is clear
+ *   HELD_NEWER+ any           no step, kept NEWER
+ * A have outside the enum counts as OWNERS. A theme step for slot 0 is a WEAR, for slot 1 a FILE. */
+int orb_studio_core_seed_steps(const orb_studio_seed_t *s, const int *have, uint16_t mark,
+                               orb_studio_seed_step_t *out, int *kept)
+{
+    if (!s || !s->on || !out) return 0;
+    int n = 0;
+    if (kept)
+        for (int i = 0; i < ORB_STUDIO_SEED_APPS_MAX; i++) kept[i] = 0;
+    for (int i = 0; i < s->n_apps; i++) {
+        const int b = orb_studio_core_seed_app_index(s->apps[i].slug);
+        if (b < 0) continue;                            /* the reader and order_seed allow no other */
+        const bool brought = (mark & ORB_STUDIO_SEED_MK_APP(b)) != 0;
+        const int hv = have ? have[i] : ORB_STUDIO_SEED_HAVE_NONE;
+        bool owned = hv == ORB_STUDIO_SEED_HAVE_OWNERS;
+        bool go_app = false;
+        switch (hv) {
+        case ORB_STUDIO_SEED_HAVE_NONE:
+            if (brought) {
+                if (kept) kept[i] = ORB_STUDIO_SEED_KEPT_REMOVED;
+            } else {
+                go_app = true;
+            }
+            break;
+        case ORB_STUDIO_SEED_HAVE_OWNERS:
+            if (!brought) {
+                if (kept) kept[i] = ORB_STUDIO_SEED_KEPT_OWNERS;
+            }
+            break;
+        case ORB_STUDIO_SEED_HAVE_HELD:
+            go_app = true;
+            break;
+        case ORB_STUDIO_SEED_HAVE_HELD_NEWER:
+            if (kept) kept[i] = ORB_STUDIO_SEED_KEPT_NEWER;
+            break;
+        default:                                        /* outside the enum: the owner's, never touched */
+            if (!brought) {
+                if (kept) kept[i] = ORB_STUDIO_SEED_KEPT_OWNERS;
+            }
+            owned = true;
+            break;
+        }
+        if (go_app) {
+            out[n].app = (uint8_t)i;
+            out[n].kind = ORB_STUDIO_STEP_APP;
+            out[n].slot = 0;
+            n++;
+        }
+        /* The theme slots owed: for the owner's clock only when the seed brought it (the one row
+         * of the table where themes ride under a kept app); never under a removed or newer app. */
+        const bool themes = (go_app || (owned && brought));
+        if (!themes) continue;
+        for (int k = 0; k < s->apps[i].n_themes; k++) {
+            if (mark & ORB_STUDIO_SEED_MK_THEME(b, k)) continue;
+            out[n].app = (uint8_t)i;
+            out[n].kind = (uint8_t)(k ? ORB_STUDIO_STEP_FILE : ORB_STUDIO_STEP_WEAR);
+            out[n].slot = (uint8_t)k;
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The door a seed file is fetched from. The clock's app and its worn theme have their own doors;
+ * everything else rides the generic one, named by the file's own hash. */
+bool orb_studio_core_seed_path(const orb_studio_seed_t *s, const char *sha, char *out, size_t cap)
+{
+    if (out && cap) out[0] = '\0';
+    if (!s || !s->on || !out || !cap || !sha || !sha_ok(sha)) return false;
+    const char *fixed = NULL;
+    if (!strcmp(sha, s->app_sha256)) fixed = "/api/orb/v1/seed/app";
+    else if (s->theme && !strcmp(sha, s->theme_sha256)) fixed = "/api/orb/v1/seed/theme";
+    if (fixed) {
+        if (strlen(fixed) + 1 > cap) return false;
+        memcpy(out, fixed, strlen(fixed) + 1);
+        return true;
+    }
+    const int n = snprintf(out, cap, "/api/orb/v1/seed/%s", sha);
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+/* The report's ok-sentence for the first kept app: the owner's clock keeps today's glue bytes
+ * exactly; every other kept app is its word, APPNAME the slug. */
+void orb_studio_core_seed_note(const orb_studio_seed_t *s, const int *kept, char *out, size_t cap)
+{
+    if (out && cap) out[0] = '\0';
+    if (!s || !kept || !out || !cap) return;
+    for (int i = 0; i < s->n_apps; i++) {
+        if (!kept[i]) continue;
+        if (kept[i] == ORB_STUDIO_SEED_KEPT_OWNERS && !strcmp(s->apps[i].slug, "clock")) {
+            snprintf(out, cap, "%s", "this orb already has a clock");
+            return;
+        }
+        const char *key = "orb.link.seed-newer";
+        if (kept[i] == ORB_STUDIO_SEED_KEPT_OWNERS) key = "orb.link.seed-has-app";
+        else if (kept[i] == ORB_STUDIO_SEED_KEPT_REMOVED) key = "orb.link.seed-removed";
+        orb_studio_core_word_fill(out, cap, key, "APPNAME", s->apps[i].slug, NULL, NULL, NULL, NULL);
+        return;
+    }
 }
 
 uint32_t orb_studio_core_resume_ms(int n)
@@ -1607,7 +1890,8 @@ bool orb_studio_core_order_boot(orb_studio_order_t *o)
     return true;
 }
 
-void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *s)
+void orb_studio_core_order_seed(const orb_studio_order_t *o, const orb_studio_order_apps_t *x,
+                                orb_studio_seed_t *s)
 {
     memset(s, 0, sizeof *s);
     if (!o || o->kind != ORB_STUDIO_ORDER_UNLINKED) return;
@@ -1615,6 +1899,174 @@ void orb_studio_core_order_seed(const orb_studio_order_t *o, orb_studio_seed_t *
     snprintf(s->app_sha256, sizeof s->app_sha256, "%s", o->sha_app);
     s->theme = true;
     snprintf(s->theme_sha256, sizeof s->theme_sha256, "%s", o->sha_theme);
+    /* v1916: the same pair as apps[], sizes 0 (each answer's Content-Length adopts them) and
+     * names and versions "" (the cable binds bytes, it does not name them). The clock is first;
+     * a staged clock may add its second theme; then the staged non-clock apps, staged order. */
+    orb_studio_seed_app_t *clk = &s->apps[0];
+    memcpy(clk->slug, "clock", 6);
+    memcpy(clk->sha256, o->sha_app, 65);
+    clk->n_themes = 1;
+    memcpy(clk->themes[0].sha256, o->sha_theme, 65);
+    s->n_apps = 1;
+    int ci = -1;
+    if (x)
+        for (int k = 0; k < x->n; k++)
+            if (!strcmp(x->a[k].slug, "clock")) ci = k;
+    if (ci >= 0 && x->a[ci].n_themes > 1) {
+        clk->n_themes = 2;
+        memcpy(clk->themes[1].sha256, x->a[ci].sha_theme[1], 65);
+    }
+    for (int k = 0; k < (x ? x->n : 0); k++) {
+        if (k == ci || s->n_apps >= ORB_STUDIO_SEED_APPS_MAX) continue;
+        orb_studio_seed_app_t *a = &s->apps[s->n_apps++];
+        memcpy(a->slug, x->a[k].slug, strlen(x->a[k].slug) + 1);
+        memcpy(a->sha256, x->a[k].sha_app, 65);
+        for (int t = 0; t < x->a[k].n_themes; t++) {
+            memcpy(a->themes[t].sha256, x->a[k].sha_theme[t], 65);
+            a->n_themes++;
+        }
+    }
+    s->full = x && x->n > 0;
+}
+
+/* v1916: SEEDAPP "<slug> <sha-app>[ <sha-theme>[ <sha-theme>]]". One space between fields, no
+ * trailing space; hashes may arrive in either case and are stored lowercase. A slug already
+ * staged is replaced in place. *x keeps its old contents on any refusal. */
+const char *orb_studio_core_seedapp_line(const char *operand, orb_studio_order_apps_t *x)
+{
+    if (!operand || !x) return "bad-app";
+    const char *p = operand;
+    const char *sp = strchr(p, ' ');
+    const size_t sl = sp ? (size_t)(sp - p) : strlen(p);
+    char slug[ORB_STUDIO_SLUG_MAX + 1];
+    if (!sp || sl > ORB_STUDIO_SLUG_MAX) return "bad-app";
+    memcpy(slug, p, sl);
+    slug[sl] = '\0';
+    if (orb_studio_core_seed_app_index(slug) < 0) return "bad-app";    /* the allow-list is on the slug */
+    char sha_app[65], th0[65], th1[65];
+    if (!(p = take_sha(sp + 1, sha_app))) return "bad-app";
+    int n_themes = 0;
+    if (*p) {                                                        /* the first theme, then the second */
+        if (*p++ != ' ') return "bad-app";                           /* exactly one space between fields */
+        if (!(p = take_sha(p, th0))) return "bad-app";
+        n_themes = 1;
+        if (*p) {
+            if (*p++ != ' ') return "bad-app";
+            if (!(p = take_sha(p, th1))) return "bad-app";           /* a third theme, or an extra field */
+            n_themes = 2;
+            if (*p) return "bad-app";                                /* nothing after the second theme */
+        }
+    }
+    int at = x->n;
+    for (int k = 0; k < x->n; k++)
+        if (!strcmp(x->a[k].slug, slug)) at = k;                      /* replace in place */
+    if (at >= ORB_STUDIO_SEED_APPS_MAX) return "bad-app";             /* a fourth app */
+    memcpy(x->a[at].slug, slug, sl + 1);
+    memcpy(x->a[at].sha_app, sha_app, 65);
+    x->a[at].n_themes = n_themes;
+    memcpy(x->a[at].sha_theme[0], th0, 65);
+    if (n_themes > 1) memcpy(x->a[at].sha_theme[1], th1, 65);
+    if (at == x->n) x->n = at + 1;
+    return NULL;
+}
+
+/* The staged list against SEED's order. The clock, if staged, must agree with the cable line
+ * field for field; no file hash appears twice in the whole list. */
+const char *orb_studio_core_order_apps_check(const orb_studio_order_t *o, const orb_studio_order_apps_t *x)
+{
+    if (!x || x->n < 0 || x->n > ORB_STUDIO_SEED_APPS_MAX) return "bad-app";
+    if (o && o->kind != ORB_STUDIO_ORDER_UNLINKED) return "bad-app";
+    if (x->n == 0) return NULL;                                    /* nothing staged fits any order */
+    for (int i = 0; i < x->n; i++) {
+        if (orb_studio_core_seed_app_index(x->a[i].slug) < 0 || !sha_ok(x->a[i].sha_app)) return "bad-app";
+        if (x->a[i].n_themes < 0 || x->a[i].n_themes > ORB_STUDIO_SEED_THEMES_MAX) return "bad-app";
+        for (int t = 0; t < x->a[i].n_themes; t++)
+            if (!sha_ok(x->a[i].sha_theme[t])) return "bad-app";
+        if (o && !strcmp(x->a[i].slug, "clock")) {
+            if (strcmp(x->a[i].sha_app, o->sha_app) || x->a[i].n_themes < 1 ||
+                strcmp(x->a[i].sha_theme[0], o->sha_theme))
+                return "bad-app";
+        }
+        for (int k = 0; k < i; k++) {
+            if (!strcmp(x->a[k].slug, x->a[i].slug)) return "bad-app";
+            for (int t = -1; t < x->a[i].n_themes; t++) {
+                const char *h = t < 0 ? x->a[i].sha_app : x->a[i].sha_theme[t];
+                for (int u = -1; u < x->a[k].n_themes; u++)
+                    if (!strcmp(h, u < 0 ? x->a[k].sha_app : x->a[k].sha_theme[u])) return "bad-app";
+            }
+        }
+    }
+    return NULL;
+}
+
+/* The apps record: one "<slug>:<sha>[:<sha>[:<sha>]]" per app, joined by one space, staged order. */
+size_t orb_studio_core_order_apps_write(const orb_studio_order_apps_t *x, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (!x || !out || !cap || orb_studio_core_order_apps_check(NULL, x)) return 0;
+    if (x->n == 0) return 0;                                       /* nothing staged: no record */
+    for (int i = 0; i < x->n; i++) {
+        const int r = snprintf(out + n, cap - n, "%s%s:%s%s%s%s%s", i ? " " : "", x->a[i].slug,
+                               x->a[i].sha_app,
+                               x->a[i].n_themes > 0 ? ":" : "", x->a[i].n_themes > 0 ? x->a[i].sha_theme[0] : "",
+                               x->a[i].n_themes > 1 ? ":" : "", x->a[i].n_themes > 1 ? x->a[i].sha_theme[1] : "");
+        if (r < 0 || n + (size_t)r >= cap) return 0;
+        n += (size_t)r;
+    }
+    return n;
+}
+
+/* A record read back: parsed in place, no copy of it on a stack. True only for what
+ * order_apps_write could have written: slugs from the three and none twice, hashes 64 lowercase
+ * hex and none twice, 1..3 themes per app, one space between entries, none at the end. */
+bool orb_studio_core_order_apps_read(const char *rec, size_t n, orb_studio_order_apps_t *x)
+{
+    if (!rec || !x || n < 1 || n > ORB_STUDIO_ORDER_APPS_REC_MAX || memchr(rec, 0, n)) return false;
+    memset(x, 0, sizeof *x);
+    size_t at = 0;
+    while (at < n) {                                       /* one entry per space-separated field */
+        const char *sp = memchr(rec + at, ' ', n - at);
+        const size_t e = sp ? (size_t)(sp - rec) : n;
+        if (e == at || x->n >= ORB_STUDIO_SEED_APPS_MAX) return false;
+        const char *p = rec + at;
+        const char *c = memchr(p, ':', e - at);
+        if (!c) return false;
+        const size_t sl = (size_t)(c - p);
+        char slug[ORB_STUDIO_SLUG_MAX + 1];
+        if (sl > ORB_STUDIO_SLUG_MAX) return false;
+        memcpy(slug, p, sl);
+        slug[sl] = '\0';
+        if (orb_studio_core_seed_app_index(slug) < 0) return false;
+        for (int k = 0; k < x->n; k++)
+            if (!strcmp(x->a[k].slug, slug)) return false;               /* a slug twice */
+        int hashes = 0;
+        p = c;
+        char sha[65];
+        while (p < rec + e) {                              /* ":<64 lowercase hex>" x1..3, the app's first */
+            if (*p != ':' || (size_t)(rec + e - p) < 65) return false;
+            for (int k = 0; k < 64; k++) {
+                const char q = p[1 + k];
+                if (!((q >= '0' && q <= '9') || (q >= 'a' && q <= 'f'))) return false;
+            }
+            if (!(p = take_sha(p + 1, sha))) return false;
+            if (p < rec + e && *p != ':') return false;
+            if (hashes == 0) memcpy(x->a[x->n].sha_app, sha, 65);
+            else memcpy(x->a[x->n].sha_theme[hashes - 1], sha, 65);
+            if (++hashes > 1 + ORB_STUDIO_SEED_THEMES_MAX) return false; /* a fourth hash */
+        }
+        if (hashes < 1) return false;                                    /* the app's hash is required */
+        memcpy(x->a[x->n].slug, slug, sl + 1);
+        x->a[x->n].n_themes = hashes - 1;
+        x->n++;
+        at = e;
+        if (at < n) {
+            if (rec[at] != ' ' || at + 1 >= n) return false;             /* a double or trailing space */
+            at++;
+        }
+    }
+    if (x->n < 1) return false;
+    if (orb_studio_core_order_apps_check(NULL, x)) return false;         /* the write's list rules once more */
+    return true;
 }
 
 /* ---- v1.9.2 §5: the owed report ------------------------------------------------------------------- */
@@ -1935,6 +2387,11 @@ static const struct { const char *key; const char *text; } s_link_words[] = {
     { "orb.link.pill-step",         "update {x}/{n}" },
     { "orb.link.pill-fw-step",      "firmware {x}/{n}" },
     { "orb.link.work-site-busy",    "the site was busy; the orb asks again later" },
+    /* v1916 (app-platform-plan §72): what a kept app says, and a theme file for another app */
+    { "orb.link.seed-has-app",      "this orb already has APPNAME" },
+    { "orb.link.seed-removed",      "APPNAME was removed from this orb, so the seed left it off" },
+    { "orb.link.seed-newer",        "this orb has a newer APPNAME than the seed" },
+    { "orb.link.seed-theme-other-app", "that theme file is for another app; nothing was worn" },
 };
 
 const char *orb_studio_core_word(const char *key)

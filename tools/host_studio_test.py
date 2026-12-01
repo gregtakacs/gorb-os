@@ -45,7 +45,7 @@ RAN = [0]                                 # checks run, for the summary line
 QUIET = False                             # a mutant's sanitizer report is its death, not news
 THEME_MAX = 0x00800000 + 0x20000          # ORB_THEME_UPLOAD_MAX (orb_theme.h), pinned below
 APP_MAX = 3000000
-OM_WORDS_N = 31                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
+OM_WORDS_N = 35                           # s_link_words: the OM glass words + the work reports' (host_om_words_test.py)
 
 HARNESS = r"""
 #include <stdio.h>
@@ -149,6 +149,34 @@ static void print_upd(int r, const orb_studio_updates_t *u)
                u->a[i].size, u->a[i].sha256[0] ? u->a[i].sha256 : "-");
     printf(" FW %u %s WORK %d\n", u->fw_size, u->fw_sha256[0] ? u->fw_sha256 : "-", u->work);
 }
+
+/* v1916: the whole seed as read, apps and all, on one line; and the SEEDAPP staging area. */
+static void print_seed16(int r, int nupd, const orb_studio_seed_t *s)
+{
+    printf("SDUMP %d on=%d full=%d n=%d app=%u,%s th=%d,%u,%s upd=%d", r, s->on, s->full, s->n_apps,
+           s->app_size, s->on && s->app_sha256[0] ? s->app_sha256 : "-", s->theme, s->theme_size,
+           s->theme && s->theme_sha256[0] ? s->theme_sha256 : "-", nupd);
+    for (int i = 0; i < s->n_apps; i++) {
+        const orb_studio_seed_app_t *a = &s->apps[i];
+        printf(" A%d %s %s %u %s %d", i, a->slug, a->version[0] ? a->version : "-", a->size,
+               a->sha256[0] ? a->sha256 : "-", a->n_themes);
+        for (int k = 0; k < a->n_themes; k++)
+            printf(" F%d.%d %s %u %s", i, k, a->themes[k].name[0] ? a->themes[k].name : "-",
+                   a->themes[k].size, a->themes[k].sha256[0] ? a->themes[k].sha256 : "-");
+    }
+    printf("\n");
+}
+
+static void print_ax16(const orb_studio_order_apps_t *x)
+{
+    printf(" %d", x->n);
+    for (int i = 0; i < x->n; i++)
+        printf(" %s:%d:%s:%s:%s", x->a[i].slug, x->a[i].n_themes, x->a[i].sha_app,
+               x->a[i].n_themes > 0 ? x->a[i].sha_theme[0] : "-",
+               x->a[i].n_themes > 1 ? x->a[i].sha_theme[1] : "-");
+}
+
+static orb_studio_order_apps_t g_ax;      /* v1916: the SEEDAPP staging area the '@' words share */
 
 int main(void)
 {
@@ -441,14 +469,14 @@ int main(void)
                 const bool ok = n >= 0 && orb_studio_core_order_read(rec, (size_t)n, allow, &o);
                 printf("ORDR %d %d %u %s %s %s\n", ok, o.kind, (unsigned)o.tries, o.origin[0] ? o.origin : "-",
                        o.sha_app[0] ? o.sha_app : "-", o.sha_theme[0] ? o.sha_theme : "-");
-                if (ok) { orb_studio_seed_t sd; orb_studio_core_order_seed(&o, &sd); (void)sd; } }
+                if (ok) { orb_studio_seed_t sd; orb_studio_core_order_seed(&o, NULL, &sd); (void)sd; } }
             else if (!strcmp(wd, "ordb")) { orb_studio_order_t o; memset(&o, 0, sizeof o); unsigned tr = 0;
                 sscanf(rest, "%d %u", &o.kind, &tr); o.tries = (uint8_t)tr;
                 const bool ok = orb_studio_core_order_boot(&o); printf("ORDB %d %u\n", ok, (unsigned)o.tries); }
             else if (!strcmp(wd, "oseed")) { orb_studio_order_t o; memset(&o, 0, sizeof o); char sa[100] = "", st[100] = "";
                 sscanf(rest, "%d %99s %99s", &o.kind, sa, st);
                 snprintf(o.sha_app, sizeof o.sha_app, "%.64s", sa); snprintf(o.sha_theme, sizeof o.sha_theme, "%.64s", st);
-                orb_studio_seed_t sd; memset(&sd, 0x5a, sizeof sd); orb_studio_core_order_seed(&o, &sd);
+                orb_studio_seed_t sd; memset(&sd, 0x5a, sizeof sd); orb_studio_core_order_seed(&o, NULL, &sd);
                 printf("OSEED %d %u %s %d %u %s %s\n", sd.on, sd.app_size, sd.on ? sd.app_sha256 : "-", sd.theme,
                        sd.theme_size, sd.theme ? sd.theme_sha256 : "-", sd.theme && !sd.theme_name[0] ? "noname" : "?"); }
             else if (!strcmp(wd, "rptw")) {         /* v192 §5: rptw <id> <outcome> <sent-hex|-> <themes> <apps> <tries> */
@@ -492,6 +520,89 @@ int main(void)
                     printf("CSEED %d %d %s %u %d %u %s\n", r, u.seed.on, u.seed.on ? u.seed.app_sha256 : "-",
                            u.seed.on ? u.seed.app_size : 0, u.seed.on && u.seed.theme, u.seed.on && u.seed.theme ? u.seed.theme_size : 0,
                            r == 2 && u.has_name ? u.name : "-"); } }
+            /* ---- v1916 (seed-1): the three-app seed, the SEEDAPP line, the apps record ---- */
+            else if (!strcmp(wd, "sdump")) {         /* sdump <over> <0 session|1 check-in> <hex body> */
+                int over, kind; char hx9[12288] = "";
+                if (sscanf(rest, "%d %d %12287s", &over, &kind, hx9) != 3) { puts("BAD"); continue; }
+                const int n = unhexb(hx9, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+                orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                const int r = kind ? orb_studio_core_checkin(body, (size_t)n, over != 0, 3000000, 0x00820000u, &u)
+                                   : orb_studio_core_session(body, (size_t)n, over != 0, 3000000, 0x00820000u, &u);
+                print_seed16(r, r == 2 ? u.n : -1, &u.seed); }
+            else if (!strcmp(wd, "ssteps")) {        /* ssteps <h0> <h1> <h2> <mark> <note> <hex body> */
+                int hv[3] = { 0, 0, 0 }; long mk = 0; int nt = 0; char hx9[12288] = "";
+                if (sscanf(rest, "%d %d %d %ld %d %12287s", &hv[0], &hv[1], &hv[2], &mk, &nt, hx9) != 6)
+                    { puts("BAD"); continue; }
+                const int n = unhexb(hx9, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+                orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                if (orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &u) != ORB_STUDIO_A_WORK)
+                    { puts("BAD"); continue; }
+                orb_studio_seed_step_t st[ORB_STUDIO_SEED_STEPS_MAX];
+                int kept[ORB_STUDIO_SEED_APPS_MAX] = { 0, 0, 0 };
+                const int m = orb_studio_core_seed_steps(&u.seed, hv, (uint16_t)mk, st, kept);
+                printf("SSTEPS %d %d %d %d", m, kept[0], kept[1], kept[2]);
+                for (int i = 0; i < m; i++)
+                    printf(" %d%c%d", st[i].app, "AWF"[st[i].kind - 1], st[i].slot);
+                if (nt) {
+                    static char note[160];
+                    orb_studio_core_seed_note(&u.seed, kept, note, sizeof note);
+                    printf(" NOTE ");
+                    for (const char *q = note; *q; q++) printf("%02x", (unsigned char)*q);
+                    printf("-");
+                }
+                printf("\n"); }
+            else if (!strcmp(wd, "spath")) {         /* spath <cap> <sha> <hex body> */
+                int cap; char sh[80], hx9[12288] = "";
+                if (sscanf(rest, "%d %79s %12287s", &cap, sh, hx9) != 3) { puts("BAD"); continue; }
+                const int n = unhexb(hx9, body, sizeof body); if (n < 0) { puts("BAD"); continue; }
+                orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &u);
+                char p[160];
+                const bool ok = orb_studio_core_seed_path(&u.seed, sh, p, (size_t)cap);
+                printf("SPATH %d %s\n", ok, ok ? p : "-"); }
+            else if (!strcmp(wd, "seedapp")) {       /* seedapp <hex operand>, '-' for the NULL one */
+                static char opd16[512]; char hx8[1200] = "";
+                if (sscanf(rest, "%1199s", hx8) != 1) { puts("BAD"); continue; }
+                const char *nak = NULL;
+                if (strcmp(hx8, "-")) {
+                    const int n = unhexb(hx8, opd16, sizeof opd16);
+                    if (n < 0) { puts("BAD"); continue; }
+                    opd16[n] = '\0';
+                    nak = orb_studio_core_seedapp_line(opd16, &g_ax);
+                } else nak = orb_studio_core_seedapp_line(NULL, &g_ax);
+                printf("SEEDA %s", nak ? nak : "OK"); print_ax16(&g_ax); printf("\n"); }
+            else if (!strcmp(wd, "sax")) { g_ax.n = 0; puts("SAX 0"); }
+            else if (!strcmp(wd, "saord")) {         /* saord <kind> <sha_app> <sha_theme>: the staged x vs the order */
+                orb_studio_order_t o; memset(&o, 0, sizeof o); char sa[100] = "", st[100] = "";
+                if (sscanf(rest, "%d %99s %99s", &o.kind, sa, st) != 3) { puts("BAD"); continue; }
+                snprintf(o.sha_app, sizeof o.sha_app, "%.64s", sa);
+                snprintf(o.sha_theme, sizeof o.sha_theme, "%.64s", st);
+                const char *w = orb_studio_core_order_apps_check(&o, &g_ax);
+                printf("SAORD %s\n", w ? w : "OK"); }
+            else if (!strcmp(wd, "sawrite")) {       /* sawrite <cap> */
+                int cap; static char rec16[900];
+                if (sscanf(rest, "%d", &cap) != 1) { puts("BAD"); continue; }
+                const size_t n = orb_studio_core_order_apps_write(&g_ax, rec16, (size_t)cap);
+                printf("SAWR %u ", (unsigned)n);
+                for (size_t i = 0; i < n; i++) printf("%02x", (unsigned char)rec16[i]);
+                printf("-\n"); }
+            else if (!strcmp(wd, "saread")) {        /* saread <hex record>: hostile bytes included */
+                static char rec16[900];
+                char hx8[1800] = "";
+                if (sscanf(rest, "%1799s", hx8) != 1) { puts("BAD"); continue; }
+                const int n = unhexb(hx8, rec16, sizeof rec16); if (n < 0) { puts("BAD"); continue; }
+                const bool ok = orb_studio_core_order_apps_read(rec16, (size_t)n, &g_ax);
+                printf("SARD %d", ok);
+                if (ok) print_ax16(&g_ax); else printf(" 0");
+                printf("\n"); }
+            else if (!strcmp(wd, "oseedx")) {        /* oseedx <kind> <sha_app> <sha_theme>: order_seed with the staged x */
+                orb_studio_order_t o; memset(&o, 0, sizeof o); char sa[100] = "", st[100] = "";
+                if (sscanf(rest, "%d %99s %99s", &o.kind, sa, st) != 3) { puts("BAD"); continue; }
+                snprintf(o.sha_app, sizeof o.sha_app, "%.64s", sa);
+                snprintf(o.sha_theme, sizeof o.sha_theme, "%.64s", st);
+                orb_studio_seed_t sd; memset(&sd, 0x5a, sizeof sd);
+                orb_studio_core_order_seed(&o, &g_ax, &sd);
+                print_seed16(-3, -1, &sd); }
             else puts("BAD");
         }
         else if (op == 'g') {          /* §17: g <want> <bytes>[x<count>]|R  (R = the fetch broke) */
@@ -1813,7 +1924,7 @@ def bf_lint_checks(files):
     ck("§6 the menu's ON row opens a window no sentence claims: only the link's hook marks it",
        "orb_studio_link_changed" not in code_only(files["main/menu/menu_view.c"]) and
        glue.count("s_link_arms = true") == 1)
-    sd_b = fn_body(glue, "static const char *seed_theme(const orb_studio_seed_t *sd, bool *end, const char **note)")
+    sd_b = fn_body(glue, "static const char *seed_theme(const orb_studio_seed_t *sd, int i, int k, bool wear, bool *end, const char **note)")
     ck("§6 ruling 5: the claim seed's road keeps its own answer - no worn word, no store-only, no wait",
        "has_worn" not in fn_body(glue, "static int run_seed(const orb_studio_seed_t *sd)") and
        "store-only" not in sd_b and "wait_worn(" not in sd_b and
@@ -1875,12 +1986,12 @@ def bf_lint_checks(files):
     ck("A5.3/A5.4 SEED: the grammar, then the owner's clock, then the card, before anything is written",
        'if (seed_has_clock()) return "SEED-NAK has-clock";' in ss and
        -1 < ss.find('return "SEED-NAK bad-origin";') < ss.find('return "SEED-NAK has-clock";') <
-       ss.find('return "SEED-NAK no-card";') < ss.find("order_put(&o)"))
+       ss.find('return "SEED-NAK no-card";') < ss.find("order_put(&o, "))
     ck("A5.3 the origin grammar is the build's (http only in a development build)",
        "orb_studio_core_seed_line(operand, ST_ALLOW_HTTP, &o)" in ss and "#if CONFIG_ORB_CLAIM_ALLOW_HTTP" in files["main/net/orb_studio.c"])
     ck("§5 a setup boot never says no-card (it never mounts the card)", "if (!setup_boot && !orb_sd_mounted()) return \"SEED-NAK no-card\";" in ss)
-    ck("§13 SEED's ACK comes after the order is committed", -1 < ss.find("if (order_put(&o) != ESP_OK)") < ss.rfind('return "SEED-ACK";'))
-    ck("§13 a claim's order is never replaced by the cable's", ss.find("cur.kind == ORB_STUDIO_ORDER_LINKED") < ss.find("order_put(&o)"))
+    ck("§13 SEED's ACK comes after the order is committed", -1 < ss.find("if (order_put(&o, ") < ss.rfind('return "SEED-ACK";'))
+    ck("§13 a claim's order is never replaced by the cable's", ss.find("cur.kind == ORB_STUDIO_ORDER_LINKED") < ss.find("order_put(&o, "))
     op = fns.get("order_put", "")
     ck("§13 the order record commits", "if (e == ESP_OK) e = nvs_commit(h);" in op and "nvs_erase_key(h, ST_KEY_ORDER)" in op)
     putters = sorted(n for n, b in fns.items() if "order_put(" in b)
@@ -1891,7 +2002,7 @@ def bf_lint_checks(files):
            for f in ("run_order", "run_seed", "seed_alone", "order_clear", "checkin", "studio_task")))
     ini = fns.get("orb_studio_init", "")
     ck("A13.2 three boots tried: the order is erased and the glass says so",
-       re.search(r"if \(o\.tries >= ORB_STUDIO_ORDER_TRIES\) \{\s*if \(nvs_erase_key\(h, ST_KEY_ORDER\) == ESP_OK\) \(void\)nvs_commit\(h\);[\s\S]{0,200}orb_link_badge_note\(ORB_STUDIO_W_SEED_GAVE_UP, 10000\);", ini) is not None)
+       re.search(r"if \(o\.tries >= ORB_STUDIO_ORDER_TRIES\) \{\s*if \(nvs_erase_key\(h, ST_KEY_ORDER\) == ESP_OK\) \(void\)nvs_commit\(h\);[\s\S]{0,200}orb_link_badge_note\([^;]{0,90}ORB_STUDIO_W_SEED_GAVE_UP, 10000\);", ini) is not None)
     ck("A13.1 a kept order is acted on at this boot's lease (no RTC needed)", "s_order_due = true;" in ini and "esp_reset_reason" not in ini.split("s_order_due = true;")[0][-400:])
     tk = fns.get("studio_task", "")
     ck("A13.4 the order runs once a boot: cleared before it runs, with no session up",
@@ -2259,26 +2370,42 @@ def lint_checks(files):
 
     # B8: the seed (docs/specs/o3-extras-firmware.md §1).
     rs = fns.get("run_seed", "")
-    ck("S2 the seed asks the card's registry for a clock before anything, and the core's plan decides",
-       "const bool has_clock = seed_has_clock();" in rs and "orb_app_card_has(ST_SEED_SLUG)" in fns.get("seed_has_clock", "") and
-       "orb_studio_core_seed_plan(sd, has_clock, s_seed_mark)" in rs and
-       rs.find("seed_has_clock(") < rs.find("seed_app(") and rs.find("seed_has_clock(") < rs.find("seed_theme("))
+    ck("S2 the seed asks the card what it holds of every seeded app, and the core's plan decides, before any fetch",
+       re.search(r"have\[i\] = seed_have\(&sd->apps\[i\]\);", rs) is not None and
+       "orb_app_card_has(a->slug)" in fns.get("seed_have", "") and "orb_app_card_held(a->slug)" in fns.get("seed_have", "") and
+       "orb_studio_core_seed_steps(sd, have, s_seed_mark, steps, kept)" in rs and
+       "orb_studio_core_seed_note(sd, kept, note_buf, sizeof note_buf)" in rs and
+       0 < rs.find("seed_have(") < rs.find("orb_studio_core_seed_steps(") < rs.find("seed_app(") and
+       rs.find("orb_studio_core_seed_steps(") < rs.find("seed_theme("))
     ck("S2 the seed is the clock, by name", '#define ST_SEED_SLUG "clock"' in files["main/net/orb_studio.c"])
     ck("S2 a full card or no card fails before any fetch",
-       rs.find('"there is no card in the orb"') < rs.find("seed_app(") and rs.find('"not enough room on the card"') < rs.find("seed_app("))
-    ck("S2 the clock first, then its theme; the mark only after the clock installed",
-       rs.find("seed_app(") < rs.find("seed_mark(1)") < rs.find("seed_theme(") and
+       0 < rs.find('"there is no card in the orb"') < rs.find("seed_app(") and
+       0 < rs.find('"not enough room on the card"') < rs.find("seed_app(") and
+       rs.find('"not enough room on the card"') < rs.find("seed_theme("))
+    ck("S2 an app before its themes, in the core's order, and a step's bit only after it succeeded",
+       0 < rs.find("seed_app(") < rs.find("seed_mark(s_seed_mark | ORB_STUDIO_SEED_MK_APP") < rs.find("seed_theme(") and
+       re.search(r"if \(!why\) \{\s*seed_mark\(s_seed_mark \| ORB_STUDIO_SEED_MK_APP", rs) is not None and
+       re.search(r"if \(!why\) \{\s*seed_mark\(s_seed_mark \| ORB_STUDIO_SEED_MK_THEME", rs) is not None and
        re.search(r"if \(!why\) \{\s*seed_mark\(0\);", rs) is not None)
     ck("S2 one report, after the work", rs.find("seed_theme(") < rs.find(".has_seed = true") and rs.count("report(&r)") == 1)
     ck("S9 a seed the session lost is not reported", re.search(r"if \(end\) return SEED_R_END;[^\n]*\n\s*if \(!why\) \{\s*seed_mark\(0\);", rs) is not None)
     sa = fns.get("seed_app", "")
-    ck("S3/S4 the app is filed only after the hash, then installed through the installer (K1-3)",
-       sa.find("seed_fetch(P_SEED_APP") < sa.find("if (got != DL_OK)") < sa.find("orb_app_upload_end(&d.aup, true, &door)") <
-       sa.find("orb_app_install_post(ST_SEED_SLUG, true, NULL, 0)") and "dl_release();" in sa)
+    ck("S3/S4 the app is filed only after the hash, held to the slug its entry names, then installed through the installer (K1-3)",
+       0 < sa.find("seed_fetch(path") < sa.find("if (got != DL_OK)") < sa.find("staged_caps(d.aup, a->slug,") <
+       sa.find("orb_app_upload_end(&d.aup, true, &door)") < sa.find("orb_app_install_post(a->slug, true, NULL, 0)") and
+       "dl_release();" in sa and
+       re.search(r"if \(hc != ST_HDR_OK\) \{\s*dl_cancel\(&d\);\s*return staged_word\(hc\);\s*\}", sa) is not None)
     st2 = fns.get("seed_theme", "")
-    ck("S3 the theme is filed only after the hash, then stored by the store job",
-       st2.find("seed_fetch(P_SEED_THEME") < st2.find("if (got != DL_OK)") < st2.find("orb_theme_upload_end(&d.tup, false, &door, committed)") <
-       st2.find("orb_theme_post_bundle(committed)") and "dl_release();" in st2)
+    ck("S3 the theme is filed only after the hash, then worn by the store job - and only on the wear path",
+       0 < st2.find("seed_fetch(path") < st2.find("if (got != DL_OK)") <
+       st2.find("orb_theme_upload_end(&d.tup, false, &door, committed)") < st2.find("if (!wear) return NULL;") <
+       st2.find("orb_theme_post_bundle(committed)") and "dl_release();" in st2 and
+       st2.count("orb_theme_post_bundle(") == 2 and st2.count("if (!wear) return NULL;") == 1)
+    ck("S3 a theme whose file names another app is filed and never worn",
+       re.search(r"if \(strncmp\(committed, a->slug, sl\) != 0 \|\| committed\[sl\] != '-'\)\s*"
+                 r"return orb_studio_core_word\(\"orb\.link\.seed-theme-other-app\"\);", st2) is not None and
+       0 < st2.find("orb_theme_upload_end(") < st2.find("orb_studio_core_word(\"orb.link.seed-theme-other-app\")") <
+       st2.find("orb_theme_post_bundle(committed)"))
     sf = fns.get("seed_fetch", "")
     sfl = sf.split("\n")
     bad = [i for i, l in enumerate(sfl) if re.search(r"return DL_(?:DAMAGED|GONE|END)", l)]
@@ -2309,7 +2436,7 @@ def lint_checks(files):
     ck("G20 the session open asks for the themes it holds",
        re.search(r"holds_of\(&h, true\);[\s\S]{0,120}orb_studio_core_session_body\(s_body", so) is not None)
     ck("G20 the seed's report carries the holdings, not the seed alone",
-       re.search(r"holds_of\(&hd, true\);\s*const orb_studio_report_t r = \{ \.has_seed = true,[\s\S]{0,160}\.holds = &hd \};\s*\(void\)report\(&r\);",
+       re.search(r"holds_of\(&hd, true\);\s*const orb_studio_report_t r = \{ \.has_seed = true,[\s\S]{0,220}\.holds = &hd \};\s*\(void\)report\(&r\);",
                  fns.get("run_seed", "x")) is not None)
     ck("G20 and the theme inventory is only gathered when someone asked for it",
        re.search(r"if \(themes\) \{[\s\S]{0,80}gather_themes\(\);", glue) is not None)
@@ -2333,7 +2460,7 @@ def lint_checks(files):
                  r"const orb_studio_report_t rr = \{ \.holds = &hd \};[\s\S]*?"
                  r"call\(h, ORB_HTTPS_POST, P_REPORT, s_body, rn[\s\S]*?"
                  r"orb_studio_core_holds_fold\(&s_holds_dirty, true, paid\);", ci) is not None)
-    ck("BF35 the mutation points all mark: delivery store, app update, seed app, seed theme, handover reset (v192 §5: and the journal's overflow degrade; OM F3: and the work app)",
+    ck("BF35 the mutation points all mark: delivery store, app update, the seed's app step and its theme step (v1916 §72: run_seed still marks twice - one app installed, one theme filed or worn), handover reset (v192 §5: and the journal's overflow degrade; OM F3: and the work app)",
        all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
            for f in ("take_delivery", "update_app", "run_seed", "handover")) and
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
@@ -2384,8 +2511,16 @@ def lint_checks(files):
        "EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;" in glue and
        "s_rpt.tries + 1" in jb and jb.find("rec->tries = 1;") > jb.find("strcmp(s_rpt.dl_id"))
     nr2 = fn_body(glue, "void orb_studio_nvs_on_radio(void)")
-    ck("S2 the seed mark is written on the radio task", re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*nvs_put_u8\(ST_KEY_SEED, s_seed_mark\);", nr2) is not None and
-       "nvs_" not in fns.get("seed_mark", "x"))
+    ck("S2 the seed's resume mark is written on the radio task, u16 seedmk with the legacy seed mirror beside it",
+       re.search(r"if \(s_pend_seed\) \{\s*s_pend_seed = false;\s*\(void\)nvs_put_u16\(ST_KEY_SEEDMK, s_seed_mark\);"
+                 r"\s*nvs_put_u8\(ST_KEY_SEED, \(s_seed_mark & ORB_STUDIO_SEED_MK_APP\(0\)\) \? 1 : 0\);", nr2) is not None and
+       "nvs_" not in fns.get("seed_mark", "x") and
+       '#define ST_KEY_SEEDMK    "seedmk"' in files["main/net/orb_studio.c"] and
+       re.search(r"static volatile uint16_t\s+s_seed_mark;", glue) is not None and
+       sorted(n for n, b in fns.items() if "nvs_put_u16(" in b) == ["orb_studio_nvs_on_radio"])
+    ck("S2 boot reads the u16 mark, and a card that only knows the legacy u8 migrates its 1 to the clock's bit",
+       re.search(r"s_seed_mark = nvs_u16\(h, ST_KEY_SEEDMK, 0, &mk_seen\);\s*"
+                 r"if \(!mk_seen\) s_seed_mark = nvs_u8\(h, ST_KEY_SEED, 0\) == 1 \? ORB_STUDIO_SEED_MK_APP\(0\) : 0;", ini) is not None)
 
     # B11: the name.
     sn = fns.get("site_name", "")
@@ -2586,7 +2721,20 @@ MUTANTS = [
     ("a name over 32", CORE, "    if (n < 1 || n > ORB_STUDIO_NAME_MAX) return false;", "    if (n < 1) return false;"),
     ("the same name applied again", CORE, "(!applied || strcmp(site, applied) != 0)", "true"),
     ("a seed report without a sentence on a failure", CORE, "        if (!r->seed_ok || r->seed_sentence) {", "        if (r->seed_sentence) {"),
-    ("the seed over the owner's clock", G, "orb_studio_core_seed_plan(sd, has_clock, s_seed_mark)", "orb_studio_core_seed_plan(sd, false, s_seed_mark)"),
+    ("the seed over the owner's clock", G, "have[i] = seed_have(&sd->apps[i]);", "have[i] = ORB_STUDIO_SEED_HAVE_OWNERS;"),
+    ("the seed wears a theme that names a different app", G,
+     "    const size_t sl = strlen(a->slug);\n    if (strncmp(committed, a->slug, sl) != 0 || committed[sl] != '-')\n        return orb_studio_core_word(",
+     "    const size_t sl = strlen(a->slug);\n    if (0)\n        return orb_studio_core_word("),
+    ("the seed's app step marks its mark before the install ran", G,
+     "                why = seed_app(sd, (int)st->app, have[st->app] == ORB_STUDIO_SEED_HAVE_HELD, &end);\n"
+     "                if (!why) {\n"
+     "                    seed_mark(s_seed_mark | ORB_STUDIO_SEED_MK_APP(b));",
+     "                why = seed_app(sd, (int)st->app, have[st->app] == ORB_STUDIO_SEED_HAVE_HELD, &end);\n"
+     "                seed_mark(s_seed_mark | ORB_STUDIO_SEED_MK_APP(b));\n"
+     "                if (!why) {"),
+    ("the seed files a theme and wears it too - the file step posts", G,
+     "    if (!wear) return NULL;                              /* filed, not chosen: slot 1's rule */",
+     "    if (0) return NULL;                              /* filed, not chosen: slot 1's rule */"),
     ("the seed app filed before the hash", G, "            ESP_LOGW(TAG, \"seed: hash mismatch (%s); nothing installed\", path);   /* A5.2 */\n            dl_cancel(d);\n            return DL_DAMAGED;",
      "            ESP_LOGW(TAG, \"seed: hash mismatch (%s); nothing installed\", path);   /* A5.2 */"),
     ("a damaged seed kept", G, "            if (!ms) { seed_drop(d); *why = \"the download was damaged\"; return DL_DAMAGED; }",
@@ -2706,12 +2854,12 @@ MUTANTS = [
     ("SM the ordered session lingers", G, "    if (orb_claim_link_state() != ORB_LINK_IDLE) stop_for(ORB_STUDIO_END_SITE);\n", ""),
     # BF35 (docs/specs/v192-fw-design.md §4): the holdings truth
     ("BF35 the check-in carries no themes", CORE,
-     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);\n    }\n", ""),
+     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110 + reach_cost(h, true));\n    }\n", ""),
     ("BF35 a busy card answers with an empty theme list", CORE,
-     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);",
-     "    {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110);"),
+     "    if (h->n_themes >= 0) {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110 + reach_cost(h, true));",
+     "    {\n        put(&w, \",\\\"themes\\\":\");\n        put_themes(&w, h, 110 + reach_cost(h, true));"),
     ("BF35 the check-in's tail is not reserved against truncation", CORE,
-     "put_themes(&w, h, 110);", "put_themes(&w, h, 20);"),
+     "put_themes(&w, h, 110 + reach_cost(h, true));", "put_themes(&w, h, 20);"),
     ("BF35 an unanswered carry pays the debt", CORE,
      "    if (dirty && carried_fresh && answered) *dirty = false;\n", "    if (dirty) *dirty = false;\n"),
     ("BF35 the debt is never paid", CORE,
@@ -2860,6 +3008,31 @@ MUTANTS = [
      "    (void)up;\n    FILE *f = fopen(\"/sd/apps/upload.part\", \"rb\");\n"
      "    const size_t got = f ? fread(hdr, 1, sizeof hdr, f) : 0;\n    if (f) fclose(f);\n"
      "    if (got != sizeof hdr) return ST_HDR_UNREADABLE;\n"),
+    ("V16 the staging line's slug allow-list is cut out", CORE,
+     '    if (orb_studio_core_seed_app_index(slug) < 0) return "bad-app";'
+     '    /* the allow-list is on the slug */\n', ""),
+    ("V16 an entry may carry more themes than the seed holds", CORE,
+     "                if (q != ORB_JSON_OBJ || a->n_themes >= ORB_STUDIO_SEED_THEMES_MAX)"
+     " return false;", "                if (q != ORB_JSON_OBJ) return false;"),
+    ("V16 the clock entry and the pair need not agree on a theme", CORE,
+     "    if (s->theme != (clk->n_themes > 0)) return false;\n", ""),
+    ("V16 a removed row is kept as if the card held it newer", CORE,
+     "                if (kept) kept[i] = ORB_STUDIO_SEED_KEPT_REMOVED;",
+     "                if (kept) kept[i] = ORB_STUDIO_SEED_KEPT_NEWER;"),
+    ("V16 a theme the mark says is done is offered again", CORE,
+     "            if (mark & ORB_STUDIO_SEED_MK_THEME(b, k)) continue;\n", ""),
+    # v1916-seed-3: the cable's SEEDAPP lines and the order that carries them
+    ("V16 cable a SEED that found the owner's clock leaves the staged apps behind", G,
+     "    s_commit_apps = s_seed_stage;                        /* what this SEED commits, and nothing after it */\n"
+     "    memset(&s_seed_stage, 0, sizeof s_seed_stage);\n", ""),
+    ("V16 cable SEEDAPP writes flash", G,
+     '    if (orb_studio_core_seedapp_line(operand, &s_seed_stage)) return "SEEDAPP-NAK bad-app";\n    return "SEEDAPP-ACK";',
+     '    if (orb_studio_core_seedapp_line(operand, &s_order_apps)) return "SEEDAPP-NAK bad-app";\n'
+     '    (void)order_put(&s_order, &s_order_apps);\n    return "SEEDAPP-ACK";'),
+    ("V16 cable order_put commits before the apps record is written", G,
+     "    if (e == ESP_OK) {\n        e = an ? nvs_set_blob(h, ORB_STUDIO_ORDER_APPS_KEY, s_apps_rec, an)",
+     "    if (e == ESP_OK) e = nvs_commit(h);\n    if (e == ESP_OK) {\n"
+     "        e = an ? nvs_set_blob(h, ORB_STUDIO_ORDER_APPS_KEY, s_apps_rec, an)"),
 ]
 
 
@@ -3925,9 +4098,436 @@ def a5_checks(exe, files):
     return fails
 
 
+# --- V1916-seed-1-core: the site's three default apps (docs/specs/v1916-seed-1-core.md) -----
+# The pair's hashes as the B8 fixtures name them, plus the apps the site's V16 answer brings.
+VAPP = {"slug": "clock", "version": "v1.9.0", "size": 1276716, "sha256": "cd" * 32}
+VTHM = {"name": "Skeleton", "size": 3495144, "sha256": "ef" * 32}
+VCLK = dict(VAPP, themes=[VTHM])
+VNEWS = {"slug": "news", "version": "v1.0.0", "size": 1000, "sha256": "ab" * 32, "themes": []}
+VFLY = {"slug": "flights", "version": "v2.0.0", "size": 2000, "sha256": "12" * 32,
+        "themes": [{"name": "one", "size": 10, "sha256": "34" * 32},
+                   {"name": "two", "size": 20, "sha256": "56" * 32}]}
+
+
+def v16_core_checks(exe):
+    fails = []
+    seen = []
+
+    def ck(name, ok, got=""):
+        RAN[0] += 1
+        seen.append(name)
+        if not ok:
+            fails.append("%s  [got %s]" % (name, str(got)[:150]))
+
+    c = Studio(exe)
+
+    def seed(**kw):
+        return json.dumps({"seed": kw}, separators=(",", ":")).encode("utf-8").hex()
+
+    def dump(kind=0, **kw):
+        return c.op("@ sdump 0 %d %s" % (kind, seed(**kw)))
+
+    def steps(h, mark=0, note=0, **kw):
+        return c.op("@ ssteps %d %d %d %d %d %s" % (h[0], h[1], h[2], mark, note, seed(**kw)))
+
+    def line(s):
+        return c.op("@ seedapp " + s.encode("utf-8").hex())
+
+    def path(cap, sha, **kw):
+        return c.op("@ spath %d %s %s" % (cap, sha, seed(**kw)))
+
+    def note_of(d):
+        return bytes.fromhex(d.split(" NOTE ")[-1][:-1]).decode() if " NOTE " in d else ""
+
+    S3 = dict(app=VAPP, theme=VTHM, apps=[VCLK, dict(VNEWS), dict(VFLY)])
+    PR = dict(app=VAPP, theme=VTHM, apps=[VCLK, dict(VNEWS)])
+    bad = lambda d: d.startswith("SDUMP 2 on=1 full=0")     # the apps alone dropped
+    d = dump(**S3)
+
+    # 1-2. A well-formed three-app answer: the list, and every field the spec names.
+    ck("V16 a three-app answer reads whole",
+       d.startswith("SDUMP 2 on=1 full=1 n=3 app=1276716,%s th=1,3495144,%s upd=0"
+                    % (VAPP["sha256"], VTHM["sha256"])), d)
+    ck("V16 the three entries keep their slugs, versions, sizes, hashes and themes",
+       (" A0 clock v1.9.0 1276716 %s 1 F0.0 Skeleton 3495144 %s" % (VAPP["sha256"], VTHM["sha256"])) in d
+       and (" A1 news v1.0.0 1000 %s 0" % VNEWS["sha256"]) in d
+       and (" A2 flights v2.0.0 2000 %s 2 F2.0 one 10 %s F2.1 two 20 %s"
+            % (VFLY["sha256"], VFLY["themes"][0]["sha256"], VFLY["themes"][1]["sha256"])) in d, d)
+
+    # 3-4. No apps at all, and apps that are not a list: the pair alone, and still a seed.
+    p = dump(app=VAPP, theme=VTHM)
+    ck("V16 a seed with no apps is the pair alone, in apps too",
+       p.startswith("SDUMP 2 on=1 full=0 n=1") and (" A0 clock v1.9.0 1276716 %s 1" % VAPP["sha256"]) in p
+       and (" F0.0 Skeleton 3495144 %s" % VTHM["sha256"]) in p, p)
+    ck("V16 apps null, a number, a string, an object and empty all read as the pair alone",
+       all(dump(app=VAPP, theme=VTHM, apps=a).startswith("SDUMP 2 on=1 full=0 n=1")
+           for a in (None, 5, [], "clock", {})), p)
+
+    # 5. One bad apps drops the apps alone: the pair, its theme and the seed itself stay on.
+    d = dump(app=VAPP, theme=VTHM, mode="replace", apps=[dict(VCLK, slug="a b")])
+    ck("V16 a bad apps drops the apps and keeps the pair, its theme, and the seed on",
+       bad(d) and " app=1276716," in d and " th=1,3495144," in d and " on=1 " in d, d)
+
+    # 6. The slug allow-list: the three names, lower case, and nothing else.
+    ck("V16 the slug allow-list cuts an upper-case, an unknown, a spaced and a long slug",
+       all(bad(dump(app=VAPP, theme=VTHM, apps=[a])) for a in (
+           dict(VCLK, slug="CLOCK"), dict(VCLK, slug="timer"), dict(VCLK, slug="a b"),
+           dict(VCLK, slug="c" * 33))), d)
+
+    # 7. An entry that is not a whole app object is not a seed: themes are required, and so is
+    #    every field the pair's own reader demands.
+    ck("V16 an entry with no version, no themes, or themes not an array drops the apps",
+       all(bad(dump(app=VAPP, theme=VTHM, apps=[a])) for a in (
+           {"slug": "clock", "size": 1276716, "sha256": VAPP["sha256"], "themes": []},
+           dict(VAPP), dict(VCLK, themes={"a": 1}))), d)
+
+    # 8. The count caps, the size caps and the door's ceiling.
+    ck("V16 four apps is not a seed, and three themes on one app is not a seed",
+       bad(dump(app=VAPP, theme=VTHM, apps=[VCLK, dict(VNEWS), dict(VFLY),
+                                            dict(VFLY, slug="flights", sha256="78" * 32)]))
+       and bad(dump(app=VAPP, theme=VTHM, apps=[dict(VCLK, themes=[
+           VTHM, dict(VTHM, name="b", sha256="78" * 32),
+           dict(VTHM, name="c", sha256="79" * 32)])])), d)
+    ck("V16 an app over the app door and a theme over the store door are not a seed",
+       bad(dump(app=VAPP, theme=VTHM, apps=[dict(VCLK, size=3000001)]))
+       and bad(dump(app=VAPP, theme=VTHM,
+                    apps=[dict(VCLK, themes=[dict(VTHM, size=8519681)])])), d)
+
+    # 9. The hashes are the site's: 64 lowercase hex, and no file of the seed shares one.
+    ck("V16 an upper-case or short hash, and a file hash the pair already has, are not a seed",
+       all(bad(dump(app=VAPP, theme=VTHM, apps=[a])) for a in (
+           dict(VCLK, sha256=VAPP["sha256"].upper()), dict(VCLK, sha256="ab"),
+           dict(VCLK, themes=[dict(VTHM, sha256=VTHM["sha256"].upper())]),
+           dict(VCLK, themes=[dict(VTHM, sha256=VAPP["sha256"])]))), d)
+    ck("V16 one app offered twice, and two entries sharing a hash, are not a seed",
+       bad(dump(app=VAPP, theme=VTHM, apps=[VCLK, dict(VNEWS), dict(VNEWS, slug="flights")]))
+       and bad(dump(app=VAPP, theme=VTHM,
+                    apps=[VCLK, dict(VNEWS), dict(VFLY, sha256=VNEWS["sha256"])])), d)
+
+    # 10-11. The list agrees with the pair: apps[0] is the clock and says what seed.app said.
+    ck("V16 a clock entry that disagrees with seed.app, and a list with no clock first, are cut",
+       bad(dump(app=VAPP, theme=VTHM, apps=[dict(VCLK, version="v2.0.0"), dict(VNEWS)]))
+       and bad(dump(app=VAPP, theme=VTHM, apps=[dict(VNEWS), VCLK])), d)
+    d = dump(app=VAPP, apps=[dict(VAPP, themes=[])])
+    ck("V16 a pair with no theme and an entry with no theme agree, and the list is the seed",
+       d.startswith("SDUMP 2 on=1 full=1 n=1 app=1276716,%s th=0,0,-" % VAPP["sha256"])
+       and (" A0 clock v1.9.0 1276716 %s 0" % VAPP["sha256"]) in d, d)
+    ck("V16 a pair with a theme and a clock entry without one is cut, and the other way round",
+       bad(dump(app=VAPP, theme=VTHM, apps=[dict(VAPP, themes=[])]))
+       and bad(dump(app=VAPP, apps=[VCLK])), d)
+
+    # 12. The check-in answer reads the list as the session's does (BF13's rule, kept).
+    ck("V16 the check-in's seed reads the apps list the same way",
+       dump(kind=1, **S3).startswith("SDUMP 2 on=1 full=1 n=3"), dump(kind=1, **S3))
+    # 13-14. Nothing held and nothing marked: every app, and its themes in their slots, in order.
+    d = steps([0, 0, 0], **S3)
+    ck("V16 a seed nothing is held of plans app, wear and file in the answer's own order",
+       d.startswith("SSTEPS 6 0 0 0 0A0 0W0 1A0 2A0 2W0 2F1"), d)
+
+    # 15. An app the owner keeps is left alone, and the clock's note is the one it always said.
+    d = steps([1, 0, 0], note=1, **S3)
+    ck("V16 the owner's clock is kept, fetches nothing, themes nothing, and is noted as before",
+       d.startswith("SSTEPS 4 1 0 0 1A0 2A0 2W0 2F1") and note_of(d) == "this orb already has a clock", d)
+
+    # 16-17. A held row the site replaces is fetched again with its themes; a newer card copy is not.
+    d = steps([2, 0, 0], note=1, **PR)
+    ck("V16 a held clock is replaced, its themes with it",
+       d.startswith("SSTEPS 3 0 0 0 0A0 0W0 1A0"), d)
+    d = steps([3, 0, 0], note=1, **PR)
+    ck("V16 a clock the card holds newer is kept and the note says so",
+       d.startswith("SSTEPS 1 3 0 0 1A0") and "newer" in note_of(d), d)
+
+    # 18. The seed brought it, and it is gone: the owner removed it, so the seed leaves it off.
+    d = steps([0, 0, 0], mark=1, note=1, **PR)
+    ck("V16 an app the seed brought and the owner removed is left off and named in the note",
+       d.startswith("SSTEPS 1 2 0 0 1A0") and "removed" in note_of(d), d)
+
+    # 19. The owed theme of the owner's clock rides under the kept row, and a done theme is not owed.
+    d = steps([1, 0, 0], mark=1, note=1, **PR)
+    ck("V16 the theme owed by the row the seed brought rides under the kept app's row",
+       d.startswith("SSTEPS 2 0 0 0 0W0 1A0"), d)
+    d = steps([1, 0, 0], mark=9, note=1, **PR)
+    ck("V16 a theme the mark says is done is never offered again",
+       d.startswith("SSTEPS 1 0 0 0 1A0"), d)
+    d = steps([1, 0, 0], mark=3, note=1, **PR)
+    ck("V16 the mark's other bit: a removed news leaves the clock's owed theme alone",
+       d.startswith("SSTEPS 1 0 2 0 0W0") and "news" in note_of(d), d)
+
+    # 20. A have outside the enum is the owner's: nothing of it is touched.
+    d = steps([9, 0, 0], note=1, **PR)
+    ck("V16 a have outside the enum counts as the owner's app",
+       d.startswith("SSTEPS 1 1 0 0 1A0"), d)
+
+    # 21. A kept app that is not the clock gets its own word with the slug in it, and the note is
+    #      the first kept app's in the answer's order.
+    d = steps([0, 1, 0], note=1, **S3)
+    ck("V16 a kept app that is not the clock is named by its word",
+       d.startswith("SSTEPS 5 0 1 0 0A0 0W0 2A0 2W0 2F1") and "news" in note_of(d), d)
+    d = steps([1, 1, 0], note=1, **S3)
+    ck("V16 the note is the first kept app's, in the answer's order",
+       d.startswith("SSTEPS 3 1 1 0 2A0") and note_of(d) == "this orb already has a clock", d)
+
+    # 22. The pair alone still plans the two steps it always planned, and says nothing else.
+    d = steps([0, 0, 0], app=VAPP, theme=VTHM)
+    ck("V16 the pair alone still plans its app and its wear, and keeps nothing",
+       d == "SSTEPS 2 0 0 0 0A0 0W0", d)
+
+    # 23-24. The three doors, and nothing written into a buffer too small for them.
+    ck("V16 the seed's doors are the clock's app, the clock's worn theme, and any other file's hash",
+       path(40, VAPP["sha256"], **S3) == "SPATH 1 /api/orb/v1/seed/app"
+       and path(40, VTHM["sha256"], **S3) == "SPATH 1 /api/orb/v1/seed/theme"
+       and path(90, VNEWS["sha256"], **S3) == "SPATH 1 /api/orb/v1/seed/" + VNEWS["sha256"], d)
+    ck("V16 a door too small for the buffer, and a hash that is not one, write nothing",
+       path(20, VAPP["sha256"], **S3) == "SPATH 0 -" and path(40, "zz", **S3) == "SPATH 0 -"
+       and path(40, VTHM["sha256"], app=VAPP, theme=VTHM,
+                apps=[dict(VCLK, themes=[VTHM, dict(VTHM, name="b", sha256="78" * 32)])])
+       == "SPATH 1 /api/orb/v1/seed/theme", d)
+    VN3, VN4 = "34" * 32, "56" * 32
+    c.op("@ sax")
+
+    # 25-26. The cable's SEEDAPP line: one, two and three hashes, and the list it builds.
+    l1 = line("clock " + VAPP["sha256"])
+    l2 = line("news " + VNEWS["sha256"])
+    l3 = line("clock %s %s %s" % (VAPP["sha256"], VTHM["sha256"], VN3))
+    l4 = line("flights %s %s" % (VFLY["sha256"], VN4))
+    ck("V16 the staging line takes one, two and three hashes and replaces a slug in place",
+       l1.startswith("SEEDA OK 1 clock:0:%s:-:-" % VAPP["sha256"])
+       and l2 == "SEEDA OK 2 clock:0:%s:-:- news:0:%s:-:-" % (VAPP["sha256"], VNEWS["sha256"])
+       and l3 == "SEEDA OK 2 clock:2:%s:%s:%s news:0:%s:-:-" % (
+           VAPP["sha256"], VTHM["sha256"], VN3, VNEWS["sha256"])
+       and l4 == "SEEDA OK 3 clock:2:%s:%s:%s news:0:%s:-:- flights:1:%s:%s:-" % (
+           VAPP["sha256"], VTHM["sha256"], VN3, VNEWS["sha256"], VFLY["sha256"], VN4), l4)
+    ck("V16 the staging line cuts what it must and leaves the list it was given",
+       all(line(b).startswith("SEEDA bad-app 3 clock:2:") for b in (
+           "clock", "clock ab", "clock " + VAPP["sha256"] + " zz",
+           "clock %s %s %s %s" % (VAPP["sha256"], VTHM["sha256"], VN3, VN4),
+           "clock %s %s %s " % (VAPP["sha256"], VTHM["sha256"], VN3)))
+       and c.op("@ sax") == "SAX 0"
+       and all(line(b).startswith("SEEDA bad-app 0") for b in (
+           "CLOCK " + VAPP["sha256"], "timer " + VAPP["sha256"], "a b " + VAPP["sha256"],
+           "c" * 33 + " " + VAPP["sha256"], " " + "clock " + VAPP["sha256"]))
+       and c.op("@ sax") == "SAX 0" and line("-") == "SEEDA bad-app 0", line("clock"))
+    ck("V16 the staging line lower-cases a hash the manager typed upper case",
+       line("clock " + VAPP["sha256"].upper()).startswith(
+           "SEEDA OK 1 clock:0:%s:-:-" % VAPP["sha256"]), line("clock"))
+
+    # 27. The NVS record: the list writes, reads back whole, and the cap is the record's own.
+    want = "clock:%s:%s:%s news:%s flights:%s:%s" % (
+        VAPP["sha256"], VTHM["sha256"], VN3, VNEWS["sha256"], VFLY["sha256"], VN4)
+    c.op("@ seedapp " + ("clock %s %s %s" % (VAPP["sha256"], VTHM["sha256"], VN3)).encode("utf-8").hex())
+    c.op("@ seedapp " + ("news %s" % VNEWS["sha256"]).encode("utf-8").hex())
+    c.op("@ seedapp " + ("flights %s %s" % (VFLY["sha256"], VN4)).encode("utf-8").hex())
+    rec = c.op("@ sawrite 640")
+    ck("V16 the record writes the list, and reads back the list it wrote",
+       rec == "SAWR %d %s-" % (len(want), want.encode("utf-8").hex())
+       and c.op("@ saread " + want.encode("utf-8").hex()) == "SARD 1 3 clock:2:%s:%s:%s news:0:%s:-:-"
+       " flights:1:%s:%s:-" % (VAPP["sha256"], VTHM["sha256"], VN3, VNEWS["sha256"],
+                               VFLY["sha256"], VN4), rec[:80])
+    ck("V16 the record's cap is the bytes and the NUL, and an empty list writes nothing",
+       c.op("@ sawrite %d" % len(want)) == "SAWR 0 -"
+       and c.op("@ sawrite %d" % (len(want) + 1)).startswith("SAWR %d " % len(want))
+       and c.op("@ sawrite 40") == "SAWR 0 -"
+       and c.op("@ sax") == "SAX 0" and c.op("@ sawrite 640") == "SAWR 0 -", rec[:40])
+    ck("V16 the record cuts every shape a hostile storage could hold",
+       all(c.op("@ saread " + t.encode("utf-8").hex()) == "SARD 0 0" for t in (
+           "clock:%s " % VAPP["sha256"], "clock:%s  news:%s" % (VAPP["sha256"], VNEWS["sha256"]),
+           "clock:%s" % VAPP["sha256"].upper(),
+           "clock:%s:%s:%s:%s" % (VAPP["sha256"], VTHM["sha256"], VN3, VN4),
+           "clock:%s clock:%s" % (VAPP["sha256"], VNEWS["sha256"]), "news %s" % VNEWS["sha256"],
+           "news:%s:%s clock:%s" % (VNEWS["sha256"], VAPP["sha256"].upper(), VAPP["sha256"]),
+           " ", "x", ":%s" % VAPP["sha256"], "clock:%s:%s" % (VAPP["sha256"], "ab")))
+       and c.op("@ saread 0000") == "SARD 0 0"
+       and c.op("@ saread " + ("c" * 700).encode("utf-8").hex()) == "SARD 0 0", c.op("@ saread 20"))
+    want2 = "clock:%s news:%s" % (VAPP["sha256"], VNEWS["sha256"])
+    ck("V16 a record of apps with no themes at all round-trips",
+       c.op("@ seedapp " + ("clock %s" % VAPP["sha256"]).encode("utf-8").hex()).startswith("SEEDA OK 1")
+       and c.op("@ seedapp " + ("news %s" % VNEWS["sha256"]).encode("utf-8").hex()).startswith("SEEDA OK 2")
+       and c.op("@ sawrite 640") == "SAWR %d %s-" % (len(want2), want2.encode("utf-8").hex())
+       and c.op("@ saread " + want2.encode("utf-8").hex()) == "SARD 1 2 clock:0:%s:-:- news:0:%s:-:-" % (
+           VAPP["sha256"], VNEWS["sha256"]), c.op("@ sawrite 640"))
+
+    # 28. The order's own rules: an unlinked order takes the list, a clock must agree with it.
+    c.op("@ seedapp " + ("clock %s %s" % (VAPP["sha256"], VTHM["sha256"])).encode("utf-8").hex())
+    ck("V16 an unlinked order takes the list, a linked one takes none, and a clock that lies is cut",
+       c.op("@ saord 2 %s %s" % (VAPP["sha256"], VTHM["sha256"])) == "SAORD OK"
+       and c.op("@ saord 1 %s %s" % (VAPP["sha256"], VTHM["sha256"])) == "SAORD bad-app"
+       and c.op("@ saord 0 %s %s" % (VAPP["sha256"], VTHM["sha256"])) == "SAORD bad-app"
+       and c.op("@ saord 2 %s %s" % (VNEWS["sha256"], VTHM["sha256"])) == "SAORD bad-app"
+       and c.op("@ saord 2 %s %s" % (VAPP["sha256"], VN3)) == "SAORD bad-app"
+       and c.op("@ sax") == "SAX 0"
+       and c.op("@ saord 2 %s %s" % (VAPP["sha256"], VTHM["sha256"])) == "SAORD OK",
+       c.op("@ saord 2 %s %s" % (VAPP["sha256"], VTHM["sha256"])))
+
+    # 29. order_seed with no answer: the pair off the order, the list off the record, nothing at all
+    #     for an order that is not the cable's.
+    d = c.op("@ oseedx 2 %s %s" % (VAPP["sha256"], VTHM["sha256"]))
+    ck("V16 an unlinked order with no record seeds the pair, sized for each answer's length",
+       d.startswith("SDUMP -3 on=1 full=0 n=1 app=0,%s th=1,0,%s upd=-1"
+                    % (VAPP["sha256"], VTHM["sha256"]))
+       and (" A0 clock - 0 %s 1 F0.0 - 0 %s" % (VAPP["sha256"], VTHM["sha256"])) in d, d)
+    c.op("@ seedapp " + ("clock %s %s" % (VAPP["sha256"], VTHM["sha256"])).encode("utf-8").hex())
+    c.op("@ seedapp " + ("news %s" % VNEWS["sha256"]).encode("utf-8").hex())
+    d = c.op("@ oseedx 2 %s %s" % (VAPP["sha256"], VTHM["sha256"]))
+    ck("V16 the record's own order and hashes are what the order seeds, and a linked order seeds none",
+       d.startswith("SDUMP -3 on=1 full=1 n=2 ")
+       and (" A1 news - 0 %s 0" % VNEWS["sha256"]) in d
+       and c.op("@ oseedx 1 %s %s" % (VAPP["sha256"], VTHM["sha256"])).startswith("SDUMP -3 on=0")
+       and c.op("@ oseedx 0 %s %s" % (VAPP["sha256"], VTHM["sha256"])).startswith("SDUMP -3 on=0"), d)
+    c.op("@ sax")
+    return fails
+
+
+def v16_checks(files):
+    fails = []
+
+    def ck(name, ok, got=""):
+        RAN[0] += 1
+        if not ok:
+            fails.append("%s  [got %s]" % (name, str(got)[:150]))
+
+    core = files["main/net/orb_studio_core.c"]
+    wj = files[WJ]
+
+    # 30. The two-line seed is read exactly as it always was: the same pair, the same theme object.
+    ck("V16 the two-line seed still reads through the pair helper and the same theme object",
+       core.count("seed_pair_fill") == 2 and 'seen == 15u && !strcmp(slug, "clock")' in core
+       and core.count("s->full = true;") == 1 and "s->full = false;" in core
+       and core.count("read_seed_apps_entry") == 2, "")
+    ck("V16 the four seed words are the file's, APPNAME where the spec fills one, no em dash",
+       all('{"text": "%s"}' % t in wj for t in (
+           "this orb already has APPNAME",
+           "APPNAME was removed from this orb, so the seed left it off",
+           "this orb has a newer APPNAME than the seed",
+           "that theme file is for another app; nothing was worn"))
+       and all("\u2014" not in l for l in wj.splitlines() if '"orb.link.seed-' in l)
+       and all('"orb.link.seed-%s"' % w in wj for w in
+               ("has-app", "removed", "newer", "theme-other-app")), "")
+    return fails
+
+
+def v16_cable_checks(files):
+    """v1916-seed-3: SEEDAPP over the cable, and the order that carries the list it was given
+    (docs/specs/v1916-seed-1-core.md "The cable's app list", bf-v191 firmware §5/§13). The page
+    sends one SEEDAPP line per app BEFORE SEED; the orb stages them in RAM, SEED commits both
+    records in one nvs_commit, and the order's boot builds the whole seed with them. A firmware
+    without the verb ignores the lines and takes SEED exactly as before."""
+    fails = []
+
+    def ck(name, ok, got=""):
+        RAN[0] += 1
+        if not ok:
+            fails.append("%s  [got %s]" % (name, str(got)[:160]))
+
+    AK = "ORB_STUDIO_ORDER_APPS_KEY"
+    raw = files[G]
+    glue = code_only(raw)
+    netc = code_only(files["main/net/orb_net.c"])
+    words = files["main/net/orb_claim_words.h"]
+    fns = functions(glue)
+    nfn = functions(netc)
+    dis = nfn.get("dispatch_serial_cmd", "")
+    sa = fns.get("orb_studio_seedapp_serial", "")
+    ss = fns.get("orb_studio_seed_serial", "")
+    op = fns.get("order_put", "")
+    og = fns.get("order_get", "")
+    ag = fns.get("order_apps_get", "")
+    ini = fns.get("orb_studio_init", "")
+    ro = fns.get("run_order", "")
+    oc = fns.get("order_clear", "")
+    nr = fns.get("orb_studio_nvs_on_radio", "")
+
+    # 1. the verb: seven bytes, the studio's answer printed as SEED's is, and SEED's four never meet
+    ck("V16 cable SEEDAPP dispatches beside SEED and prints the studio's one answer",
+       re.search(r'if \(vlen == 7 && !memcmp\(line, "SEEDAPP", 7\)\) \{\s*ESP_LOGI\(TAG, "%s", '
+                 r'orb_studio_seedapp_serial\(vlen < strlen\(line\) \? operand : NULL\)\);\s*return true;', dis) is not None
+       and dis.count("orb_studio_seedapp_serial(") == 1 and netc.count("orb_studio_seedapp_serial(") == 1
+       and -1 < dis.find('"SEEDAPP"') < dis.find('"SEED", 4')
+       and re.search(r'if \(vlen == 4 && !memcmp\(line, "SEED", 4\)\)', dis) is not None,
+       [len(dis), dis.find('"SEEDAPP"'), dis.find('"SEED", 4')])
+    ck("V16 cable the verb is declared beside SEED's and stubbed for a build with no radio",
+       re.search(r"const char \*orb_studio_seedapp_serial\(const char \*operand\);", files["main/net/orb_studio.h"]) is not None
+       and 'return "SEEDAPP-NAK bad-app"; }' in raw)
+
+    # 2. the staging: RAM only, and it belongs to the two serial verbs alone
+    ck("V16 cable SEEDAPP stages the line in the stage and touches no flash",
+       bool(sa) and "orb_studio_core_seedapp_line(operand, &s_seed_stage)" in sa
+       and 'return "SEEDAPP-ACK"' in sa and 'return "SEEDAPP-NAK bad-app"' in sa
+       and "nvs" not in sa and "order_put(" not in sa and "s_order" not in sa,
+       sa[:120])
+    ck("V16 cable the stage is the two serial verbs' own",
+       sorted(n for n, b in fns.items() if "s_seed_stage" in b) == ["orb_studio_seed_serial", "orb_studio_seedapp_serial"]
+       and re.search(r"EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_seed_stage;", raw) is not None,
+       sorted(n for n, b in fns.items() if "s_seed_stage" in b))
+
+    # 3. every way out of SEED leaves no staged app behind
+    clears = [m.start() for m in re.finditer(r"memset\(&s_seed_stage, 0, sizeof s_seed_stage\);", ss)]
+    answers = [m.start() for m in re.finditer(r'return "SEED', ss)]
+    ck("V16 cable every SEED answer is preceded by the stage's clear, and there is one clear per path",
+       len(clears) == 3 and len(answers) == 7 and all(any(c < r for c in clears) for r in answers),
+       (len(clears), len(answers)))
+    ck("V16 cable the accepted list is the copy SEED commits, so a refused SEED leaves no stale one",
+       re.search(r"s_commit_apps = s_seed_stage;\s*memset\(&s_seed_stage, 0, sizeof s_seed_stage\);", ss) is not None
+       and re.search(r"EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_commit_apps;", raw) is not None
+       and re.search(r"memset\(&s_commit_apps, 0, sizeof s_commit_apps\);\n    return \"SEED-ACK\";", ss) is not None)
+
+    # 4/5. the order of SEED's checks, and what the commit holds
+    ck("V16 cable the staged list is checked before the order is written, and the ACK comes after it",
+       -1 < ss.find("orb_studio_core_order_apps_check(&o, &s_seed_stage)") < ss.find('return "SEED-NAK bad-app";') <
+       ss.find("if (seed_has_clock())") < ss.find("order_put(&o, ") and
+       -1 < ss.find("if (order_put(&o, ") < ss.rfind('return "SEED-ACK";') and
+       ss.find('return "SEED-NAK bad-origin";') < ss.find('return "SEED-NAK bad-app";'))
+    ck("V16 cable order_put writes or erases the apps record in the order's one commit",
+       op.count("nvs_commit(h)") == 1 and
+       -1 < op.find("nvs_set_blob(h, ST_KEY_ORDER") < op.find(AK) < op.find("nvs_commit(h)") and
+       "nvs_erase_key(h, " + AK + ")" in op and
+       "orb_studio_core_order_apps_write(x, s_apps_rec, sizeof s_apps_rec)" in op and
+       re.search(r"EXT_RAM_BSS_ATTR static char s_apps_rec\[ORB_STUDIO_ORDER_APPS_REC_MAX \+ 1\];", raw) is not None,
+       (op.count("nvs_commit(h)"), op.find(AK), op.find("nvs_commit(h)")))
+
+    # 6. the write's owners are unchanged: the radio task's turn and the serial verb
+    ck("V16 cable the order and its list go to flash from the radio task's turn and the serial verb alone",
+       sorted(n for n, b in fns.items() if "order_put(" in b) == ["orb_studio_nvs_on_radio", "orb_studio_seed_serial"],
+       sorted(n for n, b in fns.items() if "order_put(" in b))
+
+    # 7. boot: the list is read with the order, a bad one goes, the give-up says its own word
+    ck("V16 cable boot reads the list with the order and keeps the order when the list will not read",
+       "order_get(h, &o, &garbage, &s_order_apps, &apps_bad)" in ini and
+       "orb_studio_order_apps_t *apps, bool *apps_bad)" in raw and
+       "order_apps_get(h, apps)" in og and "o->kind != ORB_STUDIO_ORDER_UNLINKED" in og and
+       re.search(r"if \(apps_bad\) \{\s*if \(nvs_erase_key\(h, " + AK + r"\) == ESP_OK\) \(void\)nvs_commit\(h\);", ini) is not None and
+       '"seed order: the app list is unreadable; the clock alone"' in ini and ag.count("nvs_get_blob") == 2,
+       [ini.find("if (apps_bad)"), og.find(AK)])
+    ck("V16 cable a record beside a LINKED order is ignored and erased",
+       "o.kind == ORB_STUDIO_ORDER_LINKED" in ini and "claim's order; erased" in ini)
+    ck("V16 cable the give-up erases both records and picks the apps word when the order carried a list",
+       re.search(r"orb_link_badge_note\(s_order_apps\.n \? ORB_STUDIO_W_SEED_GAVE_UP_APPS : ORB_STUDIO_W_SEED_GAVE_UP, 10000\);\s*"
+                 r"if \(nvs_erase_key\(h, " + AK + r"\) == ESP_OK\) \(void\)nvs_commit\(h\);\s*"
+                 r"memset\(&s_order_apps, 0, sizeof s_order_apps\);", ini) is not None and
+       '#define ORB_STUDIO_W_SEED_GAVE_UP_APPS "Couldn\'t get the starter apps: install them from Orb Manager"' in words and
+       all("\u2014" not in l for l in words.splitlines() if "GAVE_UP" in l))
+
+    # 8. the order's run: the whole seed, from two statics, over the same anonymous client
+    ck("V16 cable the order's boot builds the whole seed and still runs it token-less",
+       "orb_studio_core_order_seed(&o, apps.n ? &apps : NULL, &sd)" in ro and
+       "seed_alone(&sd, client_anon(o.origin), true)" in ro and
+       re.search(r"EXT_RAM_BSS_ATTR static orb_studio_order_t o;", ro) is not None and
+       re.search(r"EXT_RAM_BSS_ATTR static orb_studio_order_apps_t apps;", ro) is not None and
+       re.search(r"lock\(\);\s*const bool ok = orb_studio_core_order_boot\(&s_order\);\s*o = s_order;\s*apps = s_order_apps;", ro) is not None,
+       ro[:160])
+    ck("V16 cable the list is cleared with the order, and the radio task's write carries both",
+       re.search(r"memset\(&s_order, 0, sizeof s_order\);\s*memset\(&s_order_apps, 0, sizeof s_order_apps\);", oc) is not None and
+       "s_pend_apps = s_order_apps;" in nr and
+       re.search(r"order_put\(o\.kind == ORB_STUDIO_ORDER_NONE \? NULL : &o,\s*o\.kind == ORB_STUDIO_ORDER_NONE \? NULL :"
+                 r" \(s_pend_apps\.n \? &s_pend_apps : NULL\)\)", nr) is not None and
+       re.search(r"EXT_RAM_BSS_ATTR static orb_studio_order_apps_t s_pend_apps;", raw) is not None,
+       [oc.count("memset"), nr.find("s_pend_apps")])
+    return fails
+
+
 def run_suite(exe, files):
     return (core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
-            + glue_checks(files) + flow_checks(files) + a5_checks(exe, files))
+            + glue_checks(files) + flow_checks(files) + a5_checks(exe, files)) + v16_core_checks(exe) + v16_checks(files) \
+            + v16_cable_checks(files)
 
 
 def main():

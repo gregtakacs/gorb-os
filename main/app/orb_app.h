@@ -395,6 +395,11 @@ bool orb_app_card_has(const char *slug);
  *  that makes it not the owner's app (orb_seal_held_replaceable): absent for every seed and
  *  shelf rule, and the signed copy replaces it. */
 bool orb_app_card_held(const char *slug);
+/** v1916 (app-platform-plan §72): the release stamp a CARD row carries, or NULL when the slug is
+ *  no card row ("" is a real row that names no release). `orb_app_find_slug` resolves the compiled
+ *  tier first, so for a slug the firmware also builds in — the clock — it cannot answer this
+ *  question about the card; the seed's planner asks the card directly, here. */
+const char *orb_app_card_version(const char *slug);
 
 /** How many installed card apps there are — the B5 tally the installer reads
  *  before it spends an erase on a ninth. */

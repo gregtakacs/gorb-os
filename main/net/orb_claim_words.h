@@ -107,9 +107,14 @@
 /* the pill while it downloads: "receiving", "receiving 43%", "receiving 1/3 43%" */
 #define ORB_STUDIO_W_PILL_RECV     "receiving"
 
-/* §13: the seed on the glass while it runs, and when three boots could not get it */
+/* §13: the seed on the glass while it runs, and when three boots could not get it.
+ * v1916 (app-platform-plan §72): a seed that brings the site's default apps says so; the clock's
+ * own word keeps its bytes for a seed that is the pair alone, as it always did. */
 #define ORB_STUDIO_W_SEED_GETTING  "Getting the clock... %d/%d"
+#define ORB_STUDIO_W_SEED_GETTING_APPS "Getting apps and themes... %d/%d"
 #define ORB_STUDIO_W_SEED_GAVE_UP  "Couldn't get the clock: install it from Orb Manager"
+/* v1916-seed-3: the same give-up for an order that carried the cable's app list too */
+#define ORB_STUDIO_W_SEED_GAVE_UP_APPS "Couldn't get the starter apps: install them from Orb Manager"
 
 /* ---- v1.9.8 (owner, 2026-11-28): the empty orb's landing (orb_empty_core). An orb with no app
  * to show no longer lands on a bare SETTINGS title that does nothing: it says what it is waiting

@@ -75,5 +75,11 @@ bool orb_studio_telemetry_enabled(void);
  *  task. Answers the one line to print: SEED-ACK, SEED-NAK bad-origin | has-clock | no-card |
  *  orb-error. */
 const char *orb_studio_seed_serial(const char *operand, bool setup_boot);
+/** v1916 (app-platform-plan §72): the serial verb SEEDAPP <slug> <sha-app>[ <sha-theme>[
+ *  <sha-theme>]], on the radio task, before SEED. The line stages one app of the seed in RAM for
+ *  the SEED that follows and touches no flash: SEED commits it with the order, and a page that
+ *  sends the lines and no SEED leaves nothing behind. Answers the one line to print: SEEDAPP-ACK
+ *  or SEEDAPP-NAK bad-app. */
+const char *orb_studio_seedapp_serial(const char *operand);
 /** The last check-in's notice ("weather v1.9.1 available"), "" when there is none. */
 void orb_studio_notice(char *out, unsigned outsz);

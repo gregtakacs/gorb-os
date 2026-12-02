@@ -1975,6 +1975,19 @@ def bf_core_checks(exe):
            arr([dict(DLV, id="b1"), dict(DLV, id="b2", name="x"), dict(DLV, id="b3")]) == (3, "Arriving: 3 designs"))
         ck("A7.1 an old id beside a new one: only the new one counts",
            arr([dict(DLV, id="b1"), dict(DLV, id="b4", name="Fresh")]) == (1, "Arriving: Fresh"))
+        # v1.9.16 bench round 2 (step 11, R1b): an app is announced as an app
+        APPA = {k: v for k, v in dict(DLV, kind="app", slug="news", version="v1.9.16", release="rel1").items()
+                if k != "overwrite"}
+        ck("bench2 an app with no name is an app arriving, not a design",
+           arr([dict(APPA, id="p1")]) == (1, "An app is arriving"))
+        ck("bench2 an app with a name says its name", arr([dict(APPA, id="p2", name="Weather")]) == (1, "Arriving: Weather"))
+        ck("bench2 two apps are counted as apps", arr([dict(APPA, id="p3"), dict(APPA, id="p4")]) == (2, "Arriving: 2 apps"))
+        ck("bench2 an app and a design together are counted as things",
+           arr([dict(APPA, id="p5"), dict(DLV, id="p6")]) == (2, "Arriving: 2 things"))
+        ck("bench2 a design alone is still a design", arr([dict(DLV, id="p7")]) == (1, "A design is arriving"))
+        ck("bench2 firmware is announced as firmware, whatever it is called",
+           arr([{"id": "p8", "kind": "firmware", "version": "v1.9.17", "size": 100, "sha256": "a" * 64,
+                 "name": "x"}]) == (1, "New firmware is arriving"))
         ck("A7.1 an item this orb cannot take raises no card", arr([dict(DLV, id="c1", kind="widget")]) == (0, ""))
         ck("A7.1 an empty list raises no card", arr([]) == (0, ""))
 
@@ -2206,7 +2219,9 @@ def bf_lint_checks(files):
     ck("§7.2 a note is copied under the lock, capped",
        re.search(r"portENTER_CRITICAL\(&s_note_mux\);\s*size_t i = 0;\s*for \(; text\[i\] && i < ORB_LINK_NOTE_MAX; i\+\+\)", badge) is not None)
     words = files["main/net/orb_claim_words.h"]
-    for w in ("ORB_STUDIO_W_ARRIVING", "ORB_STUDIO_W_ARRIVING_ANON", "ORB_STUDIO_W_ARRIVING_N", "ORB_STUDIO_W_PILL_RECV"):
+    for w in ("ORB_STUDIO_W_ARRIVING", "ORB_STUDIO_W_ARRIVING_ANON", "ORB_STUDIO_W_ARRIVING_N", "ORB_STUDIO_W_PILL_RECV",
+              "ORB_STUDIO_W_ARRIVING_APP", "ORB_STUDIO_W_ARRIVING_FW", "ORB_STUDIO_W_ARRIVING_N_APPS",
+              "ORB_STUDIO_W_ARRIVING_N_MIXED"):
         ck("words: %s lives in the words file" % w, "#define %s " % w in words)
     ck("words: the core spells none of the card's English", "Arriving" not in core_src and "receiving" not in core_src)
     # Owner ruling R1 (2026-11-24): usage data is the link's. A claim stores the link, so it is on;
@@ -2439,8 +2454,9 @@ def lint_checks(files):
     ck("D54 the accept lives in RAM only: no store of any kind names it",
        not re.search(r"nvs_[a-z_]+\([^;]*s_theme_app", glue, re.S))
     callers = [n for n, b in fns.items() if "client_new(" in b]
-    ck("F5 the client is made in exactly the session's open, the check-in and the handover",
-       sorted(callers) == ["checkin", "handover", "session_open"])
+    ck("F5 the client is made in exactly the session's open, the check-in, the handover and the "
+       "holds-changed dial (v1.9.16 bench round 2)",
+       sorted(callers) == ["checkin", "handover", "holds_push_dial", "session_open"])
     ho = fns.get("handover", "")
     ck("B12 the handover runs only with a link in hand, once per handed-over link",
        re.search(r"if \(s_fresh_handover \|\| !s_link\.id\[0\] \|\| !s_link\.origin\[0\]\) return false;", ho) is not None and
@@ -2741,7 +2757,35 @@ def lint_checks(files):
        all("orb_studio_core_holds_mark(&s_holds_dirty)" in fns.get(f, "x")
            for f in ("take_delivery", "update_app", "run_seed", "handover")) and
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
-       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 8)
+       "orb_studio_core_holds_mark(&s_holds_dirty);" in fns.get("orb_studio_holds_changed", "x") and
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 9)
+    # v1.9.16 bench round 2 (R1b prep): an app-list change outside a delivery is told at once
+    hc = fns.get("orb_studio_holds_changed", "x")
+    hs = fns.get("holds_push_in_session", "x")
+    hdl = fns.get("holds_push_dial", "x")
+    sp = fns.get("session_poll", "x")
+    inst = files["main/app/orb_app_install.c"]
+    ck("R1b an unlinked orb marks nothing and tells nobody; a linked one marks, times and wakes the task",
+       re.search(r"if \(!s_mu \|\| !orb_studio_linked\(\)\) return;", hc) is not None and
+       hc.find("return;") < hc.find("orb_studio_core_holds_mark") < hc.find("s_holds_push = true;")
+       < hc.find("kick_task();"))
+    ck("R1b in a session the change rides the poll as a holds-only report through report()'s fold",
+       "holds_push_in_session();" in sp and
+       re.search(r"const orb_studio_report_t r = \{ \.holds = &h \};\s*const int v = report\(&r\);", hs)
+       is not None and "holds_of(&h, true);" in hs)
+    ck("R1b outside one, one report-only dial: the link read, a client, P_REPORT, the fold, freed and wiped",
+       hdl.find("orb_claim_link_get(&s_link)") < hdl.find("client_new(false)") <
+       hdl.find("call(h, ORB_HTTPS_POST, P_REPORT") < hdl.find("orb_studio_core_holds_fold(&s_holds_dirty, true, paid);")
+       < hdl.find("orb_https_free(h);") < hdl.rfind("wipe(&s_link, sizeof s_link);") and
+       "const orb_studio_report_t rr = { .holds = &hd };" in hdl)
+    ck("R1b the dial runs on the studio task with the wake channel held, before the check-in",
+       re.search(r"if \(s_holds_push && now_us\(\) >= s_holds_push_at\) \{\s*orb_reach_hold\(ORB_REACH_BY_STUDIO\);"
+                 r"[^\n]*\n\s*holds_push_dial\(\);\s*if \(!session_on\(\)\) orb_reach_release\(ORB_REACH_BY_STUDIO\);",
+                 fns.get("studio_task", "x")) is not None)
+    ck("R1b an uninstall and an install both tell the studio, after their own log line",
+       re.search(r'uninstalled \\"%s\\" from app slot %d", slug, fslot\);\s*orb_studio_holds_changed\(\);', inst)
+       is not None and
+       re.search(r"if \(h->code_size\) s_installed_code = true;\s*orb_studio_holds_changed\(\);", inst) is not None)
     ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
        "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
        ci.count("orb_studio_core_holds_fold(") == 1)
@@ -2906,13 +2950,21 @@ def lint_checks(files):
 
 
 SOURCES = ["main/net/orb_studio_core.h", "main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_net.c", "main/net/orb_claim.c",
-           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h"] + BF_SOURCES
+           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h", "main/app/orb_app_install.c"] + BF_SOURCES
 
 G = "main/net/orb_studio.c"
 TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    # v1.9.16 bench round 2 (R1b prep): an app-list change is told at once
+    ("bench2: an uninstall tells nobody", "main/app/orb_app_install.c",
+     'slug, fslot);\n    orb_studio_holds_changed();', 'slug, fslot);\n    (void)0;'),
+    ("bench2: the change waits for the next session's poll only", G,
+     '    holds_push_in_session();                         /* R1b prep', '    (void)0;                         /* R1b prep'),
+    ("bench2: the dial's answer never pays the debt", G,
+     '        orb_studio_core_holds_fold(&s_holds_dirty, true, paid);\n        ESP_LOGI(TAG, "holds changed: reported %s',
+     '        (void)paid;\n        ESP_LOGI(TAG, "holds changed: reported %s'),
     # v1.9.16 bench: the site's contract for the bodies (site_contract_checks)
     ("bench: reach on sent as the number the site refuses", CORE,
      'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":true");', 'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":1");'),
@@ -2966,8 +3018,10 @@ MUTANTS = [
     ("A7.3 a second name kept", CORE, "            o->has_name = first && r == ORB_JSON_STR", "            o->has_name = r == ORB_JSON_STR"),
     ("A7.3 a cut name kept", CORE, "r == ORB_JSON_STR && !t.str_trunc && t.str[0];", "r == ORB_JSON_STR && t.str[0];"),
     ("A7.1 the card on every poll", CORE, "        if (seen) continue;\n        snprintf(a->seen", "        snprintf(a->seen"),
-    ("A7.1 the raw name on the card", CORE, "    if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, nm);",
-     "    if (one->has_name)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, one->name);"),
+    ("A7.1 the raw name on the card", CORE, "    else if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, nm);",
+     "    else if (one->has_name)\n        snprintf(card, cap, ORB_STUDIO_W_ARRIVING, one->name);"),
+    ("bench2: an app arrives as a design", CORE,
+     "one->k == ORB_STUDIO_K_APP ? ORB_STUDIO_W_ARRIVING_APP", "false ? ORB_STUDIO_W_ARRIVING_APP"),
     ("A7.1 the percentage past 100", CORE, "    if (got >= want) return 100;\n", ""),
     ("§7.2 the card after the downloads", G, "        if (orb_studio_core_arrivals(&s_arrive, &s_work, card, sizeof card) > 0) {", "        if (0) {"),
     ("R1 usage data without a link", G, "bool orb_studio_telemetry_enabled(void) { return orb_studio_linked(); }", "bool orb_studio_telemetry_enabled(void) { return true; }"),
@@ -5233,6 +5287,31 @@ def site_checkin(text):
     return None
 
 
+def site_report(text):
+    """None when the site's parseReportBody takes a HOLDS-ONLY `text`, else why it answers 400.
+    v1.9.16 bench round 2 (R1b prep): the report an app-list change posts at once is this shape,
+    {"holds":{...}}; the port covers the top level and the holds arm (asHolds, whose themes are
+    asThemes: id, serial, app, no faceS). The delivery/app/step arms are not ported here."""
+    try:
+        if len(text.encode()) > 4096:
+            raise SiteRefusal("over the door's 4096 bytes")
+        row = _site_obj(text)
+        _only(row, ("delivery", "app", "step", "declined", "holds", "seed", "work", "pace"), "report")
+        if not row:
+            raise SiteRefusal("A report needs at least one of its keys.")
+        if set(row) != {"holds"}:
+            raise SiteRefusal("the port reads holds-only reports")
+        hd = row["holds"]
+        _only(hd, ("firmware", "apps", "themes", "freeKb"), "holds")
+        if "firmware" in hd: _firmware(hd["firmware"])
+        if "apps" in hd: _apps(hd["apps"], "holds.apps")
+        if "freeKb" in hd: _int(hd["freeKb"], 0, 16777215, "holds.freeKb")
+        if "themes" in hd: _themes(hd["themes"], "holds.themes")
+    except SiteRefusal as e:
+        return str(e)
+    return None
+
+
 def site_contract_checks(exe):
     fails = []
 
@@ -5290,6 +5369,30 @@ def site_contract_checks(exe):
            "the face arm, the longest wake) is one the site's parsers take" % len(cases), not refused, refused[:3])
         ck("site contract: the switch rides as a JSON boolean, true and false both seen",
            saw_true == saw_false == len(cases) // 3, (saw_true, saw_false))
+        # v1.9.16 bench round 2 (R1b prep): the holds-only report an uninstall now posts at once
+        rrefused, rn = [], 0
+        for th in ("-", "", few, themes):
+            for tapp in (0, 1):
+                for ap in (apps, "clock=v1.9.16+80694b6", ""):
+                    kw = dict(holds_fw="v1.9.16+e04d7ec", holds_apps=ap, holds_free=16777215,
+                              holds_themes=th, holds_theme_app=tapp, holds_lan="192.168.2.32", holds_fetch=1)
+                    r = c.op("E %s" % kvs(**kw))
+                    rn += 1
+                    if not r.startswith("BODY "):
+                        rrefused.append("report themes=%d: no body (%s)" % (len(th), r[:40]))
+                        continue
+                    text = r.split(" ", 2)[2]
+                    why = site_report(text)
+                    if why:
+                        rrefused.append("report themes=%d apps=%r: %s" % (len(th), ap[:20], why))
+        ck("site contract: every holds-only report the core writes (%d bodies: no card, an empty card, two "
+           "themes, 60 cut to fit, the app key, three app lists down to none) is one parseReportBody takes" % rn,
+           not rrefused, rrefused[:3])
+        ck("site port: a report with no key is refused, as the site's parser refuses it",
+           site_report("{}") == "A report needs at least one of its keys.")
+        ck("site port: a holds-only report with a check-in's faceS is refused (asThemes takes no faceS)",
+           site_report('{"holds":{"themes":[{"id":"clock-skeleton-1a2b3c4d5e60","serial":7,"faceS":5}]}}')
+           is not None)
     finally:
         c.close()
     return fails

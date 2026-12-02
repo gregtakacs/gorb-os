@@ -302,6 +302,9 @@ static void owe(const char *stem);
 static volatile int s_n_owed;
 static int g_copy_calls;   /* extern for SHOW; counted in copy_prefix */
 static bool s_installed_code;
+/* v1.9.16 bench round 2: an install tells the studio; the site's side is not this contract */
+static int g_holds_changed;
+static void orb_studio_holds_changed(void) { g_holds_changed++; }
 
 /* verify_payload's read buffer, at the same boundary as everywhere else. */
 static uint8_t *s_chunk;

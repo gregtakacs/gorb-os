@@ -103,6 +103,7 @@ static const char *TAG = "orb_studio";
 #define ST_CARD_SPARE   (64u * 1024u)   /* free card space kept beyond a download */
 #define ST_OWED_MAGIC   0x53545544u /* "STUD": RTC memory says a session is owed */
 #define ST_CHECKIN_RETRY_US (10LL * 60 * 1000000)  /* no lease or no link at the moment */
+#define ST_HOLDS_PUSH_US    (3LL * 1000000)        /* R1b prep: a burst of app changes, one report */
 #define ST_NVS_WAIT_MS  5000        /* the radio task's turn, for a write the caller waits on */
 
 static orb_studio_hooks_t s_hooks;
@@ -144,6 +145,8 @@ static volatile bool      s_reopen;        /* the handover relinked mid-session:
  * this, and a boot opens none at all (§1), so the sentence never claims a link that did not happen. */
 static volatile bool      s_link_arms;
 static volatile bool      s_holds_dirty;   /* BF35 (v1.9.2 §4): holds changed since the site was last told */
+static volatile bool      s_holds_push;    /* R1b prep: ...and the change is worth telling now */
+static volatile int64_t   s_holds_push_at; /* when, so a burst of changes is one report */
 /* v192 §5: the owed report. One record, the newest debt; the radio task keeps the flash (§16's idiom). */
 static volatile bool      s_pend_report;   /* the radio task writes s_rpt (an empty id: erases it) */
 EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;   /* the debt, this boot's copy; dl_id "" = nothing owed */
@@ -2426,6 +2429,51 @@ static void session_open(void)
     report_owed();                                   /* §5(a): the owed report rides the open, once its own work is done */
 }
 
+/* v1.9.16 bench round 2 (R1b prep): the site learned an uninstall only at the next session's
+ * open or the daily check-in, so My orbs listed an app the orb no longer had. A pushed change
+ * is paid at the next session poll, over the session's own connection, by the holds-only
+ * report the check-in already sends (BF35): `{"holds":{...}}`, the report door's grammar. */
+static void holds_push_in_session(void)
+{
+    if (!s_holds_push || !orb_studio_core_holds_owed(&s_holds_dirty)) { s_holds_push = false; return; }
+    if (now_us() < s_holds_push_at) return;
+    orb_studio_holds_t h;
+    holds_of(&h, true);
+    if (h.n_themes < 0) { s_holds_push = false; return; }   /* a card that will not list: the
+                                                            * session's or check-in's gather pays */
+    s_holds_push = false;
+    const orb_studio_report_t r = { .holds = &h };
+    const int v = report(&r);                        /* folds s_holds_dirty on a 204 */
+    ESP_LOGI(TAG, "holds changed: reported in session %s (apps=%u)",
+             v == ORB_STUDIO_V_ANSWER && !s_holds_dirty ? "whole" : "for later", (unsigned)h.n_apps);
+}
+
+/* ...and outside a session: one dial that carries only the report, the check-in's way (its
+ * client, its link read, its wipe), on the studio task, with the wake channel held for it. */
+static void holds_push_dial(void)
+{
+    s_holds_push = false;
+    if (!orb_studio_core_holds_owed(&s_holds_dirty)) return;
+    if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) return;   /* the
+                                                            * session or check-in pays it later */
+    orb_https_t *h = client_new(false);
+    if (!h) { wipe(&s_link, sizeof s_link); return; }
+    orb_studio_holds_t hd;
+    holds_of(&hd, true);
+    if (hd.n_themes >= 0) {
+        const orb_studio_report_t rr = { .holds = &hd };
+        const int rn = orb_studio_core_report_body(s_body, sizeof s_body, &rr);
+        const call_t rc = rn < 0 ? (call_t){ 0 } : call(h, ORB_HTTPS_POST, P_REPORT, s_body, rn, NULL, NULL);
+        const bool paid = rc.status == 204 || rc.status == 404;
+        orb_studio_core_holds_fold(&s_holds_dirty, true, paid);
+        ESP_LOGI(TAG, "holds changed: reported %s (%d; apps=%u)", paid ? "whole" : "for later",
+                 rc.status, (unsigned)hd.n_apps);
+    }
+    orb_https_free(h);
+    wipe(s_resp, sizeof s_resp);
+    wipe(&s_link, sizeof s_link);
+}
+
 static void session_poll(void)
 {
     orb_claim_move_report_kick();                    /* BF §16: an owed move report rides the poll */
@@ -2470,6 +2518,7 @@ static void session_poll(void)
         report_owed();                               /* §5(c): a failed post's report, retried in this same session, once */
         run_work_items();                            /* OM F3: the app and firmware items, each asked */
     }
+    holds_push_in_session();                         /* R1b prep: an uninstall's news, now */
     lock();
     orb_studio_sm_polled(&s_sm, now_us(), esp_random());
     unlock();
@@ -2668,6 +2717,11 @@ static uint32_t idle_wait_ms(void)
         if (c < w) w = c;
     }
     if (s_order_due && w > 1000) w = 1000;          /* BF13: a lease is looked for each second */
+    if (!on && s_holds_push) {                      /* R1b prep: the change's report is due */
+        const int64_t left = s_holds_push_at - now_us();
+        const uint32_t c = left <= 0 ? 0 : (uint32_t)(left / 1000) + 1;
+        if (c < w) w = c;
+    }
     return w;
 }
 
@@ -2723,6 +2777,11 @@ static void studio_task(void *arg)
          * release above, so let the channel go here too (a release is idempotent) */
         orb_reach_release(ORB_REACH_BY_STUDIO);
         licence_restart_due();                       /* M1f: a session that moved a licence ended */
+        if (s_holds_push && now_us() >= s_holds_push_at) {
+            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: one TLS connection at a time */
+            holds_push_dial();
+            if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
+        }
         if (s_checkin_at && now_us() >= s_checkin_at) {
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in and its seed */
             checkin();
@@ -3124,6 +3183,15 @@ void orb_studio_stop(void)
 
 bool orb_studio_on(void) { return s_mu && session_on(); }
 
+void orb_studio_holds_changed(void)
+{
+    if (!s_mu || !orb_studio_linked()) return;       /* unlinked: the site is owed nothing */
+    orb_studio_core_holds_mark(&s_holds_dirty);
+    s_holds_push_at = now_us() + ST_HOLDS_PUSH_US;
+    s_holds_push = true;
+    kick_task();
+}
+
 int orb_studio_left_s(void)
 {
     if (!s_mu) return 0;
@@ -3286,6 +3354,7 @@ void orb_studio_on_lease(void) {}
 void orb_studio_nvs_on_radio(void) {}
 void orb_studio_owe_session(void) {}
 void orb_studio_link_changed(void) {}
+void orb_studio_holds_changed(void) {}
 bool orb_studio_start(bool ask) { (void)ask; return false; }
 void orb_studio_stop(void) {}
 bool orb_studio_on(void) { return false; }

@@ -40,6 +40,13 @@ void orb_studio_owe_session(void);
  *  the next answer that carries it (docs/specs/o3-extras-firmware.md §2). Any task. */
 void orb_studio_link_changed(void);
 
+/** v1.9.16 bench round 2 (R1b prep): the orb's app list changed outside a delivery (an
+ *  uninstall from the phone page or Orb Manager, an install over the LAN). A linked orb tells
+ *  the site in a moment, the way a delivery's own report does: in a session over the session's
+ *  connection at its next poll, otherwise over one report-only dial. Any task; a no-op on an
+ *  unlinked orb. */
+void orb_studio_holds_changed(void);
+
 /** Studio Mode on (the menu row, the claim, a notice's Update with ask). False when this orb
  *  is not linked or a session already runs. */
 bool orb_studio_start(bool ask);

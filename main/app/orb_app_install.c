@@ -224,6 +224,7 @@ bool install_new_build(const orbapp_build_t *was, const orbapp_hdr_t *h)
 #include "app/orb_svc.h"        /* orb_svc_note_refused: a held row says why */
 #include "orb_cardenc.h"        /* M1f: a paid app's card file, encrypted to this orb */
 #include "orb_licence.h"        /* M1f: the licence rules and their words */
+#include "orb_studio.h"         /* v1.9.16 bench round 2: an app-list change is told to the site */
 #include "app/orb_app_licence.h" /* M1f: the licence store */
 #include "esp_mac.h"            /* M1f: the base MAC the card key derives from */
 #include "esp_random.h"         /* M1f: a fresh salt and nonce per encrypted file */
@@ -1590,6 +1591,7 @@ static esp_err_t install_ladder(const esp_partition_t *p, appsrc_t *src,
      * the reboot D11 says an install ends in is what puts the new module on the dial,
      * and it is also what re-derives the broker's grant word from the new header. */
     if (h->code_size) s_installed_code = true;
+    orb_studio_holds_changed();     /* v1.9.16 bench round 2: an install from the LAN is news too */
 
 
 out:
@@ -2644,6 +2646,8 @@ esp_err_t orb_app_uninstall(const char *slug, char *why, size_t whysz)
                            why, whysz);
     evict_post(fslot);
     ESP_LOGI(TAG, "uninstalled \"%s\" from app slot %d", slug, fslot);
+    orb_studio_holds_changed();        /* v1.9.16 bench round 2: the site hears it now, not at
+                                        * the next session or check-in */
     return ESP_OK;
 }
 

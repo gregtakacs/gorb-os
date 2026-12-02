@@ -799,6 +799,7 @@ var Routes = []Route{
 	{"/api/v1/apps/face", http.MethodPost, ClassApps},
 	{"/api/v1/apps/uninstall", http.MethodPost, ClassApps},
 	{"/api/v1/apps/clear", http.MethodPost, ClassApps},
+	{"/api/v1/apps/perms", http.MethodPost, ClassApps}, // v1.9.16: an app's permissions, off the dial
 	{"/api/v1/sd/app", http.MethodPost, ClassApps},
 	{"/api/v1/config", http.MethodPost, ClassSettings},
 	{"/api/v1/name", http.MethodPost, ClassSettings},
@@ -814,6 +815,7 @@ var Routes = []Route{
 	{"/api/v1/apps/cfg", http.MethodPost, ClassSettings},
 	{"/api/v1/reboot", http.MethodPost, ClassSettings},
 	{"/api/v1/studio/check", http.MethodPost, ClassSettings}, // om-fw F4: the settings page's Check for updates now
+	{"/api/v1/studio", http.MethodPost, ClassSettings},       // v1.9.16: the check-in and reach switches
 	{"/api/v1/config", http.MethodGet, ClassRead},
 	{"/api/v1/home", http.MethodGet, ClassRead},
 	{"/api/v1/places", http.MethodGet, ClassRead},
@@ -825,6 +827,8 @@ var Routes = []Route{
 	{"/api/v1/apps/editor", http.MethodGet, ClassRead},
 	{"/api/v1/apps/cfg", http.MethodGet, ClassRead},
 	{"/api/v1/apps/settings", http.MethodGet, ClassRead},
+	{"/api/v1/apps/perms", http.MethodGet, ClassRead},
+	{"/api/v1/studio", http.MethodGet, ClassRead},
 	{"/api/v1/carousel", http.MethodGet, ClassRead},
 	{"/api/v1/sd", http.MethodGet, ClassRead},
 	{"/api/v1/sd/ls", http.MethodGet, ClassRead},

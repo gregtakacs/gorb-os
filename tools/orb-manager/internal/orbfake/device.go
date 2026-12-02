@@ -162,6 +162,10 @@ type device struct {
 	StudioChecks   int
 	StudioOn       bool
 	StudioUnlinked bool
+	// StudioCheckinOff and StudioReachOff are /api/v1/studio's two switches (v1.9.16), off
+	// when true so the zero value is the firmware's default: both on.
+	StudioCheckinOff bool
+	StudioReachOff   bool
 	// Staged and StagedBytes are h_ota's effect: the image a caller last pushed to
 	// /api/v1/ota, and its length. A reboot consumes them the way the bootloader
 	// consumes a staged slot — FW moves to the staged stamp and the stage clears —

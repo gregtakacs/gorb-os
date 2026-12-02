@@ -1018,8 +1018,8 @@ func TestSettingsRoutesMatchOrbAuth(t *testing.T) {
 		"ORB_AUTH_FIRMWARE": true, "ORB_AUTH_DEBUG": true, "ORB_AUTH_CONTROL": true,
 		"ORB_AUTH_WIFI_SETUP": true, "ORB_AUTH_WIFI": true, "ORB_AUTH_CAPTIVE": true, "ORB_AUTH_NEVER": true}
 	rows := settingsRows()
-	if len(rows) != 44 {
-		t.Errorf("settingsRoutes holds %d (path, method) rows, want 44 after wm-4 (§5.2's 42, minus reprov, plus the invite's three; the hosted page relays no Wi-Fi route)", len(rows))
+	if len(rows) != 48 {
+		t.Errorf("settingsRoutes holds %d (path, method) rows, want 48 after v1.9.16 (wm-4's 44, plus the studio and apps/perms pairs the dial's menu gave the page; the hosted page relays no Wi-Fi route)", len(rows))
 	}
 	if len(settingsRouteClass) != len(rows) {
 		t.Errorf("settingsRouteClass has %d rows, settingsRoutes %d", len(settingsRouteClass), len(rows))

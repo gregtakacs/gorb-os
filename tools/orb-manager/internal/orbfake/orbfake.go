@@ -392,6 +392,10 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveReboot(w)
 	case r.URL.Path == "/api/v1/studio/check" && r.Method == http.MethodPost:
 		o.serveStudioCheck(w)
+	case r.URL.Path == "/api/v1/studio" && r.Method == http.MethodGet:
+		o.serveStudio(w)
+	case r.URL.Path == "/api/v1/studio" && r.Method == http.MethodPost:
+		o.serveStudioPost(w, r)
 	case r.URL.Path == "/api/v1/ota" && r.Method == http.MethodPost:
 		o.serveOTA(w, r)
 	case r.URL.Path == "/api/v1/reprov" && r.Method == http.MethodPost:
@@ -462,6 +466,10 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 7c9ff63's recovery doors, mirrored gate-for-gate.
 	case r.URL.Path == "/api/v1/apps/clear" && r.Method == http.MethodPost:
 		o.serveAppClear(w, r)
+	case r.URL.Path == "/api/v1/apps/perms" && r.Method == http.MethodGet:
+		o.serveAppPerms(w, r)
+	case r.URL.Path == "/api/v1/apps/perms" && r.Method == http.MethodPost:
+		o.serveAppPermsPost(w, r)
 	case r.URL.Path == "/api/v1/carousel" && r.Method == http.MethodGet:
 		writeJSON(w, 200, o.carouselJSON())
 	case r.URL.Path == "/api/v1/carousel" && r.Method == http.MethodPost:

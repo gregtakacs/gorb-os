@@ -151,6 +151,8 @@ static void orb_studio_set_checkin(bool on) { g_checkin = on; g_checkin_sets++; 
 static bool orb_studio_start(bool ask) { (void)ask; g_starts++; return true; }
 static bool orb_reach_reachable(void) { return g_reach; }
 static void orb_reach_set_reachable(bool on) { g_reach = on; g_reach_sets++; }
+static int g_reach_tells;   /* owner 2026-12-02: a real flip asks the studio for one check-in */
+static void orb_studio_reach_changed(void) { g_reach_tells++; }
 static int g_disp;
 
 /* The LVGL task, as the door sees it: lv_async_call records the callback, and the mode says when
@@ -229,14 +231,14 @@ static void req(const char *query, const char *body)
 }
 static void reset_switches(void)
 {
-    g_checkin = true; g_reach = true; g_checkin_sets = g_reach_sets = g_starts = 0;
+    g_checkin = true; g_reach = true; g_checkin_sets = g_reach_sets = g_starts = 0; g_reach_tells = 0;
 }
 static void reset_broker(void)
 {
     g_decl = (1u << CAP_POWER) | (1u << CAP_NET); g_grants = 1u << CAP_NET;
     g_denied = 1u << CAP_LOCATION; g_set_calls = 0; g_set_cap = g_set_on = -1; g_set_rc = ESP_OK;
 }
-#define UNCHANGED_SWITCHES (g_checkin && g_reach && !g_checkin_sets && !g_reach_sets && !g_starts)
+#define UNCHANGED_SWITCHES (g_checkin && g_reach && !g_checkin_sets && !g_reach_sets && !g_starts && !g_reach_tells)
 #define UNCHANGED_BROKER (g_set_calls == 0 && g_grants == (1u << CAP_NET))
 
 int main(void)
@@ -270,6 +272,13 @@ int main(void)
     ck("studio POST with both keys sets both back on",
        g_status == 200 && g_checkin && g_reach && g_checkin_sets == 1 && g_reach_sets == 1);
     ck("and the door never starts a Studio Mode session", g_starts == 0);
+    /* owner 2026-12-02: the flip is told to the site at once, a write of the same value is not */
+    reset_switches(); req("", "{\"reach\":0}"); h_studio_post(&R);
+    ck("a real reach flip asks the studio for its one check-in", g_status == 200 && g_reach_tells == 1);
+    reset_switches(); req("", "{\"reach\":1}"); h_studio_post(&R);
+    ck("a reach write that changes nothing asks for none", g_status == 200 && g_reach_tells == 0 && g_reach_sets == 1);
+    reset_switches(); req("", "{\"checkin\":0}"); h_studio_post(&R);
+    ck("the check-in switch alone asks for none", g_reach_tells == 0);
 
     /* ---- POST /api/v1/studio: the hostile ones, each refused 400 and changing nothing ---- */
     reset_switches(); req("", "{}"); h_studio_post(&R);
@@ -447,7 +456,9 @@ MUTATIONS = [
      "    if (has_ck) orb_studio_set_checkin(ck == 1);\n",
      "    if (has_ck) orb_studio_set_checkin(ck == 1);\n    (void)orb_studio_start(false);\n"),
     ("the reach key turns the check-in",
-     "    if (has_rc) orb_reach_set_reachable(rc == 1);", "    if (has_rc) orb_studio_set_checkin(rc == 1);"),
+     "        orb_reach_set_reachable(rc == 1);\n", "        orb_studio_set_checkin(rc == 1);\n"),
+    ("a reach flip is never told",
+     "        if (was != (rc == 1)) orb_studio_reach_changed();\n", "\n"),
     ("the shell answers as an app",
      "    if (!a || a->kind != ORB_APP_KIND_APP || !a->installed || orb_app_is_menu_only(a)) {",
      "    if (!a || !a->installed || orb_app_is_menu_only(a)) {"),

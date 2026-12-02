@@ -324,7 +324,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec" id="wifiSec">
+<details class="sec" id="wifiSec" hidden>
   <summary><span class="t">{{orb.settings.wifi}}</span></summary>
   <div class="body">
     <div class="row">
@@ -1488,8 +1488,10 @@ function authView(mode) {
   $("pairedSec").hidden = !paired;
   $("keysSec").hidden = !paired || !KEYS_ON || HOSTED;   // keys off: no API keys section at all; om-settings-design §7: none hosted
   // wm-design §4.1 (W2): hosted, the Wi-Fi fold is not here at all — Orb Manager's Firmware
-  // tab owns it. This is the one place that hides it, so no flow code can run a request.
-  if (HOSTED) $("wifiSec").hidden = true;
+  // tab owns it. This is the one place that shows or hides it, so no flow code can run a request.
+  // v1.9.16 bench round 2: the fold starts hidden in the markup and is shown only here, on the
+  // page's own address, so hosted it never flashes up before the status answer arrives.
+  $("wifiSec").hidden = HOSTED;
   if (mode === "unpaired") {
     pairBack();
     // K2b §5: the pairing belongs to the address this page was opened at, so no mDNS name is

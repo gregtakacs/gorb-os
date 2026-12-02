@@ -4128,7 +4128,7 @@ PMUT = [
      '    (void)0;                   /* mutant: no seal: routes could appear at runtime */',
      "lint-net"),
     ("W-ceiling: the ceiling stays at the old number",
-     'cfg.max_uri_handlers  = 104;',
+     'cfg.max_uri_handlers  = 112;',
      'cfg.max_uri_handlers  = 84;', "lint-net"),
     ("W-no-cors-in-net: a CORS header reaches orb_net.c",
      '#include "orb_page.h"       /* gal5: the page server\'s handlers, its gate on every '
@@ -4324,7 +4324,7 @@ W_BLURBS = {
     "W-last-four": "the table's last four entries are the page routes, in order",
     "W-gate-all": "h_gate sends every non-page row through the OS gate with the row as ctx",
     "W-init-seal": "orb_page_init precedes the registration loop and orb_page_seal follows it",
-    "W-ceiling": "max_uri_handlers is 104 and the textual count fits under it",
+    "W-ceiling": "max_uri_handlers is 112 and the textual count fits under it",
     "W-no-cors-in-net": "orb_net.c never names a CORS header: main/page/ owns CORS alone",
     "W-page-key": "h_app_settings asks orb_page_has and answers the page key after the title",
     "W-editor-key": "the card row says editor after editor_crc, and a silent card keeps the old word",
@@ -4415,7 +4415,9 @@ def lint_net_wiring(text):
     mcap = re.search(r"max_uri_handlers\s*=\s*(\d+)", text)
     cap = int(mcap.group(1)) if mcap else -1
     nroutes = text.count('{ .uri = "')
-    check(cap == 104, "W-ceiling: cfg.max_uri_handlers is 104 (it is %d)" % cap)
+    # 112 since v1.9.16: the studio and apps/perms pairs (the dial's STUDIO MODE and Permissions
+    # pages, moved to the phone page) brought the textual count past 104.
+    check(cap == 112, "W-ceiling: cfg.max_uri_handlers is 112 (it is %d)" % cap)
     check(0 < nroutes <= cap,
           "W-ceiling: the textual count of routes (%d) fits the ceiling (%d)" % (nroutes, cap))
     n5 = checks

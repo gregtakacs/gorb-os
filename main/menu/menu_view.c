@@ -772,26 +772,42 @@ static int rows_app(void)
     return visible_rows(orb_app_opt_count(s_app)) + own_rows() + 1;
 }
 
+/* Owner note 2026-12-02 (v1.9.16 bench item 24): every row label on the top settings page is in
+ * capitals, the way DISPLAY and APPS are written in the table: a service's own title ("Sound",
+ * "USB Drive") and the exit row too. Only the label: a service row's value keeps its own case
+ * ("SOUND  (60)", "USB DRIVE  (whole card, writable)"). ASCII only, which is all the face draws. */
+static void label_caps(char *out, size_t outsz, const char *label)
+{
+    size_t i = 0;
+    for (; label && label[i] && i + 1 < outsz; i++) {
+        const char c = label[i];
+        out[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+    }
+    if (outsz) out[i] = '\0';
+}
+
 static void label_top(int row, char *out, size_t outsz, bool *sel_hi)
 {
     out[0] = '\0';
     if (sel_hi) *sel_hi = false;
     const menu_row_t *r = top_row(row);
-    if (!r) { snprintf(out, outsz, "exit"); return; }
+    if (!r) { label_caps(out, outsz, "exit"); return; }
     if (r->svc) {
         const orb_app_t *a = svc_row(r->svc);
         if (!a) { snprintf(out, outsz, "?"); return; }    /* unreachable: top_row resolved it */
         /* A service row answers its own state, asked through the same option hooks that fill
          * its page (D36): row 0's value is the one line that says what the feature is doing
          * right now, and the title alone says it when there is nothing to report. */
+        char title[32];
+        label_caps(title, sizeof title, a->title ? a->title : a->slug);
         const char *v = orb_app_opt_value(a, 0);
         if (v && v[0])
-            snprintf(out, outsz, "%s  (%s)", a->title ? a->title : a->slug, v);
+            snprintf(out, outsz, "%s  (%s)", title, v);
         else
-            snprintf(out, outsz, "%s", a->title ? a->title : a->slug);
+            snprintf(out, outsz, "%s", title);
         return;
     }
-    snprintf(out, outsz, "%s", r->label);
+    label_caps(out, outsz, r->label);
 }
 
 /* Which page a "<- back" row returns to, and on which row: both come from the

@@ -1383,25 +1383,25 @@ int main(void)
     const int OSN = top_os_rows(), EXIT = OSN;
     ck("with no service listed the top page is the OS's eight rows, then exit; an app with "
        "options adds none", OSN == 8 && page_rows() == 9);
-    ck("row order DISPLAY/APPS/UNITS/PAIRING/DEVELOPER/RESTART/FACTORY RESET/ABOUT/exit",
+    ck("row order DISPLAY/APPS/UNITS/PAIRING/DEVELOPER/RESTART/FACTORY RESET/ABOUT/EXIT (owner 2026-12-02: one case)",
        !strcmp(rowline(0),"DISPLAY") && !strcmp(rowline(1),"APPS") &&
        !strcmp(rowline(2),"UNITS") && !strcmp(rowline(3),"PAIRING") &&
        !strcmp(rowline(4),"DEVELOPER") && !strcmp(rowline(5),"RESTART") &&
        !strcmp(rowline(6),"FACTORY RESET") && !strcmp(rowline(7),"ABOUT") &&
-       !strcmp(rowline(EXIT),"exit"));
+       !strcmp(rowline(EXIT), "EXIT"));
     g_menu_n = 2; g_opt_val0[0] = '\0';
     ck("the shipped build (both services): Sound second, USB Drive above ABOUT, ten rows",
        top_os_rows() == 10 && page_rows() == 11 &&
-       !strcmp(rowline(0),"DISPLAY") && !strcmp(rowline(1),"Sound") &&
+       !strcmp(rowline(0),"DISPLAY") && !strcmp(rowline(1),"SOUND") &&
        !strcmp(rowline(2),"APPS") && !strcmp(rowline(3),"UNITS") &&
        !strcmp(rowline(4),"PAIRING") && !strcmp(rowline(5),"DEVELOPER") &&
        !strcmp(rowline(6),"RESTART") && !strcmp(rowline(7),"FACTORY RESET") &&
-       !strcmp(rowline(8),"USB Drive") && !strcmp(rowline(9),"ABOUT") &&
-       !strcmp(rowline(10),"exit"));
+       !strcmp(rowline(8),"USB DRIVE") && !strcmp(rowline(9),"ABOUT") &&
+       !strcmp(rowline(10), "EXIT"));
     g_menu_n = 1;
     ck("a build without USB has no USB row, and ABOUT moves up into its place",
-       top_os_rows() == 9 && !strcmp(rowline(1),"Sound") && !strcmp(rowline(7),"FACTORY RESET") &&
-       !strcmp(rowline(8),"ABOUT") && !strcmp(rowline(9),"exit"));
+       top_os_rows() == 9 && !strcmp(rowline(1),"SOUND") && !strcmp(rowline(7),"FACTORY RESET") &&
+       !strcmp(rowline(8),"ABOUT") && !strcmp(rowline(9), "EXIT"));
     {   int leak = 0;
         for (int r = 0; r < page_rows(); r++)
             if (strstr(rowline(r), "STUDIO") || strstr(rowline(r), "Studio") ||
@@ -1441,16 +1441,24 @@ int main(void)
     g_menu_n = 2;
     snprintf(g_opt_label0, sizeof g_opt_label0, "Restart as card reader");
     g_opt_val0[0] = '\0';
-    const int SVC = toprow("USB Drive"), SND = toprow("Sound");
+    const int SVC = toprow("USB DRIVE"), SND = toprow("SOUND");
     ck("the USB row stands above ABOUT, Sound second", SVC == 8 && SND == 1 &&
        !strcmp(rowline(SVC + 1), "ABOUT"));
     snprintf(g_opt_val0, sizeof g_opt_val0, "armed");
-    ck("a service row prints its own state", !strcmp(rowline(SVC), "USB Drive  (armed)") &&
-       !strcmp(rowline(SND), "Sound  (armed)"));
+    ck("a service row prints its own state", !strcmp(rowline(SVC), "USB DRIVE  (armed)") &&
+       !strcmp(rowline(SND), "SOUND  (armed)"));
+    {   int low = -1;    /* owner 2026-12-02 (bench 24): one case on the top page, values aside */
+        for (int r = 0; r < page_rows(); r++) {
+            const char *t = rowline(r);
+            for (const char *c = t; *c && strncmp(c, "  (", 3); c++)
+                if (*c >= 'a' && *c <= 'z') low = r;
+        }
+        ck("every top-page row label is in capitals (exit and the services' titles too), a value keeps its case",
+           low < 0); }
     /* A service the registry does not list (a failed init, a build without it) has no row. */
     g_menu_n = 0;
     ck("a service with no registry entry has no row, and exit moves back up",
-       page_rows() == OSN + 1 && !strcmp(rowline(OSN), "exit") && toprow("USB Drive") < 0);
+       page_rows() == OSN + 1 && !strcmp(rowline(OSN), "EXIT") && toprow("USB DRIVE") < 0);
     g_menu_n = 2;
     /* Pressing it goes to the option page and arms the knob, exactly as a face
      * app row does: the shell has no second code path for a service. */
@@ -1958,7 +1966,7 @@ int main(void)
     ck("the header is the page's own title",
        (s_app->title && !strcmp(page_title(), s_app->title)));
     ck("back from an app page returns to that app's row",
-       (s_pg = &s_pages[PG_APP], go_back(), s_pg == &s_pages[PG_TOP] && s_cur == toprow("USB Drive")));
+       (s_pg = &s_pages[PG_APP], go_back(), s_pg == &s_pages[PG_TOP] && s_cur == toprow("USB DRIVE")));
 
     /* ---- D12: one level of app-owned nesting, validated by the shell ----
      * The page is the clock's shape: a plain Factory default row, one GROUP
@@ -1981,7 +1989,7 @@ int main(void)
     /* Entering the app through the real door opens its one group with the page
      * (owner, 2026-10-26): the list is on the glass at once, the cursor rests
      * on the header, and nothing about the shape was reached by hand. */
-    s_pg = &s_pages[PG_TOP]; s_cur = toprow("USB Drive"); g_arms = 0;
+    s_pg = &s_pages[PG_TOP]; s_cur = toprow("USB DRIVE"); g_arms = 0;
     menu_view_apply_input(0, true);
     ck("entering the app opens its group, cursor on the header, knob armed",
        s_pg == &s_pages[PG_APP] && s_cur == 0 && s_group_open == 1 && g_arms == 1);
@@ -2018,7 +2026,7 @@ int main(void)
     s_cur = 5;
     menu_view_apply_input(0, true);
     ck("the back row leaves the app for its own top-page row",
-       s_pg == &s_pages[PG_TOP] && s_cur == toprow("USB Drive"));
+       s_pg == &s_pages[PG_TOP] && s_cur == toprow("USB DRIVE"));
     s_pg = &s_pages[PG_APP]; s_app = FAKE_SERVICE; s_cur = 3; s_armed = true; g_menu_exits = 0;
     /* Owner ruling, 2026-10-26: with the header inert, the hold on the app's
      * page exits the menu — collapsing a list under a row that cannot reopen

@@ -1575,7 +1575,7 @@ static void put_lan(wr_t *w, const orb_studio_holds_t *h)
     put(w, "}");
 }
 
-/* Wake 2b: the switch's ",\"reach\":N" and the check-in's ",\"wake\":\"<reason>\"" - each only
+/* Wake 2b: the switch's ",\"reach\":true|false" and the check-in's ",\"wake\":\"<reason>\"" - each only
  * when the caller said it - and the bytes they take, so the themes leave them room. */
 static bool wake_ok(const char *w)
 {
@@ -1591,15 +1591,18 @@ static bool wake_ok(const char *w)
 
 static size_t reach_cost(const orb_studio_holds_t *h, bool with_wake)
 {
-    size_t n = (h->reach == ORB_STUDIO_REACH_ON || h->reach == ORB_STUDIO_REACH_OFF) ? 10 : 0;
+    /* ,"reach":false is 14 bytes (,"reach":true 13): the larger of the two, said or not */
+    size_t n = (h->reach == ORB_STUDIO_REACH_ON || h->reach == ORB_STUDIO_REACH_OFF) ? 14 : 0;
     if (with_wake && wake_ok(h->wake)) n += 10 + strlen(h->wake);
     return n;
 }
 
 static void put_reach(wr_t *w, const orb_studio_holds_t *h, bool with_wake)
 {
-    if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\"reach\":1");
-    else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\"reach\":0");
+    /* v1.9.16 bench: a JSON boolean, the site's contract (wake2b-design §2.1). Its parser
+     * refuses a number with a 400, so "reach":1 turned every session and check-in away. */
+    if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\"reach\":true");
+    else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\"reach\":false");
     if (with_wake && wake_ok(h->wake)) {
         put(w, ",\"wake\":");
         put_str(w, h->wake);

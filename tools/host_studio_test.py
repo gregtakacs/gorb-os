@@ -83,8 +83,10 @@ static const char *kv(const char *k)
     for (char *p = kv_buf; p && *p; ) {
         char *nl = strchr(p, '\n');
         if (!strncmp(p, k, kl) && p[kl] == '=') {
-            static char v[8][8192]; static int vi;   /* D54: a 64-item card with apps is 7 kB */
-            char *o = v[vi++ & 7];
+            /* D54: a 64-item card with apps is 7 kB; 32 slots, because parse_holds alone now
+             * reads 13 keys (kvn's too) and the firmware string must outlive them */
+            static char v[32][8192]; static int vi;
+            char *o = v[vi++ & 31];
             size_t n = nl ? (size_t)(nl - p - kl - 1) : strlen(p + kl + 1);
             memcpy(o, p + kl + 1, n); o[n] = 0;
             return o;
@@ -165,7 +167,8 @@ static int parse_holds(orb_studio_holds_t *h)
     h->free_kb = (uint32_t)strtoul(kv("holds_free") ? kv("holds_free") : "0", NULL, 10);
     h->lan_ip = kv("holds_lan");        /* NULL = leave `lan` out; else the core decides */
     h->fetch = kvn("holds_fetch", 0);   /* OM F1: the session body's `fetch` */
-    h->reach = (int8_t)kvn("holds_reach", 0);   /* wake 2b: 1 on, 2 off, 0 unsaid */
+    h->reach = (int8_t)kvn("holds_reach", 0);   /* wake 2b: 1 off, 2 on, 0 unsaid (the core's enum) */
+    h->wake = kv("holds_wake");                 /* wake 2b: the check-in's echo */
     return 1;
 }
 
@@ -2910,6 +2913,13 @@ TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    # v1.9.16 bench: the site's contract for the bodies (site_contract_checks)
+    ("bench: reach on sent as the number the site refuses", CORE,
+     'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":true");', 'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":1");'),
+    ("bench: reach off sent as the number the site refuses", CORE,
+     'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":false");', 'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":0");'),
+    ("bench: the reach cost of the old number", CORE,
+     "ORB_STUDIO_REACH_OFF) ? 14 : 0;", "ORB_STUDIO_REACH_OFF) ? 10 : 0;"),
     # M1f: the licence keys of the answers
     ("M1f the licence walk stops at the JSON reader's cap", CORE,
      "        if (++n > ORB_STUDIO_LIC_TEXT_MAX) return false;", "        if (++n > 95) return false;"),
@@ -5068,8 +5078,227 @@ def v16_cable_checks(files):
     return fails
 
 
+# ---- v1.9.16 bench: the site's own parsers, ported -----------------------------------------------
+# orb-os-net src/lib/orb-delivery.ts parseSessionBody / parseCheckinBody (with asApps, asThemes,
+# asCheckinHolds, asBool) and src/lib/orb-work.ts asLan / asFetch, read key by key. The site
+# refuses with a 400 whatever these refuse, and a 400 on a session or check-in is the whole road
+# closed: v1.9.16 sent "reach":1, the site's asBool wants true or false, and every session and
+# check-in was turned away on the bench. Every body the core writes is run through them here.
+SITE_SLUG = re.compile(r"[a-z0-9_-]{1,32}")
+SITE_THEME_ID = re.compile(r"[a-z0-9_-]{1,64}")
+SITE_APP_VER = re.compile(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:\+[0-9a-f]{7}(?:-dirty)?)?")
+SITE_FW = re.compile(r"v\d{1,2}\.\d{1,2}\.\d{1,2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9a-f]{7}(?:-dirty)?)?")
+SITE_WAKE = re.compile(r"[a-z0-9_-]{1,32}")
+SITE_FETCH = ("app", "firmware", "licence", "approved")
+SITE_RESET = ("poweron", "panic", "brownout", "wdt", "sw", "other")
+
+
+class SiteRefusal(Exception):
+    pass
+
+
+def _site_obj(text):
+    def no_dupes(pairs):
+        keys = [k for k, _ in pairs]
+        if len(set(keys)) != len(keys):
+            raise SiteRefusal("names a key twice")
+        return dict(pairs)
+    try:
+        row = json.loads(text, object_pairs_hook=no_dupes)
+    except ValueError:
+        raise SiteRefusal("not one JSON object")
+    if not isinstance(row, dict):
+        raise SiteRefusal("not one JSON object")
+    return row
+
+
+def _only(row, keys, what):
+    if not isinstance(row, dict):
+        raise SiteRefusal("%s must be an object" % what)
+    for k in row:
+        if k not in keys:
+            raise SiteRefusal('%s does not take "%s"' % (what, k))
+
+
+def _int(v, lo, hi, what):
+    if type(v) is not int or not lo <= v <= hi:          # a bool is not a number (JS typeof)
+        raise SiteRefusal("%s must be a whole number" % what)
+
+
+def _bool(v, what):
+    if type(v) is not bool:
+        raise SiteRefusal('"%s" must be true or false' % what)
+
+
+def _apps(v, what):
+    if not isinstance(v, list) or len(v) > 32:
+        raise SiteRefusal(what)
+    slugs = []
+    for i, a in enumerate(v):
+        _only(a, ("slug", "version", "held"), "%s[%d]" % (what, i))
+        if not isinstance(a.get("slug"), str) or not SITE_SLUG.fullmatch(a["slug"]):
+            raise SiteRefusal("%s[%d].slug" % (what, i))
+        if not isinstance(a.get("version"), str) or not SITE_APP_VER.fullmatch(a["version"]):
+            raise SiteRefusal("%s[%d].version" % (what, i))
+        if "held" in a and a["held"] is not True:
+            raise SiteRefusal("%s[%d].held" % (what, i))
+        slugs.append(a["slug"])
+    if len(set(slugs)) != len(slugs):
+        raise SiteRefusal("%s names an app twice" % what)
+
+
+def _themes(v, what, face=False):
+    if not isinstance(v, list) or len(v) > 64:
+        raise SiteRefusal(what)
+    for i, t in enumerate(v):
+        _only(t, ("id", "serial", "app") + (("faceS",) if face else ()), "%s[%d]" % (what, i))
+        if not isinstance(t.get("id"), str) or not SITE_THEME_ID.fullmatch(t["id"]):
+            raise SiteRefusal("%s[%d].id" % (what, i))
+        _int(t.get("serial"), 0, 0xffffffff, "%s[%d].serial" % (what, i))
+        if "app" in t and (not isinstance(t["app"], str) or not SITE_SLUG.fullmatch(t["app"])):
+            raise SiteRefusal("%s[%d].app" % (what, i))
+        if "faceS" in t:
+            _int(t["faceS"], 0, 86400, "%s[%d].faceS" % (what, i))
+    if face and len({t["id"] for t in v}) != len(v):
+        raise SiteRefusal("%s names a theme twice" % what)
+
+
+def _lan(v):
+    _only(v, ("ip",), "lan")
+    ip = v.get("ip")
+    if not isinstance(ip, str) or not 0 < len(ip.encode()) <= 15:
+        raise SiteRefusal("lan.ip")
+
+
+def _fetch(v):
+    if not isinstance(v, list) or len(v) > 4 or any(k not in SITE_FETCH for k in v) or len(set(v)) != len(v):
+        raise SiteRefusal("fetch")
+
+
+def _firmware(v):
+    if not isinstance(v, str) or len(v) > 31 or not SITE_FW.fullmatch(v):
+        raise SiteRefusal("firmware")
+
+
+def site_session(text):
+    """None when the site's parseSessionBody takes `text`, else why it answers 400."""
+    try:
+        if len(text.encode()) > 4096:
+            raise SiteRefusal("over the door's 4096 bytes")
+        row = _site_obj(text)
+        _only(row, ("firmware", "apps", "freeKb", "ask", "themes", "lan", "fetch", "reach"), "session call")
+        _firmware(row.get("firmware"))
+        _apps(row.get("apps"), "apps")
+        _int(row.get("freeKb"), 0, 16777215, "freeKb")
+        if "ask" in row: _bool(row["ask"], "ask")
+        if "themes" in row: _themes(row["themes"], "themes")
+        if "lan" in row: _lan(row["lan"])
+        if "fetch" in row: _fetch(row["fetch"])
+        if "reach" in row: _bool(row["reach"], "reach")
+    except SiteRefusal as e:
+        return str(e)
+    return None
+
+
+def site_checkin(text):
+    """None when the site's parseCheckinBody takes `text`, else why it answers 400."""
+    try:
+        if len(text.encode()) > 4096:
+            raise SiteRefusal("over the door's 4096 bytes")
+        row = _site_obj(text)
+        _only(row, ("firmware", "apps", "freeKb", "telemetry", "holds", "lan", "themes", "reach", "wake"), "check-in")
+        if row.get("telemetry") is not False:
+            t = row.get("telemetry")
+            _only(t, ("uptimeS", "resets", "lastReset", "heapMinKb"), "telemetry")
+            if t.get("lastReset") not in SITE_RESET:
+                raise SiteRefusal("telemetry.lastReset")
+            _int(t.get("uptimeS"), 0, 0xffffffff, "telemetry.uptimeS")
+            _int(t.get("resets"), 0, 255, "telemetry.resets")
+            _int(t.get("heapMinKb"), 0, 65535, "telemetry.heapMinKb")
+        _firmware(row.get("firmware"))
+        _apps(row.get("apps"), "apps")
+        _int(row.get("freeKb"), 0, 16777215, "freeKb")
+        if "holds" in row:
+            hd = row["holds"]
+            _only(hd, ("firmware", "apps", "themes", "freeKb"), "holds")
+            if "firmware" in hd: _firmware(hd["firmware"])
+            if "apps" in hd: _apps(hd["apps"], "holds.apps")
+            if "freeKb" in hd: _int(hd["freeKb"], 0, 16777215, "holds.freeKb")
+            if "themes" in hd: _themes(hd["themes"], "holds.themes", face=True)
+        if "lan" in row: _lan(row["lan"])
+        if "themes" in row: _themes(row["themes"], "themes")
+        if "reach" in row: _bool(row["reach"], "reach")
+        if "wake" in row and (not isinstance(row["wake"], str) or not SITE_WAKE.fullmatch(row["wake"])):
+            raise SiteRefusal('"wake" must be 1 to 32 of a-z, 0-9, - and _')
+    except SiteRefusal as e:
+        return str(e)
+    return None
+
+
+def site_contract_checks(exe):
+    fails = []
+
+    def ck(name, ok, got=""):
+        RAN[0] += 1
+        if not ok:
+            fails.append("%s  [got %s]" % (name, str(got)[:160]))
+
+    # the port itself refuses what the site's own tests pin (orb-os-net tests/sv2-reach.test.ts:266)
+    base_s = '{"firmware":"v1.9.16+e04d7ec","apps":[],"freeKb":20480'
+    ck("site port: a session with reach 1 is refused, as the site's test pins",
+       site_session(base_s + ',"reach":1,"ask":false}') == '"reach" must be true or false')
+    ck("site port: a session with reach true is taken", site_session(base_s + ',"reach":true,"ask":false}') is None)
+    ck("site port: a check-in naming reach twice is refused",
+       site_checkin(base_s + ',"telemetry":false,"reach":true,"reach":false}') == "names a key twice")
+    ck("site port: an unknown key is refused", site_session(base_s + ',"caps":[]}') is not None)
+
+    c = Studio(exe)
+    try:
+        apps = "clock=v1.9.16+80694b6;weather=v1.9.7+f53841a!;news=v1.9.16+0f6a188"
+        themes = ";".join("%s-t%02d-1a2b3c4d5e60=%d=%s" % (a, i, 100 + i, a) for i in range(30) for a in ("clock", "news"))
+        few = "clock-skeleton-1a2b3c4d5e60=7=clock;news-scope-f3481efe73d0=9=news"
+        cases = []
+        for reach in (0, 1, 2):
+            for th in ("-", "", few, themes):
+                for tapp in (0, 1):
+                    common = dict(holds_fw="v1.9.16+e04d7ec", holds_apps=apps, holds_free=16777215,
+                                  holds_reach=reach, holds_themes=th, holds_theme_app=tapp, holds_lan="192.168.2.32")
+                    cases.append(("session reach=%d themes=%d app=%d" % (reach, len(th), tapp), "B",
+                                  dict(common, ask=1, holds_fetch=1)))
+                    cases.append(("check-in reach=%d themes=%d app=%d tel" % (reach, len(th), tapp), "C",
+                                  dict(common, tel=1, up=4294967295, resets=999, last="panic", heap=99999,
+                                       holds_wake="send_theme")))
+                    cases.append(("check-in reach=%d themes=%d app=%d face" % (reach, len(th), tapp), "C",
+                                  dict(common, tel=0, holds_wake="abcdefghijklmnopqrstuvwxyz012345",
+                                       holds_face=",".join(str(90000 if i % 3 == 0 else -1) for i in range(80)))))
+        refused, saw_true, saw_false = [], 0, 0
+        for name, op, kw in cases:
+            r = c.op("%s %s" % (op, kvs(**kw)))
+            if not r.startswith("BODY "):
+                refused.append("%s: no body (%s)" % (name, r[:40]))
+                continue
+            text = r.split(" ", 2)[2]
+            why = (site_session if op == "B" else site_checkin)(text)
+            if why:
+                refused.append("%s: %s" % (name, why))
+                continue
+            j = json.loads(text)
+            saw_true += j.get("reach") is True
+            saw_false += j.get("reach") is False
+            if kw["holds_reach"] == 0 and "reach" in j:
+                refused.append("%s: reach said though unsaid" % name)
+        ck("site contract: every session and check-in the core writes (%d bodies: reach on/off/unsaid, no card, "
+           "an empty card, two themes, 60 themes cut to fit, the app key, lan, fetch, telemetry at its limits, "
+           "the face arm, the longest wake) is one the site's parsers take" % len(cases), not refused, refused[:3])
+        ck("site contract: the switch rides as a JSON boolean, true and false both seen",
+           saw_true == saw_false == len(cases) // 3, (saw_true, saw_false))
+    finally:
+        c.close()
+    return fails
+
+
 def run_suite(exe, files):
-    return (core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
+    return site_contract_checks(exe) + (core_checks(exe) + lint_checks(files) + bf_core_checks(exe) + bf_lint_checks(files)
             + glue_checks(files) + flow_checks(files) + a5_checks(exe, files)) + v16_core_checks(exe) + v16_checks(files) \
             + v16_cable_checks(files)
 

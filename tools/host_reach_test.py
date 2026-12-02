@@ -18,7 +18,7 @@ The lints then pin what a host build cannot see (main/net/orb_reach.c and its ca
   - the session and check-in answers' `wait` reach the channel; the owner's switch is a phone page row (v1.9.16; a menu row before).
 
 Wake 2b, firmware step 1 (wake2b-design §2.1, §2.2): main/net/orb_studio_core.c, compiled verbatim
-beside orb_claim_core.c, writes "reach":<0|1> after freeKb in the session and check-in bodies and the
+beside orb_claim_core.c, writes "reach":<true|false> after freeKb in the session and check-in bodies and the
 check-in's "wake":"<reason>" echo (each read back by json.loads, under the site's 4096-byte cap at
 every offset of the themes' cut); the 404's code word is read into the verdict; and the glue's
 refusal word and echo (lifted verbatim from orb_reach.c) are kept, written and cleared as §2.2 says.
@@ -607,12 +607,12 @@ def body_checks(out):
         except ValueError:
             return None
 
-    for tag, reach in (("session-on-max", 1), ("session-off-max", 0), ("checkin-on-max", 1),
-                       ("checkin-face-on-max", 1), ("checkin-face-off-max", 0), ("checkin-off-max", 0)):
+    for tag, reach in (("session-on-max", True), ("session-off-max", False), ("checkin-on-max", True),
+                       ("checkin-face-on-max", True), ("checkin-face-off-max", False), ("checkin-off-max", False)):
         b = j(tag)
         n = bodies.get(tag, (-1, ""))[0]
-        ck("bodies: %s is valid JSON under the site's %d-byte cap, \"reach\":%d after freeKb" % (tag, SITE_MAX, reach),
-           b is not None and 0 < n < SITE_MAX and b.get("reach") == reach and
+        ck("bodies: %s is valid JSON under the site's %d-byte cap, \"reach\":%s after freeKb" % (tag, SITE_MAX, json.dumps(reach)),
+           b is not None and 0 < n < SITE_MAX and b.get("reach") is reach and
            list(b).index("reach") == list(b).index("freeKb") + 1 and
            n > SITE_MAX - 200 and   # the themes were cut to fit: the cap itself was tested
            (len(b.get("themes", [])) >= 1 or len(b.get("holds", {}).get("themes", [])) >= 1))
@@ -626,7 +626,7 @@ def body_checks(out):
     for k, kind in sweep:
         b = j("sweep-%s-%d" % (kind, k))
         n = bodies.get("sweep-%s-%d" % (kind, k), (-1, ""))[0]
-        good = b is not None and 0 < n < SITE_MAX and b.get("reach") == 1 and (
+        good = b is not None and 0 < n < SITE_MAX and b.get("reach") is True and (
             kind == "session" and list(b)[-2:] == ["reach", "ask"] or
             kind != "session" and b.get("wake") == "abcdefghijklmnopqrstuvwxyz012345" and list(b)[-1] == "telemetry")
         if not good:
@@ -634,24 +634,24 @@ def body_checks(out):
     ck("bodies: at every offset of the themes' cut (300 bodies) both writers stay whole JSON under %d B with reach and wake"
        % SITE_MAX + ("" if not bad_sweep else "  (broke: %s)" % ", ".join(bad_sweep[:6])), not bad_sweep)
     b = j("session-wake-max")
-    ck("bodies: the session never carries the wake echo", b is not None and "wake" not in b and b.get("reach") == 0)
+    ck("bodies: the session never carries the wake echo", b is not None and "wake" not in b and b.get("reach") is False)
     b = j("session-unsaid")
     ck("bodies: a caller that says nothing sends no reach (the 2a body)", b is not None and
        list(b) == ["firmware", "apps", "freeKb", "ask"])
     b = j("session-on")
-    ck("bodies: the session with the switch on: \"reach\":1", b is not None and
-       list(b) == ["firmware", "apps", "freeKb", "reach", "ask"] and b["reach"] == 1)
+    ck("bodies: the session with the switch on: \"reach\":true (a JSON boolean, the site's contract)", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "ask"] and b["reach"] is True)
     b = j("session-off")
-    ck("bodies: the session with the switch off: \"reach\":0", b is not None and
-       list(b) == ["firmware", "apps", "freeKb", "reach", "ask"] and b["reach"] == 0)
+    ck("bodies: the session with the switch off: \"reach\":false", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "ask"] and b["reach"] is False)
     b = j("session-bad-reach")
     ck("bodies: a reach value that is neither says nothing", b is not None and "reach" not in b)
     b = j("checkin-off")
-    ck("bodies: the check-in with the switch off: \"reach\":0, no wake", b is not None and
-       list(b) == ["firmware", "apps", "freeKb", "reach", "telemetry"] and b["reach"] == 0)
+    ck("bodies: the check-in with the switch off: \"reach\":false, no wake", b is not None and
+       list(b) == ["firmware", "apps", "freeKb", "reach", "telemetry"] and b["reach"] is False)
     bad = [j("checkin-bad-wake-%d" % i) for i in range(5)]
     ck("bodies: a wake word that is empty, upper, spaced, 33 long or quoted is left out",
-       all(x is not None and "wake" not in x and x.get("reach") == 1 for x in bad))
+       all(x is not None and "wake" not in x and x.get("reach") is True for x in bad))
     ck("echo: no wake obeyed, no wake key", j("echo-none") is not None and "wake" not in j("echo-none"))
     b = j("echo-first")
     ck("echo: the check-in after a wake carries it once", b is not None and b.get("wake") == "send_theme" and
@@ -852,7 +852,10 @@ MUTATIONS = [
     ("jobs: no hold", "main/app/orb_jobs.c", "        orb_reach_hold(ORB_REACH_BY_JOB);", "        (void)0;"),
     # wake 2b: the reach field
     ("studio core: the switch off still says reach 1", "main/net/orb_studio_core.c",
-     'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":0");', 'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":1");'),
+     'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":false");', 'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":true");'),
+    # v1.9.16 bench: the number the site refuses (400) instead of its boolean
+    ("studio core: reach sent as a number again", "main/net/orb_studio_core.c",
+     'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":true");', 'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":1");'),
     ("studio core: the session without reach", "main/net/orb_studio_core.c", "    put_reach(&w, h, false);", "    (void)0;"),
     ("studio core: the session carries the wake echo", "main/net/orb_studio_core.c", "    put_reach(&w, h, false);", "    put_reach(&w, h, true);"),
     ("studio core: the check-in without reach and wake", "main/net/orb_studio_core.c", "    put_reach(&w, h, true);", "    (void)0;"),

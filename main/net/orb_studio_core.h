@@ -441,7 +441,7 @@ typedef struct {
      * session and report bodies never read it. */
     const int32_t           *face_s;
     /* Wake 2b (wake2b-design §2.1): the owner's "Reachable remotely" switch, as orb_reach_reachable()
-     * answers it, passed in (this core reads no NVS): "reach":1 / "reach":0 after freeKb in the
+     * answers it, passed in (this core reads no NVS): "reach":true / "reach":false after freeKb in the
      * session and check-in bodies. ORB_STUDIO_REACH_UNSAID (0, a zeroed struct) leaves it out.
      * The report body's holds never read it. */
     int8_t                   reach;

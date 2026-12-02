@@ -433,7 +433,7 @@ all().then(finish, function (e) {
 # Owner 2026-11-30: Factory reset is a row of the Orb fold, right under Restart (it was a fold of
 # its own after Wi-Fi). The pair card stands outside the tabs, ahead of them.
 SEC6 = """    <div class="row" id="resetSec">
-      <div class="lab">Erase this orb<div class="help">Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.</div></div>
+      <div class="lab">Erase this orb<div class="help">Erases everything: Wi-Fi, settings, pairings, the installed apps, their themes and the SD card. The orb comes back as a new orb with its default name. It asks for a press of its knob before it erases anything.</div></div>
       <button class="act" id="rs" type="button">Factory reset</button>
       <div class="msg" id="rsmsg"></div>
     </div>"""

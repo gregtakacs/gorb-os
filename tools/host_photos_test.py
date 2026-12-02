@@ -1482,12 +1482,11 @@ def surface(t, quiet=False, run_binds=True):
          "main/gallery/orb_photos.h declares the settle's clock as a seam, the same shape the "
          "glass report has, so the module reaches no driver of its own")
 
-    # the owner's kill switch, and the stub that proves the shipped line runs
-    rv = re.search(r"if \(!on && cap == CAP_PHOTOS\) \{\s*orb_photos_release\(a->flash_slot\);\s*"
-                   r"orb_photo_forget\(a->slug\);", t["svc"])
-    want(rv is not None,
-         "orb_svc.c drops the planes and lets the engine go (§71.6) when the owner revokes the "
-         "photos cap")
+    # owner ruling 2026-12-02 (v1.9.16 bench 29): permissions are shown, never switched, so
+    # the photos cap has no owner switch to drop the planes on; the planes go with the app
+    # (suspend, uninstall), and the broker no longer reaches for the gallery at all.
+    want("orb_svc_set_grant" not in t["svc"] and "orb_photos_release(" not in t["svc"],
+         "orb_svc.c has no owner switch to revoke the photos cap with (shown, never switched)")
     # §71.3: no thunk serves the engine's own generation any more; photo_gen is scoped
     want(not re.search(r"\borb_photo_gen\s*\(", t["wasm"]),
          "orb_app_wasm.c calls orb_photo_gen nowhere: photo_gen answers through orb_photos_gen")

@@ -274,17 +274,6 @@ static void erase_stage(const char *line)
     orb_boot_overlay(line, ORB_SDW_NO_FIGURES, ORB_SDW_NO_FIGURES, ORB_SDW_NO_FIGURES);
 }
 
-esp_err_t orb_sdw_request(bool from_reset)
-{
-    orb_sdw_rec_t rec;
-    orb_sdw_rec_requested(&rec);
-    const esp_err_t e = rec_store(&rec);
-    if (e == ESP_OK)
-        ESP_LOGW(TAG, "SD card erase requested%s: it runs at this boot's card step",
-                 from_reset ? " by the factory reset" : "");
-    return e;
-}
-
 void orb_sdw_boot(void)
 {
     orb_sdw_rec_t rec;
@@ -351,6 +340,17 @@ void orb_sdw_boot(void)
     if (ce != ESP_OK) ESP_LOGE(TAG, "the finished erase could not clear its record (%s)",
                                esp_err_to_name(ce));
     result_set(res);
+}
+
+esp_err_t orb_sdw_request(bool from_reset)
+{
+    orb_sdw_rec_t rec;
+    orb_sdw_rec_requested(&rec);
+    const esp_err_t e = rec_store(&rec);
+    if (e == ESP_OK)
+        ESP_LOGW(TAG, "SD card erase requested%s: it runs at this boot's card step",
+                 from_reset ? " by the factory reset" : "");
+    return e;
 }
 
 #else  /* !CONFIG_ORB_SD_ENABLE */

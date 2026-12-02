@@ -22,13 +22,7 @@ type Port struct {
 // ROM's 115200 8N1 and arms a short read timeout so Device's deadline loop
 // still observes its own bounds while a ROM erase blocks silently.
 func OpenPort(name string) (*Port, error) {
-	mode := &serial.Mode{
-		BaudRate: romBaud,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: serial.OneStopBit,
-	}
-	p, err := serial.Open(name, mode)
+	p, err := serial.Open(name, portMode())
 	if err != nil {
 		return nil, fmt.Errorf("esprom: open %s: %w", name, err)
 	}
@@ -37,6 +31,27 @@ func OpenPort(name string) (*Port, error) {
 		return nil, fmt.Errorf("esprom: read timeout: %w", err)
 	}
 	return &Port{p: p, name: name}, nil
+}
+
+// portMode is the line every open asks for, with DTR and RTS both released.
+//
+// go.bug.st/serial raises BOTH lines on open when InitialStatusBits is nil, and on
+// Windows it does that through the DCB, which usbser.sys turns into control-line
+// changes the ESP32-S3's USB-Serial-JTAG reads as a reset (RTS up while DTR is
+// still down is its EN pulse). v1.9.16 bench round 2 (R3 over USB): every press of
+// "Change network over USB" rebooted the orb, and the try's state poll (one open
+// every 2 s) held it in a boot loop until Orb Manager let go of COM4. An open must
+// never reset a board: a reset is something only EnterDownloadMode and HardReset
+// do, on purpose. Callers that read the console assert DTR themselves afterwards
+// (DTR up with RTS down is the console's "terminal ready", not a reset).
+func portMode() *serial.Mode {
+	return &serial.Mode{
+		BaudRate:          romBaud,
+		DataBits:          8,
+		Parity:            serial.NoParity,
+		StopBits:          serial.OneStopBit,
+		InitialStatusBits: &serial.ModemOutputBits{DTR: false, RTS: false},
+	}
 }
 
 func (pt *Port) Read(b []byte) (int, error) { return pt.p.Read(b) }

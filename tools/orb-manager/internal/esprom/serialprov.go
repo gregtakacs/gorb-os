@@ -156,8 +156,8 @@ func ProvisionOn(ctx context.Context, pt *Port, ssid, pass string, scanBudget, a
 	// unprovisioned. Reading a port whose board booted long ago — or one that has
 	// already joined as a station — sees no PROVSCAN, no SoftAP banner, and no
 	// reader to take the PROV line: the exact "AP seen false / scanned 0 / ack
-	// false" failure. Opening the CDC port does NOT reset it — go.bug.st/serial's
-	// Open leaves DTR/RTS alone — and USB-Serial-JTAG has no EN wire, so a running
+	// false" failure. Opening the CDC port does NOT reset it — OpenPort releases
+	// DTR/RTS (portMode) — and USB-Serial-JTAG has no EN wire, so a running
 	// app also ignores a bare RTS pulse. The reliable reset is esptool's:
 	// EnterDownloadMode pulls the ROM into ownership (its DTR/RTS state machine
 	// works from a running app), then HardReset boots the app fresh. DTR is

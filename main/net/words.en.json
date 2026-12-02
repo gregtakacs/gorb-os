@@ -133,7 +133,7 @@
   "orb.settings.cap-photos": {"text": "Show its own photos"},
   "orb.settings.factory-reset": {"text": "Factory reset"},
   "orb.settings.reset-erase": {"text": "Erase this orb"},
-  "orb.settings.reset-help": {"text": "Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything."},
+  "orb.settings.reset-help": {"text": "Erases everything: Wi-Fi, settings, pairings, the installed apps, their themes and the SD card. The orb comes back as a new orb with its default name. It asks for a press of its knob before it erases anything."},
   "orb.settings.storage": {"text": "Storage"},
   "orb.settings.storage-help": {"text": "The orb's card. Apps, themes and photos are removed in their own places: Apps, Themes, and the gallery's page."},
   "orb.settings.storage-label": {"text": "What the card holds"},

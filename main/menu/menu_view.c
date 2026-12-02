@@ -1100,7 +1100,8 @@ static void act_dev(int row)
  * hand that may open them from here. The restart is orb_jobs' 750 ms reboot, the one every
  * owner restart rides; the erase is the reset card's own confirmed path
  * (orb_net_factory_reset_local: the intent word, then the reboot that erases at the boot
- * top), with the card's words: Wi-Fi, settings and pairings go, apps stay. */
+ * top), with the card's words: Wi-Fi, settings, pairings, apps, themes and the SD card all go
+ * (owner, bench 27: a reset orb is a new orb). */
 static bool cfm_press(int pg)
 {
     if (!input_router_press_physical()) {          /* an injection never arms, never confirms */
@@ -1158,7 +1159,7 @@ static const char *title_erase(void) { return "FACTORY RESET"; }
 static const char *hint_erase(void)
 {
     return s_cfm_done ? "Erasing. The orb restarts as a new orb in a moment."
-                      : "Erases Wi-Fi, settings and pairings. Apps stay. Push twice to erase.";
+                      : "Erases everything: Wi-Fi, settings, pairings, apps, themes and the card. Push twice to erase.";
 }
 static void enter_erase(void) { cfm_enter(); }
 static void act_erase(int row)
@@ -2498,7 +2499,7 @@ static void reset_copy_build(void)
         return;
     }
     snprintf(s_reset_copy, sizeof s_reset_copy, "\"%.32s\" (%.8s) asks to erase this orb: "
-             "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+             "Wi-Fi, settings, pairings, apps, themes and the card. Press the knob to erase. "
              "Turn it to cancel.", s_reset_name, s_reset_kind);
 }
 

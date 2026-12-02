@@ -15,6 +15,13 @@
  *  and USB start. With no stored request it costs one NVS read and returns. */
 void orb_sdw_boot(void);
 
+/** v1.9.16 (owner, bench 27): a factory reset asks for the card erase. Writes the same
+ *  "requested" record the knob's confirm writes, into `storage` (which the reset has just
+ *  formatted), so orb_sdw_boot formats the card later in this boot. `from_reset` only names
+ *  the caller in the log. ESP_FAIL when the record could not be stored; ESP_ERR_NOT_SUPPORTED
+ *  in a build without the card. */
+esp_err_t orb_sdw_request(bool from_reset);
+
 /** How this boot's erase ended, for /api/v1/status sd.wipe: "" (no erase this boot),
  *  "erased", "no_card", "unreadable", "other_card" or "failed". */
 const char *orb_sdw_result(void);

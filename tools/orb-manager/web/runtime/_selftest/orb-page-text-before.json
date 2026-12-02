@@ -159,7 +159,7 @@
 {"text":"Emerald","whole":true},
 {"text":"Enter","whole":true},
 {"text":"Erase this orb","whole":true},
-{"text":"Erases Wi-Fi, settings, pairings and app settings. Installed apps and the card stay. The orb asks for a press of its knob before it erases anything.","whole":true},
+{"text":"Erases everything: Wi-Fi, settings, pairings, the installed apps, their themes and the SD card. The orb comes back as a new orb with its default name. It asks for a press of its knob before it erases anything.","whole":true},
 {"text":"Every","whole":true},
 {"text":"Every location has its maps.","whole":true},
 {"text":"Factory reset","whole":true},

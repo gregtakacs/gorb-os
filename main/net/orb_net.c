@@ -101,6 +101,7 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_sd.h"
 #include "orb_sd_dma.h"
 #include "orb_sdw.h"       /* sdw: the setup erase (sd.wipe, the setup door, SDWIPE) */
+#include "esp_partition.h" /* v1.9.16: a factory reset erases the "apps" partition */
 #include "orb_theme.h"
 #include "orb_reach.h"       /* SV 2a: the wake channel: closed for an upload, counted in the status */
 #include "orb_boot_words.h"
@@ -1364,6 +1365,28 @@ static esp_err_t reset_default_nvs_reinit(void)
     return e;
 }
 
+/* v1.9.16 owner note (bench 27): a factory reset leaves a NEW orb, so it takes what the owner
+ * put on it as well as what it was told: the installed apps (the "apps" partition, erased
+ * whole: the registry reads an empty one as no apps), the stored themes (the theme pool,
+ * emptied when orb_theme starts this boot, before it would re-seed choices from its entries)
+ * and the SD card (the setup erase's own request, written into the freshly formatted
+ * `storage`, so orb_sdw_boot formats the card later this boot behind its progress bar). The
+ * firmware and the OS art stay. Called once, from the deferred reset's task, after the erase
+ * and the default name. Each step logs; none stops the others. */
+static void reset_wipe_owned(void)
+{
+    const esp_partition_t *ap = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                         ESP_PARTITION_SUBTYPE_ANY, "apps");
+    const esp_err_t ae = ap ? esp_partition_erase_range(ap, 0, ap->size) : ESP_ERR_NOT_FOUND;
+    if (ae == ESP_OK) ESP_LOGW(TAG, "deferred factory reset: installed apps erased");
+    else ESP_LOGE(TAG, "deferred factory reset: the apps partition was not erased (%s)", esp_err_to_name(ae));
+    orb_theme_wipe_pool_this_boot();
+    ESP_LOGW(TAG, "deferred factory reset: stored themes go when the theme pool starts");
+    const esp_err_t se = orb_sdw_request(true);
+    if (se == ESP_OK) ESP_LOGW(TAG, "deferred factory reset: the SD card is erased later this boot");
+    else ESP_LOGE(TAG, "deferred factory reset: the SD card erase could not be asked for (%s)", esp_err_to_name(se));
+}
+
 static esp_err_t s_reset_apply_rc;
 static SemaphoreHandle_t s_reset_apply_done;
 
@@ -1393,6 +1416,7 @@ static void reset_apply_task(void *arg)
                 ESP_LOGW(TAG, "reset: default name not stored (board boots unnamed)");
             nvs_close(h);
         }
+        reset_wipe_owned();
     }
     /* Whatever the wipe came back with: the erase (or its attempt) left the default
      * partition closed, and esp_wifi_init is a few hundred ms away. */

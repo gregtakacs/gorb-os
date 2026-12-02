@@ -578,10 +578,14 @@ def lints(t=None):
               % main_tree_calls("orb_sdw_glass_answer")); rc = 1
     sa = fn_body(t["sdw"], "const char *orb_sdw_serial_answer(bool setup_boot, const char *operand)") or ""
     if main_tree_calls("orb_sdw_rec_requested") != ["orb_sdw.c", "orb_sdw_core.c", "orb_sdw_core.h"] or \
-            t["sdw"].count("orb_sdw_rec_requested(") != 2 or \
+            t["sdw"].count("orb_sdw_rec_requested(") != 3 or \
+            "orb_sdw_rec_requested(&rec);" not in (fn_body(t["sdw"], "esp_err_t orb_sdw_request(bool from_reset)") or "") or \
+            main_tree_calls("orb_sdw_request") != ["orb_net.c", "orb_sdw.c", "orb_sdw.h"] or \
+            "orb_sdw_request(true)" not in (fn_body(net, "static void reset_wipe_owned(void)") or "") or \
             "orb_sdw_rec_requested(&rec);" not in (fn_body(t["sdw"], "bool orb_sdw_glass_answer(bool yes)") or "") or \
             not (-1 < sa.find("if (!store) return a;") < sa.find("orb_sdw_rec_requested(&rec);")):
-        print("FAIL a request may be stored only by the confirmed press or R6's confirmed clean slate"); rc = 1
+        print("FAIL a request may be stored only by the confirmed press, R6's confirmed clean slate, or the "
+              "deferred factory reset (v1.9.16, owner: a reset orb is a new orb)"); rc = 1
     if not (-1 < sa.find("if (e != ESP_OK) {") < sa.find("orb_sdw_card_store_failed(&s_card);   /* R6") < sa.find('return "SDWIPE-NAK store";')):
         print("FAIL R6: a clean-slate yes that could not be stored must end the card failed and say NAK store"); rc = 1
     if "s_fresh_chip, operand" not in sa:

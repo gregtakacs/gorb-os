@@ -1719,7 +1719,7 @@ int main(void)
     ck("the FACTORY RESET row opens its page on the door, the card's words in its hint",
        s_pg == &s_pages[PG_ERASE] && s_cur == 0 && page_rows() == 2 &&
        !strcmp(rowline(0), "erase this orb") && !strcmp(page_title(), "FACTORY RESET") &&
-       !strcmp(page_hint(), "Erases Wi-Fi, settings and pairings. Apps stay. Push twice to erase."));
+       !strcmp(page_hint(), "Erases everything: Wi-Fi, settings, pairings, apps, themes and the card. Push twice to erase."));
     g_phys = false; menu_view_apply_input(0, true); menu_view_apply_input(0, true);
     ck("erase: injected presses neither arm nor erase", s_cfm_arm == -1 && g_local_resets == 0);
     g_phys = true; menu_view_apply_input(0, true);
@@ -2877,11 +2877,11 @@ int main(void)
        !strcmp(rowline(0), "press the knob to erase"));
     ck("the body is the ask, the scope, and both doors, in that order",
        !strcmp(s_reset_copy, "\"Orb Manager\" (manager) asks to erase this orb: "
-               "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+               "Wi-Fi, settings, pairings, apps, themes and the card. Press the knob to erase. "
                "Turn it to cancel."));
-    ck("the scope is stated rather than asked about — what goes and what stays",
-       strstr(s_reset_copy, "Wi-Fi, settings and pairings") != NULL
-       && strstr(s_reset_copy, "Apps stay") != NULL);
+    ck("the scope is stated rather than asked about: everything goes (owner, bench 27)",
+       strstr(s_reset_copy, "pairings, apps, themes and the card") != NULL
+       && strstr(s_reset_copy, "stay") == NULL);
     ck("and the page's hint is that body, so no second wording exists to drift",
        !strcmp(page_hint(), s_reset_copy));
     ck("no number on this card: nothing the caller can show proves the owner meant it",
@@ -4214,7 +4214,7 @@ MUTATIONS = [
      "                s_reset_yes = true;\n                reset_copy_build();",
      "                s_reset_yes = true;"),
     ("k2b-3: the erase body stops saying what the erase leaves alone",
-     "\"Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. \"",
+     "\"Wi-Fi, settings, pairings, apps, themes and the card. Press the knob to erase. \"",
      "\"Wi-Fi, settings and pairings. Press the knob to erase. \""),
     ("k2b-3: the erase row asks the face for a glyph it does not carry",
      "             s_reset_yes ? \"erasing...\" : \"press the knob to erase\");",
@@ -4349,7 +4349,7 @@ MUTATIONS = [
     ("v1.9.16: a refused restart claims to restart",
      "    else s_cfm_err = true;", "    else s_cfm_done = true;"),
     ("v1.9.16: the erase page forgets the card's words",
-     ': "Erases Wi-Fi, settings and pairings. Apps stay. Push twice to erase.";',
+     ': "Erases everything: Wi-Fi, settings, pairings, apps, themes and the card. Push twice to erase.";',
      ': "Erases everything. Push twice to erase.";'),
     ("v1.9.16: RESTART becomes a page a saved position reopens",
      "    const unsigned ok = (1u << PG_TOP) | (1u << PG_DISPLAY)",
@@ -4644,14 +4644,14 @@ def main():
     check("neither door page is one a stored position can restore into",
           "1u << PG_RESTART" not in tcode and "1u << PG_ERASE" not in tcode)
     # The copy IS the feature: k2b-design §3.3 wrote it, and an owner's rewording
-    # that left "Apps stay" out would have the phone's owner buying a reflash.
+    # Since v1.9.16 (owner, bench 27) the scope is everything: apps, themes and the card too.
     # The two sentences are wrapped across adjacent literals, which is one string to
     # the compiler, so the seam comes out before the sentence is looked for.
     _flat = re.sub(r'"\s*\n\s*"', '', menu_src)
     check("the reset card's words are the design's words, ellipsis included",
           menu_src.count('asks to erase this orb: ') == 1
-          and 'asks to erase' in _flat and 'Apps stay' in _flat
-          and "Wi-Fi, settings and pairings. Apps stay. Press the knob to erase. "
+          and 'asks to erase' in _flat and 'Apps stay' not in _flat
+          and "Wi-Fi, settings, pairings, apps, themes and the card. Press the knob to erase. "
               "Turn it to cancel." in _flat
           and "Erasing. The orb restarts as a new orb in a moment." in _flat
           and '"press the knob to erase"' in menu_src

@@ -582,6 +582,12 @@ esp_err_t orb_theme_delete(const char *id, const char *next, bool *deactivating)
  *  BF §12: `done` (or NULL) runs on the worker at the job's end, after one whole pass. */
 esp_err_t orb_theme_post_reset_all(void (*done)(void));
 
+/** v1.9.16 (owner, bench 27): the factory reset's theme half. Called before the theme module
+ *  starts this boot (the deferred reset runs at the boot's top): when it starts, the pool is
+ *  emptied instead of loaded, so no stored theme survives and no choice is re-seeded from one.
+ *  The card copies go with the card erase; the OS art in `assets` is not the pool's. */
+void orb_theme_wipe_pool_this_boot(void);
+
 /** Deactivate the worn theme without touching any card file: erase the active
  *  slot's header and reboot onto the base face. The dial menu's "wear nothing"
  *  press. Refuses with ESP_ERR_INVALID_STATE if no theme is currently worn. */

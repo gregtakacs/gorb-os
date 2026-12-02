@@ -598,6 +598,9 @@ static int            s_pool_which;    /* the live copy, orb_pool_load's answer 
 static uint8_t       *s_pool_buf;      /* PSRAM: one sector, the pool's scratch */
 static orb_pool_io_t  s_pool_io;
 static uint32_t       s_live_key;      /* the bound entry's pages and CRCs, 0 = none */
+static bool           s_wipe_pool;     /* v1.9.16: the factory reset asked for an empty pool */
+
+void orb_theme_wipe_pool_this_boot(void) { s_wipe_pool = true; }
 
 static int pool_read(void *c, uint32_t off, void *d, uint32_t n)
 {
@@ -3545,6 +3548,15 @@ esp_err_t orb_theme_boot(void)
      * entry this boot draws. No pool, no theme: the base face, as an empty slot was. */
     s_live_key = 0;
     int pr = pool_io(p) ? orb_pool_load(&s_pool_io, s_pool, &s_pool_which) : ORB_POOL_ERR_ARG;
+    if (s_wipe_pool && pool_io(p)) {
+        /* v1.9.16 (owner, bench 27): a factory reset leaves no stored theme behind. Emptied
+         * before anything below reads an entry, so no choice is re-seeded from one either. */
+        s_wipe_pool = false;
+        const uint32_t had = pr ? 0u : s_pool->n;
+        pr = orb_pool_reset(&s_pool_io, s_pool, &s_pool_which);
+        if (pr) ESP_LOGE(TAG, "pool: the factory reset could not empty it (%d)", pr);
+        else    ESP_LOGW(TAG, "pool: emptied by the factory reset (%u theme%s)", (unsigned)had, had == 1 ? "" : "s");
+    }
     cache_load();                                      /* theme-cache-plan §2.1 */
     gone_load();                                       /* why a theme is missing */
     if (!pr && s_pool_which && s_pool->format != ORB_POOL_FORMAT) {

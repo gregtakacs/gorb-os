@@ -194,6 +194,28 @@ static bool s_joining;
 static volatile bool s_prov_recovery_session;
 static char s_name[33], s_tz[64], s_mode[16];
 esp_err_t orb_net_apply_pending_factory_reset(void);
+
+/* ---- v1.9.16 (owner, bench 27): what else a reset takes — the apps partition, the theme
+ * pool and the card. Each fake records the one call it answers. ---- */
+#define ESP_ERR_NOT_FOUND 0x105
+typedef struct { const char *label; uint32_t size; } esp_partition_t;
+#define ESP_PARTITION_TYPE_DATA 1
+#define ESP_PARTITION_SUBTYPE_ANY 0xff
+static esp_partition_t g_apps_part = { "apps", 0xD0000 };
+static int g_apps_erased, g_pool_wipes, g_card_asks, g_apps_missing;
+static uint32_t g_apps_erase_len;
+static const esp_partition_t *esp_partition_find_first(int t, int st, const char *label)
+{
+    (void)t; (void)st;
+    return (!g_apps_missing && label && !strcmp(label, "apps")) ? &g_apps_part : NULL;
+}
+static esp_err_t esp_partition_erase_range(const esp_partition_t *p, uint32_t off, uint32_t n)
+{
+    if (p == &g_apps_part && off == 0) { g_apps_erased++; g_apps_erase_len = n; }
+    return ESP_OK;
+}
+static void orb_theme_wipe_pool_this_boot(void) { g_pool_wipes++; }
+static esp_err_t orb_sdw_request(bool from_reset) { if (from_reset) g_card_asks++; return ESP_OK; }
 """
 
 HAR_POST = r"""
@@ -223,6 +245,7 @@ int main(void)
     boot(0);
     check("case1 no-intent wifi", g_wifi == ESP_OK && !g_parts[0].erased_once && !g_parts[1].erased_once
           && g_log_n == 0);
+    check("case1 no-intent: no app, theme or card is touched", !g_apps_erased && !g_pool_wipes && !g_card_asks);
     boot(0xdeadbeefu);
     check("case2 garbage-intent wipes nothing", g_wifi == ESP_OK && !g_parts[1].erased_once);
 
@@ -234,6 +257,12 @@ int main(void)
     check("case3 knob reseeds the name", !strcmp(g_parts[1].name_key, "The Orb"));
     check("case3 knob names its door", has("confirmed on the knob was acked last boot") && !has("serial"));
     check("case3 knob: wifi opens its namespace (F20)", g_wifi == ESP_OK);
+    check("case3 knob: the installed apps go, the whole partition (bench 27)",
+          g_apps_erased == 1 && g_apps_erase_len == 0xD0000);
+    check("case3 knob: the theme pool is emptied at its start this boot", g_pool_wipes == 1);
+    check("case3 knob: the SD card erase is asked for", g_card_asks == 1);
+    check("case3 knob: and each says so in the log",
+          has("installed apps erased") && has("stored themes go") && has("SD card is erased later this boot"));
 
     boot(RESET_ALL_INTENT_MAGIC);
     check("case4 serial names its door", has("serial RESET ALL was acked last boot"));
@@ -246,6 +275,8 @@ int main(void)
     boot(RESET_ALL_INTENT_MAGIC);
     g_parts[1].erase_fail = 0;
     check("case6 partial wipe reported", has("incomplete"));
+    check("case6 a wipe that did not complete leaves the apps, themes and card (it did not reseed)",
+          g_apps_erased == 2 && g_pool_wipes == 2 && g_card_asks == 2);
     check("case6 partial wipe: wifi still opens", g_wifi == ESP_OK);
 
     /* the re-mount after the erase meets NO_FREE_PAGES once: the boot-top mount is the
@@ -273,6 +304,7 @@ def build_and_run(net_c, work):
         lift(net_c, func("reset_intent_door", "static const char *"), "orb_net.c"),
         lift(net_c, func("reset_default_nvs_reinit"), "orb_net.c"),
         lift(net_c, func("net_factory_reset"), "orb_net.c"),
+        lift(net_c, func("reset_wipe_owned", "static void"), "orb_net.c"),
         lift(net_c, r"static esp_err_t s_reset_apply_rc;\nstatic SemaphoreHandle_t s_reset_apply_done;",
              "orb_net.c"),
         lift(net_c, func("reset_apply_task", "static void"), "orb_net.c"),
@@ -302,7 +334,8 @@ def main_order(main_c):
     b = body.find("orb_net_apply_pending_factory_reset()")
     c = body.find("orb_net_setup_boot()")
     d = body.find("orb_net_start()")
-    return i >= 0 and 0 <= a < b < c and b < d
+    e = body.find("orb_sdw_boot()")      # v1.9.16: the reset's card erase runs this same boot
+    return i >= 0 and 0 <= a < b < c and b < d and b < e
 
 
 def serial_door(net_c):
@@ -328,6 +361,11 @@ def run_texts(net_c, main_c):
 
 
 MUTANTS = [
+    ("reset-keeps-everything-it-was-given", "net", "        reset_wipe_owned();\n", "\n"),
+    ("reset-keeps-the-apps", "net", "    const esp_err_t ae = ap ? esp_partition_erase_range(ap, 0, ap->size) : ESP_ERR_NOT_FOUND;",
+     "    const esp_err_t ae = ESP_OK; (void)ap;"),
+    ("reset-keeps-the-themes", "net", "    orb_theme_wipe_pool_this_boot();\n", "\n"),
+    ("reset-keeps-the-card", "net", "    const esp_err_t se = orb_sdw_request(true);", "    const esp_err_t se = ESP_OK;"),
     ("no-reinit", "net", "    (void)reset_default_nvs_reinit();", "    /* F20 mutant */"),
     ("knob-writes-serial-word", "net",
      "s_reset_all_intent = RESET_KNOB_INTENT_MAGIC;", "s_reset_all_intent = RESET_ALL_INTENT_MAGIC;"),

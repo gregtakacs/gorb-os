@@ -51,7 +51,7 @@
 #include "orb_claim_words.h"     /* WL: LINK TO ACCOUNT's words */
 #include "orb_empty_core.h"      /* v1.9.8: what an orb with nothing to show says */
 #include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
-#include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates */
+#include "orb_studio.h"          /* O3: the link word the carousel's Link card wears */
 #include "orb_sd.h"
 #include "orb_app.h"
 #include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
@@ -183,7 +183,7 @@ struct menu_page_s {
      *  flag. enter() only places the cursor. */
     void (*open)(const orb_app_t *a);
     /** Where "<- back" lands, when the parent's row of interest moves: the
-     *  a service page returns to the top page's dynamic run at its own row,
+     *  a service page returns to the top page's row that names it,
      *  and an app's page to its row of APPS (go_back). Evaluated
      *  before leave(), so the page can still read its own state. */
     int  (*ordinal)(void);
@@ -804,7 +804,7 @@ static void label_top(int row, char *out, size_t outsz, bool *sel_hi)
  * go_back stays a name because the picker arms and the sentinel both speak it. */
 static void go_back(void)
 {
-    /* An app's own page came from APPS, not from the top page's service run, and
+    /* An app's own page came from APPS, not from the top page's service rows, and
      * lands on the app's row there (perm_row_of answers 0 for an app since gone). */
     if (s_pg == P(PG_APP) && s_app == &orb_app_themes_row && s_theme_of) {
         const orb_app_t *a = s_theme_of;       /* a Themes sub-menu: back to its app */
@@ -819,9 +819,9 @@ static void go_back(void)
     go_to(s_pg->back_to, s_pg->ordinal ? s_pg->ordinal() : s_pg->back_cur);
 }
 
-/* The sub-table's size, asked rather than spelled: the dispatcher needs it to
- * tell the OS rows from the dynamic run, and TOP_OS_N above is the same
- * sizeof from the other side. The agreement is one definition deep. */
+/* The top page's row count, exit not counted, asked rather than spelled: the
+ * dispatcher and the tests read it, and TOP_OS_N is the same top_os_n() from the
+ * other side. The agreement is one definition deep. */
 static int top_os_rows(void) { return TOP_OS_N; }
 
 static void label_app(int row, char *out, size_t outsz, bool *sel_hi)
@@ -2823,7 +2823,7 @@ static const void *app_preview(uint16_t *w, uint16_t *h, uint32_t *stamp)
  * licence, spelled for the cursor); the answer drawn is app_preview's, which
  * is reaped state only: the callback that paints the page never touches the
  * card, the same rule opt_label and opt_value live under. */
-/* ---- ABOUT's QR: the orb's own page, for a phone ---------------------------
+/* ---- the Phone card's QR: the orb's own page, for a phone (ABOUT's until v1.9.16) ----
  * Built with LVGL's qrcodegen into a PSRAM plane of one pixel per module and
  * drawn through the preview image, scaled up nearest. No lv_qrcode widget: it
  * would take its draw buffer from the LVGL pool, which has ~4 KB of headroom
@@ -4099,7 +4099,7 @@ static const char *page_title(void) { return s_pg->title ? s_pg->title() : "SETT
  * line sits where a fifth row lands, so on a page that fills the glass the two
  * were drawn over each other ("HSB: installed" beside "uninstall", Gold,
  * 2026-11-07); every page had that, an app's one page just reaches five rows
- * every time. ABOUT's QR takes the list's place and the line's, so it keeps five. */
+ * every time. The Phone card's QR takes the list's place and the line's, so it keeps five. */
 static int rows_on_glass(void)
 {
     return (s_ui.status[0] && !about_qr_on() && !link_qr_on()) ? ROW_MAX - 1 : ROW_MAX;

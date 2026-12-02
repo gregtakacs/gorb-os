@@ -11,6 +11,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "esp_err.h"
+
 /** The boot step: main.c calls it once, before display_init() and the jobs worker, network
  *  and USB start. With no stored request it costs one NVS read and returns. */
 void orb_sdw_boot(void);

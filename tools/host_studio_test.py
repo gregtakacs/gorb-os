@@ -2808,7 +2808,7 @@ def lint_checks(files):
        hdl.find("call(h, ORB_HTTPS_POST, P_REPORT") < hdl.find("orb_studio_core_holds_fold(&s_holds_dirty, true, paid);")
        < hdl.find("orb_https_free(h);") < hdl.rfind("wipe(&s_link, sizeof s_link);") and
        "const orb_studio_report_t rr = { .holds = &hd };" in hdl)
-    ck("R1b the dial runs on the studio task with the wake channel held, before the check-in",
+    ck("R1b the dial runs on the studio task with the wake channel held",
        re.search(r"if \(s_holds_push && now_us\(\) >= s_holds_push_at\) \{\s*orb_reach_hold\(ORB_REACH_BY_STUDIO\);"
                  r"[^\n]*\n\s*holds_push_dial\(\);\s*if \(!session_on\(\)\) orb_reach_release\(ORB_REACH_BY_STUDIO\);",
                  fns.get("studio_task", "x")) is not None)

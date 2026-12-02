@@ -2777,14 +2777,15 @@ static void studio_task(void *arg)
          * release above, so let the channel go here too (a release is idempotent) */
         orb_reach_release(ORB_REACH_BY_STUDIO);
         licence_restart_due();                       /* M1f: a session that moved a licence ended */
-        if (s_holds_push && now_us() >= s_holds_push_at) {
-            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: one TLS connection at a time */
-            holds_push_dial();
-            if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
-        }
         if (s_checkin_at && now_us() >= s_checkin_at) {
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in and its seed */
             checkin();
+            if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
+        }
+        /* R1b prep: after the check-in, which pays the same debt when it is due */
+        if (s_holds_push && now_us() >= s_holds_push_at) {
+            orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: one TLS connection at a time */
+            holds_push_dial();
             if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
         }
     }

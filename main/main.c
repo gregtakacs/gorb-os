@@ -281,6 +281,14 @@ void app_main(void)
 #if CONFIG_ORB_NET_ENABLE
     /* §66: one read decides the boot before anything expensive runs. */
     if (orb_net_setup_boot()) {
+#if CONFIG_ORB_SD_ENABLE
+        /* v1.9.16 bench round 2 (R11): a factory reset reboots into a setup boot (no network
+         * is left), and the card erase it asked for waited for the first normal boot after Wi-Fi
+         * setup: the reset's own boot showed only "erasing" and no bar. The erase runs here, on
+         * the boot that erases, with its bar on the overlay, before the setup screen; the same
+         * holds for an erase confirmed on the setup screen of a board that is still unset. */
+        orb_sdw_boot();
+#endif
         setup_boot();
         return;
     }

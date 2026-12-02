@@ -335,7 +335,11 @@ def main_order(main_c):
     c = body.find("orb_net_setup_boot()")
     d = body.find("orb_net_start()")
     e = body.find("orb_sdw_boot()")      # v1.9.16: the reset's card erase runs this same boot
-    return i >= 0 and 0 <= a < b < c and b < d and b < e
+    # v1.9.16 bench round 2 (R11): the setup branch a factory reset boots into erases the card
+    # too, before the setup screen, so the bar is on the boot that erases
+    m = re.search(r"if \(orb_net_setup_boot\(\)\) \{([\s\S]*?)setup_boot\(\);", body)
+    setup_erases = bool(m) and "orb_sdw_boot();" in m.group(1)
+    return i >= 0 and 0 <= a < b < c and b < d and b < e and setup_erases
 
 
 def serial_door(net_c):
@@ -369,6 +373,8 @@ MUTANTS = [
     ("no-reinit", "net", "    (void)reset_default_nvs_reinit();", "    /* F20 mutant */"),
     ("knob-writes-serial-word", "net",
      "s_reset_all_intent = RESET_KNOB_INTENT_MAGIC;", "s_reset_all_intent = RESET_ALL_INTENT_MAGIC;"),
+    ("setup-boot-defers-the-erase", "main", "        orb_sdw_boot();\n#endif\n        setup_boot();",
+     "#endif\n        setup_boot();"),
     ("apply-before-init", "main", "    esp_err_t ret = nvs_flash_init();",
      "    orb_net_apply_pending_factory_reset();\n    esp_err_t ret = nvs_flash_init();"),
 ]

@@ -103,7 +103,7 @@
   "orb.settings.wifi-setup-again": {"text": "Set up again"},
   "orb.settings.studio": {"text": "Orb Studio"},
   "orb.settings.check-now-label": {"text": "Check for updates now"},
-  "orb.settings.check-now-help": {"text": "The orb asks Orb Studio what is new. Firmware and apps ask you on the orb's glass before they install. Removing apps and themes is done here, on this page."},
+  "orb.settings.check-now-help": {"text": "The orb asks Orb Studio what is new. Nothing installs by itself: new firmware and apps are offered, and you choose when, with a press of the knob or your approval on Orb Studio. A firmware restart counts down first, and a turn of the knob stops it. Removing apps and themes is done here, on this page."},
   "orb.settings.check-now": {"text": "Check now"},
   "orb.settings.check-now-asking": {"text": "Asking Orb Studio. Look at the orb's glass."},
   "orb.settings.check-now-already": {"text": "Studio Mode is already on; the orb asks again at its next session."},

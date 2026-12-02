@@ -4693,13 +4693,19 @@ def main():
         check("words: %s mirrors %s byte for byte" % (_m, _k), bool(ck_),
               "" if ck_ else "%r != %r" % (_mir and _mir.group(1), _wtxt.get(_k, {}).get("text")))
     # wake 2b §2.4: the family's shape, and the face's charset rule for the whole file.
-    _reach_keys = sorted(k for k in _wtxt if k.startswith("orb.link.reach"))
-    check("words: the reach family is the file's five keys (reach-on keeps its key)",
-          _reach_keys == ["orb.link.reach-nocover", "orb.link.reach-now", "orb.link.reach-off",
-                          "orb.link.reach-on", "orb.link.reach-sleep"],
+    # v1.9.16: the reach family moved with the switch to the phone page, the site's words byte
+    # for byte (wake 2b §2.4), and the dial-only leave words went with the STUDIO MODE page.
+    _reach_keys = sorted(k for k in _wtxt if "reach-" in k and k.startswith(("orb.link.", "orb.settings.reach")))
+    check("words: the reach family is the page's four keys, and no dial copy is left",
+          _reach_keys == ["orb.settings.reach-nocover", "orb.settings.reach-now", "orb.settings.reach-off",
+                          "orb.settings.reach-sleep"]
+          and "orb.link.row-studio-leave" not in _wtxt and "orb.link.studio-leave-row" not in _wtxt,
           repr(_reach_keys))
-    check("words: reach-on's text is the reach-now sentence, as it is on the site",
-          _wtxt.get("orb.link.reach-on", {}).get("text") == _wtxt.get("orb.link.reach-now", {}).get("text"))
+    check("words: the four are the site's sentences",
+          [_wtxt[k]["text"] for k in ("orb.settings.reach-now", "orb.settings.reach-sleep",
+                                      "orb.settings.reach-off", "orb.settings.reach-nocover")] ==
+          ["reachable remotely: on - reachable now", "reachable remotely: on - asleep",
+           "reachable remotely: off", "reachable remotely: not covered by your plan"])
     _reach_txt = "".join(_wtxt[k]["text"] for k in _reach_keys)
     check("words: no em dash in any reach word (the face draws 0x20-0x7E, degree, bullet)",
           "—" not in _reach_txt)

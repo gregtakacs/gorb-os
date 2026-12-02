@@ -97,13 +97,38 @@ def main():
             "/api/v1/home", "/api/v1/name", "/api/v1/pages/open", "/api/v1/places",
             "/api/v1/reprov", "/api/v1/sd",
             "/api/v1/sd/bundle", "/api/v1/sd/preview", "/api/v1/sound", "/api/v1/status",
-            "/api/v1/units"]
+            "/api/v1/units",
+            # v1.9.16 (owner 2026-12-01): what left the dial's menu lives here now
+            "/api/v1/studio", "/api/v1/apps/perms"]
     for d in ("/manifest.webmanifest", "/icon.png"):
         check(d in page and '.uri = "%s"' % d in net, "the page's %s is not registered" % d)
     for d in want:
         check(d in doors, "the page no longer uses %s" % d)
     for d in doors:
         check('.uri = "%s"' % d in net, "the page calls %s, which orb_net.c does not register" % d)
+
+    # v1.9.16: the dial's STUDIO MODE switches and per-app permissions, moved here. Each writes
+    # its door with exactly the keys the firmware reads, and redraws from the orb's answer.
+    ds = js[js.index("function drawStudio(d)"):js.index("function loadStudio()")]
+    check('postJSON("/api/v1/studio", { checkin: i })' in ds and 'postJSON("/api/v1/studio", { reach: i })' in ds
+          and ds.count(".then(drawStudio,") == 2,
+          "the Orb Studio switches do not write POST /api/v1/studio's checkin and reach, or ignore the answer")
+    words = json.load(open(os.path.join(ROOT, "main", "net", "words.en.json"), encoding="utf-8"))
+    check(all('%s: W(%s)' % (k, json.dumps(words["orb.settings.reach-" + w]["text"])) in js
+              for k, w in (("now", "now"), ("asleep", "sleep"), ("off", "off"), ("nocover", "nocover"))),
+          "the reachable-remotely line does not name all four of the orb's states in the site's words")
+    check("loadStudio]" in js, "the Orb Studio switches are not loaded with the other settings")
+    dp = js[js.index("function drawPerms(app, box, d)"):js.index("function loadPerms(app, box)")]
+    check('"&cap=" + encodeURIComponent(c.cap) + "&on="' in dp and '{ method: "POST" }' in dp
+          and "if (c.declared)" in dp,
+          "an app's permission rows do not post apps/perms by cap, or offer a switch for an undeclared cap")
+    svc = open(os.path.join(ROOT, "main", "app", "orb_svc.c"), encoding="utf-8").read()
+    names = re.search(r'"power", "net", "sd_read", "themes", "sound", "location",\s*"ring", "press", "photos"', svc)
+    check(names is not None and all('%s: W(%s)' % (n, json.dumps(words["orb.settings.cap-" + n.replace("_", "-")]["text"])) in js
+                                    for n in ("power", "net", "sd_read", "themes", "sound", "location",
+                                              "ring", "press", "photos")),
+          "the page does not name every owner cap orb_svc.c answers")
+    check("return loadPerms(app, perms);" in js, "an app's panel does not load its permissions")
 
     # k2b-design §5: the pairing belongs to the address the page was opened at. The page
     # offers and probes the IP only: no .local literal, and no orb-<mac> name built anywhere.

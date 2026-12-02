@@ -442,6 +442,10 @@ var deviceRoutes = map[string][]string{
 	// and this button is the one place OM-R2's ask mode is reachable from a browser that
 	// is not the Studio page itself.
 	"/api/v1/studio/check": {http.MethodPost},
+	// v1.9.16 (owner 2026-12-01): the two Orb Studio switches the dial's STUDIO MODE page carried,
+	// the daily check-in and the Pro always-connected switch, on the orb's settings page now.
+	// Device settings: they start no session and deliver nothing.
+	"/api/v1/studio": {http.MethodGet, http.MethodPost},
 	// Recovery, not a reboot: arms D2's one-shot intent and comes back in its SoftAP with
 	// the stored credential intact. Allowlisted because the hub's Manage card has to be
 	// able to reach an orb it can no longer configure any other way — a wrong SSID or a
@@ -515,6 +519,10 @@ var deviceRoutes = map[string][]string{
 	// embed, leaving the sd/app and apps/install doors below as the one way an
 	// app reaches a card — the operator's copy, filed by the drop zone.
 	"/api/v1/apps/clear": {http.MethodPost},
+	// v1.9.16: an installed app's permissions (D19's ladder), off the dial onto the settings
+	// page. POST takes back or gives back a declared cap through the broker; the orb refuses
+	// a cap the app never declared.
+	"/api/v1/apps/perms": {http.MethodGet, http.MethodPost},
 	// One declared app setting, read or written through the device's own config gate
 	// (type, range, quota, the owner's revocation). A secret setting (§43) is the
 	// Orb tab's App keys: GET answers set or not, the header, the host and the last

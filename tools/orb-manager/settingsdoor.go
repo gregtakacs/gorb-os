@@ -469,6 +469,8 @@ var settingsRoutes = map[string][]string{
 	"/api/v1/sound/test":     {http.MethodPost},
 	"/api/v1/reboot":         {http.MethodPost},
 	"/api/v1/studio/check":   {http.MethodPost},
+	"/api/v1/studio":         {http.MethodGet, http.MethodPost}, // v1.9.16: the dial's STUDIO MODE switches
+	"/api/v1/apps/perms":     {http.MethodGet, http.MethodPost}, // v1.9.16: the dial's per-app permissions
 	"/api/v1/sd/bundle":      {http.MethodPost},
 	"/api/v1/sd/delete":      {http.MethodPost},
 	"/api/v1/apps/install":   {http.MethodPost},
@@ -521,6 +523,10 @@ var settingsRouteClass = map[string]string{
 	"POST /api/v1/apps/cfg":           "ORB_AUTH_SETTINGS",
 	"POST /api/v1/reboot":             "ORB_AUTH_SETTINGS",
 	"POST /api/v1/studio/check":       "ORB_AUTH_SETTINGS",
+	"GET /api/v1/studio":              "ORB_AUTH_READ",
+	"POST /api/v1/studio":             "ORB_AUTH_SETTINGS",
+	"GET /api/v1/apps/perms":          "ORB_AUTH_READ",
+	"POST /api/v1/apps/perms":         "ORB_AUTH_APPS",
 	"POST /api/v1/sd/bundle":          "ORB_AUTH_THEMES",
 	"POST /api/v1/sd/delete":          "ORB_AUTH_THEMES",
 	"POST /api/v1/apps/install":       "ORB_AUTH_APPS",

@@ -364,6 +364,15 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
       <button class="act" id="chk" type="button">{{orb.settings.check-now}}</button>
       <div class="msg" id="chkmsg"></div>
     </div>
+    <div class="row">
+      <div class="lab">{{orb.settings.studio-checkin}}<div class="help">{{orb.settings.studio-checkin-help}}</div></div>
+      <div class="ctl" id="stchk"></div>
+    </div>
+    <div class="row">
+      <div class="lab">{{orb.settings.studio-reach}}<div class="help" id="streachst"></div><div class="help">{{orb.settings.studio-reach-help}}</div></div>
+      <div class="ctl" id="streach"></div>
+      <div class="msg" id="stmsg2"></div>
+    </div>
   </div>
 </details>
 
@@ -1499,7 +1508,7 @@ function pairedRun() {
   // One at a time through the page's lane, as K2 asks; the tiles' source before the maps
   // (they are made from it), and the idle settings and the apps before the dial's order
   // sorts the panes (the theme panes want the apps' titles and the order).
-  var jobs = [loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle];
+  var jobs = [loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle, loadStudio];
   var chain = Promise.resolve();
   jobs.forEach(function (f) { chain = chain.then(function () { return f(); }, function (e) { fail(e); }); });
   return chain.then(null, fail).then(function () {   /* the last loader's refusal too: the view still opens */
@@ -2632,6 +2641,49 @@ function settingRow(app, s, value) {
   }
   return row;
 }
+// An app's permissions (v1.9.16, owner 2026-12-01: the dial's per-app Permissions sub-menu, here
+// instead). Declare-at-install is the grant (D19), so a switch approves nothing new: it takes back
+// what the app declared, or gives it back. A permission the app reached for without declaring is
+// shown, with no switch: the orb refused it, and the broker would refuse turning it on.
+var CAP_WORD = { power: W("orb.settings.cap-power"), net: W("orb.settings.cap-net"),
+                 sd_read: W("orb.settings.cap-sd-read"), themes: W("orb.settings.cap-themes"),
+                 sound: W("orb.settings.cap-sound"), location: W("orb.settings.cap-location"),
+                 ring: W("orb.settings.cap-ring"), press: W("orb.settings.cap-press"),
+                 photos: W("orb.settings.cap-photos") };
+function drawPerms(app, box, d) {
+  box.innerHTML = "";
+  var head = el("div", "row"), hl = el("div", "lab", W("orb.settings.app-perms"));
+  hl.appendChild(el("div", "help", W("orb.settings.app-perms-help")));
+  head.appendChild(hl);
+  box.appendChild(head);
+  var caps = d.caps || [];
+  if (!caps.length) { box.appendChild(el("div", "row sub", W("orb.settings.perms-none"))); return; }
+  caps.forEach(function (c) {
+    var row = el("div", "row"), lab = el("div", "lab", CAP_WORD[c.cap] || c.cap), msg = el("div", "msg");
+    if (c.refused) lab.appendChild(el("div", "help bad", c.declared ? W("orb.settings.perm-refused")
+                                                                     : W("orb.settings.perm-undeclared")));
+    row.appendChild(lab);
+    if (c.declared) {
+      var ctl = el("div", "ctl"), q = "/api/v1/apps/perms?id=" + encodeURIComponent(app.slug) +
+                                      "&cap=" + encodeURIComponent(c.cap) + "&on=";
+      ctl.appendChild(seg([W("orb.settings.off"), W("orb.settings.on")], c.allowed ? 1 : 0, function (i) {
+        saving(msg, call(q + i, { method: "POST" })).then(function (j) { drawPerms(app, box, j); },
+                                                          function () { loadPerms(app, box); });
+      }));
+      row.appendChild(ctl);
+    }
+    row.appendChild(msg);
+    box.appendChild(row);
+  });
+}
+function loadPerms(app, box) {
+  return call("/api/v1/apps/perms?id=" + encodeURIComponent(app.slug)).then(function (d) {
+    drawPerms(app, box, d);
+  }, function (e) {
+    box.innerHTML = "";
+    box.appendChild(el("div", "row bad", W("orb.settings.perms-unreadable", { why: e.message })));
+  });
+}
 function openApp(app, body) {
   body.innerHTML = "";
   body.appendChild(el("div", "row", W("orb.page.loading")));
@@ -2642,8 +2694,11 @@ function openApp(app, body) {
     if (!shown.length) body.appendChild(el("div", "row sub", W("orb.settings.cfg-none")));
     var vals = d.values || {};
     shown.forEach(function (s) { body.appendChild(settingRow(app, s, vals[s.id])); });
+    var perms = el("div");
+    body.appendChild(perms);
     if (app.failed) body.appendChild(clearRow(app));
     body.appendChild(uninstallRow(app));
+    return loadPerms(app, perms);
   }, function (e) {
     body.innerHTML = "";
     body.appendChild(el("div", "row bad", W("orb.settings.cfg-no-answer", { why: e.message })));
@@ -3239,6 +3294,25 @@ $("chk").onclick = function () {
                                                             : W("orb.settings.refused", { why: e.message }), true);
   });
 };
+
+// ---- the two Orb Studio switches (v1.9.16, owner 2026-12-01: they were the dial's STUDIO MODE
+// page's rows). The daily check for updates, and Orb Studio Pro's always-connected switch, whose
+// state line wears the same four words the dial's row wore (the site's, byte for byte), chosen by the
+// orb's own answer. Both write POST /api/v1/studio and redraw from what the orb says back.
+var REACH_WORD = { now: W("orb.settings.reach-now"), asleep: W("orb.settings.reach-sleep"),
+                   off: W("orb.settings.reach-off"), nocover: W("orb.settings.reach-nocover") };
+function drawStudio(d) {
+  var a = $("stchk"), b = $("streach");
+  a.innerHTML = ""; b.innerHTML = "";
+  a.appendChild(seg([W("orb.settings.off"), W("orb.settings.on")], d.checkin ? 1 : 0, function (i) {
+    saving($("stmsg2"), postJSON("/api/v1/studio", { checkin: i })).then(drawStudio, function () { loadStudio(); });
+  }));
+  b.appendChild(seg([W("orb.settings.off"), W("orb.settings.on")], d.reach_on ? 1 : 0, function (i) {
+    saving($("stmsg2"), postJSON("/api/v1/studio", { reach: i })).then(drawStudio, function () { loadStudio(); });
+  }));
+  $("streachst").textContent = REACH_WORD[d.reach] || "";
+}
+function loadStudio() { return call("/api/v1/studio").then(drawStudio); }
 
 // ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----
 // The card waits on the orb's glass and only its physical knob can confirm it; this page

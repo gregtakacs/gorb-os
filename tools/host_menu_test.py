@@ -3112,14 +3112,17 @@ int main(void)
     g_moved_flag = true;
     ck("the card comes up again, and answers its poll",
        menu_view_moved_gate(0, false, false) && s_moved_up);
-    ck("a turn puts the card away, and the poll it spent is the last one it owns",
-       !menu_view_moved_gate(1, false, false) && !s_moved_up && g_menu_exits == 2);
+    /* v1.9.16 bench round 2 (R3): the hand's poll is spent on the card alone. A false here
+     * handed the same turn to the carousel while the exit's switch to the clock was still
+     * unpainted; the stall healer rebooted the orb. */
+    ck("a turn puts the card away and spends its poll: the same turn moves nothing else",
+       menu_view_moved_gate(1, false, false) && !s_moved_up && g_menu_exits == 2);
     ck("a long press does the same, because the card asks nothing a hold answers",
        (g_moved_flag = true, s_armed = true, menu_view_moved_gate(0, false, false),
-        !menu_view_moved_gate(0, false, true) && !s_moved_up && g_menu_exits == 3));
+        menu_view_moved_gate(0, false, true) && !s_moved_up && g_menu_exits == 3));
     ck("and so does a press, which is the one the hint promises",
        (g_moved_flag = true, s_armed = true, menu_view_moved_gate(0, false, false),
-        !menu_view_moved_gate(0, true, false) && !s_moved_up && g_menu_exits == 4));
+        menu_view_moved_gate(0, true, false) && !s_moved_up && g_menu_exits == 4));
     ck("every one of them took the invite with it — a code nobody scanned is not a door",
        g_inv_cancels == 4 && !g_inv_live);
     g_moved_flag = true; g_moved_ip[0] = '\0';

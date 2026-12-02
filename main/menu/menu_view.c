@@ -2737,7 +2737,12 @@ bool menu_view_moved_gate(int32_t delta, bool press, bool lpress)
      * the owner is done reading it. Then the clock, and then the invite: a phone that
      * scanned the code has spent it, and a mint elsewhere on the LAN has replaced it,
      * and in both cases the code on the glass encodes a lie. */
-    if (delta != 0 || press || lpress) { moved_down("a hand on the knob"); return false; }
+    /* v1.9.16 bench round 2 (R3): the hand's poll is the card's, spent whole, as the pairing
+     * and reset cards spend theirs. Handing it back (false) let the SAME turn reach the
+     * carousel on the same poll, which opened from the clock while the card's exit was
+     * still switching the glass to it: the switch never painted and the stall healer
+     * rebooted the orb. One turn now does one thing: the card goes down. */
+    if (delta != 0 || press || lpress) { moved_down("a hand on the knob"); return true; }
     if (now >= s_moved_until)          { moved_down("its two minutes");    return false; }
     if (s_moved_invite && !orb_net_invite_glass_live()) {
         moved_down("its invite is spent");

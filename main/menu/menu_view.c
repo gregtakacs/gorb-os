@@ -1004,10 +1004,33 @@ static bool s_dev_restarting;  /* the last confirm wrote; the reboot job is comi
 static int  s_cfm_arm = -1;
 static bool s_cfm_done;        /* the second press fired: the row says what is happening   */
 static bool s_cfm_err;         /* the second press was refused: the row says so            */
+/* v1.9.16 bench (26): an arm lives CFM_ARM_US at most. A turn ends it at once without moving
+ * the cursor, and the arm and its end are logged, so the bench can read both. 5 s: long
+ * enough to read "press again" and press, short enough that a dial left armed is not one
+ * stray press away from a restart or an erase. */
+#define CFM_ARM_US (5LL * 1000000)
+static int64_t s_cfm_arm_us;
+
+static const char *cfm_name(int pg) { return pg == PG_ERASE ? "FACTORY RESET" : "RESTART"; }
+
+static void cfm_disarm(const char *why)
+{
+    if (s_cfm_arm < 0) return;
+    ESP_LOGI(TAG, "%s disarmed: %s", cfm_name(s_cfm_arm), why);
+    s_cfm_arm = -1;
+    repaint();
+}
+
+/* The arm's clock, from the router's poll (menu_view_service). */
+static void cfm_tick(int64_t now_us)
+{
+    if (s_cfm_arm >= 0 && now_us - s_cfm_arm_us >= CFM_ARM_US) cfm_disarm("no second press within 5 s");
+}
 
 static void dev_disarm(void)
 {
     s_dev_arm = -1;
+    if (s_cfm_arm >= 0) ESP_LOGI(TAG, "%s disarmed: left", cfm_name(s_cfm_arm));
     s_cfm_arm = -1;
 }
 
@@ -1087,7 +1110,9 @@ static bool cfm_press(int pg)
     }
     if (s_cfm_arm != pg) {                         /* the first press: ask */
         s_cfm_arm = pg;
+        s_cfm_arm_us = esp_timer_get_time();
         s_cfm_err = false;
+        ESP_LOGI(TAG, "%s armed: a second press within 5 s does it; a turn cancels", cfm_name(pg));
         repaint();
         return false;
     }
@@ -4193,6 +4218,9 @@ void menu_view_apply_input(int32_t delta, bool pressed)
     if (s_edit.on) { edit_input(delta, pressed); return; }
     if (pressed) { activate(); return; }
     if (delta == 0) return;
+    /* v1.9.16 bench (26): a turn while RESTART or FACTORY RESET is armed only disarms: the
+     * cursor stays on the row, so the turn cannot also walk onto "<- back". */
+    if (s_cfm_arm >= 0) { cfm_disarm("a turn"); return; }
 
     const int rows = page_rows();
     if (rows <= 0) return;
@@ -4305,6 +4333,7 @@ bool menu_view_opt_long(void)
 
 void menu_view_service(void)
 {
+    cfm_tick(esp_timer_get_time());              /* v1.9.16 bench (26): the arm's 5 s */
 #if CONFIG_ORB_USB_MSC
     /* A loan that fell through (no card, a refused alloc) returns the mode to
      * OFF without a reboot while the card may still be the painted page: the

@@ -1676,8 +1676,21 @@ int main(void)
     g_phys = true; menu_view_apply_input(0, true);
     ck("restart: the first physical press asks", s_cfm_arm == PG_RESTART && g_reboots == 0 &&
        !strcmp(rowline(0), "press again to restart"));
-    turn_down(1); turn_up(1);
-    ck("restart: a turn cancels the ask", s_cfm_arm == -1 && !strcmp(rowline(0), "restart the orb"));
+    turn_down(1);
+    ck("restart: a turn cancels the ask and the cursor stays on the row (bench 26)",
+       s_cfm_arm == -1 && s_cur == 0 && !strcmp(rowline(0), "restart the orb"));
+    menu_view_apply_input(0, true); turn_up(1);
+    ck("restart: a turn the other way (CW, at the top) cancels it too, cursor unmoved",
+       s_cfm_arm == -1 && s_cur == 0 && g_reboots == 0);
+    {   /* v1.9.16 bench (26): the arm runs out after 5 s with no second press. */
+        menu_view_apply_input(0, true);
+        cfm_tick(s_cfm_arm_us + CFM_ARM_US - 1);
+        ck("restart: the arm stands just under 5 s", s_cfm_arm == PG_RESTART);
+        cfm_tick(s_cfm_arm_us + CFM_ARM_US);
+        ck("restart: and is gone at 5 s, the row at rest", s_cfm_arm == -1 && !strcmp(rowline(0), "restart the orb"));
+        menu_view_apply_input(0, true);
+        ck("restart: so the next press only asks again", s_cfm_arm == PG_RESTART && g_reboots == 0);
+        turn_down(1); }
     menu_view_apply_input(0, true);
     g_phys = false; menu_view_apply_input(0, true);
     ck("restart: an injected second press disarms instead of restarting",
@@ -1712,6 +1725,12 @@ int main(void)
     g_phys = true; menu_view_apply_input(0, true);
     ck("erase: the first physical press asks", s_cfm_arm == PG_ERASE && g_local_resets == 0 &&
        !strcmp(rowline(0), "press again to erase"));
+    turn_down(1);
+    ck("erase: a turn disarms it without moving the cursor", s_cfm_arm == -1 && s_cur == 0 && g_local_resets == 0);
+    menu_view_apply_input(0, true);
+    cfm_tick(s_cfm_arm_us + CFM_ARM_US);
+    ck("erase: the arm runs out at 5 s", s_cfm_arm == -1 && g_local_resets == 0 && !strcmp(rowline(0), "erase this orb"));
+    menu_view_apply_input(0, true);
     menu_view_opt_long();
     ck("erase: a hold disarms on its way out", s_cfm_arm == -1 && g_local_resets == 0);
     s_armed = true; s_pg = &s_pages[PG_ERASE]; s_cur = 0; enter_erase();

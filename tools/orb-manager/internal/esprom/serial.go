@@ -3,6 +3,7 @@ package esprom
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -33,7 +34,7 @@ func OpenPort(name string) (*Port, error) {
 	return &Port{p: p, name: name}, nil
 }
 
-// portMode is the line every open asks for, with DTR and RTS both released.
+// portMode is the line every open asks for.
 //
 // go.bug.st/serial raises BOTH lines on open when InitialStatusBits is nil, and on
 // Windows it does that through the DCB, which usbser.sys turns into control-line
@@ -50,8 +51,20 @@ func portMode() *serial.Mode {
 		DataBits:          8,
 		Parity:            serial.NoParity,
 		StopBits:          serial.OneStopBit,
-		InitialStatusBits: &serial.ModemOutputBits{DTR: false, RTS: false},
+		InitialStatusBits: openBits(runtime.GOOS),
 	}
+}
+
+// openBits is the line state an open sets, by OS. Windows: both released, in the one
+// DCB write the open makes. Elsewhere nil, which leaves the lines to the kernel: Linux
+// and macOS raise DTR and RTS together in one control request at open (the bench's
+// WSL lead never reset on it), and a non-nil value there costs a TIOCMGET that a tty
+// without modem lines (a pty, some adapters) refuses, failing the open itself.
+func openBits(goos string) *serial.ModemOutputBits {
+	if goos == "windows" {
+		return &serial.ModemOutputBits{DTR: false, RTS: false}
+	}
+	return nil
 }
 
 func (pt *Port) Read(b []byte) (int, error) { return pt.p.Read(b) }

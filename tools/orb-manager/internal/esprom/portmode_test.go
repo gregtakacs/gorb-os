@@ -3,6 +3,7 @@ package esprom
 import (
 	"os"
 	"regexp"
+	"runtime"
 	"testing"
 )
 
@@ -11,18 +12,27 @@ import (
 // reset the S3 at every open: each "Change network over USB" press rebooted the orb
 // and the try's 2 s state poll boot-looped it. These pin the released lines.
 func TestPortModeReleasesBothLines(t *testing.T) {
+	w := openBits("windows")
+	if w == nil {
+		t.Fatal("on Windows the open leaves InitialStatusBits nil: go.bug.st/serial then raises DTR and RTS (a reset)")
+	}
+	if w.RTS {
+		t.Error("on Windows the open raises RTS: RTS up is the USB-Serial-JTAG reset line")
+	}
+	if w.DTR {
+		t.Error("on Windows the open raises DTR: a caller asserts DTR itself once the port is open")
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		if openBits(goos) != nil {
+			t.Errorf("%s: the open sets modem bits, which a tty without modem lines refuses (TIOCMGET)", goos)
+		}
+	}
 	m := portMode()
-	if m.InitialStatusBits == nil {
-		t.Fatal("portMode leaves InitialStatusBits nil: go.bug.st/serial then raises DTR and RTS on open (a reset on Windows)")
-	}
-	if m.InitialStatusBits.RTS {
-		t.Error("portMode raises RTS on open: RTS up is the USB-Serial-JTAG reset line")
-	}
-	if m.InitialStatusBits.DTR {
-		t.Error("portMode raises DTR on open: a caller asserts DTR itself once the port is open")
-	}
 	if m.BaudRate != romBaud || m.DataBits != 8 {
 		t.Errorf("portMode framing changed: %d baud, %d bits", m.BaudRate, m.DataBits)
+	}
+	if (m.InitialStatusBits == nil) != (openBits(runtime.GOOS) == nil) {
+		t.Error("portMode does not use openBits for this OS")
 	}
 }
 

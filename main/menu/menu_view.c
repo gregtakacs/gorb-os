@@ -2083,26 +2083,34 @@ static void label_about(int row, char *out, size_t outsz, bool *sel_hi)
     if (sel_hi) *sel_hi = false;
     switch (row) {
     case ABOUT_ROW_ADDR:
-        snprintf(out, outsz, "address  %s", orb_net_ip_str()[0] ? orb_net_ip_str() : "none (not on Wi-Fi)");
+        snprintf(out, outsz, "ADDRESS  %s", orb_net_ip_str()[0] ? orb_net_ip_str() : "NONE (not on Wi-Fi)");
         return;
     case 1:
-        snprintf(out, outsz, "firmware  %s", esp_app_get_description()->version);
+        snprintf(out, outsz, "FIRMWARE  %s", esp_app_get_description()->version);
         return;
     case 2:
-        snprintf(out, outsz, "card  %s",
-                 orb_sd_mounted() ? (orb_sd_card_id()[0] ? orb_sd_card_id() : "mounted")
-                                  : "none");
+        snprintf(out, outsz, "CARD  %s",
+                 orb_sd_mounted() ? (orb_sd_card_id()[0] ? orb_sd_card_id() : "MOUNTED")
+                                  : "NONE");
         return;
     case 3:
         {
             char zl[ORB_HOME_ZONE_MAX];
             orb_home_zone_label(zl, sizeof zl);
-            snprintf(out, outsz, "zone  %s", zl);
+            snprintf(out, outsz, "ZONE  %s", zl);
         }
         return;
     default:
-        if (row >= 4 && row < 4 + ABOUT_CREDITS_N) { snprintf(out, outsz, "%s", ABOUT_CREDITS[row - 4]); return; }
-        snprintf(out, outsz, "<- back");
+        if (row >= 4 && row < 4 + ABOUT_CREDITS_N) {
+            /* the field name in capitals (R12), the credit itself as its owners spell it */
+            snprintf(out, outsz, "%s", ABOUT_CREDITS[row - 4]);
+            const char *gap = strstr(out, "  ");
+            if (gap)
+                for (char *c = out; c < gap; c++)
+                    if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+            return;
+        }
+        snprintf(out, outsz, "<- BACK");
         return;
     }
 }
@@ -4154,6 +4162,28 @@ static void activate(void)
  * disagreeing about whether rows exist. */
 static int page_rows(void) { return s_armed && s_pg->rows ? s_pg->rows() : 0; }
 
+/* Owner ruling 2026-12-02 (v1.9.16 bench round 2, R12): everything in the dial menu is in
+ * capitals except supporting text in parentheses. One pass over the row as built, so no page
+ * can forget it: ASCII a-z outside ( ) go up, anything inside a parenthesis keeps its case.
+ * The cards forced over the menu are not menu pages and keep their own words: the moved
+ * card's row is an address, the share, pairing, reset and confirm cards speak sentences.
+ * ABOUT caps its field names itself and leaves the values (an address, the firmware stamp,
+ * the card's id, the zone, the credits) as the identifiers they are. */
+static bool page_keeps_case(const menu_page_t *pg)
+{
+    return pg == P(PG_MOVED) || pg == P(PG_SHARE) || pg == P(PG_PAIR) ||
+           pg == P(PG_RESET) || pg == P(PG_CONFIRM) || pg == P(PG_ABOUT);
+}
+static void menu_caps(char *s)
+{
+    int depth = 0;
+    for (; s && *s; s++) {
+        if (*s == '(') depth++;
+        else if (*s == ')' && depth > 0) depth--;
+        else if (depth == 0 && *s >= 'a' && *s <= 'z') *s = (char)(*s - 'a' + 'A');
+    }
+}
+
 static void row_text(int row, char *out, size_t outsz, bool *sel_hi)
 {
     out[0] = '\0';
@@ -4161,9 +4191,10 @@ static void row_text(int row, char *out, size_t outsz, bool *sel_hi)
     if (s_edit.on && s_edit.pg == s_pg && row == s_edit.row) {   /* the value being edited */
         s_edit.e.fmt(row, s_edit.e.v, out, outsz);
         if (sel_hi) *sel_hi = true;
-        return;
+    } else if (s_pg->label) {
+        s_pg->label(row, out, outsz, sel_hi);
     }
-    if (s_pg->label) s_pg->label(row, out, outsz, sel_hi);
+    if (!page_keeps_case(s_pg)) menu_caps(out);
 }
 
 static const char *page_title(void) { return s_pg->title ? s_pg->title() : "SETTINGS"; }

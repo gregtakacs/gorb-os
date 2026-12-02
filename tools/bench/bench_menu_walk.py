@@ -228,7 +228,7 @@ _, _, lab = show(tzpage, tcur, tcur); check("the current zone carries its mark",
 for row in (tcur + 1, tcur + 2, max(0, tcur - 1), 0):
     tcur, _, _ = show(tzpage, tcur, row)
 step_to(tzpage, tcur, 30); step_to(tzpage, 30, 45)
-tcur, _, lab = show(tzpage, 45, tz_last, "<- back"); press()
+tcur, _, lab = show(tzpage, 45, tz_last, "<- BACK"); press()
 r, land = nudge_open("MENU"); record("back", r)
 check("TZ back lands on the top page's TZ row", land == 1, "landed %d: %s" % (land, r[3]))
 cur = land
@@ -250,7 +250,7 @@ check("it opens ON the preset in force",
       "  *" in show(topage, tocur, tocur)[2], "cur=%d %s" % (tocur, r[3]))
 for row in (0, 1, 2, to_last):
     tocur, _, lab = show(toplevel := topage, tocur, row)
-    if row == to_last: check("the picker's last row is back", lab == "<- back", lab)
+    if row == to_last: check("the picker's last row is back", lab == "<- BACK", lab)
 tocur, _, lab = show(toplevel, tocur, 0, "1 min"); press()      # press the preset in force
 r, back_to = nudge_open("DISPLAY"); record("back", r)
 check("choosing a preset closes the picker onto the timeout row",
@@ -259,7 +259,7 @@ dcur, _, lab = show("DISPLAY", back_to, 1)
 check("the timeout row reads the same preset it did before", lab == to0, "%s vs %s" % (lab, to0))
 dcur, _, lab = show("DISPLAY", dcur, 0)
 check("the dim row reads the switch as it did before", lab == dim0, "%s vs %s" % (lab, dim0))
-dcur, _, _ = show("DISPLAY", dcur, d_last, "<- back"); press()
+dcur, _, _ = show("DISPLAY", dcur, d_last, "<- BACK"); press()
 r, land = nudge_open("MENU"); record("back", r)
 check("DISPLAY back lands on its own top row", land == 2, "landed %d" % land)
 cur = land
@@ -271,7 +271,7 @@ check("PERMISSIONS opens on its first app row", ppage == "PERMISSIONS" and pcur 
 for row in range(0, p_last):
     pcur, _, lab = show(ppage, pcur, row)
     if row == 0: check("an app row shows its declared count", "(" in lab and ")" in lab, lab)
-check("the permission list ends on back", "<- back" in show(ppage, pcur, p_last)[2], "")
+check("the permission list ends on back", "<- BACK" in show(ppage, pcur, p_last)[2], "")
 pcur, _, _ = show(ppage, pcur, 0); press()                 # -> that app's caps page
 r, ccur = nudge_open("PERMISSIONS"); record("open", r); cpage, c_last = r[0], r[2]
 check("the caps page header names its app and is not the list",
@@ -290,10 +290,10 @@ check("pressing an undeclared cap leaves it not declared and unmarked",
 # The * rides only on a denial the app caused by CALLING a cap it never
 # declared (orb_svc.c:169 sets denied_mask in the runtime gate, never from
 # an owner press). host_menu_test.py:687 pins the same label here.
-ccur, _, _ = show(cpage, ccur, c_last, "<- back"); press()        # leave the caps page
+ccur, _, _ = show(cpage, ccur, c_last, "<- BACK"); press()        # leave the caps page
 r, back_to = nudge_open("PERMISSIONS"); record("back", r)
 check("caps back parks on its own app row", back_to == 0, "landed %d" % back_to)
-pcur, _, lab = show("PERMISSIONS", back_to, p_last, "<- back"); press()
+pcur, _, lab = show("PERMISSIONS", back_to, p_last, "<- BACK"); press()
 r, land = nudge_open("MENU"); record("back", r)
 check("PERMISSIONS back lands on its own top row", land == 3, "landed %d" % land)
 check("the inert press left the top page's PERMISSIONS row unmarked",
@@ -331,7 +331,7 @@ http("/api/v1/screen?hold=1"); time.sleep(0.7)
 check("hold closes the open group, items or none",
       expect(r"menu: hold closes group", 4) is not None)
 acur = 1
-acur, _, _ = show(apage, acur, a_last, "<- back"); press()
+acur, _, _ = show(apage, acur, a_last, "<- BACK"); press()
 r, back_to = nudge_open("MENU"); record("back", r)
 check("the app page back lands on that app's own top row", back_to == app_row, "landed %d" % back_to)
 cur = back_to

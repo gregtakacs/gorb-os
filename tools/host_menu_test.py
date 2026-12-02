@@ -804,7 +804,7 @@ static void ck(const char *name, int ok) {
 }
 /* A ring, not one static buffer: with a single buffer, every rowline() call in
  * one expression overwrites the last, so a check like
- *   !strcmp(rowline(1), "2 min") && !strcmp(rowline(6), "1 hour")
+ *   !strcmp(rowline(1), "2 MIN") && !strcmp(rowline(6), "1 HOUR")
  * compares row 6 against both strings and can only pass by luck — and it passed
  * while the row it named was wrong. Sixteen slots is more than any single check
  * asks for; the count is not a tuning knob, going lower would reintroduce the
@@ -1407,8 +1407,8 @@ int main(void)
        !strcmp(rowline(8),"ABOUT") && !strcmp(rowline(9), "EXIT"));
     {   int leak = 0;
         for (int r = 0; r < page_rows(); r++)
-            if (strstr(rowline(r), "STUDIO") || strstr(rowline(r), "Studio") ||
-                strstr(rowline(r), "Link") || strstr(rowline(r), "of 8") ||
+            if (strstr(rowline(r), "STUDIO") || strstr(rowline(r), "STUDIO") ||
+                strstr(rowline(r), "LINK") || strstr(rowline(r), "OF 8") ||
                 strstr(rowline(r), "PAIRED")) leak = r + 1;
         ck("no STUDIO MODE row, no link row, no slot count, PAIRED renamed PAIRING", !leak); }
     g_menu_n = 0;
@@ -1419,10 +1419,20 @@ int main(void)
       s_pg = &s_pages[PG_UNITS];
       g_units = (orb_units_t){ ORB_UNIT_F, ORB_UNIT_KN, ORB_UNIT_NM, ORB_UNIT_12H, ORB_UNIT_MMHG };
       ck("UNITS lists temperature, speed, distance, time and pressure, then back",
-         page_rows() == 6 && !strcmp(rowline(0), "temperature:  \xC2\xB0" "F") &&
-         !strcmp(rowline(1), "speed:  kn") && !strcmp(rowline(2), "distance:  nm") &&
-         !strcmp(rowline(3), "time:  12-hour") && !strcmp(rowline(4), "pressure:  mmHg") &&
-         !strcmp(rowline(5), "<- back"));
+         page_rows() == 6 && !strcmp(rowline(0), "TEMPERATURE:  \xC2\xB0" "F") &&
+         !strcmp(rowline(1), "SPEED:  KN") && !strcmp(rowline(2), "DISTANCE:  NM") &&
+         !strcmp(rowline(3), "TIME:  12-HOUR") && !strcmp(rowline(4), "PRESSURE:  MMHG") &&
+         !strcmp(rowline(5), "<- BACK"));
+      {   /* owner ruling (bench round 2, R12): capitals everywhere but inside parentheses */
+          char cb[64];
+          strlcpy(cb, "dim when idle:  on (supporting Text) <- back", sizeof cb);
+          menu_caps(cb);
+          ck("the dial menu's capitals stop at a parenthesis and start again after it",
+             !strcmp(cb, "DIM WHEN IDLE:  ON (supporting Text) <- BACK"));
+          strlcpy(cb, "a (b (c) d) e", sizeof cb);
+          menu_caps(cb);
+          ck("and a nested parenthesis keeps its case to the outer close", !strcmp(cb, "A (b (c) d) E"));
+      }
       menu_edit_t e; memset(&e, 0, sizeof e);
       ck("a unit row edits through its own choices, wrapping",
          edit_units(0, &e) && e.r.min == 0 && e.r.max == 1 && e.r.wrap && e.v == ORB_UNIT_F &&
@@ -1472,8 +1482,8 @@ int main(void)
     ck("a press on a service row opens its page and arms the knob",
        s_pg == &s_pages[PG_APP] && s_cur == 0 && s_app == FAKE_SERVICE &&
        g_arms == 1 && page_rows() == 2 &&
-       !strcmp(rowline(0), "Restart as card reader  (armed)") &&
-       !strcmp(rowline(1), "<- back"));
+       !strcmp(rowline(0), "RESTART AS CARD READER  (armed)") &&
+       !strcmp(rowline(1), "<- BACK"));
     menu_view_apply_input(0, true);
     ck("the service answers the press through the same option hooks a face uses",
        g_activations == act0 + 1 && g_last_opt_sel == 0);
@@ -1577,8 +1587,8 @@ int main(void)
        s_pg == &s_pages[PG_DEV] && s_cur == 0);
     s_dev_arm = -1; s_dev_err = false; s_dev_restarting = false;
     ck("DEVELOPER is the mode row and back, off spelled as off",
-       page_rows() == 2 && !strcmp(rowline(0), "developer mode:  off") &&
-       !strcmp(rowline(1), "<- back"));
+       page_rows() == 2 && !strcmp(rowline(0), "DEVELOPER MODE:  OFF") &&
+       !strcmp(rowline(1), "<- BACK"));
     ck("the page names itself and the hint says push: change",
        !strcmp(title_dev(), "DEVELOPER") &&
        !strcmp(page_hint(), "rotate: choose   push: change"));
@@ -1586,16 +1596,16 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("an injected press does not arm the mode row",
        g_devmode_sets == 0 && s_dev_arm == -1 &&
-       !strcmp(rowline(0), "developer mode:  off"));
+       !strcmp(rowline(0), "DEVELOPER MODE:  OFF"));
     g_phys = true;                           /* the encoder's own press           */
     menu_view_apply_input(0, true);
     ck("the first physical press arms, and the ask names the way it would turn",
        s_dev_arm == 0 && g_devmode_sets == 0 &&
-       !strcmp(rowline(0), "press again to turn on (unsigned apps run; restarts)"));
+       !strcmp(rowline(0), "PRESS AGAIN TO TURN ON (unsigned apps run; restarts)"));
     turn_down(1); turn_up(1);                /* one detent each way               */
     ck("a turn disarms, and the row is the plain flag again",
        s_dev_arm == -1 && g_devmode_sets == 0 &&
-       !strcmp(rowline(0), "developer mode:  off"));
+       !strcmp(rowline(0), "DEVELOPER MODE:  OFF"));
     menu_view_apply_input(0, true);          /* arm                               */
     g_phys = false; menu_view_apply_input(0, true);
     ck("an injected press while armed disarms instead of confirming",
@@ -1607,22 +1617,22 @@ int main(void)
        g_devmode_sets == 1 && g_devmode_set_last == true && g_devmode == true);
     ck("an accepted write says restarting and queues the sanctioned reboot",
        g_reboots == 1 && !strcmp(g_reboot_why, "developer mode") &&
-       !strcmp(rowline(0), "restarting..."));
+       !strcmp(rowline(0), "RESTARTING..."));
     s_dev_restarting = false;                /* the reboot lands; this boot seals on */
     ck("the row reads the flag it just moved",
-       !strcmp(rowline(0), "developer mode:  on"));
+       !strcmp(rowline(0), "DEVELOPER MODE:  ON"));
     g_devmode_rc = ESP_FAIL; g_devmode_sets = 0;
     menu_view_apply_input(0, true);          /* arm on the on flag                */
     ck("armed on an on flag, the ask names turning off",
-       !strcmp(rowline(0), "press again to turn off (unsigned apps stop; restarts)"));
+       !strcmp(rowline(0), "PRESS AGAIN TO TURN OFF (unsigned apps stop; restarts)"));
     menu_view_apply_input(0, true);          /* confirm, refused by the store     */
     ck("a refused write shows its own words and changes nothing",
-       !strcmp(rowline(0), "could not save; nothing changed") && g_devmode == true &&
+       !strcmp(rowline(0), "COULD NOT SAVE; NOTHING CHANGED") && g_devmode == true &&
        g_reboots == 1 && s_dev_arm == -1);
     g_devmode_rc = ESP_OK;
     menu_view_apply_input(0, true);          /* the refusal is a moment, not a state */
     ck("the row arms fresh after a refusal",
-       !strcmp(rowline(0), "press again to turn off (unsigned apps stop; restarts)"));
+       !strcmp(rowline(0), "PRESS AGAIN TO TURN OFF (unsigned apps stop; restarts)"));
     menu_view_opt_long();                    /* a hold: unarm_arms, and the door out */
     ck("a long press disarms the developer row", s_dev_arm == -1);
     s_armed = true; s_pg = &s_pages[PG_DEV]; s_cur = 0; g_devmode_sets = 0;
@@ -1639,7 +1649,7 @@ int main(void)
     menu_view_apply_input(0, true);          /* re-open DEVELOPER                 */
     ck("and the row greets re-entry with the plain flag, not the ask it was left on",
        s_pg == &s_pages[PG_DEV] && s_cur == 0 && s_dev_arm == -1 &&
-       !strcmp(rowline(0), "developer mode:  on"));
+       !strcmp(rowline(0), "DEVELOPER MODE:  ON"));
     dev_disarm();
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0; s_busy = false;
     g_devmode = false; g_phys = true;
@@ -1667,18 +1677,18 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("the RESTART row opens its page on the door, at rest",
        s_pg == &s_pages[PG_RESTART] && s_cur == 0 && page_rows() == 2 &&
-       !strcmp(rowline(0), "restart the orb") && !strcmp(rowline(1), "<- back") &&
+       !strcmp(rowline(0), "RESTART THE ORB") && !strcmp(rowline(1), "<- BACK") &&
        !strcmp(page_title(), "RESTART") &&
        !strcmp(page_hint(), "push twice: the orb restarts   turn: cancel"));
     g_phys = false; menu_view_apply_input(0, true);
     ck("restart: an injected press does not arm", s_cfm_arm == -1 && g_reboots == 0 &&
-       !strcmp(rowline(0), "restart the orb"));
+       !strcmp(rowline(0), "RESTART THE ORB"));
     g_phys = true; menu_view_apply_input(0, true);
     ck("restart: the first physical press asks", s_cfm_arm == PG_RESTART && g_reboots == 0 &&
-       !strcmp(rowline(0), "press again to restart"));
+       !strcmp(rowline(0), "PRESS AGAIN TO RESTART"));
     turn_down(1);
     ck("restart: a turn cancels the ask and the cursor stays on the row (bench 26)",
-       s_cfm_arm == -1 && s_cur == 0 && !strcmp(rowline(0), "restart the orb"));
+       s_cfm_arm == -1 && s_cur == 0 && !strcmp(rowline(0), "RESTART THE ORB"));
     menu_view_apply_input(0, true); turn_up(1);
     ck("restart: a turn the other way (CW, at the top) cancels it too, cursor unmoved",
        s_cfm_arm == -1 && s_cur == 0 && g_reboots == 0);
@@ -1687,7 +1697,7 @@ int main(void)
         cfm_tick(s_cfm_arm_us + CFM_ARM_US - 1);
         ck("restart: the arm stands just under 5 s", s_cfm_arm == PG_RESTART);
         cfm_tick(s_cfm_arm_us + CFM_ARM_US);
-        ck("restart: and is gone at 5 s, the row at rest", s_cfm_arm == -1 && !strcmp(rowline(0), "restart the orb"));
+        ck("restart: and is gone at 5 s, the row at rest", s_cfm_arm == -1 && !strcmp(rowline(0), "RESTART THE ORB"));
         menu_view_apply_input(0, true);
         ck("restart: so the next press only asks again", s_cfm_arm == PG_RESTART && g_reboots == 0);
         turn_down(1); }
@@ -1699,18 +1709,18 @@ int main(void)
     menu_view_apply_input(0, true); menu_view_apply_input(0, true);
     ck("restart: two physical presses queue the owner's reboot and say so",
        g_reboots == 1 && !strcmp(g_reboot_why, "restart on the dial") &&
-       !strcmp(rowline(0), "restarting..."));
+       !strcmp(rowline(0), "RESTARTING..."));
     menu_view_apply_input(0, true);
     ck("restart: a press after that queues nothing more", g_reboots == 1);
     s_cur = 1; menu_view_apply_input(0, true);
     ck("back from RESTART lands on its own row", s_pg == &s_pages[PG_TOP] && s_cur == toprow("RESTART"));
     menu_view_apply_input(0, true);
     ck("re-entered, RESTART is at rest again", s_pg == &s_pages[PG_RESTART] &&
-       !strcmp(rowline(0), "restart the orb"));
+       !strcmp(rowline(0), "RESTART THE ORB"));
     g_reboot_rc = ESP_FAIL; g_reboots = 0;
     menu_view_apply_input(0, true); menu_view_apply_input(0, true);
     ck("restart: a reboot that cannot be armed says so and can be asked again",
-       g_reboots == 1 && !strcmp(rowline(0), "could not restart; try again") && s_cfm_arm == -1);
+       g_reboots == 1 && !strcmp(rowline(0), "COULD NOT RESTART; TRY AGAIN") && s_cfm_arm == -1);
     menu_view_apply_input(0, true);
     ck("restart: and the next press asks afresh", s_cfm_arm == PG_RESTART);
     g_reboot_rc = ESP_OK; dev_disarm();
@@ -1718,18 +1728,18 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("the FACTORY RESET row opens its page on the door, the card's words in its hint",
        s_pg == &s_pages[PG_ERASE] && s_cur == 0 && page_rows() == 2 &&
-       !strcmp(rowline(0), "erase this orb") && !strcmp(page_title(), "FACTORY RESET") &&
+       !strcmp(rowline(0), "ERASE THIS ORB") && !strcmp(page_title(), "FACTORY RESET") &&
        !strcmp(page_hint(), "Erases everything: Wi-Fi, settings, pairings, apps, themes and the card. Push twice to erase."));
     g_phys = false; menu_view_apply_input(0, true); menu_view_apply_input(0, true);
     ck("erase: injected presses neither arm nor erase", s_cfm_arm == -1 && g_local_resets == 0);
     g_phys = true; menu_view_apply_input(0, true);
     ck("erase: the first physical press asks", s_cfm_arm == PG_ERASE && g_local_resets == 0 &&
-       !strcmp(rowline(0), "press again to erase"));
+       !strcmp(rowline(0), "PRESS AGAIN TO ERASE"));
     turn_down(1);
     ck("erase: a turn disarms it without moving the cursor", s_cfm_arm == -1 && s_cur == 0 && g_local_resets == 0);
     menu_view_apply_input(0, true);
     cfm_tick(s_cfm_arm_us + CFM_ARM_US);
-    ck("erase: the arm runs out at 5 s", s_cfm_arm == -1 && g_local_resets == 0 && !strcmp(rowline(0), "erase this orb"));
+    ck("erase: the arm runs out at 5 s", s_cfm_arm == -1 && g_local_resets == 0 && !strcmp(rowline(0), "ERASE THIS ORB"));
     menu_view_apply_input(0, true);
     menu_view_opt_long();
     ck("erase: a hold disarms on its way out", s_cfm_arm == -1 && g_local_resets == 0);
@@ -1746,7 +1756,7 @@ int main(void)
            g_local_resets == 0 && s_cfm_arm == PG_ERASE); }
     menu_view_apply_input(0, true);
     ck("erase: two physical presses take the reset card's confirmed path, once",
-       g_local_resets == 1 && !strcmp(rowline(0), "erasing...") &&
+       g_local_resets == 1 && !strcmp(rowline(0), "ERASING...") &&
        !strcmp(page_hint(), "Erasing. The orb restarts as a new orb in a moment."));
     menu_view_apply_input(0, true); menu_view_apply_input(0, true);
     ck("erase: and nothing after it erases twice", g_local_resets == 1);
@@ -1762,11 +1772,11 @@ int main(void)
     menu_view_open_link();      /* v1.9.16: the carousel's Link card is the page's one door */
     ck("the carousel's Link card opens the page at the link row", s_armed && s_pg == &s_pages[PG_LINK] && s_cur == 0);
     ck("the page is the link, where it goes, the cable claim's words (BF §3), and back",
-       page_rows() == 4 && !strcmp(rowline(0), "press for a code") &&
-       !strcmp(rowline(1), "not linked - links to theorb.studio") && !strcmp(rowline(2), "not linked to a site") &&
-       !strcmp(rowline(3), "<- back"));
+       page_rows() == 4 && !strcmp(rowline(0), "PRESS FOR A CODE") &&
+       !strcmp(rowline(1), "NOT LINKED - LINKS TO THEORB.STUDIO") && !strcmp(rowline(2), "NOT LINKED TO A SITE") &&
+       !strcmp(rowline(3), "<- BACK"));
     snprintf(g_usb_said, sizeof g_usb_said, "USB setup: confirm on the card");
-    ck("the cable claim's row is the claim module's own words", !strcmp(rowline(2), "USB setup: confirm on the card"));
+    ck("the cable claim's row is the claim module's own words", !strcmp(rowline(2), "USB SETUP: CONFIRM ON THE CARD"));
     s_cur = 2; menu_view_apply_input(0, true);
     ck("a press on the cable claim's row does nothing", s_pg == &s_pages[PG_LINK] && g_lk_state == ORB_LINK_IDLE && g_lk_starts == 0);
     s_cur = 0;
@@ -1776,13 +1786,13 @@ int main(void)
     g_phys = false; menu_view_apply_input(0, true);
     ck("an injected press never starts a link", g_lk_state == ORB_LINK_IDLE && g_lk_starts == 0);
     g_phys = true; menu_view_apply_input(0, true);
-    ck("a hand starts one", g_lk_state == ORB_LINK_STARTING && g_lk_starts == 1 && !strcmp(rowline(0), "getting a code..."));
+    ck("a hand starts one", g_lk_state == ORB_LINK_STARTING && g_lk_starts == 1 && !strcmp(rowline(0), "GETTING A CODE..."));
     g_lk_state = ORB_LINK_SHOWING; s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
     ck("with the code up the QR takes the row's place", link_qr_on());
     ck("the code is the title, the hint says where", !strcmp(title_link(), "BCDF-GHJK") && !strcmp(page_hint(), ORB_LINK_W_HINT_CODE));
     s_link_qr_until = esp_timer_get_time() - 1;
     ck("after its two minutes the QR rests and the row names the code",
-       !link_qr_on() && !strcmp(rowline(0), "code BCDF-GHJK - turn to show it") && !strcmp(title_link(), ORB_LINK_W_PAGE));
+       !link_qr_on() && !strcmp(rowline(0), "CODE BCDF-GHJK - TURN TO SHOW IT") && !strcmp(title_link(), ORB_LINK_W_PAGE));
     s_link_qr_until = esp_timer_get_time() + LINK_QR_REST_US;
     s_cur = 1;
     ck("off its row the QR is down", !link_qr_on());
@@ -1811,7 +1821,7 @@ int main(void)
     ck("the order is the claim module's door, not the page's", g_lk_moves == 1);
     ck("a moved link shows the code, its QR, and where it is going",
        link_qr_on() && !strcmp(title_link(), "Moving to b.example") &&
-       !strcmp(rowline(0), "BCDF-GHJK - press to stop"));
+       !strcmp(rowline(0), "BCDF-GHJK - PRESS TO STOP"));
     const int stops_before = g_lk_stops;
     menu_view_apply_input(0, true);
     ck("the page's press stops a moved link as it stops a pressed one",
@@ -1830,8 +1840,8 @@ int main(void)
         int door = 0;
         s_pg = &s_pages[PG_TOP];
         for (int r = 0; r < page_rows(); r++)
-            if (!strcmp(rowline(r), "Link to account") || !strcmp(rowline(r), "Studio Mode") ||
-                !strcmp(rowline(r), "Leave Studio Mode")) door = r + 1;
+            if (!strcmp(rowline(r), "LINK TO ACCOUNT") || !strcmp(rowline(r), "STUDIO MODE") ||
+                !strcmp(rowline(r), "LEAVE STUDIO MODE")) door = r + 1;
         ck(k == 0 ? "BF37: unlinked, no top row is the link's door"
            : k == 1 ? "BF37: linked, no top row is Studio Mode's door"
            : k == 2 ? "BF37: a window on an unlinked orb, no door either"
@@ -1860,28 +1870,28 @@ int main(void)
        toprow("APPS") >= 0 && !strcmp(rowline(toprow("APPS")), "APPS"));
     s_pg = &s_pages[PG_APPS]; s_cur = 0;
     ck("nor the refused app's row of the list, chrome filtered",
-       !strcmp(rowline(0), "Clock  installed") && !strcmp(rowline(1), "HSB  installed"));
+       !strcmp(rowline(0), "CLOCK  INSTALLED") && !strcmp(rowline(1), "HSB  INSTALLED"));
     g_dmask[0] = 0;
     g_arms = 0;
     menu_view_apply_input(0, true);
     ck("an installed app's row opens its one page on the first row, knob armed",
        s_pg == &s_pages[PG_APP] && s_app == FAKE_APP && s_cur == 0 && g_arms == 1);
     ck("the page is its settings, a Themes row, its doors, then back: no Permissions row",
-       page_rows() == 6 && !strcmp(rowline(0), "diver  (on the dial)") &&
-       !strcmp(rowline(2), "Themes  (Scope)") &&
-       !strcmp(rowline(3), "uninstall") && !strcmp(rowline(4), "remove from card") &&
-       !strcmp(rowline(5), "<- back"));
+       page_rows() == 6 && !strcmp(rowline(0), "DIVER  (on the dial)") &&
+       !strcmp(rowline(2), "THEMES  (Scope)") &&
+       !strcmp(rowline(3), "UNINSTALL") && !strcmp(rowline(4), "REMOVE FROM CARD") &&
+       !strcmp(rowline(5), "<- BACK"));
     {   int perm = 0;
-        for (int r = 0; r < page_rows(); r++) if (strstr(rowline(r), "Permissions")) perm = r + 1;
+        for (int r = 0; r < page_rows(); r++) if (strstr(rowline(r), "PERMISSIONS")) perm = r + 1;
         ck("no row of an app's page names its permissions, declared or refused",
            (g_dmask[0] = 1u << CAP_THEMES, !perm && page_rows() == 6)); }
     g_dmask[0] = 0;
     g_th_active = NULL;
     ck("with none of its themes on the dial, the Themes row says how many",
-       !strcmp(rowline(2), "Themes  (3)"));
+       !strcmp(rowline(2), "THEMES  (3)"));
     g_th_n = 0;
     ck("an app with no theme on the card has no Themes row",
-       page_rows() == 5 && !strcmp(rowline(2), "uninstall"));
+       page_rows() == 5 && !strcmp(rowline(2), "UNINSTALL"));
     g_th_n = 3; g_th_active = "Scope";
     /* §61: the Themes row opens the carousel when it can, and the page stays under it. */
     s_cur = 2; g_ts_ok = true; g_ts_opens = 0;
@@ -1905,13 +1915,13 @@ int main(void)
      * Themes; a press posts the membership flip. */
     orb_rotation_set(true, 60, "");
     ck("with the rotation on, the page grows an In rotation row after Themes",
-       page_rows() == 7 && !strcmp(rowline(3), "In rotation  (no)") && !strcmp(rowline(4), "uninstall"));
+       page_rows() == 7 && !strcmp(rowline(3), "IN ROTATION  (no)") && !strcmp(rowline(4), "UNINSTALL"));
     s_cur = 3; g_posts = 0;
     menu_view_apply_input(0, true);
     ck("its press posts the flip into the rotation for this app",
        g_posts == 1 && g_posted_fn == job_rot_member && g_posted_pack == ((0 << 1) | 1));
     orb_rotation_set(false, 60, "");
-    ck("off, the row goes", page_rows() == 6 && !strcmp(rowline(3), "uninstall"));
+    ck("off, the row goes", page_rows() == 6 && !strcmp(rowline(3), "UNINSTALL"));
     s_cur = page_rows() - 1;
     menu_view_apply_input(0, true);
     ck("back from an app's page lands on its own row in APPS and disarms it",
@@ -1920,7 +1930,7 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("a second app's page is its own",
        s_app == FAKE_APP2 && page_rows() == 2 + 1 + 2 + 1 &&
-       !strcmp(rowline(2), "Themes  (Scope)") && !strcmp(rowline(3), "uninstall"));
+       !strcmp(rowline(2), "THEMES  (Scope)") && !strcmp(rowline(3), "UNINSTALL"));
     s_cur = page_rows() - 1;
     menu_view_apply_input(0, true);
     ck("and its back lands on its own row",
@@ -1963,8 +1973,8 @@ int main(void)
     snprintf(g_opt_label0, sizeof g_opt_label0, "diver"); snprintf(g_opt_val0, sizeof g_opt_val0, "on the dial");
     snprintf(g_opt_label1, sizeof g_opt_label1, "neon");   g_opt_val1[0] = '\0';
     ck("an app row reads the app's label and value",
-       !strcmp(rowline(0), "diver  (on the dial)"));
-    ck("a row with no value reads the label alone", !strcmp(rowline(1), "neon"));
+       !strcmp(rowline(0), "DIVER  (on the dial)"));
+    ck("a row with no value reads the label alone", !strcmp(rowline(1), "NEON"));
     /* §58: a note row opens the message box instead of pressing, the box holds the
      * knob, and press, turn and hold each close it without touching the page. */
     g_note_row = 1; s_cur = 1; g_activations = 0; s_armed = true; g_menu_exits = 0;
@@ -1983,7 +1993,7 @@ int main(void)
     ck("a hold closes it and stays in the menu",
        menu_view_opt_long() && s_note[0] == '\0' && s_armed && g_menu_exits == 0);
     g_note_row = -1; s_cur = 0;
-    ck("the app page ends with the shell's back row", !strcmp(rowline(2), "<- back"));
+    ck("the app page ends with the shell's back row", !strcmp(rowline(2), "<- BACK"));
     ck("the shell counts the app's rows plus its own back row", page_rows() == 3);
     ck("the header is the page's own title",
        (s_app->title && !strcmp(page_title(), s_app->title)));
@@ -2007,7 +2017,7 @@ int main(void)
        page_rows() == 3 && vis_to_row(5, 2) == -1 && row_hidden(5, 2)
        && row_hidden(5, 4) && !row_hidden(5, 1));
     ck("a shut header answers with the app's own summary",
-       !strcmp(rowline(1), "meadow  (1 of 3: meadow)"));
+       !strcmp(rowline(1), "MEADOW  (1 of 3: meadow)"));
     /* Entering the app through the real door opens its one group with the page
      * (owner, 2026-10-26): the list is on the glass at once, the cursor rests
      * on the header, and nothing about the shape was reached by hand. */
@@ -2018,7 +2028,7 @@ int main(void)
     ck("open, the page counts every row and the back",
        page_rows() == 6 && vis_to_row(5, 4) == 4 && !row_hidden(5, 4));
     ck("the open header still answers with the app's own summary, not the shell's state",
-       !strcmp(rowline(1), "meadow  (1 of 3: meadow)"));
+       !strcmp(rowline(1), "MEADOW  (1 of 3: meadow)"));
     /* The inert header: the press reaches the app at the header's own number —
      * vis_to_row(5,1)==1 — and the shell owns no answer that hides the list
      * behind a row that cannot bring it back. */
@@ -2160,7 +2170,7 @@ int main(void)
      * an app page that was never entered proves nothing about leaving one. */
     g_opt_n = 0; s_pg = &s_pages[PG_APP]; s_app = FAKE_SERVICE; s_cur = 0;
     ck("an app page whose app answers nothing still lets you out", page_rows() == 1);
-    ck("that one row is the back row", !strcmp(rowline(0), "<- back"));
+    ck("that one row is the back row", !strcmp(rowline(0), "<- BACK"));
     g_opt_n = 2;
     g_menu_n = 0; s_app = NULL;
 
@@ -2188,15 +2198,15 @@ int main(void)
     s_pg = &s_pages[PG_DISPLAY]; s_cur = 0; g_dim_on = true; g_dim_to = 600;
     g_lit = 80; g_dimlvl = 20;
     ck("display page is brightness, dim, dimmed to, timeout, rotate apps and back",
-       page_rows() == 6 && !strcmp(rowline(0), "brightness:  80 %") &&
-       !strcmp(rowline(1), "dim when idle:  on") && !strcmp(rowline(2), "dimmed to:  20 %") &&
-       !strcmp(rowline(3), "timeout:  10 min") && !strcmp(rowline(4), "rotate apps:  off") &&
-       !strcmp(rowline(5), "<- back"));
+       page_rows() == 6 && !strcmp(rowline(0), "BRIGHTNESS:  80 %") &&
+       !strcmp(rowline(1), "DIM WHEN IDLE:  ON") && !strcmp(rowline(2), "DIMMED TO:  20 %") &&
+       !strcmp(rowline(3), "TIMEOUT:  10 MIN") && !strcmp(rowline(4), "ROTATE APPS:  OFF") &&
+       !strcmp(rowline(5), "<- BACK"));
     ck("the dim row follows the switch off",
-       (g_dim_on = false, !strcmp(rowline(1), "dim when idle:  off")));
+       (g_dim_on = false, !strcmp(rowline(1), "DIM WHEN IDLE:  OFF")));
     g_dim_on = true;
     ck("a timeout no preset covers reads the truth, not the nearest preset",
-       (g_dim_to = 45, !strcmp(rowline(3), "timeout:  45 s")));
+       (g_dim_to = 45, !strcmp(rowline(3), "TIMEOUT:  45 S")));
     g_dim_to = 600;
     {   menu_edit_t e; memset(&e, 0, sizeof e);
         char t[48];
@@ -2229,7 +2239,7 @@ int main(void)
         s_pg = &s_pages[PG_DISPLAY];
         ck("saving a choice turns the rotation on at that interval and says so",
            rr.on && rr.every_s == 30 && g_publish_calls == 1 && !strcmp(g_pub_line, "rotate apps: every 30 s") &&
-           !strcmp(rowline(4), "rotate apps:  every 30 s"));
+           !strcmp(rowline(4), "ROTATE APPS:  EVERY 30 S"));
         int pk = (0 << 1) | 1;
         job_rot_member(&pk);
         ck("an app's In rotation press puts it in, by its own slug",
@@ -2290,7 +2300,7 @@ int main(void)
        !strcmp(page_hint(), "rotate: adjust   push: save   hold: cancel"));
     menu_view_apply_input(vup, false);
     ck("a slow turn up moves the value by one, and the row reads it",
-       s_edit.e.v == 11 && !strcmp(rowline(3), "timeout:  11 min"));
+       s_edit.e.v == 11 && !strcmp(rowline(3), "TIMEOUT:  11 MIN"));
     ck("a turn in the edit leaves the cursor where it is", s_cur == 3);
     menu_view_apply_input(-vup, false);
     menu_view_apply_input(-vup, false);
@@ -2302,7 +2312,7 @@ int main(void)
     g_tick_us = 500000;
     ck("a hold cancels the edit, and nothing is saved",
        menu_view_opt_long() && !s_edit.on && g_posts == 0);
-    ck("after a cancel the row reads the value in force", !strcmp(rowline(3), "timeout:  10 min"));
+    ck("after a cancel the row reads the value in force", !strcmp(rowline(3), "TIMEOUT:  10 MIN"));
     g_dim_to = 120;
     menu_view_apply_input(0, true);
     for (int k = 0; k < 4; k++) menu_view_apply_input(-vup, false);
@@ -2330,7 +2340,7 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("an app row the app edits enters the edit at its value", s_edit.on && s_edit.e.v == 40);
     menu_view_apply_input(vup, false);
-    ck("the app row reads the value being set", !strcmp(rowline(0), "Level  (41)"));
+    ck("the app row reads the value being set", !strcmp(rowline(0), "LEVEL  (41)"));
     menu_view_apply_input(0, true);
     ck("the press saves through opt_set, never opt_sel",
        !s_edit.on && g_opt_set_i == 0 && g_opt_set_v == 41 && g_activations == 0);
@@ -2383,24 +2393,24 @@ int main(void)
     ck("the APPS row opens the catalog on its first app",
        s_pg == &s_pages[PG_APPS] && s_cur == 0);
     ck("the catalog is every installed app, then back: no slot count, no rotation row (v1.9.16)",
-       page_rows() == 3 && !strcmp(rowline(0), "Clock  installed") &&
-       !strcmp(rowline(1), "HSB  installed") &&
-       !strcmp(rowline(2), "<- back"));
+       page_rows() == 3 && !strcmp(rowline(0), "CLOCK  INSTALLED") &&
+       !strcmp(rowline(1), "HSB  INSTALLED") &&
+       !strcmp(rowline(2), "<- BACK"));
     ck("an installed app reads installed — there is no off (§43.3)",
-       strstr(rowline(0), "off") == NULL && strstr(rowline(0), "enabled") == NULL);
-    ck("chrome keeps out of the catalog", strstr(rowline(0), "Menu") == NULL &&
-       strstr(rowline(1), "Menu") == NULL);
+       strstr(rowline(0), "OFF") == NULL && strstr(rowline(0), "ENABLED") == NULL);
+    ck("chrome keeps out of the catalog", strstr(rowline(0), "MENU") == NULL &&
+       strstr(rowline(1), "MENU") == NULL);
     g_current = FAKE_APP2;
     ck("the entry the glass is showing says so",
-       !strcmp(rowline(1), "HSB  on the dial"));
+       !strcmp(rowline(1), "HSB  ON THE DIAL"));
     g_current = NULL;
     g_fake_app.failed = true; g_fault_why = "two faults in a row";
     ck("a failed app shows its reason rather than a bare switch",
-       !strcmp(rowline(0), "Clock  failed: two faults in a row"));
+       !strcmp(rowline(0), "CLOCK  FAILED: TWO FAULTS IN A ROW"));
     g_fake_app.failed = false; g_fault_why = "";
     g_app_rows_n = 0;
     ck("no installed app is a back row, not an empty page",
-       page_rows() == 1 && !strcmp(rowline(0), "<- back"));
+       page_rows() == 1 && !strcmp(rowline(0), "<- BACK"));
     g_app_rows_n = 3;
     s_cur = page_rows() - 1; menu_view_apply_input(0, true);
     ck("the catalog's back row lands on its own top row",
@@ -2422,8 +2432,8 @@ int main(void)
     /* "show on the dial" is gone (owner, 2026-11-07): the app list and the carousel
      * open apps, and the door swapped the glass behind the router's back. */
     ck("a running app's doors are the two removals and back, nothing that opens it",
-       page_rows() == 3 && !strcmp(rowline(0), "uninstall") &&
-       !strcmp(rowline(1), "remove from card") && !strcmp(rowline(2), "<- back"));
+       page_rows() == 3 && !strcmp(rowline(0), "UNINSTALL") &&
+       !strcmp(rowline(1), "REMOVE FROM CARD") && !strcmp(rowline(2), "<- BACK"));
     ck("the app page's hint stays the one-line plain answer, clear of its last row",
        !strcmp(page_hint(), "rotate: choose   push: change"));
     g_act_calls = 0; s_cur = 0;
@@ -2434,8 +2444,8 @@ int main(void)
     /* §43.3: a faulted app leads with retry; the press is C2's fault clear. */
     g_fake_app.failed = true;
     ck("the faulted app's doors lead with retry, not a switch",
-       !strcmp(rowline(0), "retry") && !strcmp(rowline(1), "uninstall") &&
-       strstr(rowline(0), "switch") == NULL && strstr(rowline(1), "switch") == NULL);
+       !strcmp(rowline(0), "RETRY") && !strcmp(rowline(1), "UNINSTALL") &&
+       strstr(rowline(0), "SWITCH") == NULL && strstr(rowline(1), "SWITCH") == NULL);
     g_posts = 0; s_cur = 0; menu_view_apply_input(0, true);
     ck("the retry press posts the fault clear with the slot",
        g_posts == 1 && g_posted_fn == job_clear && g_posted_pack == ((0 << 2) | 1));
@@ -2461,7 +2471,7 @@ int main(void)
        g_posts == 0 && s_uninst_arm == 0 &&
        strstr(s_ui.status, "press uninstall again") != NULL);
     ck("the armed row says so on the glass",
-       !strcmp(rowline(1), "uninstall - press again"));
+       !strcmp(rowline(1), "UNINSTALL - PRESS AGAIN"));
     turn_up(1);
     ck("a detent ends the arm", s_uninst_arm == -1);
     ck("and takes the confirmation's line off the status row",
@@ -2503,7 +2513,7 @@ int main(void)
        g_posts == 0 && s_cardrm_arm == 0 && s_uninst_arm == -1 &&
        strstr(s_ui.status, "press again to erase the card copy") != NULL);
     ck("the armed card row says so on the glass",
-       !strcmp(rowline(2), "remove from card - press again"));
+       !strcmp(rowline(2), "REMOVE FROM CARD - PRESS AGAIN"));
     turn_up(1);
     ck("a detent ends the card arm too", s_cardrm_arm == -1);
     ck("and its line off the glass", s_ui.status[0] == '\0');
@@ -2549,15 +2559,15 @@ int main(void)
     enter_apps();
     { int zero = 0; job_scan(&zero); }
     ck("the uninstalled card file rides under the registry rows",
-       !strcmp(rowline(2), "Thermo  on the card") &&
-       !strcmp(rowline(3), "<- back"));
+       !strcmp(rowline(2), "THERMO  ON THE CARD") &&
+       !strcmp(rowline(3), "<- BACK"));
     s_cur = 2; g_posts = 0;
     menu_view_apply_input(0, true);
     ck("a card file's doors: install, remove from card, back",
        s_pg == &s_pages[PG_APPACT] && s_doormode == 1 && page_rows() == 3 &&
-       !strcmp(rowline(0), "install") &&
-       !strcmp(rowline(1), "remove from card") &&
-       !strcmp(rowline(2), "<- back"));
+       !strcmp(rowline(0), "INSTALL") &&
+       !strcmp(rowline(1), "REMOVE FROM CARD") &&
+       !strcmp(rowline(2), "<- BACK"));
     ck("a card file's title heads its doors page",
        !strcmp(page_title(), "Thermo APP"));
     g_install_rc = 0; g_install_calls = 0; g_en_calls = 0; g_posts = 0; g_publish_calls = 0;
@@ -2579,11 +2589,11 @@ int main(void)
     { int zz = 0; job_scan(&zz); }
     s_doormode = 1;
     ck("a file the walk refuses offers no install, only its erasure",
-       page_rows() == 2 && !strcmp(rowline(0), "remove from card") &&
-       !strcmp(rowline(1), "<- back"));
+       page_rows() == 2 && !strcmp(rowline(0), "REMOVE FROM CARD") &&
+       !strcmp(rowline(1), "<- BACK"));
     s_pg = &s_pages[PG_APPS];
     ck("the catalog says the refused file cannot install",
-       !strcmp(rowline(2), "thermo  cannot install"));
+       !strcmp(rowline(2), "THERMO  CANNOT INSTALL"));
     g_scan_n = 0;
     { int zz = 0; job_scan(&zz); }
     s_pg = &s_pages[PG_APPACT]; s_doormode = 0; s_door_slot = 0;
@@ -2612,7 +2622,7 @@ int main(void)
     menu_view_service();
     ck("an uninstall from its page follows the app to its card file's doors",
        s_pg == &s_pages[PG_APPACT] && s_doormode == 1 && s_card_sub == 0 && s_app == NULL &&
-       !strcmp(rowline(0), "install"));
+       !strcmp(rowline(0), "INSTALL"));
     g_fake_app2.installed = true; g_scan_n = 0; s_pend_slug[0] = '\0';
     { int zz = 0; job_scan(&zz); }
     s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = toprow("APPS"); menu_view_apply_input(0, true);
@@ -2631,20 +2641,20 @@ int main(void)
     ck("the hint says the page is read, not pressed",
        !strcmp(page_hint(), "rotate: read   push: nothing here"));
     ck("the facts are the address, the image, the card and the zone",
-       !strcmp(rowline(0), "address  192.168.2.32") &&
-       !strcmp(rowline(1), "firmware  abc1234") &&
-       !strcmp(rowline(2), "card  SDSC") &&
-       !strcmp(rowline(3), "zone  Europe/Bucharest") &&
-       !strcmp(rowline(9), "<- back"));
+       !strcmp(rowline(0), "ADDRESS  192.168.2.32") &&
+       !strcmp(rowline(1), "FIRMWARE  abc1234") &&
+       !strcmp(rowline(2), "CARD  SDSC") &&
+       !strcmp(rowline(3), "ZONE  Europe/Bucharest") &&
+       !strcmp(rowline(9), "<- BACK"));
     {   int cnt = 0;
-        for (int r = 0; r < page_rows(); r++) if (strstr(rowline(r), "of 8") || strstr(rowline(r), "installed")) cnt = r + 1;
+        for (int r = 0; r < page_rows(); r++) if (strstr(rowline(r), "OF 8") || strstr(rowline(r), "INSTALLED")) cnt = r + 1;
         ck("no row of ABOUT counts installed apps", !cnt); }
     ck("then the credits: OpenStreetMap and its licence's address, the tiles, the radar and the weather",
-       !strcmp(rowline(4), "maps  OpenStreetMap contributors") &&
+       !strcmp(rowline(4), "MAPS  OpenStreetMap contributors") &&
        !strcmp(rowline(5), "openstreetmap.org/copyright") &&
-       !strcmp(rowline(6), "tiles  OpenMapTiles, OpenFreeMap") &&
-       !strcmp(rowline(7), "radar  LibreWXR (CC BY 4.0)") &&
-       !strcmp(rowline(8), "weather  Open-Meteo (CC BY 4.0)"));
+       !strcmp(rowline(6), "TILES  OpenMapTiles, OpenFreeMap") &&
+       !strcmp(rowline(7), "RADAR  LibreWXR (CC BY 4.0)") &&
+       !strcmp(rowline(8), "WEATHER  Open-Meteo (CC BY 4.0)"));
     turn_down(1);
     ck("a turn walks the list, no QR anywhere on the page",
        s_cur == 1 && !about_qr_on() && strstr(page_hint(), "nothing here") != NULL);
@@ -2653,7 +2663,7 @@ int main(void)
        s_pg == &s_pages[PG_ABOUT] && s_cur == 1 && g_posts == 0);
     s_cur = 0; g_ip = "";
     ck("with no address there is no code to show, and the row says why",
-       !about_qr_on() && !strcmp(rowline(0), "address  none (not on Wi-Fi)")
+       !about_qr_on() && !strcmp(rowline(0), "ADDRESS  NONE (not on Wi-Fi)")
        && strstr(page_hint(), "nothing here") != NULL);
     g_ip = "192.168.2.32";
     /* k2b-3: what the code points at. It is the orb's IP now, not its mDNS name:
@@ -2696,7 +2706,7 @@ int main(void)
     ck("unarmed, no QR whatever the page was", !about_qr_on());
     s_armed = true; s_pg = &s_pages[PG_ABOUT];
     g_sd_mounted = 0;
-    ck("no card is stated, not left blank", !strcmp(rowline(2), "card  none"));
+    ck("no card is stated, not left blank", !strcmp(rowline(2), "CARD  NONE"));
     g_sd_mounted = 1;
     s_cur = page_rows() - 1; menu_view_apply_input(0, true);
     ck("ABOUT back lands on its own top row",
@@ -2714,9 +2724,9 @@ int main(void)
     ck("PAIRING counts one row per caller and the back row", page_rows() == 3);
     ck("the title is the row's own word", !strcmp(s_pages[PG_PAIRED].title(), "PAIRING"));
     ck("a caller row names itself, its kind, and its last use",
-       !strcmp(rowline(0), "Pixel 9  phone  used today") &&
-       !strcmp(rowline(1), "hub  manager  never used") &&
-       !strcmp(rowline(2), "<- back"));
+       !strcmp(rowline(0), "PIXEL 9  PHONE  USED TODAY") &&
+       !strcmp(rowline(1), "HUB  MANAGER  NEVER USED") &&
+       !strcmp(rowline(2), "<- BACK"));
     ck("the hint offers the door it will open",
        !strcmp(page_hint(), "rotate: choose   push: remove"));
     ck("the top page's PAIRING row opens the paired list",
@@ -2725,7 +2735,7 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("one press arms the row and says so on the row itself",
        s_paired_arm == 0 &&
-       !strcmp(rowline(0), "press again to remove Pixel 9") &&
+       !strcmp(rowline(0), "PRESS AGAIN TO REMOVE PIXEL 9") &&
        g_removes == 0);
     turn_down(1);
     ck("a detent ends the arm and its line",
@@ -2736,16 +2746,16 @@ int main(void)
     menu_view_apply_input(0, true);
     ck("a different caller under the same row number re-arms, and removes nobody",
        g_removes == 0 && s_paired_arm == 0 &&
-       !strcmp(rowline(0), "press again to remove hub"));
+       !strcmp(rowline(0), "PRESS AGAIN TO REMOVE HUB"));
     menu_view_apply_input(0, true);
     ck("the second press on the same row and name removes that caller",
        g_removes == 1 && g_removed == 0 && g_paired_n == 0 &&
        s_paired_arm == -1 &&
        strstr(s_ui.status, "\"hub\" removed") != NULL);
     ck("the list comes back read fresh — now the empty form",
-       page_rows() == 2 && !strcmp(rowline(0), "nobody is paired"));
+       page_rows() == 2 && !strcmp(rowline(0), "NOBODY IS PAIRED"));
     ck("an empty list is one inert row, not a blank page",
-       !strcmp(rowline(1), "<- back"));
+       !strcmp(rowline(1), "<- BACK"));
     ck("and it does not claim a door the empty page will not open",
        !strcmp(page_hint(), "rotate: read   push: nothing here"));
     menu_view_apply_input(0, true);
@@ -2756,16 +2766,16 @@ int main(void)
     paired_set(2, "a-very-long-caller-name-indeed", "manager", 0, "hub", "sdk", 0);
     s_pg = &s_pages[PG_PAIRED]; s_cur = 0;
     ck("a long name gives way but the row keeps its two other facts and its width",
-       strlen(rowline(0)) <= 40 && strstr(rowline(0), "manager") != NULL &&
-       strstr(rowline(0), "never used") != NULL);
+       strlen(rowline(0)) <= 40 && strstr(rowline(0), "MANAGER") != NULL &&
+       strstr(rowline(0), "NEVER USED") != NULL);
     paired_set(1, "hub", "manager", 12345u, "", "", 0);
     g_time_synced = false;
     ck("before the clock syncs the row blames the clock, not a number",
-       strstr(rowline(0), "used (no clock)") != NULL);
+       strstr(rowline(0), "USED (no clock)") != NULL);
     g_time_synced = true;
     ck("and once it has, the same stored second reads as the day it belongs to",
-       strstr(rowline(0), "used (no clock)") == NULL &&
-       strstr(rowline(0), "ago") != NULL);
+       strstr(rowline(0), "USED (no clock)") == NULL &&
+       strstr(rowline(0), "AGO") != NULL);
     /* The arm must not outlive the visit that made it. */
     s_cur = 0; menu_view_apply_input(0, true);
     ck("the arm stands ready until the page ends", s_paired_arm == 0);
@@ -3455,9 +3465,9 @@ int main(void)
         ck("one row per app, then settings, and no back row",
            page_rows() == 3 && s_pages[PG_GO].back_to == MENU_GO_NONE);
         char b[40]; bool hi;
-        row_text(0, b, sizeof b, &hi); const bool r0 = strcmp(b, "Clock") == 0;
+        row_text(0, b, sizeof b, &hi); const bool r0 = strcmp(b, "CLOCK") == 0;
         row_text(2, b, sizeof b, &hi);
-        ck("rows read the apps' titles, and the last is settings", r0 && strcmp(b, "settings") == 0);
+        ck("rows read the apps' titles, and the last is settings, in capitals (R12)", r0 && strcmp(b, "SETTINGS") == 0);
         menu_view_switcher(FAKE_APP, 1);
         ck("a turn's step moves the cursor off the app it came from", s_cur == 1);
         menu_view_switcher(FAKE_APP2, 5);

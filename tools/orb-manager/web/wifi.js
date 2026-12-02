@@ -16,6 +16,7 @@ let wfGen = 0;
 let wfTimer = null;        // the pending wake-up, when a watch is running
 let wfPass = "";           // one flow's password, kept out of the DOM after send
 let wfScanTimer = null;    // the scan poll, while the orb is still looking
+let wfScanTime = 0;        // when the running scan's first "still looking" came back
 let wfRoute = "net";       // which route the running flow took, for the MAC hunt
 let wfLastMac = "";        // the board the last paint drew
 
@@ -24,6 +25,7 @@ function wfStop() {
   wfPass = "";
   if (wfTimer) { clearTimeout(wfTimer); wfTimer = null; }
   if (wfScanTimer) { clearTimeout(wfScanTimer); wfScanTimer = null; }
+  wfScanTime = 0;
 }
 
 // wifiPassOk is the try's password rule, told before anything is sent
@@ -142,6 +144,14 @@ function wfDrawNets(nets) {
   else wfSay("");
 }
 
+// wifiScanStill reads the scan door's answer: true while the orb says it is still
+// looking. The orb's word is {"status":"scanning"} (h_wifi_scan in orb_net.c, the
+// phone page reads the same key); v1.9.16 read `state`, so the first answer of every
+// scan was taken as the list and drew "No networks found" (bench 6 and 7).
+function wifiScanStill(d) {
+  return !!(d && d.status === "scanning");
+}
+
 // wfScan runs the network route's look: the proxy's scan door, polled while the
 // orb says it is still looking, and a Rescan asking for a fresh one. A scan
 // during a try is the orb's 409, which is this panel's own busy sentence.
@@ -158,17 +168,19 @@ async function wfScan(gen, fresh) {
   if (gen !== wfGen) return;
   const refused = wfRefusal(c);
   if (refused) { wfSay(refused); return; }
-  if (c.d && c.d.state === "scanning") {
+  if (wifiScanStill(c.d)) {
     if (!wfScanTime) wfScanTime = Date.now();
     if (Date.now() - wfScanTime < wfScanMax) {
       wfScanTimer = setTimeout(() => wfScan(gen, false), wfScanEvery);
       return;
     }
+    wfScanTime = 0;
+    wfSay(W("hub.wifi.none"));          // still looking after 20 s: Rescan asks again
+    return;
   }
   wfScanTime = 0;
   wfDrawNets(c.d && c.d.networks);
 }
-let wfScanTime = 0;
 const wfScanEvery = 1500;          // while the orb says "scanning", ask again (wm-design §4.1)
 const wfScanMax = 20000;           // for at most this long
 const wfTryEvery = 2000;           // the try's outcome poll on the network route

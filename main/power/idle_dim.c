@@ -157,6 +157,14 @@ bool idle_dim_app_decide(uint32_t now_ms, uint32_t last_ms,
     return idle_dim_elapsed_decide(now_ms, last_ms, timeout_ms, enabled);
 }
 
+/* v1.9.16 bench (25): the level the panel shows. A DISPLAY edit's preview wins while it runs
+ * (brightness, or "dimmed to" shown on a lit glass), then the state's own level. */
+uint8_t idle_dim_level_pick(int preview, bool dimmed, uint8_t dim_pct, uint8_t user_pct)
+{
+    if (preview >= 0) return (uint8_t)(preview > 100 ? 100 : preview);
+    return dimmed ? dim_pct : user_pct;
+}
+
 bool idle_dim_level_apply_decide(bool want, bool dimmed, bool wrote)
 {
     /* What the task is allowed to believe about the panel after ONE attempt at
@@ -246,6 +254,8 @@ static volatile uint32_t s_timeout_ms;        /* timeout * 1000, pre-multiplied 
  * change to either asks the task to rewrite the panel now (s_relevel), not at the next dim. */
 static volatile uint32_t s_dim_pct = CONFIG_ORB_IDLE_DIM_PCT;
 static volatile bool     s_relevel;
+/* v1.9.16 bench (25): a DISPLAY edit's live level, -1 when none. Never persisted. */
+static volatile int32_t  s_preview = -1;
 
 /* The app voice (§4.2): the live hold flag, the far edge of the last timeout
  * request, and who asked. Every field is a single volatile word read by the
@@ -510,7 +520,8 @@ static void idle_task(void *arg)
          * the app's third voice around the elapsed test. */
         if (s_relevel) {                    /* a level changed: the panel shows it now */
             s_relevel = false;
-            if (!apply_level((uint8_t)(s_dimmed ? s_dim_pct : s_user_pct), "level set"))
+            if (!apply_level(idle_dim_level_pick((int)s_preview, s_dimmed, (uint8_t)s_dim_pct,
+                                                 (uint8_t)s_user_pct), s_preview >= 0 ? "preview" : "level set"))
                 s_relevel = true;           /* refused: the next tick tries again */
         }
         const bool want = idle_dim_app_decide(now, s_last_ms,
@@ -522,7 +533,7 @@ static void idle_task(void *arg)
              * how one refused transaction leaves a dark dial for ten minutes. See
              * idle_dim_level_apply_decide for the whole argument. */
             const bool wrote = apply_level(
-                (uint8_t)(want ? s_dim_pct : s_user_pct),
+                idle_dim_level_pick((int)s_preview, want, (uint8_t)s_dim_pct, (uint8_t)s_user_pct),
                 want ? "idle dim" : "touch, back to the user's level");
             if (wrote && want) {
                 s_dim_at_ms = now;            /* stamped only once the glass is
@@ -692,6 +703,16 @@ esp_err_t idle_dim_set_dim_level(uint8_t percent)
 }
 
 uint8_t idle_dim_dim_level(void) { return (uint8_t)s_dim_pct; }
+
+void idle_dim_preview(int percent)
+{
+    /* A preview is the owner at the knob: it counts as a touch (the glass stays lit while it
+     * runs) and the panel shows it at once; -1 ends it and the level in force comes back. */
+    s_preview = percent < 0 ? -1 : (percent > 100 ? 100 : percent);
+    s_last_ms = now_ms();
+    s_relevel = true;
+    if (s_idle_task) xTaskNotifyGive(s_idle_task);
+}
 
 /* ---- the DISPLAY menu's settings ------------------------------------------
  * Contract with menu_view.c: getters only read RAM (safe on the LVGL task,
@@ -874,6 +895,7 @@ uint32_t idle_dim_level_write_fail_count(void) { return 0; }
 void    idle_dim_set_user_level(uint8_t p)    { (void)p; }
 esp_err_t idle_dim_set_dim_level(uint8_t p)   { (void)p; return ESP_ERR_NOT_SUPPORTED; }
 uint8_t idle_dim_dim_level(void)              { return 0; }
+void    idle_dim_preview(int percent)         { (void)percent; }
 bool    idle_dim_dimmed(void)                 { return false; }
 /* The settings API answers too, rather than failing to link: the DISPLAY menu
  * is built whatever Kconfig says, and it reads these getters to paint its

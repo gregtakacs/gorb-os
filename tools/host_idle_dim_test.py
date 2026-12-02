@@ -838,8 +838,59 @@ def run_app(vectors, mutations=()):
     return out.returncode != 0
 
 
+# ---- v1.9.16 bench (25): the DISPLAY edit's live preview ------------------------
+# idle_dim_level_pick is lifted verbatim and driven; the task's two panel writes are linted to
+# go through it, so a preview the menu sends is what the glass shows, and -1 gives the level
+# in force back (the dimmed one in the dark, the lit one awake).
+PREVIEW_MUTATIONS = [
+    ("the preview is ignored", "    if (preview >= 0) return", "    if (0) return"),
+    ("the preview is ignored in the dark", "    if (preview >= 0) return", "    if (preview >= 0 && !dimmed) return"),
+    ("the dark shows the lit level", "    return dimmed ? dim_pct : user_pct;", "    return user_pct;"),
+    ("an over-100 preview is passed on", "(uint8_t)(preview > 100 ? 100 : preview)", "(uint8_t)preview"),
+]
+
+
+def run_preview(mutations=()):
+    text = open(SRC).read()
+    m = re.search(r"^uint8_t idle_dim_level_pick\(int preview, bool dimmed, uint8_t dim_pct, uint8_t user_pct\)\n\{[\s\S]*?\n\}", text, re.M)
+    if not m:
+        raise SystemExit("idle_dim_level_pick not found in %s" % SRC)
+    fn = m.group(0)
+    for _name, old, new in mutations:
+        if old not in fn:
+            raise SystemExit("preview mutant anchor moved: %s" % _name)
+        fn = fn.replace(old, new)
+    d = tempfile.mkdtemp(prefix="orb_preview_")
+    cf, bf = os.path.join(d, "t.c"), os.path.join(d, "t")
+    cases = [(-1, 0, 20, 80, 80), (-1, 1, 20, 80, 20), (55, 0, 20, 80, 55), (55, 1, 20, 80, 55),
+             (0, 0, 20, 80, 0), (100, 1, 0, 5, 100), (250, 0, 20, 80, 100), (-1, 1, 0, 80, 0)]
+    body = "".join("    fails += idle_dim_level_pick(%d, %d, %d, %d) != %d;\n" % c for c in cases)
+    open(cf, "w").write("#include <stdbool.h>\n#include <stdint.h>\n" + fn +
+                        "\nint main(void) {\n    int fails = 0;\n" + body + "    return fails;\n}\n")
+    cc = subprocess.run(["gcc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-o", bf, cf],
+                        capture_output=True, text=True)
+    if cc.returncode:
+        raise SystemExit("host build failed:" + NL + cc.stderr)
+    return subprocess.run([bf]).returncode != 0
+
+
+def lint_preview_writes():
+    text = open(SRC).read()
+    task = text[text.index("static void idle_task(void *arg)"):]
+    task = task[:re.search(r"^\}", task, re.M).end()]
+    picks = task.count("idle_dim_level_pick((int)s_preview")
+    pv = text[text.index("void idle_dim_preview(int percent)\n{"):]
+    pv = pv[:pv.index("\n}") + 2]
+    return picks == 2 and "s_relevel = true" in pv and "s_last_ms = now_ms()" in pv and "settings_persist" not in pv
+
+
 def main():
     if "--mutations" in sys.argv:
+        for mut in PREVIEW_MUTATIONS:
+            if run_preview(mutations=[mut]):
+                print("ok    preview mutant caught: %s" % mut[0][:50])
+            else:
+                ok(False, "preview mutant SURVIVED: %s" % mut[0][:50])
         survivors = 0
         for mut in MUTATIONS:
             try:
@@ -945,6 +996,10 @@ def main():
         ok(not bad, "every level-commit vector came out as expected "
                     "(%d cases: a refused write never moves the flag)"
                     % len(LEVEL_VECTORS))
+        ok(not run_preview(), "the panel shows a DISPLAY edit's preview while it runs, and the "
+                              "level in force once it ends (8 cases)")
+        ok(lint_preview_writes(), "both of idle_task's panel writes pick the level through the "
+                                  "preview, and a preview counts as a touch and saves nothing")
         ok(lint_task_commits(),
            "idle_task commits the dimmed state only through "
            "idle_dim_level_apply_decide, and only after apply_level answers")

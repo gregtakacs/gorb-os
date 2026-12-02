@@ -93,6 +93,15 @@ void idle_dim_set_user_level(uint8_t percent);
 esp_err_t idle_dim_set_dim_level(uint8_t percent);
 uint8_t   idle_dim_dim_level(void);
 
+/** v1.9.16 bench (25): show `percent` on the glass now, without saving it — the DISPLAY page's
+ *  brightness and "dimmed to" while the knob turns them. Counts as a touch. -1 ends the preview
+ *  and the level in force comes back. Safe from any task (RAM words and a notify). */
+void idle_dim_preview(int percent);
+
+/** The level the panel shows: the preview while one runs (>= 0), else the dimmed or the lit
+ *  level. Pure, host-tested. */
+uint8_t idle_dim_level_pick(int preview, bool dimmed, uint8_t dim_pct, uint8_t user_pct);
+
 /* ---- the runtime settings, behind the DISPLAY menu ------------------------
  * The Kconfig values are the boot defaults, not the shipped behaviour: the
  * owner turns the feature off or picks a different timeout on the dial, the

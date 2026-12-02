@@ -168,6 +168,12 @@ typedef struct {
     int32_t      v;
     void (*fmt)(int row, int32_t v, char *out, size_t outsz);
     void (*commit)(int row, int32_t v);
+    /* v1.9.16 bench (25): optional. preview shows `v` live as the knob turns it (and once on
+     * entry); restore puts back what is in force when the edit is cancelled or left. A save
+     * ends the preview through its own commit (the save's job), so the glass never flicks
+     * back to the old level between the press and the write. */
+    void (*preview)(int row, int32_t v);
+    void (*restore)(int row);
 } menu_edit_t;
 
 typedef struct menu_page_s menu_page_t;
@@ -518,6 +524,7 @@ static void job_dim_lit(void *arg)
     const int pct = *(const int *)arg;
     ui_t out; memset(&out, 0, sizeof out);
     idle_dim_set_user_level((uint8_t)pct);
+    idle_dim_preview(-1);                   /* the saved level is the one in force now */
     snprintf(out.status, sizeof(out.status), "brightness: %u %%", (unsigned)idle_dim_user_level());
     worker_publish(&out);
 }
@@ -527,6 +534,7 @@ static void job_dim_lvl(void *arg)
     const int pct = *(const int *)arg;
     ui_t out; memset(&out, 0, sizeof out);
     const esp_err_t er = idle_dim_set_dim_level((uint8_t)pct);
+    idle_dim_preview(-1);                   /* the dim level is saved: the lit glass comes back */
     snprintf(out.status, sizeof(out.status), "dimmed to: %u %%%s", (unsigned)idle_dim_dim_level(),
              (er == ESP_OK) ? "" : " (until reboot, nvs refused)");
     worker_publish(&out);
@@ -3937,7 +3945,16 @@ static struct {
     knob_speed_t sp;
 } s_edit;
 
-static void edit_end(void) { s_edit.on = false; }
+/* Leaving an edit without its press (a hold, the page moving, the menu closing) puts the
+ * preview back: what was in force is what the glass shows again. */
+static void edit_end(void)
+{
+    if (s_edit.on && s_edit.e.restore) {
+        s_edit.e.restore(s_edit.row);
+        ESP_LOGI(TAG, "edit %s row %d left unsaved: the level in force is back", page_title(), s_edit.row);
+    }
+    s_edit.on = false;
+}
 
 static bool edit_begin(int row)
 {
@@ -3951,6 +3968,7 @@ static bool edit_begin(int row)
     s_edit.pg = s_pg;
     s_edit.e = e;
     knob_speed_reset(&s_edit.sp);
+    if (s_edit.e.preview) s_edit.e.preview(row, s_edit.e.v);   /* "dimmed to" shows itself at once */
     repaint();
     return true;
 }
@@ -3963,7 +3981,7 @@ static void edit_input(int32_t delta, bool pressed)
         s_edit.e.commit(s_edit.row, s_edit.e.v);
         s_edit.e.fmt(s_edit.row, s_edit.e.v, row, sizeof row);
         ESP_LOGI(TAG, "edit %s row %d saved: %s", page_title(), s_edit.row, row);
-        edit_end();
+        s_edit.on = false;                  /* saved: the commit's job ends any preview */
         repaint();
         return;
     }
@@ -3972,6 +3990,7 @@ static void edit_input(int32_t delta, bool pressed)
     const int32_t step = knob_speed_step(&s_edit.sp, n, esp_timer_get_time(), s_edit.e.r.step_max);
     /* Up the value is up the list (knob.h): col_step is the sense for "more". */
     s_edit.e.v = knob_edit_move(s_edit.e.v, knob_col_step(delta) * n, step, &s_edit.e.r);
+    if (s_edit.e.preview) s_edit.e.preview(s_edit.row, s_edit.e.v);
     repaint();
 }
 
@@ -4040,6 +4059,18 @@ static bool edit_units(int row, menu_edit_t *e)
     return true;
 }
 
+/* v1.9.16 bench (25): the two levels act on the glass while the knob turns them. Brightness
+ * shows itself; "dimmed to" shows the dim level on the lit glass, so the owner sees what idle
+ * will look like. The save's job writes the level and then ends the preview. */
+static void preview_display(int row, int32_t v)
+{
+    if (row == DISP_LIT || row == DISP_DIMTO) idle_dim_preview((int)v);
+}
+static void restore_display(int row)
+{
+    if (row == DISP_LIT || row == DISP_DIMTO) idle_dim_preview(-1);
+}
+
 static bool edit_display(int row, menu_edit_t *e)
 {
     if (row == DISP_LIT) {
@@ -4060,6 +4091,10 @@ static bool edit_display(int row, menu_edit_t *e)
     }
     e->fmt = fmt_display;
     e->commit = commit_display;
+    if (row == DISP_LIT || row == DISP_DIMTO) {
+        e->preview = preview_display;
+        e->restore = restore_display;
+    }
     return true;
 }
 

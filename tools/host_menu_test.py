@@ -612,6 +612,9 @@ static uint32_t idle_dim_timeout_s(void)  { return g_dim_to; }
 static uint8_t  g_lit = 80, g_dimlvl = 20;
 static uint8_t  idle_dim_user_level(void) { return g_lit; }
 static uint8_t  idle_dim_dim_level(void)  { return g_dimlvl; }
+/* v1.9.16 bench (25): the DISPLAY edit's live level, recorded: how many, and the last one. */
+static int      g_prev_calls, g_prev_last = -2;
+static void     idle_dim_preview(int p)   { g_prev_calls++; g_prev_last = p; }
 
 /* K1-4 DEVELOPER: the page reads the sigstore's flag, writes it only through the
  * setter, gates on the router's raw-press latch, and queues the restart through the
@@ -2221,6 +2224,40 @@ int main(void)
         ck("choosing off turns it off and keeps the interval", !rr.on && rr.every_s == 30);
         s_pg = &s_pages[PG_TOP]; }
 
+    /* ---- v1.9.16 bench (25): brightness and "dimmed to" act on the glass while turned ----
+     * Entering the edit shows the level, each turn shows the new one, a hold (or leaving the
+     * page) puts the level in force back, and a save leaves the preview to its job (which ends
+     * it after the write, so the glass never flicks back between the press and the save). */
+    {
+        const int32_t up = knob_col_step(1) == 1 ? 1 : -1;
+        s_pg = &s_pages[PG_DISPLAY]; s_cur = 2; g_lit = 80; g_dimlvl = 20; g_posts = 0; s_busy = false;
+        g_tick_us = 500000; g_prev_calls = 0; g_prev_last = -2;
+        menu_view_apply_input(0, true);
+        ck("entering \"dimmed to\" shows the dim level on the glass at once",
+           s_edit.on && g_prev_calls == 1 && g_prev_last == 20);
+        menu_view_apply_input(up, false);
+        ck("a turn shows the new level live", g_prev_calls == 2 && g_prev_last == 21 && g_posts == 0);
+        menu_view_opt_long();
+        ck("a hold cancels: nothing saved and the level in force comes back",
+           !s_edit.on && g_posts == 0 && g_prev_last == -1);
+        s_cur = 0; g_prev_calls = 0;
+        menu_view_apply_input(0, true);
+        menu_view_apply_input(-up, false);
+        ck("brightness previews too", g_prev_calls == 2 && g_prev_last == 79);
+        menu_view_apply_input(0, true);
+        ck("a save posts the lit-level job and leaves the preview for it to end",
+           !s_edit.on && g_posts == 1 && g_posted_fn == job_dim_lit && g_posted_pack == 79 && g_prev_last == 79);
+        s_cur = 3; g_prev_calls = 0; g_posts = 0;
+        menu_view_apply_input(0, true);
+        menu_view_apply_input(up, false);
+        menu_view_opt_long();
+        ck("the timeout row previews nothing (it has no level)", g_prev_calls == 0);
+        s_cur = 2; g_prev_calls = 0;
+        menu_view_apply_input(0, true);
+        s_pg = &s_pages[PG_TOP]; edit_end();
+        ck("leaving the page mid-edit puts the level back", g_prev_last == -1);
+        s_pg = &s_pages[PG_TOP]; s_cur = 0; g_posts = 0;
+    }
     /* ---- docs/knob-edit-plan.md: the knob edit mode ----
      * The value's sense is the knob layer's: "more" is the column step's +1, the
      * same physical turn as "up" (knob.h), derived here and never assumed. The
@@ -4377,6 +4414,12 @@ def main():
     check("top_os_n() lifts verbatim with the s_top block",
           any("static int top_os_n(void)" in f for f in _f2))
 
+    # v1.9.16 bench (25): the save's job ends the DISPLAY preview, after it writes the level.
+    for job, setter in (("job_dim_lit", "idle_dim_set_user_level("), ("job_dim_lvl", "idle_dim_set_dim_level(")):
+        m = re.search(r"static void %s\(void \*arg\)\n\{[\s\S]*?\n\}" % job, menu_src)
+        body = m.group(0) if m else ""
+        check("%s ends the live preview after it writes the level" % job,
+              setter in body and "idle_dim_preview(-1)" in body and body.index(setter) < body.index("idle_dim_preview(-1)"))
     bad = threading_lint(menu_src)
     check("no blocking card call shares a function with a widget call",
           not bad, "; ".join(bad))

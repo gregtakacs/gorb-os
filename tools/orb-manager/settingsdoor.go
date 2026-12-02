@@ -182,6 +182,23 @@ func (s *Server) settingsOrb(mac string) (string, *hubRefusal) {
 	}
 	own, _, paired := s.pairEntry(ip)
 	if !paired || own != mac {
+		// v1.9.16 bench (step 2 follow-up): Orb Manager said "Pairing needed" after an upgrade
+		// while its own store still held this orb's row and the orb still listed it, so the
+		// lost link was the address-to-board resolution, not the pairing. Which of its three
+		// ways it failed is said once per refusal (never the secret), so the next one is read
+		// off the log instead of guessed.
+		claims := 0
+		if s.fleet != nil {
+			claims = len(s.fleet.ClaimedBy(ip))
+		}
+		s.pairMu.Lock()
+		s.loadPairings()
+		_, row := s.pairOrbs[mac]
+		s.pairMu.Unlock()
+		if row { // a hub that never paired is the ordinary case and says nothing
+			log.Printf("orb-manager: settings for orb %s at %s: its pairing row is kept but the address does not resolve to it (grant bound to %q, live claims %d, resolved %q)",
+				mac, ip, s.grants.bound(ip), claims, own)
+		}
 		return "", refuse("hub.refuse.settings-unpaired")
 	}
 	return ip, nil

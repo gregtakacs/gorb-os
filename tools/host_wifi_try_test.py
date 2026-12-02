@@ -726,8 +726,49 @@ def lint_checks(texts):
             bad.append("h_wifi_scan has no busy refusal")
         elif 0 <= i_fresh < i_busy:
             bad.append("h_wifi_scan re-arms a scan before refusing during a try")
+    bad += return_creds_checks(texts)
     bad += glass_word_checks(texts)
     bad += sys_evt_checks(texts)
+    return bad
+
+
+# v1.9.16 bench round 2 (R2): a wrong password on GTROUTER2-IoT returned to the stored WPA3-SAE
+# GTROUTER2 with an EMPTY passphrase, because the return read it with nvs_open() (the default
+# `nvs` partition, where orb.net does not exist) instead of the `storage` partition boot reads.
+# Empty pass = threshold OPEN = reason 210 on every retry, forever. The same holds whichever way
+# the try went (WPA2 try -> WPA3 home, WPA3 try -> WPA2 home): the return is only right when it
+# re-applies exactly what boot would, so both paths must go through one reader and the one
+# config builder, and no orb.net read may ever leave the `storage` partition.
+def return_creds_checks(texts):
+    bad = []
+    g = texts[GLUE]
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", g, flags=re.S)       # comments may name it
+    if re.search(r"\bnvs_open\(", code):
+        bad.append("orb_net.c calls nvs_open() (the default partition): orb.net lives on `storage`")
+    helper = _region(g, r"static void stored_pass_read\(char \*pass, size_t cap\)\s*\{", r"\n\}")
+    if helper is None or 'nvs_get_str(s_nvs, "pass"' not in helper:
+        bad.append("stored_pass_read does not read \"pass\" through s_nvs (the storage handle)")
+    ret = _region(g, r"static void wtry_apply_old\(void\)\s*\{", r"static void wtry_timer_cb")
+    if ret is None:
+        bad.append("could not find wtry_apply_old")
+    else:
+        if "stored_pass_read(pass" not in ret:
+            bad.append("the return after a try does not read the stored pass the boot way")
+        if 'nvs_get_str(s_nvs, "ssid"' not in ret:
+            bad.append("the return after a try does not re-read the stored ssid")
+        if "net_apply_sta_config(ssid, pass)" not in ret:
+            bad.append("the return after a try does not use the boot's config builder")
+    boot = _region(g, r'sz = sizeof\(ssid\); nvs_get_str\(s_nvs, "ssid", ssid, &sz\);',
+                   r"s_sta_netif = esp_netif_create_default_wifi_sta")
+    if boot is None or "stored_pass_read(pass, sizeof pass)" not in boot:
+        bad.append("the boot join does not read the pass through stored_pass_read")
+    # one builder for every station config: the threshold follows the pass, so WPA2 and WPA3
+    # (SAE, which ranks above WPA2_PSK) are both reached from a stored pass, and an open network
+    # only from an empty one.
+    if "wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;" not in g:
+        bad.append("net_apply_sta_config's threshold no longer follows the pass")
+    if len(re.findall(r"esp_wifi_set_config\(WIFI_IF_STA", g)) != 1:
+        bad.append("a station config is written somewhere other than net_apply_sta_config")
     return bad
 
 
@@ -770,6 +811,19 @@ MUTANTS = [
     dict(name="G6 the_lease_prints_on_sys_evt", where="glue",
          old="        const bool wlog = orb_wtry_log_owed(&s_wtry);   /* sys_evt: ask, never print */",
          new="        const bool wlog = false; wtry_log(&s_wtry);"),
+    # v1.9.16 bench round 2 (R2): the return re-applies the stored network with its real pass
+    dict(name="G7 the_return_reads_the_default_partition", where="glue",
+         old="    stored_pass_read(pass, sizeof pass);\n    {   /* the stored ssid too",
+         new="    nvs_handle_t h; if (nvs_open(NET_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) nvs_close(h);\n    {   /* the stored ssid too"),
+    dict(name="G8 the_helper_reads_another_handle", where="glue",
+         old='    if (nvs_get_str(s_nvs, "pass", pass, &n) != ESP_OK) pass[0] = \'\\0\';',
+         new='    if (nvs_get_str(s_other, "pass", pass, &n) != ESP_OK) pass[0] = \'\\0\';'),
+    dict(name="G9 the_return_keeps_the_tries_ssid", where="glue",
+         old='if (nvs_get_str(s_nvs, "ssid", st, &n) == ESP_OK && st[0]) strlcpy(ssid, st, sizeof ssid);',
+         new='(void)st; (void)n;'),
+    dict(name="G10 open_threshold_for_every_join", where="glue",
+         old="wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;",
+         new="wc.sta.threshold.authmode = WIFI_AUTH_OPEN;"),
     dict(name="G4 the_try_fallback_commits", where="glue",
          old="if (!try_running)\n            creds_commit(ssid, pass);",
          new="if (true)\n            creds_commit(ssid, pass);"),

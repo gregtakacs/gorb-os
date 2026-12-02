@@ -1526,6 +1526,19 @@ static void wtry_tick_settle(void)
     if (go_old) net_post(NET_CMD_WTRY_OLD, 0);
 }
 
+/* The stored passphrase, read the one way boot reads it: s_nvs, open on the `storage`
+ * partition's orb.net namespace. v1.9.16 bench round 2 (R2): the return after a refused try
+ * read it with a bare nvs_open(), which looks in the DEFAULT nvs partition, where orb.net
+ * does not exist; the pass came back empty, the stored WPA2/WPA3 network was re-applied as
+ * an open one (threshold OPEN), and every retry failed with reason 210 (no AP with a
+ * compatible security) until a reboot read the right partition. One reader for both paths
+ * keeps the return byte-for-byte the network boot would join. A failed read leaves "". */
+static void stored_pass_read(char *pass, size_t cap)
+{
+    size_t n = cap;
+    if (nvs_get_str(s_nvs, "pass", pass, &n) != ESP_OK) pass[0] = '\0';
+}
+
 /* NET_CMD_WTRY_OLD on the radio-side task: re-apply the stored network the way boot applies it
  * — no pend (a return is not a join and must not commit from it: the answer to the join
  * committed at DO_COMMIT or it never gets a lease on the try's network), no clock task, and
@@ -1553,11 +1566,11 @@ static void wtry_apply_old(void)
      * network and merely wrong-for-reasoned for a protected one: the ladder keeps trying it
      * in the background and the NVS copy is still the truth the next boot will use. */
     char pass[NET_PASS_MAX + 1] = "";
-    nvs_handle_t h;
-    if (nvs_open(NET_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        size_t n = sizeof pass;
-        if (nvs_get_str(h, "pass", pass, &n) != ESP_OK) pass[0] = '\0';
-        nvs_close(h);
+    stored_pass_read(pass, sizeof pass);
+    {   /* the stored ssid too, from the same record (the try's `from` is its mirror) */
+        char st[NET_SSID_MAX + 1] = "";
+        size_t n = sizeof st;
+        if (nvs_get_str(s_nvs, "ssid", st, &n) == ESP_OK && st[0]) strlcpy(ssid, st, sizeof ssid);
     }
     if (net_apply_sta_config(ssid, pass) == ESP_OK)
         arm_oneshot(s_retry_timer, NET_STA_RETRY_S, "sta-retry");
@@ -11974,7 +11987,7 @@ esp_err_t orb_net_start(void)
      * why the busy answer's `from` survives a reboot while a try itself does not (the
      * NVS read refills the mirror every boot; only a factory reset empties it). */
     strlcpy(s_creds_ssid, ssid, sizeof s_creds_ssid);
-    sz = sizeof(pass); nvs_get_str(s_nvs, "pass", pass, &sz);
+    stored_pass_read(pass, sizeof pass);
 
     s_sta_netif = esp_netif_create_default_wifi_sta();
 

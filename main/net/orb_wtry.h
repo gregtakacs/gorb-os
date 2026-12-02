@@ -50,6 +50,7 @@ enum { ORB_WTRY_DO_NOTHING = 0, ORB_WTRY_DO_APPLY_NEW, ORB_WTRY_DO_COMMIT, ORB_W
 
 typedef struct {
     uint8_t st, refusals;
+    uint8_t gen, logged;   /* v1.9.16 bench: every change bumps gen; the WIFI-TRY line is owed while they differ */
     bool    old_owed, old_applied, moved;
     char    ssid[33], from[33], ip[16], why[24];
     int64_t t0;
@@ -85,6 +86,14 @@ int orb_wtry_tick(orb_wtry_t *t, int64_t now);
 /** True once, to the first caller after entering `returning` — and false in every other state, so
  *  a late lease, a second tick and a duplicate post all find nothing owed. */
 bool orb_wtry_old_due(orb_wtry_t *t);
+
+/** v1.9.16 bench (CRASH 1/2: a stack overflow in sys_evt). The WIFI-TRY line is owed once per
+ *  change of the try (a start, a counted refusal, the limit, a lease that answers it), and never
+ *  for an event that changed nothing: a later disconnect or reconnect of a finished try is not
+ *  news. The event handlers only ask `owed` (no JSON, no log, on the default event loop's small
+ *  stack) and post the net task, which `take`s it and prints. `take` is true once per change. */
+bool orb_wtry_log_owed(const orb_wtry_t *t);
+bool orb_wtry_log_take(orb_wtry_t *t);
 
 /** True once, after a `joined` try, with the address the orb reached: wm-3's moved card. */
 bool orb_wtry_moved_take(orb_wtry_t *t, char ip[16]);

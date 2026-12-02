@@ -157,6 +157,11 @@ int main(void)
             now_g = t;
             char ip[16];
             out("MOVED", orb_wtry_moved_take(&g, ip) ? 1 : 0);
+        } else if (!strncmp(ln, "logtake", 7)) {
+            const int owed = orb_wtry_log_owed(&g) ? 1 : 0;
+            printf("LOG OWED=%d TAKE=%d", owed, orb_wtry_log_take(&g) ? 1 : 0);
+            printf(" AGAIN=%d\n", orb_wtry_log_take(&g) ? 1 : 0);
+            fflush(stdout);
         } else if (!strncmp(ln, "busy ", 5) && sscanf(ln, "busy %lld", &t) == 1) {
             now_g = t;
             out("BUSY", 0);
@@ -258,6 +263,62 @@ def lease_commits():
         (f"start {hx('NextOne')} {hx('NewNet')} 5000",
          L("START", "NEW", "trying", busy=1,
            body='{"state":"trying","ssid":"NextOne","from":"NewNet","left_s":30}')),
+    ]
+
+
+@case
+def a_finished_try_owes_no_line():
+    """v1.9.16 bench, CRASH 1: a move joined, and a beacon timeout a minute later printed
+    `WIFI-TRY {"state":"joined",...}` again from sys_evt, whose stack then overflowed. The line
+    is owed once per change: a start, a counted refusal, the lease that answers. A disconnect
+    or reconnect of a finished try, a self-inflicted leave and a tick that changes nothing owe
+    nothing, so the event handler has nothing to post and the net task nothing to print."""
+    bj = '{"state":"joined","ssid":"IoT","ip":"192.168.2.32"}'
+    return [
+        ("init", "INIT DO=0 ST=0 RF=0 BUSY=0 WHY= IP= " + IDLE),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+        (f"start {hx('IoT')} {hx('Home')} 0", L("START", "NEW", "trying", busy=1,
+                                                body='{"state":"trying","ssid":"IoT","from":"Home","left_s":30}')),
+        ("logtake", "LOG OWED=1 TAKE=1 AGAIN=0"),
+        (f"refused {hx('assoc-leave')} 1 300", L("REFUSED", "NONE", "trying", busy=1,
+                                                 body='{"state":"trying","ssid":"IoT","from":"Home","left_s":30}')),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+        ("tick 1000", L("TICK", "NONE", "trying", busy=1,
+                        body='{"state":"trying","ssid":"IoT","from":"Home","left_s":29}')),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+        (f"lease {hx('192.168.2.32')} 2000", L("LEASE", "COMMIT", "joined", ip="192.168.2.32", body=bj)),
+        ("logtake", "LOG OWED=1 TAKE=1 AGAIN=0"),
+        (f"refused {hx('beacon-timeout')} 0 55000", L("REFUSED", "NONE", "joined", ip="192.168.2.32", body=bj)),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+        (f"lease {hx('192.168.2.32')} 60000", L("LEASE", "NONE", "joined", ip="192.168.2.32", body=bj)),
+        ("tick 90000", L("TICK", "NONE", "joined", ip="192.168.2.32", body=bj)),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+    ]
+
+
+@case
+def a_wrong_password_returns_once():
+    """v1.9.16 bench, 9a / CRASH 2: two wrong-key refusals. The `returning` line is owed once
+    (it printed twice, then sys_evt overflowed), the old network is owed once, and a third
+    refusal (the ladder retrying the new pair before the re-apply lands) changes nothing."""
+    b_ret = '{"state":"returning","ssid":"IoT","from":"Home","why":"wrong-key"}'
+    return [
+        ("init", "INIT DO=0 ST=0 RF=0 BUSY=0 WHY= IP= " + IDLE),
+        (f"start {hx('IoT')} {hx('Home')} 0", L("START", "NEW", "trying", busy=1,
+                                                body='{"state":"trying","ssid":"IoT","from":"Home","left_s":30}')),
+        ("logtake", "LOG OWED=1 TAKE=1 AGAIN=0"),
+        (f"refused {hx('wrong-key')} 0 7800", L("REFUSED", "NONE", "trying", rf=1, busy=1,
+                                                body='{"state":"trying","ssid":"IoT","from":"Home","left_s":23}')),
+        ("logtake", "LOG OWED=1 TAKE=1 AGAIN=0"),
+        (f"refused {hx('wrong-key')} 0 17500", L("REFUSED", "OLD", "returning", rf=2, busy=1, why="wrong-key", body=b_ret)),
+        ("logtake", "LOG OWED=1 TAKE=1 AGAIN=0"),
+        (f"refused {hx('wrong-key')} 0 17600", L("REFUSED", "NONE", "returning", rf=2, busy=1, why="wrong-key", body=b_ret)),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+        ("olddue 17700", L("OLDDUE", "NONE", "returning", rf=2, busy=1, why="wrong-key", body=b_ret).replace("DO=0", "DO=1", 1)),
+        ("logtake", "LOG OWED=0 TAKE=0 AGAIN=0"),
+        (f"lease {hx('192.168.2.32')} 20000", L("LEASE", "NONE", "back", rf=2, why="wrong-key", ip="192.168.2.32",
+                                                body='{"state":"back","ssid":"IoT","from":"Home","ip":"192.168.2.32","why":"wrong-key"}')),
+        ("logtake", "LOG OWED=1 TAKE=1 AGAIN=0"),
     ]
 
 
@@ -569,6 +630,64 @@ def glass_word_checks(texts):
     return bad
 
 
+# v1.9.16 bench (CRASH 1/2): `***ERROR*** A stack overflow in task sys_evt`. on_wifi() and
+# on_ip() are registered on the DEFAULT event loop, whose task has a stack of a few kB; the try's
+# report (a 224-byte JSON buffer handed to ESP_LOGI) and the return to the stored network (an
+# NVS read into a 65-byte buffer, then esp_wifi_set_config) ran there. Everything the two
+# handlers can reach in orb_net.c is walked, and none of it may build the line, print it, touch
+# NVS or the driver's config, or hold a local array wider than 64 bytes.
+SYS_EVT_ROOTS = ("on_wifi", "on_ip")
+SYS_EVT_FORBIDDEN = ("wtry_apply_old", "wtry_log", "wtry_log_owed", "orb_wtry_json", "nvs_open",
+                     "nvs_get_str", "nvs_set_str", "net_apply_sta_config", "esp_wifi_set_config",
+                     "orb_wtry_log_take")
+SYS_EVT_ARRAY_MAX = 64
+
+
+def _c_functions(text):
+    code = re.sub(r"/\*[\s\S]*?\*/", "", text)
+    code = re.sub(r"//[^\n]*", "", code)
+    defs = {}
+    # a definition starts at column 0 (the file's style); a `switch (...) {` inside one does not
+    for m in re.finditer(r"^(?:static\s+)?(?:inline\s+)?[A-Za-z_][\w \t\*]*?\b(\w+)\s*\(([^;{)]*)\)\s*\{", code, re.M):
+        if m.group(1) in ("if", "for", "while", "switch", "return", "sizeof"):
+            continue
+        i, d = m.end(), 1
+        while d and i < len(code):
+            d += (code[i] == "{") - (code[i] == "}")
+            i += 1
+        defs.setdefault(m.group(1), code[m.end():i])
+    return defs
+
+
+def sys_evt_checks(texts):
+    bad = []
+    defs = _c_functions(texts[GLUE])
+    for r in SYS_EVT_ROOTS:
+        if r not in defs:
+            bad.append("sys_evt: %s not found in orb_net.c" % r)
+    seen, todo = set(), list(SYS_EVT_ROOTS)
+    while todo:
+        f = todo.pop()
+        if f in seen or f not in defs:
+            continue
+        seen.add(f)
+        calls = set(re.findall(r"\b(\w+)\s*\(", defs[f]))
+        for c in sorted(calls & set(SYS_EVT_FORBIDDEN)):
+            bad.append("sys_evt: %s (reached from the event handlers) calls %s: that belongs on the net task" % (f, c))
+        for name, width in re.findall(r"\b(?:char|uint8_t|int8_t|uint32_t|int)\s+(\w+)\s*\[\s*(\w+)\s*\]", defs[f]):
+            n = int(width) if width.isdigit() else {"ORB_WTRY_JSON_CAP": 224, "NET_SSID_MAX": 32,
+                                                    "NET_PASS_MAX": 64}.get(width, 10 ** 6)
+            if n > SYS_EVT_ARRAY_MAX:
+                bad.append("sys_evt: %s holds %s[%s] on the event loop's stack" % (f, name, width))
+        todo.extend(calls)
+    for pin, what in (("net_post(NET_CMD_WTRY_OLD, 0);", "the return is posted to the net task"),
+                      ("case NET_CMD_WTRY_LOG:", "the net task prints the owed line"),
+                      ("if (wlog) net_post(NET_CMD_WTRY_LOG, 0);", "the handlers post the owed line")):
+        if pin not in texts[GLUE]:
+            bad.append("sys_evt: %s (%r missing)" % (what, pin))
+    return bad
+
+
 def lint_checks(texts):
     """`texts` maps each pinned path to its text — the repo's for the suite, one file
     swapped for the glue mutants. Returns the complaints; empty means the wiring reads right."""
@@ -608,6 +727,7 @@ def lint_checks(texts):
         elif 0 <= i_fresh < i_busy:
             bad.append("h_wifi_scan re-arms a scan before refusing during a try")
     bad += glass_word_checks(texts)
+    bad += sys_evt_checks(texts)
     return bad
 
 
@@ -637,6 +757,19 @@ MUTANTS = [
          new="if (TRUE_busy_now()) return wtry_send_busy(req);"),
     dict(name="G3 the_409_renamed", where="glue",
          old='\\"code\\":\\"wifi_trying\\"}', new='\\"code\\":\\"wifi_typing\\"}'),
+    # v1.9.16 bench (CRASH 1/2): the event loop's stack
+    dict(name="M5 a_finished_try_owes_a_line_on_every_disconnect", where="core",
+         old="    if (t->st != ORB_WTRY_TRYING) return ORB_WTRY_DO_NOTHING;\n    if (self_inflicted)",
+         new="    t->gen++;\n    if (t->st != ORB_WTRY_TRYING) return ORB_WTRY_DO_NOTHING;\n    if (self_inflicted)"),
+    dict(name="M6 the_line_taken_twice", where="core",
+         old="    if (t->gen == t->logged) return false;\n    t->logged = t->gen;",
+         new="    if (t->gen == t->logged) return false;"),
+    dict(name="G5 the_return_runs_on_sys_evt", where="glue",
+         old="if (wact == ORB_WTRY_DO_APPLY_OLD) net_post(NET_CMD_WTRY_OLD, 0);",
+         new="if (wact == ORB_WTRY_DO_APPLY_OLD) wtry_apply_old();"),
+    dict(name="G6 the_lease_prints_on_sys_evt", where="glue",
+         old="        const bool wlog = orb_wtry_log_owed(&s_wtry);   /* sys_evt: ask, never print */",
+         new="        const bool wlog = false; wtry_log(&s_wtry);"),
     dict(name="G4 the_try_fallback_commits", where="glue",
          old="if (!try_running)\n            creds_commit(ssid, pass);",
          new="if (true)\n            creds_commit(ssid, pass);"),

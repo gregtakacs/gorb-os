@@ -254,7 +254,9 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
        NET_CMD_STUDIO_NVS,      /* O3: Studio Mode's NVS work (the 401 unlink, the reset count) */
        NET_CMD_WTRY_TICK,       /* WM: the 30 s try limit expired — settle the state on the net
                                     task, not in the timer callback: arming a retry needs its queue */
-       NET_CMD_WTRY_OLD };      /* WM: the try failed — re-apply the stored network */
+       NET_CMD_WTRY_OLD,        /* WM: the try failed — re-apply the stored network */
+       NET_CMD_WTRY_LOG };      /* v1.9.16 bench: print the try's owed WIFI-TRY line here, never
+                                    on sys_evt (CRASH 1/2: its stack overflowed on the JSON) */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
@@ -1475,6 +1477,17 @@ static void wtry_log(const orb_wtry_t *t)
     ESP_LOGI(TAG, "WIFI-TRY %s", js);
 }
 
+/* v1.9.16 bench (CRASH 1/2): the line a change of the try owes, printed once, on the net task.
+ * on_wifi()/on_ip() run on the default event loop (sys_evt, a 2-3 kB stack): they only ask
+ * orb_wtry_log_owed() under the lock and post NET_CMD_WTRY_LOG. A disconnect or a reconnect
+ * that changed nothing (a finished try, no try at all) owes nothing and prints nothing. */
+static void wtry_log_owed(void)
+{
+    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+    if (orb_wtry_log_take(&s_wtry)) wtry_log(&s_wtry);
+    xSemaphoreGive(s_wtry_mu);
+}
+
 /* NET_CMD_WTRY_TICK on the net task. When the settled state owes the old network, the settle
  * re-posts instead of applying: the re-apply belongs to the NET_CMD_WTRY_OLD path — the same
  * code a radio event would run — so the two sources cannot fork. The post is the only reason
@@ -1485,7 +1498,7 @@ static void wtry_tick_settle(void)
     xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
     if (orb_wtry_tick(&s_wtry, wtry_now_ms()) == ORB_WTRY_DO_APPLY_OLD)
         go_old = true;
-    wtry_log(&s_wtry);
+    if (orb_wtry_log_take(&s_wtry)) wtry_log(&s_wtry);   /* a tick that changed nothing is silent */
     xSemaphoreGive(s_wtry_mu);
     if (go_old) net_post(NET_CMD_WTRY_OLD, 0);
 }
@@ -1532,10 +1545,9 @@ static void wtry_apply_old(void)
         ESP_LOGE(TAG, "try: stored network not re-applied — ladder stopped");
     }
     memset(pass, 0, sizeof pass);
-
-    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
-    wtry_log(&s_wtry);   /* the row that says the orb is back: returning/stopped + old_applied */
-    xSemaphoreGive(s_wtry_mu);
+    /* The `returning` row was the refusal's (or the limit's) own line; this one only says the
+     * stored network went back into the driver. `back` follows on its lease. */
+    ESP_LOGI(TAG, "WIFI-TRY the stored network is re-applied");
 }
 
 static void wtry_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_WTRY_TICK, 0); }
@@ -2248,6 +2260,10 @@ static void net_task_loop(void *arg)
             wtry_apply_old();
             break;
 
+        case NET_CMD_WTRY_LOG:
+            wtry_log_owed();
+            break;
+
         case NET_CMD_CLAIM_DONE:
             /* The claim printed its line; a setup boot that closed its AP meanwhile goes now. */
             if (s_setup_reboot_wait) {
@@ -2438,17 +2454,23 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
          * AUTH_EXPIRE and WRONG_KEY, because the state machine does not rank refusals.
          * The core counts to two and, independently of this call site's gate, refuses to
          * count a leave we caused ourselves (§8: one AUTH_EXPIRE inside the window must
-         * not read as three). This runs on the net task, so the return is applied right
-         * here: wtry_apply_old replaces the ladder arm above with its own 5 s start at
-         * the stored network, and the try's own deadline stops mattering. */
+         * not read as three).
+         * v1.9.16 bench (CRASH 1/2): this handler runs on the DEFAULT EVENT LOOP (sys_evt),
+         * not the net task, and its stack overflowed when the line's JSON and the return's
+         * NVS read and driver call ran here. Both now go to the net task as posts:
+         * NET_CMD_WTRY_LOG prints the line the change owes (none for a finished try), and
+         * NET_CMD_WTRY_OLD re-applies the stored network, replacing the ladder arm above
+         * with its own 5 s start, so the try's own deadline stops mattering. */
         int wact = ORB_WTRY_DO_NOTHING;
-        if (refused) {
+        bool wlog = false;
+        if (refused && s_wtry_mu) {
             xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
             wact = orb_wtry_refused(&s_wtry, nm, !refused, wtry_now_ms());
-            wtry_log(&s_wtry);
+            wlog = orb_wtry_log_owed(&s_wtry);
             xSemaphoreGive(s_wtry_mu);
         }
-        if (wact == ORB_WTRY_DO_APPLY_OLD) wtry_apply_old();
+        if (wlog) net_post(NET_CMD_WTRY_LOG, 0);
+        if (wact == ORB_WTRY_DO_APPLY_OLD) net_post(NET_CMD_WTRY_OLD, 0);
         /* Credentials exist but are not working. Past the threshold the orb reboots
          * into setup (NET_CMD_RESCUE, §66) so a phone can give it the new pair; a
          * setup boot itself never rescues (it is already the door). Without this the
@@ -2712,8 +2734,9 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
             store_creds   = s_pend_valid;   /* today's rule, against the joined pair */
             try_committed = true;
         }
-        wtry_log(&s_wtry);
+        const bool wlog = orb_wtry_log_owed(&s_wtry);   /* sys_evt: ask, never print */
         xSemaphoreGive(s_wtry_mu);
+        if (wlog) net_post(NET_CMD_WTRY_LOG, 0);
         /* WM: an answer ended the deadline; stop its timer. The JOINED state ignores a
          * tick anyway — a finished timer is simply one less thing to reason about. */
         if (try_committed) esp_timer_stop(s_wtry_timer);
@@ -5680,6 +5703,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
             if (!busy)
                 orb_wtry_start(&s_wtry, ssid, s_creds_ssid, wtry_now_ms());
             xSemaphoreGive(s_wtry_mu);
+            if (!busy) net_post(NET_CMD_WTRY_LOG, 0);   /* the `trying` line, on the net task */
             if (busy) {
                 /* This line is the refusal the page's poll would show; the console shows
                  * it instead, and the hub's driver retries nothing until TRY says so. */
@@ -6361,6 +6385,7 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
         }
         xSemaphoreGive(s_wtry_mu);
         if (busy) return wtry_send_busy(req);   /* body and words.en.json checked by the tests */
+        if (try_running) net_post(NET_CMD_WTRY_LOG, 0);   /* the `trying` line, on the net task */
     }
 
     /* NOT persisted here: the submitted pair waits in the radio task's pending

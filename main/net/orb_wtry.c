@@ -84,6 +84,7 @@ int orb_wtry_start(orb_wtry_t *t, const char *ssid, const char *from, int64_t no
     t->t0 = now;
     copy32(t->ssid, ssid);
     copy32(t->from, from);
+    t->gen++;
     return ORB_WTRY_DO_APPLY_NEW;
 }
 
@@ -104,6 +105,7 @@ int orb_wtry_refused(orb_wtry_t *t, const char *why, bool self_inflicted, int64_
     (void)now;                        /* the refusal's own moment never decides anything */
     if (t->st != ORB_WTRY_TRYING) return ORB_WTRY_DO_NOTHING;
     if (self_inflicted) return ORB_WTRY_DO_NOTHING;   /* our own disconnect, not the network's no */
+    t->gen++;                                         /* a counted refusal is a line either way */
     if (++t->refusals < (uint8_t)ORB_WTRY_REFUSALS) return ORB_WTRY_DO_NOTHING;
     t->st = ORB_WTRY_RETURNING;
     copy_why(t->why, sizeof t->why, why);
@@ -118,6 +120,7 @@ int orb_wtry_tick(orb_wtry_t *t, int64_t now)
     if (t->st != ORB_WTRY_TRYING || now - t->t0 < (int64_t)ORB_WTRY_LIMIT_MS)
         return ORB_WTRY_DO_NOTHING;
     t->st = ORB_WTRY_RETURNING;
+    t->gen++;
     copy_why(t->why, sizeof t->why, "no-answer");
     t->old_owed = true;
     return ORB_WTRY_DO_APPLY_OLD;
@@ -142,6 +145,7 @@ int orb_wtry_lease(orb_wtry_t *t, const char *ip, int64_t now)
         /* The network answered: this is the pair to boot with. What else a lease means on a
          * running orb is today's answer, and nothing else in this file writes it. */
         t->st = ORB_WTRY_JOINED;
+        t->gen++;
         snprintf(t->ip, sizeof t->ip, "%s", ip ? ip : "");
         t->moved = true;
         t->why[0] = '\0';
@@ -151,10 +155,25 @@ int orb_wtry_lease(orb_wtry_t *t, const char *ip, int64_t now)
         /* The old pair is back in the driver and the orb has an address: that is the old
          * network's, and the try is over with the answer the caller came back for. */
         t->st = ORB_WTRY_BACK;
+        t->gen++;
         snprintf(t->ip, sizeof t->ip, "%s", ip ? ip : "");
         return ORB_WTRY_DO_NOTHING;
     }
     return ORB_WTRY_DO_NOTHING;        /* an ordinary reconnect: today's rules apply */
+}
+
+/* A finished try (joined, back) and an idle orb owe nothing on the next disconnect: only the
+ * transitions above bump `gen`, so the line a beacon timeout used to repeat is simply not due. */
+bool orb_wtry_log_owed(const orb_wtry_t *t)
+{
+    return t->gen != t->logged;
+}
+
+bool orb_wtry_log_take(orb_wtry_t *t)
+{
+    if (t->gen == t->logged) return false;
+    t->logged = t->gen;
+    return true;
 }
 
 bool orb_wtry_moved_take(orb_wtry_t *t, char ip[16])

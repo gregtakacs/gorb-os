@@ -540,6 +540,7 @@
   "orb.err.on_range": {"text": "on is 0 or 1"},
   "orb.err.not_declared": {"text": "the app never declared that permission"},
   "orb.err.permission_not_saved": {"text": "the permission could not be saved"},
+  "orb.err.permission_busy": {"text": "the orb's screen was busy; try again"},
   "orb.err.downgrade_not_confirmed": {"text": "downgrade_not_confirmed"},
   "orb.err.fault_not_cleared": {"text": "the fault record would not clear — the app stays failed"},
   "orb.err.file_exists": {"text": "it exists — pass overwrite to replace it"},

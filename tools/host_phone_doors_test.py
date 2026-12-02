@@ -25,6 +25,11 @@ control, so this suite is built around the hostile cases as much as the happy on
     (control only) reaches neither write, a signed key reaches the studio write only with the
     settings scope and the perms write only with the apps scope, and every person caller
     reaches both, the rule every neighbour route follows.
+  3 the grant change lands on the LVGL task (orb_svc_set_grant's revoke reaches the ring, the lent
+    press and the broker's cache, which that task owns): the handler never calls the setter, it
+    posts the change with lv_async_call and waits a bound; a dial that does not take it in time
+    is 503 permission_busy with nothing changed, the poll's late call then applies nothing and
+    frees the slot, and a refused async call frees it too.
 
 Run:  python3 tools/host_phone_doors_test.py [--mutations]
 --mutations re-runs part 1 against edits that each break one promise above; each must fail.
@@ -91,6 +96,7 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL (-1)
 #define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_TIMEOUT 0x107
 #define MALLOC_CAP_SPIRAM 0
 #define ESP_LOGI(tag, ...) ((void)(tag))
 #define ESP_LOGW(tag, ...) ((void)(tag))
@@ -145,6 +151,31 @@ static bool orb_studio_start(bool ask) { (void)ask; g_starts++; return true; }
 static bool orb_reach_reachable(void) { return g_reach; }
 static void orb_reach_set_reachable(bool on) { g_reach = on; g_reach_sets++; }
 static int g_disp;
+
+/* The LVGL task, as the door sees it: lv_async_call records the callback, and the mode says when
+ * the poll runs it: 0 at once (an idle dial), 1 never within the wait (a busy or stuck dial; the
+ * test runs it late by hand), 2 after three of the door's 20 ms waits, 3 the call is refused. */
+typedef int lv_result_t;
+#define LV_RESULT_OK 1
+#define LV_RESULT_INVALID 0
+typedef void (*lv_async_cb_t)(void *);
+static int g_async_mode, g_async_calls, g_delays;
+static lv_async_cb_t g_async_cb;
+static void *g_async_arg;
+static lv_result_t lv_async_call(lv_async_cb_t cb, void *arg)
+{
+    g_async_calls++;
+    if (g_async_mode == 3) return LV_RESULT_INVALID;
+    g_async_cb = cb; g_async_arg = arg;
+    if (g_async_mode == 0) { g_async_cb = NULL; cb(arg); }
+    return LV_RESULT_OK;
+}
+#define pdMS_TO_TICKS(ms) (ms)
+static void vTaskDelay(int t)
+{
+    (void)t;
+    if (++g_delays == 3 && g_async_mode == 2 && g_async_cb) { lv_async_cb_t cb = g_async_cb; g_async_cb = NULL; cb(g_async_arg); }
+}
 """
 
 STUBS_2 = r"""
@@ -337,6 +368,35 @@ int main(void)
     reset_broker(); g_set_rc = ESP_FAIL; req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
     ck("perms POST: a refused store is 500 permission_not_saved, not a claimed toggle",
        g_status == 500 && strstr(g_sent, "permission_not_saved") && (g_grants & (1u << CAP_NET)));
+
+    /* ---- the grant lands on the LVGL task, never on httpd's ---- */
+    reset_broker(); g_async_mode = 2; g_delays = 0; g_async_calls = 0;
+    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
+    ck("perms POST: the change is handed to the LVGL task and lands when its poll runs it",
+       g_status == 200 && g_async_calls == 1 && g_set_calls == 1 && g_delays >= 3 &&
+       !(g_grants & (1u << CAP_NET)));
+    reset_broker(); g_async_mode = 1; g_delays = 0; g_async_calls = 0; g_async_cb = NULL;
+    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
+    ck("perms POST: a dial that does not take it in the wait is 503 permission_busy, and nothing changed",
+       g_status == 503 && strstr(g_sent, "\"code\":\"permission_busy\"") && UNCHANGED_BROKER &&
+       g_async_cb != NULL && g_delays >= 75);
+    req("id=clock&cap=power&on=1", ""); h_app_perms_post(&R);
+    ck("perms POST: while that request is still queued, the next one is busy too",
+       g_status == 503 && UNCHANGED_BROKER && g_async_calls == 1);
+    { lv_async_cb_t late = g_async_cb; g_async_cb = NULL; late(g_async_arg); }
+    ck("perms POST: the poll's late call applies nothing the door already said it did not",
+       UNCHANGED_BROKER);
+    g_async_mode = 0;
+    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
+    ck("perms POST: and frees the slot: the next request goes through",
+       g_status == 200 && g_set_calls == 1 && !(g_grants & (1u << CAP_NET)));
+    reset_broker(); g_async_mode = 3;
+    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
+    ck("perms POST: an async call LVGL refuses is 503 and frees the slot",
+       g_status == 503 && UNCHANGED_BROKER);
+    g_async_mode = 0;
+    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
+    ck("perms POST: after which the door works again", g_status == 200 && g_set_calls == 1);
     printf(fails ? "HARNESS FAILURES %d\n" : "HARNESS OK\n", fails);
     return fails ? 1 : 0;
 }
@@ -468,6 +528,17 @@ MUTATIONS = [
     ("an uninstalled app answers",
      "    if (!a || a->kind != ORB_APP_KIND_APP || !a->installed || orb_app_is_menu_only(a)) {",
      "    if (!a || a->kind != ORB_APP_KIND_APP || orb_app_is_menu_only(a)) {"),
+    ("the late poll applies a cancelled change",
+     "    if (!perm_move(PERM_QUEUED, PERM_RUNNING)) {           /* the door gave up: apply nothing */",
+     "    if (0) {"),
+    ("a timed-out request keeps the slot",
+     "    if (perm_move(PERM_QUEUED, PERM_CANCELLED)) return ESP_ERR_TIMEOUT;     /* never taken */",
+     "    if (0) return ESP_ERR_TIMEOUT;"),
+    ("a refused async call keeps the slot",
+     "        __atomic_store_n(&s_perm.state, PERM_IDLE, __ATOMIC_SEQ_CST);\n        return ESP_ERR_TIMEOUT;",
+     "        return ESP_ERR_TIMEOUT;"),
+    ("a timeout answers 500 instead of 503",
+     '    if (e == ESP_ERR_TIMEOUT) {\n        ESP_LOGW(TAG, "apps/perms: %s %s not taken', '    if (0) {\n        ESP_LOGW(TAG, "apps/perms: %s %s not taken'),
     ("a refused store claims the toggle",
      "    if (e != ESP_OK) {\n        ESP_LOGW(TAG, \"apps/perms:", "    if (0) {\n        ESP_LOGW(TAG, \"apps/perms:"),
     ("the list shows an undeclared grant as allowed",
@@ -475,8 +546,30 @@ MUTATIONS = [
 ]
 
 
+def fn_body(src, sig):
+    i = src.index(sig)
+    return src[i:re.compile(r"\n\}").search(src, i).end()]
+
+
+def pins(net):
+    """The grant reaches the broker from the LVGL task's callback and nowhere else in orb_net.c."""
+    post = fn_body(net, "static esp_err_t h_app_perms_post(httpd_req_t *req)\n{")
+    landed = fn_body(net, "static void perm_landed(void *arg)\n{")
+    handoff = fn_body(net, "static esp_err_t perm_set_on_lvgl(const orb_app_t *a, orb_cap_t cap, bool on)\n{")
+    check("the door's handler does not call orb_svc_set_grant itself", "orb_svc_set_grant(" not in post)
+    check("the handler hands the change over (perm_set_on_lvgl)", "perm_set_on_lvgl(" in post)
+    check("the handoff posts to the LVGL task and waits a bound",
+          "lv_async_call(perm_landed, NULL)" in handoff and "waited < PERM_WAIT_MS" in handoff
+          and re.search(r"#define PERM_WAIT_MS\s+\d+", net) is not None)
+    check("the setter runs in the LVGL callback, after it claims the request",
+          "orb_svc_set_grant(s_perm.app, s_perm.cap, s_perm.on)" in landed
+          and landed.index("perm_move(PERM_QUEUED, PERM_RUNNING)") < landed.index("orb_svc_set_grant("))
+    check("orb_net.c calls the setter in that one place", net.count("orb_svc_set_grant(") == 1)
+
+
 def main():
     net_src = open(NET, encoding="utf-8").read()
+    pins(net_src)
     tmp = tempfile.mkdtemp(prefix="phonedoors.", dir=os.environ.get("TMPDIR"))
     try:
         ok, out = build_and_run(net_src, tmp)

@@ -2698,6 +2698,9 @@ bool menu_view_moved_gate(int32_t delta, bool press, bool lpress)
         char note[ORB_LINK_NOTE_MAX + 1];
         orb_wtry_word_fill(note, sizeof note, "orb.glass.paired-note", nm);
         orb_link_badge_note(note, MOVED_NOTE_MS);
+        /* v1.9.16 bench (9/9b): the note had no line, so a bench could not tell it was shown.
+         * The name is the device's own label (no secret); the invite itself is never logged. */
+        ESP_LOGI(TAG, "paired note on the glass: \"%s\" (an invite was spent)", note);
     }
 #if CONFIG_ORB_USB_MSC
     /* The share window outranks this card as it outranks the other two: during a

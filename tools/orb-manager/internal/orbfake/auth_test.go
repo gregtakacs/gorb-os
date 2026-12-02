@@ -2075,7 +2075,9 @@ func TestAutoPressPressesTheResetCardAndClearsTheFile(t *testing.T) {
 
 	// The press is the flag's, two seconds out; the card's own face turns first.
 	state := ""
-	deadline := time.Now().Add(3500 * time.Millisecond)
+	// Generous on purpose: the press is 2 s out, and a loaded release runner missed 3.5 s (v1.9.16 run 46865675855).
+	// The loop leaves the moment the card confirms, so a healthy run still takes about 2 s.
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, _, st, ok := f.ResetOnGlass(); ok {
 			if st == "resetting" {
@@ -2105,7 +2107,7 @@ func TestAutoPressPressesTheResetCardAndClearsTheFile(t *testing.T) {
 	}
 
 	// And then the nothing: the list, the file, the key.
-	deadline = time.Now().Add(4 * time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && len(f.Paired()) > 0 {
 		time.Sleep(50 * time.Millisecond)
 	}

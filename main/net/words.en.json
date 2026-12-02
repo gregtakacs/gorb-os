@@ -99,6 +99,7 @@
   "orb.settings.invite-pairing": {"text": "Pairing with the code you scanned…"},
   "orb.settings.invite-gone": {"text": "That code ran out or was already used. Ask for a new one, or pair with the knob below."},
   "orb.settings.invite-bad": {"text": "That code did not check out. Ask for a new one, or pair with the knob below."},
+  "orb.settings.invite-no-address": {"text": "The orb has no network address to put in the code yet. Try again once it is connected."},
   "orb.settings.wifi-setup-again": {"text": "Set up again"},
   "orb.settings.studio": {"text": "Orb Studio"},
   "orb.settings.check-now-label": {"text": "Check for updates now"},

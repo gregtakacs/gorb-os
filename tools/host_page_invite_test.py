@@ -66,7 +66,8 @@ SENT = {"scan": t("orb.settings.invite-scan"),
         "ended": t("orb.settings.invite-ended"),
         "pairing": t("orb.settings.invite-pairing"),
         "gone": t("orb.settings.invite-gone"),
-        "bad": t("orb.settings.invite-bad")}
+        "bad": t("orb.settings.invite-bad"),
+        "noaddr": t("orb.settings.invite-no-address")}
 
 PASS = 0
 FAILED = []
@@ -96,8 +97,10 @@ globalThis.localStorage = {
   key: function (i) { var ks = Array.from(LS.keys()); return i < ks.length ? ks[i] : null; },
   get length() { return LS.size; },
 };
-globalThis.location = { href: "http://192.168.2.34/", origin: "http://192.168.2.34",
+globalThis.location = { href: "http://192.168.2.34/", origin: "http://192.168.2.34", host: "192.168.2.34",
                         protocol: "http:", hostname: "192.168.2.34", port: "", pathname: "/", search: "", hash: "" };
+// v1.9.16 bench 9c: Orb Manager shows the page on its own internal host, which no phone can open
+var OM_HOST = "3f9a0c1b2d4e5f60.orb-settings.local";
 
 // ---- fake timers: the test owns the clock ----
 var TIMERS = [], tnow = 0, tseq = 1;
@@ -324,6 +327,7 @@ globalThis.fetch = function (url, opt) {
 };
 
 var PAGE_SRC = fs.readFileSync(process.env.ORB_PAGE_JS, "utf8");
+var QRTEXT = [];
 function fresh(seedPairing, hosted, hash) {
   REQ = []; TIMERS = []; tnow = 0; CONFIRM_LOG = []; RSTATE = [];
   if (!globalThis.KEEP_T) T = {};
@@ -332,11 +336,14 @@ function fresh(seedPairing, hosted, hash) {
   LS.clear();
   delete globalThis.orbHosted;
   globalThis.location.hash = hash || "";
+  globalThis.location.host = globalThis.location.hostname = hosted ? OM_HOST : "192.168.2.34";
   if (hosted) globalThis.orbHosted = { v: 1 };
+  globalThis.QRTEXT = QRTEXT = [];
   if (seedPairing)
     LS.set("orbpair:v1", JSON.stringify({ id: "0123456789abcdef", secret: "__SECRET__",
                                           mac: "aabbccddeeff" }));
-  (new Function(PAGE_SRC))();          // the page's whole script, in a fresh scope
+  // the page's whole script, in a fresh scope; the QR encoder is watched for the text it drew
+  (new Function(PAGE_SRC + "\n;var __enc = QR.encode; QR.encode = function (t) { globalThis.QRTEXT.push(String(t)); return __enc(t); };"))();
 }
 function reqAt(path) { return REQ.filter(function (r) { return r.path === path; }); }
 function lastAt(path) { var r = reqAt(path); return r.length ? r[r.length - 1] : null; }
@@ -458,6 +465,7 @@ out.push("in no store: " + ![...LS.keys()].some((k) =>
 out.push("in no DOM text: " + Array.from(BYID.values()).every((e) =>
     (e.id === "invQr" ? true : txt(e).indexOf("__INVITE__") < 0)));
 out.push("waits started: " + (waits() >= 1) + " body: " + lastAt("/api/v1/pair/invite/wait").body);
+out.push("qr: " + QRTEXT.join(" | "));
 return out;
 """.replace("__INVITE__", INVITE)
 m = run(SC)
@@ -475,6 +483,8 @@ check(m[6] == "in no store: true", "the invite is stored nowhere")
 check(m[7] == "in no DOM text: true", "the invite is never the page's text - only its pixels")
 check(m[8].startswith("waits started: true body: {\"id\":\"" + IID + "\""),
       "the wait polls carry only the id: " + m[8])
+check(m[9] == "qr: http://192.168.2.34/#invite=" + INVITE,
+      "opened at the orb, the QR is the orb's own address with #invite=: " + m[9])
 
 # S2: the wait ends its own way - used names the newcomer and reloads the list; a 410
 # says the invite ended; neither leaves the box open or the poll running.
@@ -548,12 +558,39 @@ await micro(3000);
 out.push("drawn: " + (BYID.get("invQr").width > 100));
 out.push("said: " + invMsg());
 out.push("wait polls too: " + (waits() >= 1));
+out.push("qr: " + QRTEXT.join(" | "));
 return out;
 """
 m = run(SC)
 check(m[0] == "drawn: true", "hosted, the relay's invite is drawn as a QR too")
 check(m[1] == "said: " + SENT["scan"], "hosted, the same instruction comes with it")
 check(m[2] == "wait polls too: true", "hosted, the wait runs through the relay as well")
+# v1.9.16 bench 9c: the hosted QR pointed at Orb Manager's internal host
+check(m[3] == "qr: http://192.168.2.34/#invite=" + INVITE,
+      "hosted, the QR carries the orb's LAN address from its status, never Orb Manager's own host: " + m[3])
+
+# S4b: hosted with no address in the orb's status - nothing is minted, and the page says why
+SC = """
+globalThis.KEEP_T = true;
+T = { hostedMint: true };
+var keepStatus = ANSWERS["/api/v1/status"];
+ANSWERS["/api/v1/status"] = Object.assign({}, keepStatus, { ip: "" });
+fresh(true, true);
+await micro();
+const out = [];
+$("inv").click();
+await micro(3000);
+out.push("minted: " + reqAt("/api/v1/pair/invite").length);
+out.push("said: " + invMsg());
+out.push("qr: " + QRTEXT.length + " box hidden " + boxHidden());
+ANSWERS["/api/v1/status"] = keepStatus;
+globalThis.KEEP_T = false;
+return out;
+"""
+m = run(SC)
+check(m[0] == "minted: 0", "hosted with no orb address, no invite is minted: " + m[0])
+check(m[1] == "said: " + SENT["noaddr"], "and the page says why: " + m[1])
+check(m[2] == "qr: 0 box hidden true", "and no QR is drawn: " + m[2])
 
 # S5: landing with #invite= while paired - forgotten, dropped from the URL, nothing asked
 SC = """

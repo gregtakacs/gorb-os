@@ -1448,6 +1448,7 @@ function copyText(t) {
 // ---- the header: the orb's name, firmware, address; and the K2 gate on the rest ----
 var NAME = "";
 var STATUS_MAC = "";
+var ORB_IP = "";         // the orb's own LAN address, from /api/v1/status: the invite's host when hosted
 var KEYS_ON = false;     // /api/v1/status "keys": true on an orb that answers to API keys; older firmware says nothing, so off
 var MAIN = document.querySelector("main");
 function loadStatus() {
@@ -1460,6 +1461,7 @@ function loadStatus() {
     homeTip(s);
     $("wifi").textContent = s.state === "connected" ? W("orb.settings.wifi-connected", { signal: q, rssi: s.rssi }) : W("orb.settings.wifi-down", { state: s.state });
     STATUS_MAC = s.mac || "";
+    ORB_IP = /^\d{1,3}(\.\d{1,3}){3}$/.test(s.ip || "") && s.ip !== "0.0.0.0" ? s.ip : "";
     KEYS_ON = s.keys === true;              /* v1.9.8: the firmware's API-key switch, off by default */
     clockSync(s);
     ORB_NEEDS = s.auth === 1 && !HOSTED;           // om-settings-design §7: hosted, the relay signs; no orbpair:v1
@@ -3214,6 +3216,14 @@ function invDraw(text) {                     // §4.4's encoder, 4x modules, 4-m
       if (m[y][x]) g.fillRect((x + 4) * s, (y + 4) * s, s, s);
   return true;
 }
+// v1.9.16 bench 9c: the link another device scans. Opened at the orb, the page's own host is
+// the orb's address. Hosted in Orb Manager, the page's host is Orb Manager's internal one,
+// which no phone can open, so the link carries the orb's LAN address from its status instead:
+// the same link the orb's own page and its MOVED card make. "" when the orb has none.
+function inviteLink(hex) {
+  var host = HOSTED ? ORB_IP : location.host;
+  return host ? "http://" + host + "/#invite=" + hex : "";
+}
 function invClear() {
   invLive = false;
   invId = "";
@@ -3251,12 +3261,15 @@ function invWait(d) {                        // every 2 s: waiting / used / gone
 $("inv").onclick = function () {
   if (invLive) invCloseSend();               // a second press replaces: the old one is cancelled
   var gen = ++invFlow;
+  if (!inviteLink("0")) { invSay(W("orb.settings.invite-no-address"), true); return; }   // mint nothing
   postJSON("/api/v1/pair/invite", {}).then(function (d) {
     if (gen !== invFlow) return;
     var hex = HOSTED ? d.invite : OA.hex(OA.unwrap16(d.wrapped, CUR.secret, d.id, orbSign.lastNonce));
     if (!/^[0-9a-f]{32}$/.test(hex)) { invSay(W("orb.settings.answer-unreadable"), true); return; }
-    if (!invDraw("http://" + location.host + "/#invite=" + hex)) {
-      invSay(W("orb.settings.answer-unreadable"), true);
+    var link = inviteLink(hex);
+    if (!link || !invDraw(link)) {
+      postJSON("/api/v1/pair/invite/cancel", { id: d.id }).then(null, function () { });
+      invSay(W(link ? "orb.settings.answer-unreadable" : "orb.settings.invite-no-address"), true);
       return;
     }
     invId = d.id;

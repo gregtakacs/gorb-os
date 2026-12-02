@@ -199,7 +199,7 @@ def main():
     # Themes tab one pane an app
     check('id="t-themes"' in page and 'id="t-settings"' in page and 'role="tablist"' in page,
           "the page has its two tabs, Themes and Settings")
-    secs = re.findall(r'<details class="sec"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
+    secs = re.findall(r'<details class="sec(?: hidden)?"([^>]*)>\s*<summary><span class="t">([^<]+)</span>', page)
     # K2's Paired devices and API keys close the tab (shown only to a paired phone). Factory reset
     # is no fold of its own since 2026-11-30 (owner): it is a row of the Orb fold, under Restart.
     check([t for _, t in secs] == ["Display", "Units", "Sound", "Locations", "Apps", "Wi-Fi", "Orb Studio",

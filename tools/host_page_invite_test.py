@@ -592,6 +592,30 @@ check(m[0] == "minted: 0", "hosted with no orb address, no invite is minted: " +
 check(m[1] == "said: " + SENT["noaddr"], "and the page says why: " + m[1])
 check(m[2] == "qr: 0 box hidden true", "and no QR is drawn: " + m[2])
 
+# S-studio (owner ruling 2026-12-02): the Orb Studio section shows only on a linked orb, the rule
+# the carousel's Studio card keeps. The element starts shown here, so hiding it is the page's act.
+SC = """
+const out = [];
+const keepCar = ANSWERS["/api/v1/carousel"];
+ANSWERS["/api/v1/carousel"] = { rotate: 0, idle: "", apps: [], order: [] };   /* the loader before Studio's */
+for (const linked of [false, true]) {
+  ANSWERS["/api/v1/studio"] = { linked: linked, checkin: 1, reach_on: 1, reach: "asleep" };
+  fresh(true);
+  BYID.get("studioSec").classList.remove("hidden");
+  await micro(30000);
+  out.push("linked " + linked + ": hidden " + BYID.get("studioSec").classList.contains("hidden") +
+           " studio read " + (reqAt("/api/v1/studio").length > 0));
+}
+delete ANSWERS["/api/v1/studio"];
+if (keepCar === undefined) delete ANSWERS["/api/v1/carousel"]; else ANSWERS["/api/v1/carousel"] = keepCar;
+return out;
+"""
+m = run(SC)
+check(m[0] == "linked false: hidden true studio read true",
+      "an orb not linked to Orb Studio hides the Orb Studio section: " + m[0])
+check(m[1] == "linked true: hidden false studio read true",
+      "a linked orb shows it: " + m[1])
+
 # S5: landing with #invite= while paired - forgotten, dropped from the URL, nothing asked
 SC = """
 fresh(true, false, "#invite=__INVITE__");

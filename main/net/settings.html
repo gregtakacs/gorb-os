@@ -356,7 +356,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec">
+<details class="sec hidden" id="studioSec">
   <summary><span class="t">{{orb.settings.studio}}</span></summary>
   <div class="body">
     <div class="row">
@@ -3305,6 +3305,10 @@ $("chk").onclick = function () {
 var REACH_WORD = { now: W("orb.settings.reach-now"), asleep: W("orb.settings.reach-sleep"),
                    off: W("orb.settings.reach-off"), nocover: W("orb.settings.reach-nocover") };
 function drawStudio(d) {
+  // Owner ruling 2026-12-02: the section shows only on an orb linked to Orb Studio, the rule the
+  // carousel's Studio card keeps (orb_studio_linked). An answer that does not say so hides it.
+  $("studioSec").classList.toggle("hidden", !(d && d.linked === true));
+  if (!d || d.linked !== true) return;
   var a = $("stchk"), b = $("streach");
   a.innerHTML = ""; b.innerHTML = "";
   a.appendChild(seg([W("orb.settings.off"), W("orb.settings.on")], d.checkin ? 1 : 0, function (i) {

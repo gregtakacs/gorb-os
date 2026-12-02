@@ -4440,6 +4440,8 @@ static const struct { const char *code, *text; } ERR_WHY[] = {
     { "timeout_positive",       "timeout_s must be positive" },
     { "lit_pct_range",          "lit_pct runs 5 to 100" },
     { "dim_pct_range",          "dim_pct runs 0 to 100" },
+    { "no_studio_setting",      "no studio setting in body" },
+    { "studio_switch_range",    "checkin and reach are 0 or 1" },
     { "no_such_secret",         "the app declares no such secret" },
     { "key_length",             "key must be 8 to 128 characters" },
     { "key_chars",              "key has a space, quote, backslash or non-ASCII character" },
@@ -6864,6 +6866,167 @@ static esp_err_t h_studio_check(httpd_req_t *req)
     const bool already_on = orb_studio_on();
     (void)orb_studio_start(true);
     return httpd_resp_sendstr(req, already_on ? "{\"state\":\"already_on\"}" : "{\"state\":\"asking\"}");
+}
+
+/* ------------------------------------------------------------------------
+ * GET/POST /api/v1/studio — the two Orb Studio switches the dial's STUDIO MODE page carried until
+ * v1.9.16 (owner 2026-12-01), on the phone page's Orb Studio section beside Check now:
+ *   checkin  — the daily check for updates (orb_studio_checkin_enabled; default on). It gates the
+ *              update notice only; a linked orb checks in daily regardless (R8).
+ *   reach    — the Pro always-connected switch (orb_reach_reachable; SV 2a): off, the orb holds no
+ *              wait for the site's wake channel, whatever the site says.
+ * GET answers {"linked":true,"checkin":1,"reach_on":1,"reach":"now"}, reach being the dial's four
+ * states (orb_reach_display_state: "now", "asleep", "off", "nocover"), whose words the page reads
+ * from orb.link.reach-*. POST takes either key or both, the display door's rule: 0 or 1 (or
+ * false/true), a key left out keeps its value, a body naming neither is refused. The class is
+ * SETTINGS, /api/v1/studio/check's: these are the same owner's switches the dial turned with any
+ * press, and neither one delivers or installs anything.
+ * ------------------------------------------------------------------------ */
+static const char *studio_reach_word(orb_reach_display_t d)
+{
+    switch (d) {
+    case ORB_REACH_DISPLAY_NOW:     return "now";
+    case ORB_REACH_DISPLAY_OFF:     return "off";
+    case ORB_REACH_DISPLAY_NOCOVER: return "nocover";
+    case ORB_REACH_DISPLAY_ASLEEP:
+    default:                        return "asleep";
+    }
+}
+
+static esp_err_t studio_reply(httpd_req_t *req)
+{
+    char out[96];
+    snprintf(out, sizeof out, "{\"linked\":%s,\"checkin\":%d,\"reach_on\":%d,\"reach\":\"%s\"}",
+             orb_studio_linked() ? "true" : "false", orb_studio_checkin_enabled() ? 1 : 0,
+             orb_reach_reachable() ? 1 : 0, studio_reach_word(orb_reach_display_state()));
+    return httpd_resp_sendstr(req, out);
+}
+
+static esp_err_t h_studio_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return studio_reply(req);
+}
+
+#define NET_STUDIO_BODY_MAX 64
+static esp_err_t h_studio_post(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char body[NET_STUDIO_BODY_MAX + 1];
+    const int len = sound_body(req, body, NET_STUDIO_BODY_MAX);
+    if (len < 0) return ESP_OK;
+    long ck = -1, rc = -1;
+    const bool has_ck = json_int(body, (size_t)len, "checkin", &ck);
+    const bool has_rc = json_int(body, (size_t)len, "reach", &rc);
+    /* A key that is there with a value json_int cannot read is a malformed body, not an absent
+     * key: answering it as "nothing named" would hide the client's bug behind the wrong refusal. */
+    if ((!has_ck && json_find(body, (size_t)len, "checkin")) ||
+        (!has_rc && json_find(body, (size_t)len, "reach")))
+        return sound_refuse(req, "checkin and reach are 0 or 1");
+    if (!has_ck && !has_rc) return sound_refuse(req, "no studio setting in body");
+    if ((has_ck && ck != 0 && ck != 1) || (has_rc && rc != 0 && rc != 1))
+        return sound_refuse(req, "checkin and reach are 0 or 1");
+    if (has_ck) orb_studio_set_checkin(ck == 1);
+    if (has_rc) orb_reach_set_reachable(rc == 1);
+    return studio_reply(req);
+}
+
+/* ------------------------------------------------------------------------
+ * GET/POST /api/v1/apps/perms?id=<slug> — one installed app's permissions, the rows the dial's
+ * per-app Permissions sub-menu carried until v1.9.16 (owner 2026-12-01), on the phone page's
+ * Apps section. D19's ladder: declare-at-install is the grant, so these rows approve nothing; they
+ * let the owner take back what an app declared and give back what was taken.
+ *   GET  answers {"slug":"x","caps":[{"cap":"net","declared":true,"allowed":true,"refused":false},
+ *        ...]}: the owner caps (power and up; the free ones can only say yes) the app declared or
+ *        reached for this boot, in the broker's order. `refused` is the boot's refusal marker.
+ *   POST &cap=<name>&on=0|1 sets one, through orb_svc_set_grant, the setter the dial's toggle
+ *        called. A cap the app never declared is refused both ways (409 not_declared): turning it
+ *        on would sell a permission the app cannot use, and the broker's ceiling says so too.
+ * The id is a slug, never a path. The POST is APPS-class, the install door's: changing what an
+ * installed app may do is the install's consent moved, so a key needs the apps scope.
+ * ------------------------------------------------------------------------ */
+static const orb_app_t *perms_app(httpd_req_t *req, char *id, size_t idsz)
+{
+    if (!q_param(req, "id", id, idsz)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "{\"error\":\"id is missing\",\"code\":\"id_missing\"}");
+        return NULL;
+    }
+    const orb_app_t *a = orb_app_find_slug(id);
+    if (!a || a->kind != ORB_APP_KIND_APP || !a->installed || orb_app_is_menu_only(a)) {
+        httpd_resp_set_status(req, "404 Not Found");
+        httpd_resp_sendstr(req, "{\"error\":\"no app by that name is installed on this dial\","
+                                "\"code\":\"app_not_installed\"}");
+        return NULL;
+    }
+    return a;
+}
+
+static esp_err_t perms_reply(httpd_req_t *req, const orb_app_t *a)
+{
+    char row[96];
+    const uint32_t dcl = orb_svc_declared(a), g = orb_svc_grants(a), den = orb_svc_denied_mask(a);
+    snprintf(row, sizeof row, "{\"slug\":\"%s\",\"caps\":[", a->slug);
+    httpd_resp_sendstr_chunk(req, row);
+    int n = 0;
+    for (int c = CAP_POWER; c < CAP_N; c++) {
+        const uint32_t bit = 1u << c;
+        if (!((dcl | den) & bit)) continue;
+        snprintf(row, sizeof row, "%s{\"cap\":\"%s\",\"declared\":%s,\"allowed\":%s,\"refused\":%s}",
+                 n++ ? "," : "", orb_svc_cap_name((orb_cap_t)c),
+                 (dcl & bit) ? "true" : "false",
+                 ((dcl & bit) && (g & bit)) ? "true" : "false",
+                 (den & bit) ? "true" : "false");
+        httpd_resp_sendstr_chunk(req, row);
+    }
+    httpd_resp_sendstr_chunk(req, "]}");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+static esp_err_t h_app_perms_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char id[ORB_APP_SLUG_MAX + 1] = "";
+    const orb_app_t *a = perms_app(req, id, sizeof id);
+    return a ? perms_reply(req, a) : ESP_OK;
+}
+
+static esp_err_t h_app_perms_post(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char id[ORB_APP_SLUG_MAX + 1] = "", cn[16] = "", on[4] = "";
+    const orb_app_t *a = perms_app(req, id, sizeof id);
+    if (!a) return ESP_OK;
+    int cap = -1;
+    if (q_param(req, "cap", cn, sizeof cn))
+        for (int c = CAP_POWER; c < CAP_N; c++)
+            if (!strcmp(cn, orb_svc_cap_name((orb_cap_t)c))) { cap = c; break; }
+    if (cap < 0) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"no such permission\",\"code\":\"no_such_permission\"}");
+    }
+    if (!q_param(req, "on", on, sizeof on) || (strcmp(on, "0") && strcmp(on, "1"))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"on is 0 or 1\",\"code\":\"on_range\"}");
+    }
+    if (!(orb_svc_declared(a) & (1u << cap))) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "{\"error\":\"the app never declared that permission\","
+                                       "\"code\":\"not_declared\"}");
+    }
+    const esp_err_t e = orb_svc_set_grant(a, (orb_cap_t)cap, on[0] == '1');
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "apps/perms: %s %s refused (%s)", a->slug, cn, esp_err_to_name(e));
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "{\"error\":\"the permission could not be saved\","
+                                       "\"code\":\"permission_not_saved\"}");
+    }
+    ESP_LOGI(TAG, "apps/perms: \"%s\" %s %s", a->slug, cn, on[0] == '1' ? "allowed" : "revoked");
+    return perms_reply(req, a);
 }
 
 static bool q_param(httpd_req_t *req, const char *key, char *out, size_t outsz);
@@ -11371,8 +11534,10 @@ static esp_err_t net_start_httpd(void)
      * v1.9.0 merge of all of them is 96 rows, exactly the old ceiling, so it moves to 104: the
      * same one-quiet-404-away margin (httpd's table is one pointer a slot, 32 B more). wm-1's
      * invite trio (wm-design §2.5) brings the textual count to 102, two under that: the cap stays
-     * where it is, and the next three doors move it. */
-    cfg.max_uri_handlers  = 104;
+     * where it is, and the next three doors move it. v1.9.16's four (the studio pair and the
+     * apps/perms pair, the dial's STUDIO MODE and Permissions pages moved to the phone page)
+     * bring it to 106, so the ceiling moves to 112. */
+    cfg.max_uri_handlers  = 112;
     /* gal5-design §3.4: the four page routes at the tail of the table are prefix routes
      * (apps/ star and api/v1/apps/ star), so httpd must match by wildcard. Every other
      * template here carries no trailing star or question mark, and
@@ -11531,6 +11696,9 @@ static esp_err_t net_start_httpd(void)
          * Studio Mode session with ask and writes nothing itself — OM-R2's one delivery path is
          * the session's, so this door is a question and not an install. */
         { .uri = "/api/v1/studio/check", .method = HTTP_POST, .handler = h_studio_check },
+        /* v1.9.16: the two Orb Studio switches the dial's STUDIO MODE page carried. */
+        { .uri = "/api/v1/studio",   .method = HTTP_GET,  .handler = h_studio_get },
+        { .uri = "/api/v1/studio",   .method = HTTP_POST, .handler = h_studio_post },
         /* K2b §3.1: a factory reset asked for over the LAN, through the gate like
          * every other v1 route — so the host check, the class and the caller all
          * come from orb_auth_classify and orb_auth_check rather than from this
@@ -11583,6 +11751,9 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/apps/face", .method = HTTP_POST, .handler = h_app_face },
         { .uri = "/api/v1/apps/uninstall", .method = HTTP_POST, .handler = h_app_uninstall },
         { .uri = "/api/v1/apps/clear", .method = HTTP_POST, .handler = h_app_clear },
+        /* v1.9.16: an app's permissions, which left the dial for the phone page. */
+        { .uri = "/api/v1/apps/perms", .method = HTTP_GET,  .handler = h_app_perms_get },
+        { .uri = "/api/v1/apps/perms", .method = HTTP_POST, .handler = h_app_perms_post },
         { .uri = "/api/v1/apps/cfg",  .method = HTTP_POST, .handler = h_app_cfg },
         { .uri = "/api/v1/apps/cfg",  .method = HTTP_GET,  .handler = h_app_cfg_get },
         { .uri = "/api/v1/carousel",    .method = HTTP_GET,  .handler = h_carousel_get },
@@ -12337,6 +12508,15 @@ bool orb_net_reset_answer(bool yes)
     return confirmed;
 }
 
+/* v1.9.16: the dial's FACTORY RESET row. The menu asked its two physical presses; what follows
+ * is exactly the knob card's yes, so the boot names the same door ("a factory reset confirmed on
+ * the knob") and the erase is the boot top's, never this task's. */
+void orb_net_factory_reset_local(void)
+{
+    ESP_LOGW(TAG, "factory: asked on the dial's FACTORY RESET row");
+    net_reset_confirmed();
+}
+
 /* Either card is a card: the poll's cheap question before it asks which one, so
  * the knob stops meaning "next row" for as long as a card owns the glass.  One
  * lock, both questions — the same two answers the accessors give separately. */
@@ -12472,6 +12652,7 @@ bool orb_net_reset_on_glass(char name[33], const char **kind)
     return false;
 }
 bool orb_net_reset_answer(bool yes) { (void)yes; return false; }
+void orb_net_factory_reset_local(void) { ESP_LOGW(TAG, "factory: no network build, no reset path"); }
 
 /* wm-design §2.3's invite accessors, disabled build: no core to mint from, no note to read, and
  * a menu that compiles either way — the same reason the two blocks above exist. */

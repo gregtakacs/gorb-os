@@ -52,7 +52,6 @@
 #include "orb_empty_core.h"      /* v1.9.8: what an orb with nothing to show says */
 #include "orb_link_core.h"       /* WL: the link's states, the QR text's size */
 #include "orb_studio.h"          /* O3: STUDIO MODE, the check for updates */
-#include "orb_reach.h"            /* SV 2a: the Reachable remotely switch */
 #include "orb_sd.h"
 #include "orb_app.h"
 #include "orb_confirm.h"   /* K1-2: the knob confirm card reads the pending ask */
@@ -87,23 +86,23 @@ static const char *TAG = "menu";
  * the one an editor can still miss (the table growing without the top page's
  * exit-row arithmetic growing with it) is a compile error below.
  *
- * The top page is its first row: s_top carries the OS's own entries, and
- * rows_top() adds the dynamic ones — the service pages (USB Drive, Sound),
- * then exit. APPS and ABOUT landed as s_top entries in P5.3 without this shape
+ * The top page is its first row: s_top carries the OS's own entries and places
+ * the service pages (USB Drive, Sound) among them by slug (v1.9.16), then exit. APPS and ABOUT landed as s_top entries in P5.3 without this shape
  * changing at all, which is the point of the table. */
 
 typedef enum {
     PG_LANDING = 0,   /* inert title; the knob belongs to the router   */
-    PG_TOP,           /* s_top, then the service rows, exit */
+    PG_TOP,           /* s_top (the service rows placed in it by slug), then exit */
     PG_APP,           /* a service page's options, an app's Themes sub-menu, or an
-                       * installed app's one page: its settings, its Themes and
-                       * Permissions rows and its doors (2026-11-07) */
-    PG_DISPLAY,       /* the two idle-dim settings                    */
+                       * installed app's one page: its settings, its Themes row
+                       * and its doors (2026-11-07; permissions left in v1.9.16) */
+    PG_DISPLAY,       /* the display set: brightness, dim, dimmed to, timeout, rotation */
     PG_TO_RETIRED,    /* was the timeout presets; the timeout is knob-edited now
                        * (docs/knob-edit-plan.md). Kept so the saved menu position's
                        * page numbers keep their meaning; never restored or entered */
     PG_PERMS,         /* retired 2026-11-07; kept so stored page numbers keep meaning */
-    PG_CAPS,          /* one app's Permissions sub-menu: its caps, togglable */
+    PG_CAPS_RETIRED,  /* was one app's Permissions sub-menu; per-app permissions moved to the
+                       * phone page (v1.9.16, owner 2026-12-01). Kept so page numbers keep meaning */
     PG_APPS,          /* the catalog: every installed app, its state, its doors (B3/B4) */
     PG_APPACT,        /* a card file's doors: install / remove from card */
     PG_ABOUT,         /* inert identity list — no press does anything  */
@@ -126,9 +125,10 @@ typedef enum {
                        * sigstore's, and this page's two physical presses are the
                        * only hand that may move it. Also appended just before PG_N,
                        * for the stored page numbers' sake. */
-    PG_STUDIO,        /* O3: STUDIO MODE — the site's delivery session on or off, the daily
-                       * check for updates, and the check-in's notice
-                       * (docs/specs/o3-delivery-firmware.md). Appended just before PG_N. */
+    PG_STUDIO_RETIRED, /* was O3's STUDIO MODE page. v1.9.16 (owner 2026-12-01): the carousel
+                       * opens Studio Mode, and the daily check-in and the reachable-remotely
+                       * switch moved to the phone page's Orb Studio section. Kept so page
+                       * numbers keep meaning; never entered */
     PG_LINK,          /* WL: LINK TO ACCOUNT — a physical press gets a code from the site and
                        * shows it with a QR (docs/specs/wl-wifi-link-firmware.md §5).
                        * Appended just before PG_N, for the stored page numbers' sake. */
@@ -136,6 +136,10 @@ typedef enum {
                        * glass's own door to it. Forced over any page the reset card's way, from no
                        * row and to no row, and gone in two minutes or on one physical press.
                        * Appended just before PG_N, for the stored page numbers' sake. */
+    PG_RESTART,       /* v1.9.16: RESTART, for when no phone is around. Two physical presses,
+                       * the DEVELOPER page's pattern. Appended just before PG_N. */
+    PG_ERASE,         /* v1.9.16: FACTORY RESET from the dial, the reset card's words and erase,
+                       * asked by two physical presses. Appended just before PG_N. */
     PG_N
 } page_t;
 
@@ -151,6 +155,10 @@ typedef struct {
     const char *label;
     int  to;                 /* PG_* id or a menu_go_t          */
     void (*act)(void);       /* runs before the navigation      */
+    /* v1.9.16: a service-tier row (D36: USB Drive, Sound) placed in this run by its slug. The
+     * service row's own code answers its label and its page; the row stands only while the
+     * registry lists that service (a build without USB has no USB row). NULL: an OS row. */
+    const char *svc;
 } menu_row_t;
 
 /* docs/knob-edit-plan.md §1.1: a row the knob edits. The page answers its range and
@@ -197,7 +205,7 @@ extern const menu_page_t s_pages[PG_N];
 static const menu_page_t *s_pg = &s_pages[PG_LANDING];
 #define P(id) (&s_pages[id])
 #define TOP_OS_N top_os_n()
-#define TOP_EXIT (TOP_OS_N + app_rows())      /* the top page's last row      */
+#define TOP_EXIT (TOP_OS_N)                  /* the top page's last row      */
 
 /* Everything the table names, declared before it: the definitions follow in
  * whatever order their neighbours need, and the table reads as the inventory
@@ -219,9 +227,6 @@ static bool edit_app(int row, menu_edit_t *e);
 static bool app_owned(const orb_app_t *a);
 static int  own_rows(void);      static void label_own(int, char *, size_t, bool *);
 static void act_own(int);        static void reopen_app(const orb_app_t *a, int what);
-static int  rows_caps(void);     static void label_caps(int, char *, size_t, bool *);
-static const char *title_caps(void);   static const char *hint_caps(void);
-static void act_caps(int);
 static int  rows_apps(void);     static void label_apps(int, char *, size_t, bool *);
 static const char *title_apps(void);   static const char *hint_apps(void);
 static void act_apps(int);       static void enter_apps(void);
@@ -233,13 +238,16 @@ static const char *title_about(void);
 static int  rows_dev(void);      static void label_dev(int, char *, size_t, bool *);
 static const char *title_dev(void);    static const char *hint_dev(void);
 static void act_dev(int);
-static int  rows_studio(void);   static void label_studio(int, char *, size_t, bool *);
-static const char *title_studio(void); static const char *hint_studio(void);
-static void act_studio(int);
+static int  rows_restart(void);  static void label_restart(int, char *, size_t, bool *);
+static const char *title_restart(void); static const char *hint_restart(void);
+static void act_restart(int);
+static int  rows_erase(void);    static void label_erase(int, char *, size_t, bool *);
+static const char *title_erase(void);  static const char *hint_erase(void);
+static void act_erase(int);      static void enter_erase(void);
+static int  ord_top(void);       /* v1.9.16: back lands on the top row that opened the page */
 static int  rows_link(void);     static void label_link(int, char *, size_t, bool *);
 static const char *title_link(void);   static const char *hint_link(void);
 static void act_link(int);       static void leave_link(void);
-static void act_link_major(void);   /* BF37 (v192 §7): the top page's state-following row */
 static int  rows_share(void);    static void label_share(int, char *, size_t, bool *);
 static const char *title_share(void);  static const char *hint_share(void);
 /* K2 §9: the pairing card's four answers, same shape as the share card's — its
@@ -257,11 +265,9 @@ static const char *title_reset(void);  static const char *hint_reset(void);
  * whole body. */
 static int  rows_moved(void);    static void label_moved(int, char *, size_t, bool *);
 static const char *title_moved(void);  static const char *hint_moved(void);
-static int  top_os_rows(void);   static int app_row_index(const orb_app_t *);
+static int  top_os_rows(void);
 static void go_to(int to, int cur);
-static int  cap_pack(const orb_app_t *, int row);
 static int  door_pack(const orb_app_t *, int act);
-static void job_grant(void *arg);
 static void job_clear(void *arg);    static void job_uninstall(void *arg);
 static void job_scan(void *arg);     static void job_install_card(void *arg);
 static void job_cardrm(void *arg);
@@ -281,12 +287,13 @@ static void go_back(void);       static void activate(void);
 static void repaint(void);       static void job_post(orb_job_fn fn, int idx);
 
 
-/** How many dynamic rows the top page carries: the service tier (D36 — rows with
- *  settings and no face, the OS's own answers). */
+/** How many service rows the registry lists: the service tier (D36: rows with settings and
+ *  no face, the OS's own answers). Since v1.9.16 the top page places them by slug among its
+ *  own rows (s_top's svc), and this pair is how a slug resolves. */
 static int app_rows(void)
 {
-    /* The service tier only (USB Drive, Sound): an app's own settings, themes and
-     * permissions live on its APPS page now (2026-11-07). */
+    /* The service tier only (USB Drive, Sound): an app's own settings and themes live on
+     * its APPS page (2026-11-07). */
     return (int)orb_app_menu_count();
 }
 
@@ -322,31 +329,15 @@ static bool   s_armed;
 static int    s_cur;              /* cursor within the current page */
 static int    s_painted_rows;     /* page_rows() the last repaint drew, for the PG_APP reap */
 
-/* ---- D19: the owner's revocation ladder (plan §4.2), rows on an app's own page
- * (2026-11-07; it was two pages below PERMISSIONS) ----------------------------
+/* D19's revocation ladder left the dial in v1.9.16 (owner, 2026-12-01): an app's
+ * permissions are rows of its own on the phone page's Apps section (POST
+ * /api/v1/apps/perms), where the broker stays the one authority on what a toggle may do.
  *
- * Declare-at-install is the grant, so these rows approve nothing — they let
- * the owner take back what an app asked for at install, and show the
- * difference between what it declared and what still runs. The rows, the
- * state, and the one rule the pages exist for: the broker is the only authority
- * on what a toggle may do, so a row never decides locally whether its cap is
- * grantable, it posts the job and renders the answer. The caps listed are the
- * owner-granted ones (D39 added sound as the fifth): the free ones would put rows on this page that can
- * only ever say yes, and a page of forced yeses teaches the owner to stop
- * reading it.
- */
-static int      s_perm_slot = -1;              /* the Permissions sub-menu's app */
-/* §58: the Themes sub-menu is the provider row's page aimed at one app; this says
+ * §58: the Themes sub-menu is the provider row's page aimed at one app; this says
  * whose, so back returns to that app's page and not to the top. */
 static const orb_app_t *s_theme_of;
-/* An app page's own rows after its settings: these two sub-menu rows, else a door id. */
-enum { OWN_THEMES = -2, OWN_PERMS = -3, OWN_ROT = -4 };
-static const orb_cap_t OWNER_CAPS[] = { CAP_POWER, CAP_NET,
-                                        CAP_SD_READ, CAP_THEMES, CAP_SOUND, CAP_LOCATION, CAP_RING, CAP_PRESS,
-                                        CAP_PHOTOS };
-#define N_OWNER_CAPS ((int)(sizeof OWNER_CAPS / sizeof OWNER_CAPS[0]))
-_Static_assert(N_OWNER_CAPS == CAP_N - CAP_POWER,
-               "the permissions page lists every owner cap");
+/* An app page's own rows after its settings: these sub-menu rows, else a door id. */
+enum { OWN_THEMES = -2, OWN_ROT = -4 };
 
 /* The installed, non-chrome entries: APPS's list, every app that can ASK,
  * option hooks or none. */
@@ -375,20 +366,6 @@ static int perm_row_of(const orb_app_t *a)
         if (x && x->kind == ORB_APP_KIND_APP && x->installed) { if (x == a) return n; n++; }
     }
     return 0;
-}
-/* Any app that has been refused at least once this boot. The marker is not an
- * ask awaiting an answer (D19 deleted those): it says a call was closed, either
- * by the owner's own toggle or by an app reaching for a cap it never declared,
- * and only the second is the app's fault. The broker's one line per (app, cap)
- * says which, and the owner has to do nothing either way. RAM-only, like the
- * counts — a reboot is the reset, not a nag the owner has to dismiss. */
-static bool perms_denied(void)
-{
-    for (size_t r = 0; r < orb_app_rows(); r++) {
-        const orb_app_t *a = orb_app_row(r);
-        if (a && a->kind == ORB_APP_KIND_APP && orb_svc_denied_mask(a)) return true;
-    }
-    return false;
 }
 
 /* ---- the one level of app-owned nesting (ruling D12) -----------------------
@@ -439,7 +416,7 @@ static void job_dim_en(void *arg)
         /* NVS failure still left the RAM setting in force, and the line says
          * which it cost: without the qualifier a "dim after idle: off" that
          * dies at the next reboot reads as a switch that un-toggles itself. */
-        snprintf(out.status, sizeof(out.status), "dim after idle: %s%s",
+        snprintf(out.status, sizeof(out.status), "dim when idle: %s%s",
                  want ? "on" : "off", (er == ESP_OK) ? "" : " (until reboot, nvs refused)");
     worker_publish(&out);
 }
@@ -531,6 +508,27 @@ static void job_dim_to(void *arg)
     else
         snprintf(out.status, sizeof(out.status), "timeout: %d min%s", min,
                  (er == ESP_OK) ? "" : " (until reboot, nvs refused)");
+    worker_publish(&out);
+}
+
+/* v1.9.16: the phone page's two brightness levels on the dial, through the same setters
+ * POST /api/v1/display calls (lit_pct, dim_pct), so the two surfaces never disagree. */
+static void job_dim_lit(void *arg)
+{
+    const int pct = *(const int *)arg;
+    ui_t out; memset(&out, 0, sizeof out);
+    idle_dim_set_user_level((uint8_t)pct);
+    snprintf(out.status, sizeof(out.status), "brightness: %u %%", (unsigned)idle_dim_user_level());
+    worker_publish(&out);
+}
+
+static void job_dim_lvl(void *arg)
+{
+    const int pct = *(const int *)arg;
+    ui_t out; memset(&out, 0, sizeof out);
+    const esp_err_t er = idle_dim_set_dim_level((uint8_t)pct);
+    snprintf(out.status, sizeof(out.status), "dimmed to: %u %%%s", (unsigned)idle_dim_dim_level(),
+             (er == ESP_OK) ? "" : " (until reboot, nvs refused)");
     worker_publish(&out);
 }
 
@@ -655,104 +653,90 @@ static void shape_check(int rows)
     }
 }
 
-/* The top page's sub-table, in glass order. The clock is NOT among them: B2
- * rules the clock app supplies the theme picker and the shell only renders it,
- * so it arrives through the dynamic app rows. APPS and ABOUT landed here with
- * P5.3 — a new row is one entry plus its page row, with no switch anywhere to
- * open.
+/* The top page's sub-table, in glass order (v1.9.16, owner 2026-12-01): what someone sets or
+ * changes at the orb without a phone nearby, and nothing the phone page cannot also do, with
+ * three deliberate exceptions: DEVELOPER (physical presence is its security), RESTART and
+ * FACTORY RESET (for when no phone is around; the phone page has both too), and USB Drive (a
+ * plug-in-the-cable situation). The two service rows (D36: Sound, USB Drive) are placed in the
+ * run by slug and keep their own code: their label is the service tier's, their press opens
+ * their own page. The clock is NOT among them: B2 rules the clock app supplies the theme
+ * picker, and it is on the clock's APPS page.
  *
- * ABOUT leads (owner ruling, 2026-11-01). It took the AP row, a stub that
- * never worked (a push-input cannot type a passphrase): ABOUT opens on a QR
- * code for the orb's own page, which is where settings grow from here on, so
- * the first row of the menu is the way to a phone. */
-/* BF37 (docs/specs/v192-fw-design.md §7, ruling 6): the two words the major row wears, by the
- * orb's link state. Like the link's 15-minute sentence (orb_studio.c's ORB_STUDIO_LINK_NOTE)
- * the words live in main/net/words.en.json — orb.link.row-account and orb.link.row-studio —
- * and the row cannot read the file at label time (the label answers on the LVGL task, paint by
- * paint, with no server ask), so these lines are the entries' compiled mirror and
- * tools/host_menu_test.py pins the two to the same bytes. */
+ * Every page a row opens comes back to that row through ord_top(), which finds the row by
+ * what it opens rather than by a literal: a build without the USB row has an ABOUT one place
+ * up, and no back_cur has to know that.
+ *
+ * BF37 (docs/specs/v192-fw-design.md §7, ruling 6): the carousel's Link card wears these two
+ * words by the orb's link state (menu_view_link_word). The words live in
+ * main/net/words.en.json (orb.link.row-account and orb.link.row-studio); these lines are the
+ * entries' compiled mirror and tools/host_menu_test.py pins the two to the same bytes. The
+ * top page's own major row and the STUDIO MODE page left the dial in v1.9.16: the carousel
+ * links and opens Studio Mode. */
 #define ORB_MENU_W_LINK_ACCOUNT "Link to account"
 #define ORB_MENU_W_STUDIO_MODE  "Studio Mode"
-/* v1.9.10 (bench v1.9.9 B2: "no way out of Studio Mode short of a restart"): while the window is
- * open the same row is the way out, and so is the STUDIO MODE page's first row. Mirrors of
- * orb.link.row-studio-leave and orb.link.studio-leave-row; {left} is the idle timer, m:ss. */
-#define ORB_MENU_W_STUDIO_LEAVE     "Leave Studio Mode"
-#define ORB_MENU_W_STUDIO_LEAVE_ROW "leave Studio Mode ({left} left)"
-/* SV 2a (orb-os-net docs/specs/services-design.md §5, SV13/SV37): the owner's own switch for the
- * wake channel, on the STUDIO MODE page. Mirrors of orb.link.reach-on and orb.link.reach-off. */
-/* Wake 2b (orb-os-net wake2b-design §2.4): the row now says four of those words, one per state
- * the site can report, chosen by orb_reach_display_state(). The words are the site's, byte for
- * byte: plain "-" separators (the face has no em dash), reach-on keeps its key and wears the
- * reach-now sentence, and tools/host_menu_test.py pins every pair to the same bytes. */
-#define ORB_MENU_W_REACH_ON      "reachable remotely: on - reachable now"
-#define ORB_MENU_W_REACH_NOW     "reachable remotely: on - reachable now"
-#define ORB_MENU_W_REACH_SLEEP   "reachable remotely: on - asleep"
-#define ORB_MENU_W_REACH_OFF     "reachable remotely: off"
-#define ORB_MENU_W_REACH_NOCOVER "reachable remotely: not covered by your plan"
-
-/* BF37's icon slots (ruling 6, amended 2026-11-25: the cards are drawn and committed; the
- * plumbing names their ids and the label path picks them up when it grows an icon column,
- * without moving this row's label branch or its press). The
- * top page's label path carries no icon column today — the major row draws what every row with
- * no icon draws, which is the placeholder every row with no icon draws — so the slots stand as
- * the names of the committed cards (main/assets/orb_ui_icons.h: orb_ui_icon_link_* and
- * orb_ui_icon_studio_*). When the label path grows an icon slot, it reads them from here. */
-#define ICON_LINK_MAJOR    orb_ui_icon_link     /* + _z / _n / _side */
-#define ICON_STUDIO_MAJOR  orb_ui_icon_studio
+#define MENU_SVC_SOUND "sound"       /* main/audio/orb_sound_menu.c's slug */
+#define MENU_SVC_USB   "usb-files"   /* main/usb/orb_usb_{msc,mtp}.c's slug */
 static const menu_row_t s_top[] = {
-    /* PAIRED (K2 §9) took the first row from ABOUT, one place up: this is the
-     * page that answers "who can write to this orb right now", and the row that
-     * lets a new caller in (ABOUT's QR) is only useful once the owner can see
-     * who is already let in — with the list capped at 8, the removal door has to
-     * be reachable without a walk down first. */
-    { "PAIRED",      PG_PAIRED,      NULL },
-    { "ABOUT",       PG_ABOUT,       NULL },
-    /* TZ is gone from the dial (owner ruling, 2026-11-01): the home location
-     * sets the zone, and it is set from the hub, where a map and a city search
-     * are a good experience and a character-per-press editor is not. Every
-     * back_cur literal into this run moved up one with it. */
-    { "DISPLAY",     PG_DISPLAY,     NULL },
-    /* UNITS (weather-plan §2.1): one OS setting every app reads, set here or from
-     * the hub. */
-    { "UNITS",       PG_UNITS,       NULL },
-    /* APPS is every app's one place (owner, 2026-11-07: "3 different places now
-     * where apps show up ... way too disjointed"): the list, and per app one flat
-     * page of its settings, its permissions and its doors. PERMISSIONS and the
-     * per-app rows that followed exit are gone into it. The '*' this row can carry
-     * is the refusal signal, not an ask (D19): an app the gate closed this boot. */
-    { "APPS",        PG_APPS,        NULL },
-    /* K1-4 (docs/specs/k1-4-dev-mode.md): developer mode is set here and nowhere
-     * else — no LAN route reaches it, and the row itself only moves for two
-     * physical presses. It joins the run without moving any other row, so every
-     * back_cur into the run above keeps its number. */
-    { "DEVELOPER",   PG_DEV,         NULL },
-    /* O3 (docs/specs/o3-delivery-firmware.md): the site's road to this orb. Last in the run,
-     * so no back_cur above moves. */
-    { "STUDIO MODE", PG_STUDIO,      NULL },
-    /* WL (docs/specs/wl-wifi-link-firmware.md §5): an orb set up without the site joins an
-     * account over Wi-Fi. Last in the run, so no back_cur above moves. */
-#ifdef CONFIG_ORB_LINK_UI
-    { ORB_LINK_W_PAGE, PG_LINK,      NULL },
-#endif
-    /* BF37 (docs/specs/v192-fw-design.md §7): the major row, after the phone-connect row and
-     * before the app run (ruling 6's "beside 'phone connect'"). Its label follows the link and
-     * its press follows the label — label_top() says which door, act_link_major() opens it. The
-     * two service rows above keep their entries: the finding was about reach, not about
-     * deleting doors — so this row rides the run's tail, where nothing's back_cur moves. */
-    { ORB_MENU_W_LINK_ACCOUNT, MENU_GO_NONE, act_link_major },
+    { "DISPLAY",       PG_DISPLAY,   NULL, NULL },
+    { "SOUND",         MENU_GO_NONE, NULL, MENU_SVC_SOUND },
+    /* APPS is every app's one place (owner, 2026-11-07): the list, and per app one flat
+     * page of its settings, its theme picker and its doors. */
+    { "APPS",          PG_APPS,      NULL, NULL },
+    /* UNITS (weather-plan §2.1): one OS setting every app reads, set here or from the page. */
+    { "UNITS",         PG_UNITS,     NULL, NULL },
+    /* K2 §9: who is paired, and the two-press door to take one away. */
+    { "PAIRING",       PG_PAIRED,    NULL, NULL },
+    /* K1-4 (docs/specs/k1-4-dev-mode.md): developer mode is set here and nowhere else; no
+     * LAN route reaches it, and the row itself only moves for two physical presses. */
+    { "DEVELOPER",     PG_DEV,       NULL, NULL },
+    { "RESTART",       PG_RESTART,   NULL, NULL },
+    { "FACTORY RESET", PG_ERASE,     NULL, NULL },
+    { "USB DRIVE",     MENU_GO_NONE, NULL, MENU_SVC_USB },
+    /* ABOUT, dead last: the facts and the credits. */
+    { "ABOUT",         PG_ABOUT,     NULL, NULL },
 };
+#define TOP_TABLE_N ((int)(sizeof(s_top) / sizeof(s_top[0])))
 
-/* The top page's OS rows. CONFIG_ORB_LINK_UI off (the default since v1.9.15, owner 2026-11-30):
- * an UNLINKED orb shows no Link to account row. That row is the table's last entry, so leaving
- * it out moves no other row's number (every back_cur above keeps its row); a linked orb counts it,
- * because there it is the one-press Studio Mode row. */
+/* The service row a slug names, while the registry lists it (a build without USB, or a
+ * service that failed its init, lists none), else NULL. */
+static const orb_app_t *svc_row(const char *slug)
+{
+    for (int i = 0; slug && app_row(i); i++)
+        if (app_row(i)->slug && !strcmp(app_row(i)->slug, slug)) return app_row(i);
+    return NULL;
+}
+
+/* The i-th row on the glass: the table's rows, less a service row the registry does not
+ * list. NULL past the end. */
+static const menu_row_t *top_row(int i)
+{
+    for (int k = 0; k < TOP_TABLE_N; k++) {
+        if (s_top[k].svc && !svc_row(s_top[k].svc)) continue;
+        if (i-- == 0) return &s_top[k];
+    }
+    return NULL;
+}
+
+/* The top page's rows, exit not counted. */
 static int top_os_n(void)
 {
-    int n = (int)(sizeof(s_top) / sizeof(s_top[0]));
-#ifndef CONFIG_ORB_LINK_UI
-    if (s_top[n - 1].act == act_link_major && !orb_studio_linked()) n--;
-#endif
+    int n = 0;
+    while (top_row(n)) n++;
     return n;
+}
+
+/* Back from a page the top page opened: the row that opens it, wherever it sits in this
+ * build; a service page (PG_APP on a service row) the row that names its slug. */
+static int ord_top(void)
+{
+    const int pg = (int)(s_pg - s_pages);
+    for (int i = 0; top_row(i); i++) {
+        const menu_row_t *r = top_row(i);
+        if (r->svc ? (pg == PG_APP && s_app && s_app->slug && !strcmp(r->svc, s_app->slug))
+                   : r->to == pg)
+            return i;
+    }
+    return 0;
 }
 
 /* §58: a row that is a sentence rather than an action ("More on Orb Manager") shows
@@ -767,11 +751,14 @@ static char s_note[200];
  * construction — row_text answered from its own switch arm and page_rows sized
  * it from another. They sit together here now, and "<- back" is named once per
  * page where the count says it exists. The top page's labels are the sub-table
- * plus the dynamic app run plus exit; the app page's are the registry's opt_*
+ * (service rows among them, by slug) plus exit; the app page's are the registry's opt_*
  * answers through the D12 shape predicates above, which stay untouched. */
 
-static int rows_top(void)     { return TOP_OS_N + app_rows() + 1; }   /* +1: exit */
-static int rows_display(void) { return 3; }                     /* dim, timeout, back */
+static int rows_top(void)     { return TOP_OS_N + 1; }          /* +1: exit */
+/* v1.9.16: the phone page's display set, in its order: brightness, dim when idle, dimmed to,
+ * the timeout, rotate apps every; then back. */
+enum { DISP_LIT = 0, DISP_DIM, DISP_DIMTO, DISP_TIMEOUT, DISP_ROT, DISP_N };
+static int rows_display(void) { return DISP_N + 1; }
 static int rows_units(void)   { return ORB_UNITS_KINDS + 1; }   /* temp, speed, dist, back */
 
 /* The app counts every row it has; the shell decides how many of them are on
@@ -789,49 +776,22 @@ static void label_top(int row, char *out, size_t outsz, bool *sel_hi)
 {
     out[0] = '\0';
     if (sel_hi) *sel_hi = false;
-    /* Rows after the OS's own are the service pages, labelled with their TITLE;
-     * the row after those is exit. Two ways to get this wrong and both read as
-     * the knob being ignored: reading the dynamic run without bounds and letting
-     * the exit case answer "exit" on a row that is really a page, and testing
-     * only `>= TOP_OS_N` and sending the exit row looking for a page that is not
-     * there. */
-    if (row >= TOP_OS_N && row < TOP_EXIT) {
-        const orb_app_t *a = app_row(row - TOP_OS_N);
-        if (!a) { snprintf(out, outsz, "?"); return; }   /* unreachable: rows_top sized it */
-        /* A service row answers its own state, asked through the same option
-         * hooks that fill its page (D36): row 0's value is the one line that
-         * says what the feature is doing right now, and the title alone says it
-         * when there is nothing to report. A face row keeps the bare title,
-         * exactly as before — its state is the glass itself. */
-        const char *v = orb_app_is_menu_only(a) ? orb_app_opt_value(a, 0) : NULL;
+    const menu_row_t *r = top_row(row);
+    if (!r) { snprintf(out, outsz, "exit"); return; }
+    if (r->svc) {
+        const orb_app_t *a = svc_row(r->svc);
+        if (!a) { snprintf(out, outsz, "?"); return; }    /* unreachable: top_row resolved it */
+        /* A service row answers its own state, asked through the same option hooks that fill
+         * its page (D36): row 0's value is the one line that says what the feature is doing
+         * right now, and the title alone says it when there is nothing to report. */
+        const char *v = orb_app_opt_value(a, 0);
         if (v && v[0])
             snprintf(out, outsz, "%s  (%s)", a->title ? a->title : a->slug, v);
         else
             snprintf(out, outsz, "%s", a->title ? a->title : a->slug);
         return;
     }
-    if (row >= TOP_OS_N) { snprintf(out, outsz, "exit"); return; }
-    const menu_row_t *r = &s_top[row];
-    /* The marker is the refusal signal, not an ask: any app the gate closed
-     * this boot leaves one '*' on the APPS row, and the owner reads it here
-     * rather than being interrupted on the dial (D19). Nothing waits on an
-     * answer. The row is the one that opens the app list — keyed to
-     * its target, not to an index, so inserting a row above it moves the
-     * marker along with the row. */
-    if (r->to == PG_APPS && perms_denied())
-        snprintf(out, outsz, "%s  *", r->label);
-    else if (r->act == act_link_major)
-        /* BF37 (v192 §7): the state-following row. The state word is the LINK, not the
-         * session: a window that opens, idles out or relink-reopens while the menu is up leaves
-         * this label reading `Studio Mode` exactly as before, because the row is the door to
-         * the studio road and the link is what makes that road exist. The words mirror
-         * orb.link.row-account / orb.link.row-studio in the words file; the icon slots this row
-         * would paint into, if the list path grew one, are named above the table. */
-        snprintf(out, outsz, "%s", !orb_studio_linked() ? ORB_MENU_W_LINK_ACCOUNT
-                                   : orb_studio_on()    ? ORB_MENU_W_STUDIO_LEAVE
-                                                        : ORB_MENU_W_STUDIO_MODE);
-    else
-        snprintf(out, outsz, "%s", r->label);
+    snprintf(out, outsz, "%s", r->label);
 }
 
 /* Which page a "<- back" row returns to, and on which row: both come from the
@@ -852,10 +812,6 @@ static void go_back(void)
         reopen_app(a, OWN_THEMES);
         return;
     }
-    if (s_pg == P(PG_CAPS)) {                  /* the Permissions sub-menu likewise */
-        reopen_app(orb_app_row((size_t)s_perm_slot), OWN_PERMS);
-        return;
-    }
     if (s_pg == P(PG_APP) && s_app && !orb_app_is_menu_only(s_app)) {
         go_to(PG_APPS, perm_row_of(s_app));
         return;
@@ -867,15 +823,6 @@ static void go_back(void)
  * tell the OS rows from the dynamic run, and TOP_OS_N above is the same
  * sizeof from the other side. The agreement is one definition deep. */
 static int top_os_rows(void) { return TOP_OS_N; }
-
-/* Which of the dynamic rows a's own row is, or 0 when it is not in the run
- * (an app can stop declaring options between the press and the back). */
-static int app_row_index(const orb_app_t *a)
-{
-    for (int i = 0; app_row(i); i++)
-        if (app_row(i) == a) return i;
-    return 0;
-}
 
 static void label_app(int row, char *out, size_t outsz, bool *sel_hi)
 {
@@ -928,16 +875,30 @@ static void label_units(int row, char *out, size_t outsz, bool *sel_hi)
 
 static void label_display(int row, char *out, size_t outsz, bool *sel_hi)
 {
-    if (row == 0) {
-        snprintf(out, outsz, "dim after idle:  %s",
-                 idle_dim_enabled() ? "on" : "off");
+    if (sel_hi) *sel_hi = false;
+    char t[24];
+    switch (row) {
+    case DISP_LIT:
+        snprintf(out, outsz, "brightness:  %u %%", (unsigned)idle_dim_user_level());
+        return;
+    case DISP_DIM:
+        snprintf(out, outsz, "dim when idle:  %s", idle_dim_enabled() ? "on" : "off");
         if (sel_hi) *sel_hi = idle_dim_enabled();
-    } else if (row == 1) {
-        char lab[16];
-        timeout_label(lab, sizeof(lab));
-        snprintf(out, outsz, "timeout:  %s", lab);
-    } else {
+        return;
+    case DISP_DIMTO:
+        snprintf(out, outsz, "dimmed to:  %u %%", (unsigned)idle_dim_dim_level());
+        return;
+    case DISP_TIMEOUT:
+        timeout_label(t, sizeof t);
+        snprintf(out, outsz, "timeout:  %s", t);
+        return;
+    case DISP_ROT:
+        rot_text(rot_choice(), t, sizeof t);
+        snprintf(out, outsz, "rotate apps:  %s", t);
+        return;
+    default:
         snprintf(out, outsz, "<- back");
+        return;
     }
 }
 
@@ -985,8 +946,8 @@ static const char *hint_units(void)   { return "rotate: choose   push: change"; 
  * the dim setter nvs_commits, and the grant writes the broker's word. */
 static void act_display(int row)
 {
-    /* The timeout row never lands here: it is knob-edited (edit_display). */
-    if (row == 0) { job_post(job_dim_en, 0); repaint(); }
+    /* Only the switch is a press; every other row is knob-edited (edit_display). */
+    if (row == DISP_DIM) { job_post(job_dim_en, 0); repaint(); }
 }
 
 /* ---- K1-4: DEVELOPER (docs/specs/k1-4-dev-mode.md) -------------------------
@@ -1013,9 +974,17 @@ static bool s_dev_on_at_arm;   /* the flag as the first press found it: the way 
 static bool s_dev_err;         /* the last confirm's write was refused          */
 static bool s_dev_restarting;  /* the last confirm wrote; the reboot job is coming */
 
+/* v1.9.16: RESTART's and FACTORY RESET's ask, the same two physical presses. The page the
+ * first press armed, or -1; a cursor move, a hold or leaving the page disarms it, with the
+ * developer arm, through dev_disarm(). */
+static int  s_cfm_arm = -1;
+static bool s_cfm_done;        /* the second press fired: the row says what is happening   */
+static bool s_cfm_err;         /* the second press was refused: the row says so            */
+
 static void dev_disarm(void)
 {
     s_dev_arm = -1;
+    s_cfm_arm = -1;
 }
 
 static int rows_dev(void) { return 2; }                        /* the mode, the back */
@@ -1074,83 +1043,82 @@ static void act_dev(int row)
     repaint();
 }
 
-/* ---- O3: STUDIO MODE (orb-os-net docs/specs/o3-delivery-design.md §9) ----------------------
+/* ---- v1.9.16: RESTART and FACTORY RESET on the dial (owner, 2026-12-01) ---------------
  *
- * The first row is the session: on with its idle timer counting down, off, or why it cannot be
- * (not linked; the last end). A press turns it on or off. Then the owner's setting — the daily
- * check for updates (default on; it gates the update notice, the daily check-in runs while linked: R8) — then the check-in's notice, whose press opens a session that
- * asks for updates whatever was declined before ("check for updates now" when there is no
- * notice). Usage data has no row: it is the link's (owner ruling R1), on while linked.
- * SV 2a: after the setting, the owner's "Reachable remotely" switch (default on): off, the orb
- * holds no wait for the site's wake channel, whatever the site says. */
-static int rows_studio(void) { return 5; }        /* session, check, reach, notice, back */
-
-/* Wake 2b (§2.4): the reach state's word. The precedence that picks the state lives in
- * orb_reach_display; this row just wears whatever word it is given. */
-static const char *reach_word(orb_reach_display_t d)
+ * For when no phone is around; the phone page has both too. Each page is one row and back,
+ * asked the DEVELOPER page's way: the first PHYSICAL press arms the row, a second PHYSICAL
+ * press on the same row does it, and a turn, a hold or leaving disarms. An injected press
+ * (h_screen, an orb.inject frame, POST /api/v1/control/knob) neither arms nor confirms:
+ * these two doors end what the orb is doing, and the knob in the owner's hand is the only
+ * hand that may open them from here. The restart is orb_jobs' 750 ms reboot, the one every
+ * owner restart rides; the erase is the reset card's own confirmed path
+ * (orb_net_factory_reset_local: the intent word, then the reboot that erases at the boot
+ * top), with the card's words: Wi-Fi, settings and pairings go, apps stay. */
+static bool cfm_press(int pg)
 {
-    switch (d) {
-    case ORB_REACH_DISPLAY_NOCOVER: return ORB_MENU_W_REACH_NOCOVER;
-    case ORB_REACH_DISPLAY_OFF:     return ORB_MENU_W_REACH_OFF;
-    case ORB_REACH_DISPLAY_NOW:     return ORB_MENU_W_REACH_NOW;
-    case ORB_REACH_DISPLAY_ASLEEP:
-    default:                        return ORB_MENU_W_REACH_SLEEP;
+    if (!input_router_press_physical()) {          /* an injection never arms, never confirms */
+        s_cfm_arm = -1;
+        repaint();
+        return false;
     }
+    if (s_cfm_arm != pg) {                         /* the first press: ask */
+        s_cfm_arm = pg;
+        s_cfm_err = false;
+        repaint();
+        return false;
+    }
+    s_cfm_arm = -1;                                /* the second: the ask is spent */
+    return true;
 }
 
-static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)
+static void cfm_enter(void) { s_cfm_arm = -1; s_cfm_done = false; s_cfm_err = false; }
+
+static int  rows_restart(void) { return 2; }       /* the door, back */
+static void label_restart(int row, char *out, size_t outsz, bool *sel_hi)
 {
     if (sel_hi) *sel_hi = false;
-    if (row == 0) {
-        if (sel_hi) *sel_hi = orb_studio_on();
-        int x = 0, n = 0;
-        if (orb_studio_on() && !orb_studio_step(&x, &n)) {
-            /* v1.9.10: an open window says what this row's press does - it leaves */
-            char left[16];
-            const unsigned s = (unsigned)orb_studio_left_s() % 6000u;   /* the window is 15 min */
-            snprintf(left, sizeof left, "%u:%02u", s / 60u, s % 60u);
-            const char *w = ORB_MENU_W_STUDIO_LEAVE_ROW, *m = strstr(w, "{left}");
-            if (m) snprintf(out, outsz, "%.*s%s%s", (int)(m - w), w, left, m + 6);
-            else snprintf(out, outsz, "%s", w);
-            return;
-        }
-        orb_studio_describe(out, (unsigned)outsz);
-        return;
-    }
-    if (row == 1) {
-        snprintf(out, outsz, "check for updates: %s", orb_studio_checkin_enabled() ? "on" : "off");
-        return;
-    }
-    if (row == 2) {
-        snprintf(out, outsz, "%s", reach_word(orb_reach_display_state()));
-        return;
-    }
-    if (row == 3) {
-        char n[64];
-        orb_studio_notice(n, sizeof n);
-        if (n[0]) snprintf(out, outsz, "%s - update", n);
-        else snprintf(out, outsz, "check for updates now");
-        return;
-    }
-    snprintf(out, outsz, "<- back");
+    if (row != 0) { snprintf(out, outsz, "<- back"); return; }
+    if (sel_hi) *sel_hi = s_cfm_arm == PG_RESTART;
+    snprintf(out, outsz, "%s", s_cfm_done ? "restarting..."
+                             : s_cfm_err  ? "could not restart; try again"
+                             : s_cfm_arm == PG_RESTART ? "press again to restart"
+                             : "restart the orb");
+}
+static const char *title_restart(void) { return "RESTART"; }
+static const char *hint_restart(void)  { return "push twice: the orb restarts   turn: cancel"; }
+static void act_restart(int row)
+{
+    if (row != 0 || s_cfm_done) return;
+    if (!cfm_press(PG_RESTART)) return;
+    if (orb_jobs_reboot_soon("restart on the dial") == ESP_OK) s_cfm_done = true;
+    else s_cfm_err = true;
+    repaint();
 }
 
-static const char *title_studio(void) { return "STUDIO MODE"; }
-static const char *hint_studio(void)  { return "push: designs from the site reach this orb"; }
-
-static void act_studio(int row)
+static int  rows_erase(void) { return 2; }         /* the door, back */
+static void label_erase(int row, char *out, size_t outsz, bool *sel_hi)
 {
-    if (row == 0) {
-        if (orb_studio_on()) orb_studio_stop();
-        else (void)orb_studio_start(false);
-    } else if (row == 1) {
-        orb_studio_set_checkin(!orb_studio_checkin_enabled());
-    } else if (row == 2) {
-        orb_reach_set_reachable(!orb_reach_reachable());
-    } else if (row == 3) {
-        (void)orb_studio_start(true);
-    }
-    repaint();
+    if (sel_hi) *sel_hi = false;
+    if (row != 0) { snprintf(out, outsz, "<- back"); return; }
+    if (sel_hi) *sel_hi = s_cfm_arm == PG_ERASE;
+    snprintf(out, outsz, "%s", s_cfm_done ? "erasing..."
+                             : s_cfm_arm == PG_ERASE ? "press again to erase"
+                             : "erase this orb");
+}
+static const char *title_erase(void) { return "FACTORY RESET"; }
+static const char *hint_erase(void)
+{
+    return s_cfm_done ? "Erasing. The orb restarts as a new orb in a moment."
+                      : "Erases Wi-Fi, settings and pairings. Apps stay. Push twice to erase.";
+}
+static void enter_erase(void) { cfm_enter(); }
+static void act_erase(int row)
+{
+    if (row != 0 || s_cfm_done) return;
+    if (!cfm_press(PG_ERASE)) return;
+    s_cfm_done = true;
+    repaint();                                     /* the words go up before the timer */
+    orb_net_factory_reset_local();
 }
 
 /* ---- WL: LINK TO ACCOUNT (docs/specs/wl-wifi-link-firmware.md §5) ----------------------
@@ -1215,27 +1183,6 @@ static void act_link(int row)
 
 static void leave_link(void) { orb_claim_link_leave(); }
 
-/* ---- BF37: the major row's press (docs/specs/v192-fw-design.md §7, ruling 6) ----------
- *
- * The row is a door, and the link decides which door. Unlinked: PG_LINK verbatim — the same
- * page the service row opens, code, QR and all; this press duplicates no path, it just stands
- * nearer the top of the list. Linked: one press does everything ruling 6 asks — the standard
- * window opens through the service page's own ask (orb_studio_start(true), so the site's
- * answer carries any update waiting, and O3's one-session rule holds: a window already open
- * says no to the second ask and the open one keeps its clock), the green pill goes up at the
- * window's own hook inside orb_studio, and the glass leaves the way the exit row leaves, back
- * to the app it was worn on. A second session never rides this path, so a second pill never
- * does either. */
-static void act_link_major(void)
-{
-    if (!orb_studio_linked()) { go_to(PG_LINK, 0); return; }
-    /* v1.9.10 (bench v1.9.9 B2): with the window open the row reads "Leave Studio Mode" and one
-     * press closes it (the pill goes down with it); the menu reopens on this row, so from the
-     * dial the way out is hold, then press. */
-    if (orb_studio_on()) orb_studio_stop();
-    else (void)orb_studio_start(true);
-    input_router_menu_exit();
-}
 /* ---- P5.3: APPS, its doors, and ABOUT (plan §7 items 2 and 4) --------------
  *
  * The catalog is the registry's installed tier (perm_rows/perm_row), because `orb_app_at()` hides the
@@ -1280,7 +1227,7 @@ static int  appact_n(void);
 static const orbapp_scan_entry_t *card_subject(void);
 static bool slug_on_dial(const char *slug);
 
-static int rows_apps(void)   { return perm_rows() + card_rows_n() + 3; } /* +cap, +rotate, +back */
+static int rows_apps(void)   { return perm_rows() + card_rows_n() + 1; } /* +back */
 static int rows_appact(void) { return appact_n() + 1; }                  /* this subject's doors + back */
 static const char *const ABOUT_CREDITS[] = {
     "maps  OpenStreetMap contributors",
@@ -1290,17 +1237,17 @@ static const char *const ABOUT_CREDITS[] = {
     "weather  Open-Meteo (CC BY 4.0)",
 };
 #define ABOUT_CREDITS_N ((int)(sizeof ABOUT_CREDITS / sizeof ABOUT_CREDITS[0]))
-static int rows_about(void)  { return 5 + ABOUT_CREDITS_N + 1; }   /* facts, credits, back */
+static int rows_about(void)  { return 4 + ABOUT_CREDITS_N + 1; }   /* facts, credits, back */
 
-/* ABOUT's first row is the address, and with the cursor on it (the page opens
- * there) the glass shows a QR code for the orb's own page instead of the list:
- * a phone on the same Wi-Fi scans it and lands where the settings live. An
- * orb with no address has nothing to point at, so the row stays a row. */
+/* The carousel's Phone card (§67.9) is a QR code for the orb's own page: a phone on the
+ * same Wi-Fi scans it and lands where the settings live. An orb with no address has
+ * nothing to point at, so the card says so instead. ABOUT opened on the same code until
+ * v1.9.16 (owner 2026-12-01: the carousel's phone button already shows it); its address is
+ * a plain row now. */
 enum { ABOUT_ROW_ADDR = 0 };
 static bool about_qr_on(void)
 {
-    return s_armed && orb_net_ip_str()[0] &&
-           ((s_pg == P(PG_ABOUT) && s_cur == ABOUT_ROW_ADDR) || s_pg == P(PG_PHONE));
+    return s_armed && orb_net_ip_str()[0] && s_pg == P(PG_PHONE);
 }
 
 /* The subject PG_APPACT is showing, by registry index when it is on the dial
@@ -1475,20 +1422,8 @@ static void label_apps(int row, char *out, size_t outsz, bool *sel_hi)
 {
     if (sel_hi) *sel_hi = false;
     const int n = perm_rows(), cn = card_rows_n();
-    if (row >= n + cn) {
-        if (row == n + cn) {   /* B5's cap, on the glass rather than in a manual */
-            snprintf(out, outsz, "%d of %d slots used", n, ORB_APP_CAP);
-            return;
-        }
-        if (row == n + cn + 1) {   /* §59: the rotation, knob-edited (edit_apps) */
-            char t[24];
-            rot_text(rot_choice(), t, sizeof t);
-            snprintf(out, outsz, "Rotate apps  (%s)", t);
-            return;
-        }
-        snprintf(out, outsz, "<- back");
-        return;
-    }
+    /* v1.9.16 (owner 2026-12-01): no "n of 8" row, and the rotation's interval is DISPLAY's. */
+    if (row >= n + cn) { snprintf(out, outsz, "<- back"); return; }
     if (row >= n) {                              /* D38: the card tier */
         const orbapp_scan_entry_t *c = card_row_at(row - n);
         if (!c) { snprintf(out, outsz, "?"); return; }
@@ -1506,14 +1441,14 @@ static void label_apps(int row, char *out, size_t outsz, bool *sel_hi)
         return;
     }
     const bool on_glass = app_on_glass(a);
-    snprintf(out, outsz, "%s%s  %s", orb_svc_denied_mask(a) ? "* " : "",
-             a->title ? a->title : a->slug, on_glass ? "on the dial" : "installed");
+    snprintf(out, outsz, "%s  %s", a->title ? a->title : a->slug,
+             on_glass ? "on the dial" : "installed");
 }
 
 static void act_apps(int row)
 {
     const int n = perm_rows(), cn = card_rows_n();
-    if (row >= n + cn) { go_back(); repaint(); return; }       /* the cap/back rows */
+    if (row >= n + cn) { go_back(); repaint(); return; }       /* the back row */
     if (row >= n) {
         /* A card file's door page, armed the same way the registry rows arm
          * theirs — the subject is this page's business, set here and read by
@@ -1537,24 +1472,6 @@ static void act_apps(int row)
 
 static const char *title_apps(void) { return "APPS"; }
 
-/* §59: the Rotate apps row edits by knob through its interval choices, off first. */
-static void fmt_apps(int row, int32_t v, char *out, size_t outsz)
-{
-    (void)row;
-    char t[24];
-    rot_text((int)v, t, sizeof t);
-    snprintf(out, outsz, "Rotate apps  (%s)", t);
-}
-static void commit_apps(int row, int32_t v) { (void)row; job_post(job_rot_every, (int)v); }
-static bool edit_apps(int row, menu_edit_t *e)
-{
-    if (row != perm_rows() + card_rows_n() + 1) return false;
-    e->r = (knob_range_t){ 0, ROT_N - 1, false, 1 };
-    e->v = rot_choice();
-    e->fmt = fmt_apps;
-    e->commit = commit_apps;
-    return true;
-}
 static const char *hint_apps(void)  { return "rotate: choose   push: open"; }
 
 /* Leaving the list ends the door page's claim on a subject and both arms with
@@ -1622,7 +1539,7 @@ static const char *title_appact(void)
  * consent on either. */
 static const char *hint_appact(void) { return "rotate: choose   push: run   removals need two presses"; }
 
-/* slot in the high bits, a one-bit action low. Same shape as cap_pack
+/* slot in the high bits, a one-bit action low. The
  * for the same reason: this is the whole contract between a press and a write,
  * and the host suite builds packs against it directly. */
 static int door_pack(const orb_app_t *a, int on)
@@ -1674,13 +1591,14 @@ static void act_appact(int row)
     act_door(id);
 }
 
-/* ---- one app's page: settings, then Themes and Permissions, then doors -------------
+/* ---- one app's page: settings, then Themes, then doors ---------------------------
  * 2026-11-07, twice. The owner found an app in three places — PERMISSIONS, APPS and
  * its own settings row at the top — and asked for one: an installed app's PG_APP page
  * is the whole of it. A flat page with every theme and cap on it then read as too
  * much, so the two lists are sub-menus: the page is the settings its manifest shows
- * on the dial (the app's own opt_* answers, above), a Themes row and a Permissions
- * row, then the doors APPACT has always drawn, by the same ids. A card file nobody
+ * on the dial (the app's own opt_* answers, above), a Themes row (a Permissions row
+ * too until v1.9.16, when permissions moved to the phone page), then the doors APPACT
+ * has always drawn, by the same ids. A card file nobody
  * installed keeps APPACT itself. The service pages (USB Drive, Sound) and the Themes
  * sub-menu are PG_APP too, and own none of this. */
 static bool app_owned(const orb_app_t *a)
@@ -1688,25 +1606,8 @@ static bool app_owned(const orb_app_t *a)
     return a && a->kind == ORB_APP_KIND_APP && a->installed && !orb_app_is_menu_only(a);
 }
 
-/* The owner caps the Permissions sub-menu lists for a: declared ones, and any it
- * was refused — the undeclared reach is the one refusal that says something about
- * the app. */
-static int own_cap(const orb_app_t *a, int i)
-{
-    const uint32_t m = orb_svc_declared(a) | orb_svc_denied_mask(a);
-    for (int c = 0; c < N_OWNER_CAPS; c++)
-        if ((m & (1u << OWNER_CAPS[c])) && i-- == 0) return c;
-    return -1;
-}
-static int own_caps_n(const orb_app_t *a)
-{
-    int n = 0;
-    while (own_cap(a, n) >= 0) n++;
-    return n;
-}
-
 /* The page's own rows after the settings, in order: Themes when the card holds any
- * of the app's, Permissions when it declared or reached for a cap, then the doors. */
+ * of the app's, In rotation while the rotation runs, then the doors. */
 static bool own_has_themes(const orb_app_t *a)
 {
     /* or none on the card and a reason to say so (theme-cache-plan: why it is missing) */
@@ -1718,7 +1619,6 @@ static int own_at(int i)                     /* OWN_* or a door id, -1 past the 
 {
     if (!app_owned(s_app)) return -1;
     if (own_has_themes(s_app) && i-- == 0) return OWN_THEMES;
-    if (own_caps_n(s_app) > 0 && i-- == 0) return OWN_PERMS;
     if (own_rotating() && i-- == 0) return OWN_ROT;
     return appact_id(i);
 }
@@ -1750,17 +1650,6 @@ static void label_own(int i, char *out, size_t outsz, bool *sel_hi)
         else    snprintf(out, outsz, "Themes  (%d)", n);
         return;
     }
-    if (what == OWN_PERMS) {
-        int nd = 0, ng = 0;
-        for (int k = 0; own_cap(s_app, k) >= 0; k++) {
-            const uint32_t bit = 1u << OWNER_CAPS[own_cap(s_app, k)];
-            if (orb_svc_declared(s_app) & bit) nd++;
-            if ((orb_svc_declared(s_app) & bit) && (orb_svc_grants(s_app) & bit)) ng++;
-        }
-        snprintf(out, outsz, "Permissions  (%d of %d)%s", ng, nd,
-                 orb_svc_denied_mask(s_app) ? "  *" : "");
-        return;
-    }
     if (what == OWN_ROT) {
         const bool in = orb_rotation_takes_part(s_app->slug);
         if (sel_hi) *sel_hi = in;
@@ -1789,12 +1678,6 @@ static void act_own(int i)
         repaint();
         return;
     }
-    if (what == OWN_PERMS) {
-        s_perm_slot = orb_app_index_of(s_app);
-        go_to(PG_CAPS, 0);
-        repaint();
-        return;
-    }
     if (what == OWN_ROT) {
         job_post(job_rot_member, (orb_app_index_of(s_app) << 1) |
                                  (orb_rotation_takes_part(s_app->slug) ? 0 : 1));
@@ -1802,44 +1685,6 @@ static void act_own(int i)
         return;
     }
     if (what >= 0) act_door(what);
-}
-
-/* ---- the Permissions sub-menu: one row per cap, a press toggles it (D19) ---------- */
-static int rows_caps(void)
-{
-    const orb_app_t *a = orb_app_row((size_t)s_perm_slot);
-    return (a ? own_caps_n(a) : 0) + 1;
-}
-static void label_caps(int row, char *out, size_t outsz, bool *sel_hi)
-{
-    if (sel_hi) *sel_hi = false;
-    const orb_app_t *a = orb_app_row((size_t)s_perm_slot);
-    const int c = a ? own_cap(a, row) : -1;
-    if (c < 0) { snprintf(out, outsz, "<- back"); return; }
-    const uint32_t bit = 1u << OWNER_CAPS[c];
-    const bool dcl = (orb_svc_declared(a) & bit) != 0;
-    const bool g   = (orb_svc_grants(a) & bit) != 0;
-    const bool ref = (orb_svc_denied_mask(a) & bit) != 0;
-    if (sel_hi) *sel_hi = g;           /* the highlight answers "what is the state" */
-    snprintf(out, outsz, "%s:  %s%s", orb_svc_cap_name(OWNER_CAPS[c]),
-             !dcl ? "not declared" : g ? "allowed" : "revoked", ref ? " *" : "");
-}
-static const char *title_caps(void)
-{
-    static char t[48];
-    const orb_app_t *a = orb_app_row((size_t)s_perm_slot);
-    snprintf(t, sizeof t, "%.30s PERMISSIONS", a && a->title ? a->title : a ? a->slug : "?");
-    return t;
-}
-static const char *hint_caps(void) { return "rotate: choose   push: toggle"; }
-static void act_caps(int row)
-{
-    const orb_app_t *a = orb_app_row((size_t)s_perm_slot);
-    if (!a) { go_to(PG_APPS, 0); repaint(); return; }
-    /* One press, one toggle: the broker is the single authority on what a toggle
-     * may do, so an undeclared cap posts too and the line reports the refusal. */
-    job_post(job_grant, cap_pack(a, own_cap(a, row)));
-    repaint();                                          /* shows "working..." */
 }
 
 /* Back out of a sub-menu onto its app's page, cursor on the row that opened it; an
@@ -2165,7 +2010,7 @@ static void enter_paired(void)
     s_paired_arm_name[0] = '\0';
 }
 
-static const char *title_paired(void) { return "PAIRED"; }
+static const char *title_paired(void) { return "PAIRING"; }
 static const char *hint_paired(void)
 {
     /* The empty list cannot be chosen out of or removed from, so it does not
@@ -2174,7 +2019,7 @@ static const char *hint_paired(void)
                                       : "rotate: read   push: nothing here";
 }
 
-/* ABOUT is a read-only list and says so in its hint: five facts, then the data the
+/* ABOUT is a read-only list and says so in its hint: four facts, then the data the
  * OS draws from and whose it is, no press that changes anything. Every getter here
  * is a RAM read — no NVS, no card, no queue — so the page paints instantly and
  * cannot answer "working...".
@@ -2188,8 +2033,6 @@ static void label_about(int row, char *out, size_t outsz, bool *sel_hi)
     if (sel_hi) *sel_hi = false;
     switch (row) {
     case ABOUT_ROW_ADDR:
-        /* The row the page opens on, and the one that shows the QR: with the
-         * cursor here the list gives way to the code (about_qr_on). */
         snprintf(out, outsz, "address  %s", orb_net_ip_str()[0] ? orb_net_ip_str() : "none (not on Wi-Fi)");
         return;
     case 1:
@@ -2201,9 +2044,6 @@ static void label_about(int row, char *out, size_t outsz, bool *sel_hi)
                                   : "none");
         return;
     case 3:
-        snprintf(out, outsz, "installed  %d of %d", perm_rows(), ORB_APP_CAP);
-        return;
-    case 4:
         {
             char zl[ORB_HOME_ZONE_MAX];
             orb_home_zone_label(zl, sizeof zl);
@@ -2211,7 +2051,7 @@ static void label_about(int row, char *out, size_t outsz, bool *sel_hi)
         }
         return;
     default:
-        if (row >= 5 && row < 5 + ABOUT_CREDITS_N) { snprintf(out, outsz, "%s", ABOUT_CREDITS[row - 5]); return; }
+        if (row >= 4 && row < 4 + ABOUT_CREDITS_N) { snprintf(out, outsz, "%s", ABOUT_CREDITS[row - 4]); return; }
         snprintf(out, outsz, "<- back");
         return;
     }
@@ -2234,7 +2074,7 @@ static const char *hint_phone(void)
 {
     return orb_net_ip_str()[0] ? "scan with a phone on this Wi-Fi" : "push: back";
 }
-static const char *hint_about(void)  { return about_qr_on() ? "scan with a phone on this Wi-Fi" : "rotate: read   push: nothing here"; }
+static const char *hint_about(void)  { return "rotate: read   push: nothing here"; }
 
 
 /* ---- D38: the share card ---------------------------------------------------
@@ -2856,45 +2696,6 @@ bool menu_view_moved_gate(int32_t delta, bool press, bool lpress)
         s_moved_painted = 0;
     }
     return true;                                     /* the card spent this poll's knob */
-}
-
-/* The pack the worker decodes: slot in the high bits, cap, wanted state last.
- * Its own function because this is the whole contract between a press on a cap
- * row and the write that follows — a wrong shift here writes another app's word
- * or another cap, silently, so the host suite builds packs against it directly
- * rather than reaching them only through the dispatcher's act_caps arm.
- *
- * The wanted state is the INVERSE of what the row shows, so the same press
- * allows a revoked cap and revokes an allowed one. */
-static int cap_pack(const orb_app_t *a, int row)
-{
-    const orb_cap_t cap = OWNER_CAPS[row];
-    const bool on = !(orb_svc_grants(a) & (1u << cap));
-    return (orb_app_index_of(a) << 9) | ((int)cap << 1) | (on ? 1 : 0);
-}
-
-static void job_grant(void *arg)
-{
-    const int pack = *(const int *)arg;
-    const int slot = pack >> 9, cap = (pack >> 1) & 0xFF, on = pack & 1;
-    ui_t out; memset(&out, 0, sizeof out);
-    const orb_app_t *a = orb_app_row((size_t)slot);
-    if (!a) { snprintf(out.status, sizeof out.status, "that app is gone"); worker_publish(&out); return; }
-    const esp_err_t er = orb_svc_set_grant(a, (orb_cap_t)cap, on);
-    /* No ask to clear (D19): the row's meaning is the owner taking a capability
-     * back, and the broker is the one that decides whether the toggle is even
-     * legal — a cap the app never declared comes back refused, and the status
-     * line says so. A refused NVS write leaves the RAM answer matching the
-     * flash and the line says "not saved", the same durability/correctness
-     * split the dim toggle's line makes. */
-    if (er != ESP_OK)
-        snprintf(out.status, sizeof out.status, "\"%s\": %s not saved (%s)",
-                 a->slug, orb_svc_cap_name((orb_cap_t)cap), esp_err_to_name(er));
-    else
-        snprintf(out.status, sizeof out.status, "\"%s\": %s %s",
-                 a->slug, orb_svc_cap_name((orb_cap_t)cap),
-                 on ? "ALLOWED" : "revoked");
-    worker_publish(&out);
 }
 
 /* Ask the worker for a job. Drops the request while one is outstanding — a
@@ -3705,10 +3506,13 @@ void menu_view_empty_tick(void)
  * stored row: the cursor there is a fact about the current setting, not a place
  * the owner parked it. */
 #define MENU_POS_NS  "orb_menu"
-/* "pg2" since the zone page left the enum (2026-11-01) and every later id moved
- * down one: a record under the old key names a different page now, so it is
- * ignored and the first open after the update is at the top. */
-#define MENU_POS_KEY_PG  "pg2"
+/* The key is the layout's version. "pg2" since the zone page left the enum (2026-11-01) and
+ * every later id moved down one; "pg3" since v1.9.16 reordered the top page and the DISPLAY
+ * page (owner 2026-12-01): a record under an older key names a row that holds something else
+ * now (a stored TOP cursor of 6 was STUDIO MODE, and is RESTART), so it is ignored and the
+ * first open after the update is at the top. A stored cursor under this key is clamped by
+ * cursor_fit on the way in, so a list that shrank since cannot strand it either. */
+#define MENU_POS_KEY_PG  "pg3"
 #define MENU_POS_KEY_CUR "cur"
 
 static int  s_pos_pg = PG_TOP;    /* the page the last exit left, RAM mirror */
@@ -3842,7 +3646,7 @@ static void open_app(const orb_app_t *a)
     s_pg = P(PG_APP);
 }
 
-static int ord_app(void) { return top_os_rows() + app_row_index(s_app); }
+static int ord_app(void) { return ord_top(); }   /* a service page: back to its own top row */
 
 static void leave_app(void)
 {
@@ -3874,24 +3678,22 @@ static void act_app(int row)
     repaint();
 }
 
-/* A press on the top page: the sub-table's row first — a row that acts (AP)
- * says so, a row that opens a page (DISPLAY, UNITS, APPS, ABOUT) names the
- * page — and below the sub-table, the service run.
- * Reaching past those means the exit row, but rows_top() put exactly one row
- * there and the dispatcher already routed it through MENU_GO_EXIT, so this
- * function never sees it. */
+/* A press on the top page: a service row opens its own page (the table names the entry, not
+ * this row), any other row runs its act and opens the page it names. The exit row was routed
+ * through MENU_GO_EXIT by the dispatcher already, so this function never sees it. */
 static void act_top(int row)
 {
-    if (row < top_os_rows()) {
-        const menu_row_t *r = &s_top[row];
-        if (r->act) r->act();
-        if (r->to >= PG_LANDING) go_to(r->to, 0);   /* the page's enter() places the cursor */
+    const menu_row_t *r = top_row(row);
+    if (!r) { repaint(); return; }
+    if (r->svc) {
+        const orb_app_t *a = svc_row(r->svc);
+        if (!a) { s_ui.status[0] = '\0'; repaint(); return; }  /* gone since the paint */
+        s_pages[PG_APP].open(a);
         repaint();
         return;
     }
-    const orb_app_t *a = app_row(row - top_os_rows());
-    if (!a) { s_ui.status[0] = '\0'; repaint(); return; }  /* uninstalled since the paint */
-    s_pages[PG_APP].open(a);   /* the table names the entry, not this row */
+    if (r->act) r->act();
+    if (r->to >= PG_LANDING) go_to(r->to, 0);   /* the page's enter() places the cursor */
     repaint();
 }
 
@@ -4026,39 +3828,38 @@ const menu_page_t s_pages[PG_N] = {
     [PG_LANDING] = { .title = title_top, .back_to = MENU_GO_NONE },
     [PG_TOP]     = { .rows = rows_top, .label = label_top, .title = title_top,
                      .act = act_top, .back_to = MENU_GO_EXIT },
+    /* An app's own page goes back to its APPS row (go_back); a service page (Sound, USB
+     * Drive) to the top row that names it, through ord_app. */
     [PG_APP]     = { .rows = rows_app, .label = label_app, .title = title_app, .hint = hint_app,
                      .act = act_app, .open = open_app, .ordinal = ord_app,
                      .leave = leave_app, .back_to = PG_TOP, .back_cur = 0, .edit = edit_app },
+    /* v1.9.16: every page the top page opens comes back to the row that opened it through
+     * ord_top, which finds the row by what it opens. back_cur is not read where an ordinal
+     * answers, so these carry 0 rather than a literal that would have to follow the rows. */
     [PG_DISPLAY] = { .rows = rows_display, .label = label_display, .title = title_display,
-                     .hint = hint_display, .act = act_display,
-                     .back_to = PG_TOP, .back_cur = 2, .edit = edit_display },
-    /* §58: back is go_back's, onto the app's page at its Permissions row. */
-    [PG_CAPS]    = { .rows = rows_caps, .label = label_caps, .title = title_caps,
-                     .hint = hint_caps, .act = act_caps, .back_to = PG_APPS, .back_cur = 0 },
-    /* APPS is the catalog and the two doors' only path on the glass (B4);
-     * ABOUT is inert. Both sit in the OS's own run of the top page, so the
-     * dynamic app rows and exit shift down with that run without any arithmetic
-     * here changing — rows_top() reads TOP_OS_N by sizeof. K2 §9 put PAIRED at
-     * the head of that run, which moved every back_cur into it down one. */
+                     .hint = hint_display, .act = act_display, .ordinal = ord_top,
+                     .back_to = PG_TOP, .back_cur = 0, .edit = edit_display },
+    /* APPS is the catalog and the two doors' only path on the glass (B4). */
     [PG_APPS]    = { .rows = rows_apps, .label = label_apps, .title = title_apps,
-                     .hint = hint_apps, .act = act_apps, .enter = enter_apps,
-                     .back_to = PG_TOP, .back_cur = 4, .edit = edit_apps },
+                     .hint = hint_apps, .act = act_apps, .enter = enter_apps, .ordinal = ord_top,
+                     .back_to = PG_TOP, .back_cur = 0 },
     [PG_APPACT]  = { .rows = rows_appact, .label = label_appact, .title = title_appact,
                      .hint = hint_appact, .act = act_appact,
                      .ordinal = ord_appact,
                      .back_to = PG_APPS, .back_cur = 0 },
     [PG_UNITS]   = { .rows = rows_units, .label = label_units, .title = title_units,
-                     .hint = hint_units, .back_to = PG_TOP, .back_cur = 3, .edit = edit_units },
+                     .hint = hint_units, .ordinal = ord_top,
+                     .back_to = PG_TOP, .back_cur = 0, .edit = edit_units },
     [PG_PHONE]   = { .rows = rows_phone, .label = label_phone, .title = title_phone,
                      .hint = hint_phone, .back_to = MENU_GO_EXIT },
-    /* PAIRED (K2 §9): the auth store's list, and the two-press door. Not in
+    /* PAIRING (K2 §9): the auth store's list, and the two-press door. Not in
      * pos_restorable, on APPS's grounds: the rows are another caller's state, so
      * a stored position into it is a cursor on nothing. */
     [PG_PAIRED]  = { .rows = rows_paired, .label = label_paired, .title = title_paired,
                      .hint = hint_paired, .act = act_paired, .enter = enter_paired,
-                     .back_to = PG_TOP, .back_cur = 0 },
+                     .ordinal = ord_top, .back_to = PG_TOP, .back_cur = 0 },
     [PG_ABOUT]   = { .rows = rows_about, .label = label_about, .title = title_about,
-                     .hint = hint_about, .back_to = PG_TOP, .back_cur = 1 },
+                     .hint = hint_about, .ordinal = ord_top, .back_to = PG_TOP, .back_cur = 0 },
     /* The share card: reachable from no row, carrying no rows of its own, and
      * answering no press with navigation — the whole page is the door. The
      * table holds it so the paint path stays the table's; the window installs
@@ -4074,29 +3875,22 @@ const menu_page_t s_pages[PG_N] = {
      * with the same one exception worth saying twice — the pairing's press answers a
      * test the caller can show, this card's press ends the owner's setup. The
      * requester can put it on the glass and cannot take it off, and no row anywhere
-     * reaches it: only a live ask installs it (menu_view_reset_gate). */
+     * reaches it: only a live ask installs it (menu_view_reset_gate). The dial's own
+     * FACTORY RESET row is PG_ERASE, below. */
     [PG_RESET]   = { .rows = rows_reset, .label = label_reset, .title = title_reset,
                      .hint = hint_reset, .back_to = MENU_GO_NONE, .back_cur = 0 },
     [PG_GO]      = { .rows = rows_go, .label = label_go, .title = title_go,
                      .act = act_go, .back_to = MENU_GO_NONE, .back_cur = 0 },
     /* K1-4: DEVELOPER. The mode row's press goes through act_dev's two-press gate;
-     * the back row is the table's own (back_to/back_cur), and back lands on the
-     * top page's DEVELOPER row — the sixth of the service run now that K2 §9's
-     * PAIRED leads it (PAIRED, ABOUT, DISPLAY, UNITS, APPS, DEVELOPER). */
+     * the back row is the table's own, and back lands on the top page's DEVELOPER row. */
     [PG_DEV]     = { .rows = rows_dev, .label = label_dev, .title = title_dev,
-                     .hint = hint_dev, .act = act_dev,
-                     .back_to = PG_TOP, .back_cur = 5 },
-    /* O3: STUDIO MODE, the seventh of the service run (BF §3 took SET UP OVER USB out from
-     * above it); back lands on its row. */
-    [PG_STUDIO]  = { .rows = rows_studio, .label = label_studio, .title = title_studio,
-                     .hint = hint_studio, .act = act_studio,
-                     .back_to = PG_TOP, .back_cur = 6 },
-    /* WL: LINK TO ACCOUNT, the eighth of the service run; back lands on its row. BF37's major
-     * row is the run's ninth (v192 §7): both service pages keep their entries and their
-     * back_cur — the row beside them is a shortcut, not a replacement. */
+                     .hint = hint_dev, .act = act_dev, .ordinal = ord_top,
+                     .back_to = PG_TOP, .back_cur = 0 },
+    /* WL: LINK TO ACCOUNT. No top row opens it since v1.9.16; the carousel's Link card does
+     * (menu_view_open_link), and back lands on the top page's first row. */
     [PG_LINK]    = { .rows = rows_link, .label = label_link, .title = title_link,
                      .hint = hint_link, .act = act_link, .leave = leave_link,
-                     .back_to = PG_TOP, .back_cur = 7 },
+                     .back_to = PG_TOP, .back_cur = 0 },
     /* WM §3.1: the moved card, the reset card's shape — reachable from no row, carrying
      * no rows, answering no press through the table, and to no page on back: the gate
      * (menu_view_moved_gate) owns it both ways. Not in pos_restorable, on the reset
@@ -4104,6 +3898,14 @@ const menu_page_t s_pages[PG_N] = {
      * would resurrect a code the orb no longer means. */
     [PG_MOVED]   = { .rows = rows_moved, .label = label_moved, .title = title_moved,
                      .hint = hint_moved, .back_to = MENU_GO_NONE, .back_cur = 0 },
+    /* v1.9.16: RESTART and FACTORY RESET, two physical presses each (act_restart, act_erase).
+     * Neither is in pos_restorable: a menu must never reopen on a door that ends the session. */
+    [PG_RESTART] = { .rows = rows_restart, .label = label_restart, .title = title_restart,
+                     .hint = hint_restart, .act = act_restart, .enter = cfm_enter,
+                     .ordinal = ord_top, .back_to = PG_TOP, .back_cur = 0 },
+    [PG_ERASE]   = { .rows = rows_erase, .label = label_erase, .title = title_erase,
+                     .hint = hint_erase, .act = act_erase, .enter = enter_erase,
+                     .ordinal = ord_top, .back_to = PG_TOP, .back_cur = 0 },
 };
 
 /* ---- docs/knob-edit-plan.md §1.1: the edit mode --------------------------------------
@@ -4183,16 +3985,25 @@ static bool edit_app(int row, menu_edit_t *e)
     return true;
 }
 
-/* The display page's timeout, in minutes. */
+/* The display page's knob rows: the two levels in 5 % steps (the phone page's sliders), the
+ * timeout in minutes, and the rotation through its interval choices, off first. */
 static void fmt_display(int row, int32_t v, char *out, size_t outsz)
 {
-    (void)row;
-    snprintf(out, outsz, "timeout:  %ld min", (long)v);
+    char t[24];
+    switch (row) {
+    case DISP_LIT:     snprintf(out, outsz, "brightness:  %ld %%", (long)v); return;
+    case DISP_DIMTO:   snprintf(out, outsz, "dimmed to:  %ld %%", (long)v); return;
+    case DISP_TIMEOUT: snprintf(out, outsz, "timeout:  %ld min", (long)v); return;
+    default:
+        rot_text((int)v, t, sizeof t);
+        snprintf(out, outsz, "rotate apps:  %s", t);
+        return;
+    }
 }
 static void commit_display(int row, int32_t v)
 {
-    (void)row;
-    job_post(job_dim_to, (int)v);
+    job_post(row == DISP_LIT ? job_dim_lit : row == DISP_DIMTO ? job_dim_lvl :
+             row == DISP_TIMEOUT ? job_dim_to : job_rot_every, (int)v);
 }
 static void fmt_units(int row, int32_t v, char *out, size_t outsz)
 {
@@ -4215,10 +4026,22 @@ static bool edit_units(int row, menu_edit_t *e)
 
 static bool edit_display(int row, menu_edit_t *e)
 {
-    if (row != 1) return false;
-    const uint32_t s = idle_dim_timeout_s();
-    e->r = (knob_range_t){ 1, TO_MIN_MAX, false, 5 };
-    e->v = (int32_t)((s + 30u) / 60u);
+    if (row == DISP_LIT) {
+        e->r = (knob_range_t){ (int32_t)IDLE_DIM_LIT_MIN, 100, false, 5 };
+        e->v = (int32_t)idle_dim_user_level();
+    } else if (row == DISP_DIMTO) {
+        e->r = (knob_range_t){ 0, 100, false, 5 };
+        e->v = (int32_t)idle_dim_dim_level();
+    } else if (row == DISP_TIMEOUT) {
+        const uint32_t s = idle_dim_timeout_s();
+        e->r = (knob_range_t){ 1, TO_MIN_MAX, false, 5 };
+        e->v = (int32_t)((s + 30u) / 60u);
+    } else if (row == DISP_ROT) {
+        e->r = (knob_range_t){ 0, ROT_N - 1, false, 1 };
+        e->v = rot_choice();
+    } else {
+        return false;
+    }
     e->fmt = fmt_display;
     e->commit = commit_display;
     return true;
@@ -4471,16 +4294,6 @@ void menu_view_service(void)
         }
     }
     /* v1.9.8: the empty orb's landing follows what arrives (n of m), the wait and its why. */
-    /* O3: STUDIO MODE counts its idle timer down and shows the session's words as they move. */
-    if (s_armed && s_pg == P(PG_STUDIO)) {
-        static char s_studio_said[48];
-        char said[sizeof s_studio_said];
-        orb_studio_describe(said, sizeof said);
-        if (strcmp(said, s_studio_said)) {
-            memcpy(s_studio_said, said, sizeof said);
-            repaint();
-        }
-    }
     /* Three independent reasons to repaint, any of which can fire without the
      * others: this screen's own worker landing a result (s_dirty), and the app
      * PG_APP is showing gaining or losing rows out from under a paint. The

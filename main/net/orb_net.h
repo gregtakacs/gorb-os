@@ -304,6 +304,12 @@ bool orb_net_reset_on_glass(char name[33], const char **kind);
  *  the LAN is never on this path, which is what makes the card a promise. */
 bool orb_net_reset_answer(bool yes);
 
+/** v1.9.16: the dial's own FACTORY RESET row, confirmed by two physical presses on the menu
+ *  (menu_view.c's act_erase). Takes the knob card's confirmed path, net_reset_confirmed():
+ *  the intent word, the reset log lines, the clean-reboot note and the reboot whose boot top
+ *  erases. Wi-Fi, settings and pairings go; apps stay. No LAN route reaches it. */
+void orb_net_factory_reset_local(void);
+
 /** Either card is up: the poll's cheap question before it asks which one, so the
  *  knob stops meaning "next row" for the two seconds a card owns the glass. */
 bool orb_net_card_on_glass(void);

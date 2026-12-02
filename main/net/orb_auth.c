@@ -329,6 +329,8 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/apps/face",         ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/apps/uninstall",    ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/apps/clear",        ORB_AUTH_M_POST, ORB_AUTH_APPS },
+    /* v1.9.16: an app's permissions, off the dial. APPS like install: the install's consent moved. */
+    { "/api/v1/apps/perms",        ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/sd/app",            ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/config",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/name",              ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
@@ -347,6 +349,9 @@ static const orb_route_t ROUTES[] = {
      * restart or a display change carries, and §6's SETTINGS row is the rule that says so: this
      * is every other POST in orb_net.c's table. */
     { "/api/v1/studio/check",      ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
+    /* v1.9.16: the check-in and reachable-remotely switches, off the dial's STUDIO MODE page;
+     * studio/check's class, the same owner's settings. */
+    { "/api/v1/studio",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/config",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/home",              ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/places",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
@@ -358,6 +363,8 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/apps/editor",       ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/apps/cfg",          ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/apps/settings",     ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/apps/perms",        ORB_AUTH_M_GET,  ORB_AUTH_READ },
+    { "/api/v1/studio",            ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/carousel",          ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/sd",                ORB_AUTH_M_GET,  ORB_AUTH_READ },
     { "/api/v1/sd/ls",             ORB_AUTH_M_GET,  ORB_AUTH_READ },

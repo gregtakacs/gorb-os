@@ -119,9 +119,13 @@ def main():
           "the reachable-remotely line does not name all four of the orb's states in the site's words")
     check("loadStudio]" in js, "the Orb Studio switches are not loaded with the other settings")
     dp = js[js.index("function drawPerms(app, box, d)"):js.index("function loadPerms(app, box)")]
-    check('"&cap=" + encodeURIComponent(c.cap) + "&on="' in dp and '{ method: "POST" }' in dp
-          and "if (c.declared)" in dp,
-          "an app's permission rows do not post apps/perms by cap, or offer a switch for an undeclared cap")
+    # owner ruling 2026-12-02 (bench item 29): permissions are shown, never switched
+    check("POST" not in dp and "seg(" not in dp and "call(" not in dp and "postJSON" not in dp
+          and 'W(%s)' % json.dumps(words["orb.settings.perm-granted"]["text"]) in dp
+          and 'W(%s)' % json.dumps(words["orb.settings.perm-undeclared"]["text"]) in dp,
+          "an app's permission rows offer a switch, write to the orb, or do not say granted / undeclared")
+    check("apps/perms" in js and not re.search(r"apps/perms[^\n]*POST|POST[^\n]*apps/perms", js),
+          "the page still writes apps/perms")
     svc = open(os.path.join(ROOT, "main", "app", "orb_svc.c"), encoding="utf-8").read()
     names = re.search(r'"power", "net", "sd_read", "themes", "sound", "location",\s*"ring", "press", "photos"', svc)
     check(names is not None and all('%s: W(%s)' % (n, json.dumps(words["orb.settings.cap-" + n.replace("_", "-")]["text"])) in js
@@ -342,7 +346,8 @@ def main():
                     break
         return out
     fns = bodies(js)
-    gated = ["authView", "homeTip", "loadStatus", "pageBox", "pairedDraw"]
+    # inviteLink (v1.9.16 bench 9c): hosted, the invite's QR carries the orb's LAN address
+    gated = ["authView", "homeTip", "inviteLink", "loadStatus", "pageBox", "pairedDraw"]
     # editor reads it only to pick the map's tile URL (checked below); it gates no feature
     users = sorted(n for n, b in fns.items() if n != "editor" and re.search(r"\bHOSTED\b", b))
     check(all(n in fns for n in gated + ["orbFetch", "orbSign"]),

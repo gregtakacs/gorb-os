@@ -799,7 +799,6 @@ var Routes = []Route{
 	{"/api/v1/apps/face", http.MethodPost, ClassApps},
 	{"/api/v1/apps/uninstall", http.MethodPost, ClassApps},
 	{"/api/v1/apps/clear", http.MethodPost, ClassApps},
-	{"/api/v1/apps/perms", http.MethodPost, ClassApps}, // v1.9.16: an app's permissions, off the dial
 	{"/api/v1/sd/app", http.MethodPost, ClassApps},
 	{"/api/v1/config", http.MethodPost, ClassSettings},
 	{"/api/v1/name", http.MethodPost, ClassSettings},

@@ -329,9 +329,9 @@ static bool   s_armed;
 static int    s_cur;              /* cursor within the current page */
 static int    s_painted_rows;     /* page_rows() the last repaint drew, for the PG_APP reap */
 
-/* D19's revocation ladder left the dial in v1.9.16 (owner, 2026-12-01): an app's
- * permissions are rows of its own on the phone page's Apps section (POST
- * /api/v1/apps/perms), where the broker stays the one authority on what a toggle may do.
+/* D19's revocation ladder left the dial in v1.9.16 (owner, 2026-12-01), and the switch itself
+ * went on 2026-12-02: an app's permissions are shown, read-only, on the phone page's Apps
+ * section (GET /api/v1/apps/perms), and an app runs on what it declared.
  *
  * §58: the Themes sub-menu is the provider row's page aimed at one app; this says
  * whose, so back returns to that app's page and not to the top. */

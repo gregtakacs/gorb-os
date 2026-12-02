@@ -269,7 +269,7 @@ uint32_t     orb_svc_declared(const orb_app_t *a); /* the install-time consent,
                                                    * and the ceiling: a cap not
                                                    * in here is not grantable */
 uint32_t     orb_svc_denied_mask(const orb_app_t *a); /* caps refused this boot */
-esp_err_t    orb_svc_set_grant(const orb_app_t *a, orb_cap_t cap, bool on);  /* the owner's toggle */
+/* No setter (owner ruling 2026-12-02): an app runs on what it declared; nothing revokes. */
 
 /* ---- P4a: the uninstall wipe -------------------------------------------------- */
 /** Uninstall and fresh-install wipe: erase every per-slot word this row owns —

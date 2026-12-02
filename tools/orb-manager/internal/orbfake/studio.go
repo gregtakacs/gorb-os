@@ -82,14 +82,11 @@ func (o *Orb) serveStudioPost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, o.studioJSON())
 }
 
-// --- app permissions (h_app_perms_get / h_app_perms_post, v1.9.16) ----------------
+// --- app permissions (h_app_perms_get, v1.9.16) -----------------------------------
 //
-// One installed app's owner caps. The double's apps declare none, so the list is empty and
-// every toggle is the firmware's refusal for a permission the app never declared; an id the
-// double does not hold is the firmware's 404, a cap name that is no owner cap its 400.
-
-var ownerCaps = map[string]bool{"power": true, "net": true, "sd_read": true, "themes": true,
-	"sound": true, "location": true, "ring": true, "press": true, "photos": true}
+// One installed app's owner caps, shown and never switched (owner 2026-12-02: the POST is
+// gone). The double's apps declare none, so the list is empty; an id the double does not
+// hold is the firmware's 404.
 
 func (o *Orb) permsApp(w http.ResponseWriter, r *http.Request) (string, bool) {
 	slug := appID(r)
@@ -111,20 +108,4 @@ func (o *Orb) serveAppPerms(w http.ResponseWriter, r *http.Request) {
 	if slug, ok := o.permsApp(w, r); ok {
 		writeJSON(w, 200, fmt.Sprintf(`{"slug":%q,"caps":[]}`, jsonSafe(slug)))
 	}
-}
-
-func (o *Orb) serveAppPermsPost(w http.ResponseWriter, r *http.Request) {
-	if _, ok := o.permsApp(w, r); !ok {
-		return
-	}
-	q := r.URL.Query()
-	if !ownerCaps[q.Get("cap")] {
-		writeJSON(w, 400, `{"error":"no such permission","code":"no_such_permission"}`)
-		return
-	}
-	if on := q.Get("on"); on != "0" && on != "1" {
-		writeJSON(w, 400, `{"error":"on is 0 or 1","code":"on_range"}`)
-		return
-	}
-	writeJSON(w, 409, `{"error":"the app never declared that permission","code":"not_declared"}`)
 }

@@ -522,7 +522,7 @@ var deviceRoutes = map[string][]string{
 	// v1.9.16: an installed app's permissions (D19's ladder), off the dial onto the settings
 	// page. POST takes back or gives back a declared cap through the broker; the orb refuses
 	// a cap the app never declared.
-	"/api/v1/apps/perms": {http.MethodGet, http.MethodPost},
+	"/api/v1/apps/perms": {http.MethodGet}, // shown, never switched (owner 2026-12-02)
 	// One declared app setting, read or written through the device's own config gate
 	// (type, range, quota, the owner's revocation). A secret setting (§43) is the
 	// Orb tab's App keys: GET answers set or not, the header, the host and the last

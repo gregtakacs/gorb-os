@@ -329,8 +329,6 @@ static const orb_route_t ROUTES[] = {
     { "/api/v1/apps/face",         ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/apps/uninstall",    ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/apps/clear",        ORB_AUTH_M_POST, ORB_AUTH_APPS },
-    /* v1.9.16: an app's permissions, off the dial. APPS like install: the install's consent moved. */
-    { "/api/v1/apps/perms",        ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/sd/app",            ORB_AUTH_M_POST, ORB_AUTH_APPS },
     { "/api/v1/config",            ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },
     { "/api/v1/name",              ORB_AUTH_M_POST, ORB_AUTH_SETTINGS },

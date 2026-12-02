@@ -79,7 +79,6 @@ static uint8_t s_ap_last_mac[6];    /* DIAGNOSTIC: the client we are watching */
 #include "orb_claim_core.h"   /* O1-claim §1.1: the door's line guard */
 #include "orb_scan_core.h"    /* BF1 §2: every decision the scan makes, host-tested */
 #include "input_router.h"
-#include "lvgl.h"            /* v1.9.16: lv_async_call, the apps/perms door's grant lands on the LVGL task */
 #include "orb_app.h"   /* h_screen: ?to=<slug> resolves through the registry */
 #include "orb_sig.h"        /* K1-2: POST /api/v1/ota accepts signed images only */
 #include "orb_ota_stage.h"   /* OM-F2: the firmware stager — h_ota_body is its caller now */
@@ -6960,18 +6959,15 @@ static esp_err_t h_studio_post(httpd_req_t *req)
 }
 
 /* ------------------------------------------------------------------------
- * GET/POST /api/v1/apps/perms?id=<slug> — one installed app's permissions, the rows the dial's
- * per-app Permissions sub-menu carried until v1.9.16 (owner 2026-12-01), on the phone page's
- * Apps section. D19's ladder: declare-at-install is the grant, so these rows approve nothing; they
- * let the owner take back what an app declared and give back what was taken.
+ * GET /api/v1/apps/perms?id=<slug> — one installed app's permissions, shown and never switched
+ * (owner ruling 2026-12-02, v1.9.16 bench item 29: turning one off made the app useless rather than
+ * limited, so the POST that switched them is gone). Declare-at-install is the grant (D19): what an
+ * app declared is what it has, and the broker's ceiling still refuses what it did not declare.
  *   GET  answers {"slug":"x","caps":[{"cap":"net","declared":true,"allowed":true,"refused":false},
- *        ...]}: the owner caps (power and up; the free ones can only say yes) the app declared or
- *        reached for this boot, in the broker's order. `refused` is the boot's refusal marker.
- *   POST &cap=<name>&on=0|1 sets one, through orb_svc_set_grant, the setter the dial's toggle
- *        called. A cap the app never declared is refused both ways (409 not_declared): turning it
- *        on would sell a permission the app cannot use, and the broker's ceiling says so too.
- * The id is a slug, never a path. The POST is APPS-class, the install door's: changing what an
- * installed app may do is the install's consent moved, so a key needs the apps scope.
+ *        ...]}: the owner caps (power and up; the free ones are every app's) the app declared or
+ *        reached for this boot, in the broker's order. `allowed` is the broker's effective answer,
+ *        which is the declaration; `refused` marks a cap the app reached for without declaring it.
+ * The id is a slug, never a path.
  * ------------------------------------------------------------------------ */
 static const orb_app_t *perms_app(httpd_req_t *req, char *id, size_t idsz)
 {
@@ -7018,115 +7014,6 @@ static esp_err_t h_app_perms_get(httpd_req_t *req)
     char id[ORB_APP_SLUG_MAX + 1] = "";
     const orb_app_t *a = perms_app(req, id, sizeof id);
     return a ? perms_reply(req, a) : ESP_OK;
-}
-
-/* The grant change lands ON THE LVGL TASK, never on httpd's. orb_svc_set_grant's revoke reaches
- * state that task owns while it paints and polls: the broker's grants cache the apps read every
- * service tick, the ring table the rim draws from (orb_ring_drop, and its lazy display init),
- * the lent press's owner and count (orb_press_drop) and the idle dim's app holds. It is
- * orb_app_uninstall's rule (orb_app_install.c, card_remove_on_lvgl), and its pattern: post the
- * change with lv_async_call, wait a bounded while for the poll to apply it, answer the result.
- * The setter persists before it touches RAM and the whole call runs on that one task, so flash
- * and the cache never disagree; the NVS write rides along on the LVGL task, one owner tap's
- * worth.
- *
- * A wait that runs out must not leave a change to land after the door has said it did not:
- * the request is a small state machine. QUEUED -> RUNNING is the poll taking it, and only the
- * poll; QUEUED -> CANCELLED is the door giving up before it was taken, and then the poll's late
- * call applies nothing and frees the slot. A change already RUNNING when the wait runs out is
- * ABANDONED: it completes (the setter keeps flash and RAM together), and the door says it could
- * not confirm it; the page reads the list back either way. One request at a time; a slot still
- * held answers busy. */
-enum { PERM_IDLE = 0, PERM_QUEUED, PERM_RUNNING, PERM_DONE, PERM_CANCELLED, PERM_ABANDONED };
-#define PERM_WAIT_MS 1500
-static struct {
-    const orb_app_t *app;
-    orb_cap_t        cap;
-    bool             on;
-    esp_err_t        err;
-    int              state;          /* PERM_*, read and moved with __atomic only */
-} s_perm;
-
-static bool perm_move(int from, int to)
-{
-    return __atomic_compare_exchange_n(&s_perm.state, &from, to, false,
-                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-}
-
-static void perm_landed(void *arg)
-{
-    (void)arg;
-    if (!perm_move(PERM_QUEUED, PERM_RUNNING)) {           /* the door gave up: apply nothing */
-        __atomic_store_n(&s_perm.state, PERM_IDLE, __ATOMIC_SEQ_CST);
-        return;
-    }
-    s_perm.err = orb_svc_set_grant(s_perm.app, s_perm.cap, s_perm.on);
-    if (!perm_move(PERM_RUNNING, PERM_DONE))               /* abandoned mid-run: free the slot */
-        __atomic_store_n(&s_perm.state, PERM_IDLE, __ATOMIC_SEQ_CST);
-}
-
-/* The setter's answer, or ESP_ERR_TIMEOUT when the LVGL task did not take the change in time
- * (nothing changed) or could not be confirmed (it completes on its own), or the slot is busy. */
-static esp_err_t perm_set_on_lvgl(const orb_app_t *a, orb_cap_t cap, bool on)
-{
-    if (!perm_move(PERM_IDLE, PERM_QUEUED)) return ESP_ERR_TIMEOUT;
-    s_perm.app = a;
-    s_perm.cap = cap;
-    s_perm.on  = on;
-    s_perm.err = ESP_FAIL;
-    if (lv_async_call(perm_landed, NULL) != LV_RESULT_OK) {
-        __atomic_store_n(&s_perm.state, PERM_IDLE, __ATOMIC_SEQ_CST);
-        return ESP_ERR_TIMEOUT;
-    }
-    for (int waited = 0; waited < PERM_WAIT_MS &&
-                         __atomic_load_n(&s_perm.state, __ATOMIC_SEQ_CST) != PERM_DONE; waited += 20)
-        vTaskDelay(pdMS_TO_TICKS(20));
-    if (perm_move(PERM_DONE, PERM_IDLE)) return s_perm.err;
-    if (perm_move(PERM_QUEUED, PERM_CANCELLED)) return ESP_ERR_TIMEOUT;     /* never taken */
-    if (perm_move(PERM_RUNNING, PERM_ABANDONED)) return ESP_ERR_TIMEOUT;    /* lands on its own */
-    if (perm_move(PERM_DONE, PERM_IDLE)) return s_perm.err;                 /* finished just now */
-    return ESP_ERR_TIMEOUT;
-}
-
-static esp_err_t h_app_perms_post(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    char id[ORB_APP_SLUG_MAX + 1] = "", cn[16] = "", on[4] = "";
-    const orb_app_t *a = perms_app(req, id, sizeof id);
-    if (!a) return ESP_OK;
-    int cap = -1;
-    if (q_param(req, "cap", cn, sizeof cn))
-        for (int c = CAP_POWER; c < CAP_N; c++)
-            if (!strcmp(cn, orb_svc_cap_name((orb_cap_t)c))) { cap = c; break; }
-    if (cap < 0) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"no such permission\",\"code\":\"no_such_permission\"}");
-    }
-    if (!q_param(req, "on", on, sizeof on) || (strcmp(on, "0") && strcmp(on, "1"))) {
-        httpd_resp_set_status(req, "400 Bad Request");
-        return httpd_resp_sendstr(req, "{\"error\":\"on is 0 or 1\",\"code\":\"on_range\"}");
-    }
-    if (!(orb_svc_declared(a) & (1u << cap))) {
-        httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "{\"error\":\"the app never declared that permission\","
-                                       "\"code\":\"not_declared\"}");
-    }
-    const esp_err_t e = perm_set_on_lvgl(a, (orb_cap_t)cap, on[0] == '1');
-    if (e == ESP_ERR_TIMEOUT) {
-        ESP_LOGW(TAG, "apps/perms: %s %s not taken by the LVGL task in %d ms", a->slug, cn, PERM_WAIT_MS);
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        return httpd_resp_sendstr(req, "{\"error\":\"the orb's screen was busy; try again\","
-                                       "\"code\":\"permission_busy\"}");
-    }
-    if (e != ESP_OK) {
-        ESP_LOGW(TAG, "apps/perms: %s %s refused (%s)", a->slug, cn, esp_err_to_name(e));
-        httpd_resp_set_status(req, "500 Internal Server Error");
-        return httpd_resp_sendstr(req, "{\"error\":\"the permission could not be saved\","
-                                       "\"code\":\"permission_not_saved\"}");
-    }
-    ESP_LOGI(TAG, "apps/perms: \"%s\" %s %s", a->slug, cn, on[0] == '1' ? "allowed" : "revoked");
-    return perms_reply(req, a);
 }
 
 static bool q_param(httpd_req_t *req, const char *key, char *out, size_t outsz);
@@ -11853,7 +11740,6 @@ static esp_err_t net_start_httpd(void)
         { .uri = "/api/v1/apps/clear", .method = HTTP_POST, .handler = h_app_clear },
         /* v1.9.16: an app's permissions, which left the dial for the phone page. */
         { .uri = "/api/v1/apps/perms", .method = HTTP_GET,  .handler = h_app_perms_get },
-        { .uri = "/api/v1/apps/perms", .method = HTTP_POST, .handler = h_app_perms_post },
         { .uri = "/api/v1/apps/cfg",  .method = HTTP_POST, .handler = h_app_cfg },
         { .uri = "/api/v1/apps/cfg",  .method = HTTP_GET,  .handler = h_app_cfg_get },
         { .uri = "/api/v1/carousel",    .method = HTTP_GET,  .handler = h_carousel_get },

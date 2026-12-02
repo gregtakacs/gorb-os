@@ -36,10 +36,7 @@
 #include "orb_theme.h"        /* the D18 family: enumerate and request, never bytes */
 #include "idle_dim.h"         /* the power request path — a request, not a write */
 #include "orb_wake.h"         /* §64.6: the pure one-shot-wake decision */
-#include "orb_ring.h"         /* §64.1: revoking the ring cap drops the app's record */
-#include "orb_press.h"        /* §64.13: revoking the press cap, and a fault, drop the lent-press claim */
-#include "../gallery/orb_photos.h"   /* gal2-4: revoking the photos cap drops the plane pair */
-#include "../gallery/orb_photo.h"    /* §71.6: orb_photo_forget — a revoke lets the engine go */
+#include "orb_press.h"        /* §64.13: a fault drops the lent-press claim */
 #include "orb_layers.h"       /* P5.5: the layer table the four entries drive */
 #include "orb_sound.h"        /* D39: the engine the sound entries hand off to */
 
@@ -163,23 +160,16 @@ static uint32_t declared_mask(const orb_app_t *a)
  * counting as divergences it never caused. */
 static void row_load_grants(svc_row_t *r, const orb_app_t *a, int slot)
 {
+    /* Owner ruling 2026-12-02 (v1.9.16 bench, item 29): permissions are shown, never switched.
+     * Turning one off did not limit an app, it broke it (Weather lost its home and did not get
+     * it back until a reboot), so the declared set is the grant, always: nothing is read from
+     * flash, and the words an earlier build stored are cleared at boot
+     * (clear_stored_revocations). The gate's ceiling stays: a cap the app never declared is
+     * still refused and still marked. */
+    (void)slot;
     r->loaded = true;
     r->grants = declared_mask(a);
     r->stored = false;
-    nvs_handle_t h;
-    if (nvs_open_from_partition("storage", GRANTS_NS, NVS_READONLY, &h) != ESP_OK)
-        return;                                  /* nothing stored: as declared */
-    char key[12];
-    snprintf(key, sizeof key, "g%d", slot);
-    uint32_t v = 0;
-    if (nvs_get_u32(h, key, &v) == ESP_OK) {
-        r->grants = v & declared_mask(a);         /* free caps are not storable,
-                                                   * and undeclared ones are not
-                                                   * grantable — the AND is the
-                                                   * ceiling, not a filter */
-        r->stored = true;
-    }
-    nvs_close(h);
 }
 
 static svc_row_t *row_of(const orb_app_t *a)
@@ -896,24 +886,25 @@ const char *orb_svc_cap_name(orb_cap_t cap)
 }
 
 /* ---- the OS side -------------------------------------------------------------
- * The grant word is the only app state NVS holds outside the app's own
- * namespace, and its only writer is the owner's toggle on the dial's ladder
- * (D19) — never an app, never the installer. Writing is the act that turns
- * "as declared" into "decided": until the owner touches a cap there is no
- * word at all and the declared set stands, which is why a partition wipe
- * costs the owner their revocations and never costs an app its consent. */
-static esp_err_t store_grants(int slot, uint32_t mask)
+ * Until v1.9.16 the grant word ("g<slot>" in orb.grants) was the owner's revocation, written by
+ * the dial's (then the phone page's) permission switch. The owner ruled the switch out
+ * (2026-12-02): a revoked permission made the app useless rather than limited. No build writes
+ * the word now; one left by an earlier build would still read as nothing (row_load_grants never
+ * reads it), and it is erased at boot so the flash says what the dial does. The namespace's
+ * other words (none today) and the fault records beside it are not touched. */
+static int clear_stored_revocations(void)
 {
     nvs_handle_t h;
-    const esp_err_t e = nvs_open_from_partition("storage", GRANTS_NS,
-                                                NVS_READWRITE, &h);
-    if (e != ESP_OK) return e;
-    char key[12];
-    snprintf(key, sizeof key, "g%d", slot);
-    esp_err_t w = nvs_set_u32(h, key, mask);
-    if (w == ESP_OK) w = nvs_commit(h);
+    if (nvs_open_from_partition("storage", GRANTS_NS, NVS_READWRITE, &h) != ESP_OK) return 0;
+    int n = 0;
+    for (int slot = 0; slot < ORB_SVC_ROWS; slot++) {
+        char key[12];
+        snprintf(key, sizeof key, "g%d", slot);
+        if (nvs_erase_key(h, key) == ESP_OK) n++;
+    }
+    if (n) nvs_commit(h);
     nvs_close(h);
-    return w;
+    return n;
 }
 
 /* ---- the uninstall wipe (P4a) ----------------------------------------------------
@@ -1023,6 +1014,10 @@ esp_err_t orb_svc_init(void)
      * count — an app that somehow ticks before the broker cannot corrupt
      * anything, it just draws tier 1 and counts misses. */
     orb_layers_set_alloc(svc_layers_alloc, heap_caps_free);
+    const int cleared = clear_stored_revocations();
+    if (cleared)
+        ESP_LOGW(TAG, "permissions: %d stored revocation%s cleared; every app runs on what it declared",
+                 cleared, cleared == 1 ? "" : "s");
     for (int i = 0; i < ORB_SVC_ROWS; i++)
         row_load_grants(&s_row[i], orb_app_row((size_t)i), i);
     /* The line is the P3 pass line's boot-half: it names the table so a
@@ -1068,63 +1063,6 @@ uint32_t orb_svc_denied_mask(const orb_app_t *a)
     return (slot >= 0) ? s_row[slot].denied_mask : 0;
 }
 
-esp_err_t orb_svc_set_grant(const orb_app_t *a, orb_cap_t cap, bool on)
-{
-    if ((1u << cap) & CAP_FREE_MASK)
-        return ESP_ERR_INVALID_ARG;              /* free caps are not the
-                                                  * owner's to give away, and
-                                                  * revoking one would strand
-                                                  * every app on the dial */
-    const int slot = orb_app_index_of(a);
-    if (slot < 0) return ESP_ERR_INVALID_ARG;
-    /* D19's ceiling, enforced on the owner's own door: the ladder's job is
-     * revoking what was declared, and re-granting a revocation. Turning ON a
-     * cap the manifest never asked for would sell the owner a permission the
-     * app cannot use, and would erase the one signal — a denial — that says
-     * an app reached past its declaration. */
-    if (on && !(declared_mask(a) & (1u << cap)))
-        return ESP_ERR_INVALID_ARG;
-    if (!s_row[slot].loaded) row_load_grants(&s_row[slot], a, slot);
-    const uint32_t want = on ? (s_row[slot].grants | (1u << cap))
-                             : (s_row[slot].grants & ~(1u << cap));
-    /* Persist first, cache second: a refusal must leave the RAM answer
-     * matching the flash, or the dial shows a grant the next boot undoes. */
-    const esp_err_t e = store_grants(slot, want);
-    if (e == ESP_OK) {
-        s_row[slot].grants = want;
-        s_row[slot].stored = true;               /* there is now a decision on
-                                                  * flash, whatever it says — an
-                                                  * erase of the last cap reads
-                                                  * as revoked, not as undecided */
-        /* Revoking power while the app holds the dial awake has to actually
-         * put the dial down, or the owner's kill switch is a label. Same
-         * owner-wins release the DISPLAY choice makes. */
-        if (!on && cap == CAP_POWER) idle_dim_app_release(a->slug);
-        /* Revoking the ring cap while the app owns the ring must actually take the ring
-         * off the glass, or the owner's kill switch is a label (ring-design §5). The drop
-         * is keyed by the flash slot (the ring table's key); a card row's -1 is a no-op. */
-        if (!on && cap == CAP_RING) orb_ring_drop(a->flash_slot);
-        /* §64.13: revoking the press cap while the app holds the lent-press claim has
-         * to actually take the lend away, or the owner's kill switch is a label — same
-         * door as the ring's. Keyed by the flash slot; a card row's -1 is a no-op. */
-        if (!on && cap == CAP_PRESS) orb_press_drop(a->flash_slot);
-        /* gal2-4 (design §2, ruling 19/D19): revoking the photos cap while the app holds a
-         * plane pair has to actually take 868 KB off the glass, or the owner's kill switch
-         * is a label — the third time this rule is written here. Keyed by the flash slot,
-         * the same key the imports release on; a card row's -1 is a no-op. */
-        if (!on && cap == CAP_PHOTOS) {
-            orb_photos_release(a->flash_slot);
-            orb_photo_forget(a->slug);      /* §71.6: the engine lets go of its tree too */
-        }
-        /* P5.5 notes what it does NOT do here: no layer wipe rides a revoke,
-         * because CAP_UI is free (never stored, never revoked), so there is no
-         * owner door that closes an app's ink. The rows end at suspend and at
-         * uninstall — the two doors that actually exist for a free cap — and
-         * an app that wants its own glass back calls layer_del like it owns
-         * the handles it was given. */
-    }
-    return e;
-}
 
 uint32_t orb_svc_calls(const orb_app_t *a)
 {

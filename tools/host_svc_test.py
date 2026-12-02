@@ -22,17 +22,10 @@ What is under test
                   with ESP_ERR_NOT_ALLOWED, counts the denial, and sets its bit
                   in the ever-refused mask the dial marks — once per cap, which
                   is what the single log line per (app, cap) is keyed off
-  grants          the declared set is the CEILING: set_grant refuses a cap the
-                  manifest never asked for and refuses to touch a free one, and
-                  orb_svc_init masks every undeclared bit out of a stored word,
-                  so a stale or hand-rolled NVS entry can only ever under-grant.
-                  A word that is PRESENT is the owner's last word even when it
-                  reads 0; a word that is ABSENT means never decided, which
-                  means as-declared — and the persistence writes BEFORE caching,
-                  so a refused NVS write cannot leave the dial showing a grant
-                  the reboot undoes
-  revocation      taking POWER back releases the idle_dim hold with it, because
-                  a kill switch that leaves the dial awake is a label
+  grants          the declared set is the grant and the CEILING (owner ruling
+                  2026-12-02: shown, never switched): there is no setter, no
+                  word is read from flash, a revocation an earlier build stored
+                  is erased at boot, and the fault ledger beside it stays
   set_beat (D16)  may only slow from the manifest floor or stop; faster is
                   refused; an app that declared no beat gets none
   config (C9)     undeclared keys and wrong-typed keys never reach NVS at all
@@ -683,99 +676,48 @@ int main(int argc, char **argv)
     CK("repeat counted, mark held — the once-per-cap log rule's proxy",
        orb_svc_denials(A) == d0 + 2 &&
        (orb_svc_denied_mask(A) & (1u << CAP_THEMES)) != 0);
-    CK("the owner cannot grant what the manifest did not declare",
-       orb_svc_set_grant(A, CAP_THEMES, true) == ESP_ERR_INVALID_ARG);
-    CK("and the refusal opened no door and wrote no word",
+    CK("no door widens the ceiling: themes stay closed to alpha",
        !(orb_svc_grants(A) & (1u << CAP_THEMES)) &&
        find_ent("orb.grants", "g0") == NULL);
     CK("themes refused on the int form too", S->theme_count(A) == -1);
-    CK("granting a free cap is refused",
-       orb_svc_set_grant(A, CAP_TIME, true) == ESP_ERR_INVALID_ARG);
-    CK("and revoking one is, so no dial can strand an app without a clock",
-       orb_svc_set_grant(A, CAP_CONFIG, false) == ESP_ERR_INVALID_ARG);
 
-    /* ---- D19, act three: the owner's ladder only ever closes a door ---------
-     * alpha declared power, so the toggle's whole job is taking it back — and
-     * taking back the dim hold has to actually put the dial down, or the kill
-     * switch is a label. */
-    d0 = orb_svc_denials(A);
-    const int rel0 = g_rel_calls;
-    CK("owner revoke of a declared cap is accepted",
-       orb_svc_set_grant(A, CAP_POWER, false) == ESP_OK);
-    CK("the word on flash is the rest of the declared set",
-       u32_at("orb.grants", "g0") == (1u << CAP_NET | 1u << CAP_PHOTOS));
-    CK("revoking power released the hold with it",
-       g_rel_calls == rel0 + 1 && !strcmp(g_rel_slug, "alpha"));
-    /* gal2-4 (design §2): the same rule for the gallery's planes. Revoking `photos` has to
-     * take the pair off the glass at that moment, keyed by the row's flash_slot — the same
-     * key orb_app_wasm.c's PHOTO_GATE and slot_release drop on, and the reason the stub here
-     * records its argument: alpha's flash_slot is 2 while its ledger index is 0. */
-    CK("revoking the photos cap released the plane pair with the flash slot",
-       orb_svc_set_grant(A, CAP_PHOTOS, false) == ESP_OK &&
-       g_photos_release_slot == 2);
-    CK("§71.6: and the photo engine let go of that app's tree", !strcmp(g_photo_forget_slug, "alpha"));
-    g_photo_forget_slug[0] = 0;
-    g_photos_release_slot = -999;
-    CK("and re-granting it released nothing (a grant opens a door, it does not clear one)",
-       orb_svc_set_grant(A, CAP_PHOTOS, true) == ESP_OK &&
-       g_photos_release_slot == -999 && g_photo_forget_slug[0] == 0);
-    CK("power refused after the revoke",
-       S->power_request(A, 5, true) == ESP_ERR_NOT_ALLOWED);
-    CK("leaf untouched behind the closed gate, refusal counted and marked",
-       g_pwr_calls == 2 && orb_svc_denials(A) == d0 + 1 &&
-       (orb_svc_denied_mask(A) & (1u << CAP_POWER)) != 0);
-    g_fail_commit = 1;
-    CK("refused NVS commit fails the set_grant",
-       orb_svc_set_grant(A, CAP_POWER, true) == ESP_FAIL);
-    CK("cache did not run ahead of flash",
-       !(orb_svc_grants(A) & (1u << CAP_POWER)));
-    g_fail_commit = 0;
-    CK("re-grant sticks once NVS accepts",
-       orb_svc_set_grant(A, CAP_POWER, true) == ESP_OK);
-    CK("granted again reaches the leaf",
-       S->power_request(A, 12, true) == ESP_OK && g_pwr_calls == 3);
-    CK("and the effective mask never exceeded the declaration",
-       orb_svc_grants(A) == DECL_A);
-    /* The mask is history, not a request: a re-grant does not launder the fact
-     * that the app called for power while it was closed. Nothing on the dial
-     * can clear it, which is the point — the old latch had a door that let the
-     * menu make the evidence go away. */
-    CK("a re-grant does not erase a past refusal",
-       (orb_svc_denied_mask(A) & (1u << CAP_POWER)) != 0);
-
-    /* ---- D19, act four: absent is not zero ---------------------------------
-     * The rule the whole ruling turns on. A board that never decided reads as
-     * declared; a board whose owner revoked everything reads as revoked, and
-     * the two are one NVS key apart. A partition wipe now costs the owner their
-     * revocations and never costs an app its consent — which is what B3's
-     * default-off rule got backwards. */
-    CK("beta's mask is its declared set before anybody touches the dial",
-       orb_svc_grants(B) == DECL_B);
-    CK("and nobody ever wrote a word for beta", find_ent("orb.grants", "g1") == NULL);
-    CK("revoke beta's only cap, explicitly",
-       orb_svc_set_grant(B, CAP_THEMES, false) == ESP_OK &&
-       orb_svc_grants(B) == 0);
-    ent *g0 = find_ent("orb.grants", "g0");        /* alpha: still DECL_A */
-    CK("setup: alpha's word is on flash and beta's is zero, not missing",
-       g0 != NULL && g0->u32 == DECL_A &&
-       find_ent("orb.grants", "g1") != NULL);
-    orb_svc_init();                                  /* the reboot, verbatim */
-    CK("an explicit zero survives the reboot as revoked, not as declared",
-       orb_svc_grants(B) == 0);
-    CK("and a stored full set survives as itself", orb_svc_grants(A) == DECL_A);
-    nvs_handle_t wh;                                 /* the wipe, from the other
-                                                     * side: erase beta's word
-                                                     * and the declaration
-                                                     * stands again, which is
-                                                     * the ONLY direction a
-                                                     * missing key may read */
-    CK("erase opens", nvs_open_from_partition("storage", "orb.grants",
-                                              NVS_READWRITE, &wh) == ESP_OK);
-    CK("beta's word erases", nvs_erase_key(wh, "g1") == ESP_OK);
-    nvs_close(wh);
-    orb_svc_init();
-    CK("a wiped word reads as declared, not as denied",
-       orb_svc_grants(B) == DECL_B);
+    /* ---- owner ruling 2026-12-02 (v1.9.16 bench item 29): shown, never switched -----------
+     * Turning a permission off made the app useless rather than limited (Weather lost its home
+     * and did not get it back until a reboot). There is no setter any more: the declared set is
+     * the grant on every boot, a revocation an earlier build stored is cleared at boot, and the
+     * fault ledger beside it is left alone. */
+    CK("alpha runs on its declared set", orb_svc_grants(A) == DECL_A);
+    CK("power reaches the leaf (declared, so granted)",
+       S->power_request(A, 12, true) == ESP_OK);
+    CK("beta's mask is its declared set", orb_svc_grants(B) == DECL_B);
+    {
+        ent *old0 = new_ent("orb.grants", "g0"); old0->is_str = 0; old0->u32 = 0;   /* v1.9.16: all revoked */
+        ent *old1 = new_ent("orb.grants", "g1"); old1->is_str = 0; old1->u32 = 0;
+        ent *keepc = new_ent("orb.fault", "c0"); keepc->is_str = 0; keepc->u32 = 1;
+        (void)old0; (void)old1;
+        orb_svc_init();                              /* the reboot, verbatim */
+        CK("a revocation stored by an earlier build is cleared at boot",
+           find_ent("orb.grants", "g0") == NULL && find_ent("orb.grants", "g1") == NULL);
+        CK("and both apps run on what they declared", orb_svc_grants(A) == DECL_A && orb_svc_grants(B) == DECL_B);
+        CK("the fault ledger beside it is untouched", find_ent("orb.fault", "c0") != NULL);
+        nvs_handle_t ch;
+        if (nvs_open_from_partition("storage", "orb.fault", NVS_READWRITE, &ch) == ESP_OK) {
+            nvs_erase_key(ch, "c0");
+            nvs_close(ch);
+        }
+    }
+    {
+        orb_svc_forget_row(1);                       /* beta's row unloaded: the next read is a load */
+        ent *stray = new_ent("orb.grants", "g1"); stray->is_str = 0; stray->u32 = 0;
+        (void)stray;
+        CK("a word that appears after boot is never read, even by a fresh load: the declared set stands",
+           orb_svc_grants(B) == DECL_B);
+        nvs_handle_t gh;
+        if (nvs_open_from_partition("storage", "orb.grants", NVS_READWRITE, &gh) == ESP_OK) {
+            nvs_erase_key(gh, "g1");
+            nvs_close(gh);
+        }
+    }
 
     /* ---- P4a: the uninstall wipe ------------------------------------------
      * An app is installed or it is not (§43.3): there is no enable word.
@@ -783,7 +725,8 @@ int main(int argc, char **argv)
      * — it must take the grant word, the C2 fault record and the app's own
      * settings namespace, and leave every NEIGHBOUR's words alone (the P4a
      * positional keying is what makes "leave alone" mean leave). */
-    orb_svc_set_grant(B, CAP_THEMES, false);         /* beta has a revoke word again */
+    { ent *gb = new_ent("orb.grants", "g1"); gb->is_str = 0; gb->u32 = 0; (void)gb; }   /* a legacy word */
+    { ent *n0 = new_ent("orb.fault", "c0"); n0->is_str = 0; n0->u32 = 1; (void)n0; }   /* the neighbour's */
     ent *fc1 = new_ent("orb.fault", "c1"); fc1->is_str = 0; fc1->u32 = 2;
     ent *fx1 = new_ent("orb.fault", "x1"); fx1->is_str = 0; fx1->u32 = 1;
     ent *fs1 = new_ent("orb.app1", "theme"); fs1->is_str = 1;
@@ -793,7 +736,14 @@ int main(int argc, char **argv)
     CK("forget: the fault record is gone", find_ent("orb.fault", "c1") == NULL &&
        find_ent("orb.fault", "x1") == NULL);
     CK("forget: the settings namespace is gone", find_ent("orb.app1", "theme") == NULL);
-    CK("forget: the neighbour keeps its word", find_ent("orb.grants", "g0") != NULL);
+    CK("forget: the neighbour keeps its word", find_ent("orb.fault", "c0") != NULL);
+    {
+        nvs_handle_t nh;
+        if (nvs_open_from_partition("storage", "orb.fault", NVS_READWRITE, &nh) == ESP_OK) {
+            nvs_erase_key(nh, "c0");
+            nvs_close(nh);
+        }
+    }
     orb_svc_init();
     CK("forget: after reboot beta reads as declared", orb_svc_grants(B) == DECL_B);
 
@@ -1151,9 +1101,8 @@ int main(int argc, char **argv)
         c0 = g_layers_wipe_calls;
         orb_svc_app_suspended(G);
         CK("suspend wipes the layers with the power ask", g_layers_wipe_calls == c0 + 1);
-        CK("the owner has no door to close a free cap's rows",
-           orb_svc_set_grant(G, CAP_UI, false) == ESP_ERR_INVALID_ARG
-           && g_layers_wipe_calls == c0 + 1);
+        CK("nothing but suspend and forget closes a free cap's rows (there is no owner switch)",
+           g_layers_wipe_calls == c0 + 1);
         c0 = g_layers_set_calls;
         S->layer_set(G, 0x1234, &d);
         CK("suspend kept the table: generations survive, the set still reaches it",
@@ -1278,6 +1227,13 @@ def build_run(td, tag, extra_cflags, arg, svc_c=SVC_C):
 # F26's guards, each rewritten out of a private copy of orb_svc.c: the default build must
 # go red (or stop compiling) on every one. An anchor that no longer matches is a miss.
 MUTATIONS = [
+    # v1.9.16 bench item 29: no stored revocation may come back
+    ("a stored revocation read again",
+     "    r->grants = declared_mask(a);\n    r->stored = false;",
+     "    r->grants = declared_mask(a);\n    r->stored = false;\n    { nvs_handle_t h; uint32_t v; char k[12]; snprintf(k, sizeof k, \"g%d\", slot);\n      if (nvs_open_from_partition(\"storage\", GRANTS_NS, NVS_READONLY, &h) == ESP_OK) {\n        if (nvs_get_u32(h, k, &v) == ESP_OK) r->grants = v & declared_mask(a); nvs_close(h); } }"),
+    ("old revocations left on flash",
+     "    const int cleared = clear_stored_revocations();",
+     "    const int cleared = 0;"),
     ("a ladder death is billed as one plain strike",
      'note_fault_slot(slot, FAULT_WHY_BOOT, true);', 'note_fault_slot(slot, FAULT_WHY_BOOT, false);'),
     ("at_once is ignored",

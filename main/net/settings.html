@@ -2643,10 +2643,10 @@ function settingRow(app, s, value) {
   }
   return row;
 }
-// An app's permissions (v1.9.16, owner 2026-12-01: the dial's per-app Permissions sub-menu, here
-// instead). Declare-at-install is the grant (D19), so a switch approves nothing new: it takes back
-// what the app declared, or gives it back. A permission the app reached for without declaring is
-// shown, with no switch: the orb refused it, and the broker would refuse turning it on.
+// An app's permissions (v1.9.16): what the app declared at install, which is what it has (D19).
+// Shown and never switched (owner ruling 2026-12-02: turning one off made the app useless rather
+// than limited). A permission the app reached for without declaring is listed too, as refused:
+// the orb's broker turned it away and nothing on this page can grant it.
 var CAP_WORD = { power: W("orb.settings.cap-power"), net: W("orb.settings.cap-net"),
                  sd_read: W("orb.settings.cap-sd-read"), themes: W("orb.settings.cap-themes"),
                  sound: W("orb.settings.cap-sound"), location: W("orb.settings.cap-location"),
@@ -2661,20 +2661,10 @@ function drawPerms(app, box, d) {
   var caps = d.caps || [];
   if (!caps.length) { box.appendChild(el("div", "row sub", W("orb.settings.perms-none"))); return; }
   caps.forEach(function (c) {
-    var row = el("div", "row"), lab = el("div", "lab", CAP_WORD[c.cap] || c.cap), msg = el("div", "msg");
-    if (c.refused) lab.appendChild(el("div", "help bad", c.declared ? W("orb.settings.perm-refused")
-                                                                     : W("orb.settings.perm-undeclared")));
+    var row = el("div", "row"), lab = el("div", "lab", CAP_WORD[c.cap] || c.cap);
     row.appendChild(lab);
-    if (c.declared) {
-      var ctl = el("div", "ctl"), q = "/api/v1/apps/perms?id=" + encodeURIComponent(app.slug) +
-                                      "&cap=" + encodeURIComponent(c.cap) + "&on=";
-      ctl.appendChild(seg([W("orb.settings.off"), W("orb.settings.on")], c.allowed ? 1 : 0, function (i) {
-        saving(msg, call(q + i, { method: "POST" })).then(function (j) { drawPerms(app, box, j); },
-                                                          function () { loadPerms(app, box); });
-      }));
-      row.appendChild(ctl);
-    }
-    row.appendChild(msg);
+    if (c.declared) row.appendChild(el("div", "ctl sub", W("orb.settings.perm-granted")));
+    else lab.appendChild(el("div", "help bad", W("orb.settings.perm-undeclared")));
     box.appendChild(row);
   });
 }

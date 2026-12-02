@@ -468,8 +468,6 @@ func (o *Orb) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		o.serveAppClear(w, r)
 	case r.URL.Path == "/api/v1/apps/perms" && r.Method == http.MethodGet:
 		o.serveAppPerms(w, r)
-	case r.URL.Path == "/api/v1/apps/perms" && r.Method == http.MethodPost:
-		o.serveAppPermsPost(w, r)
 	case r.URL.Path == "/api/v1/carousel" && r.Method == http.MethodGet:
 		writeJSON(w, 200, o.carouselJSON())
 	case r.URL.Path == "/api/v1/carousel" && r.Method == http.MethodPost:

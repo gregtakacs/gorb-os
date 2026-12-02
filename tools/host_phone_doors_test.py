@@ -7,7 +7,8 @@ the daily check-in switch and the Pro always-connected switch (the STUDIO MODE p
 each app's permissions (the dial's per-app Permissions sub-menu). They need two orb routes:
 
   GET/POST /api/v1/studio            READ / SETTINGS   {"checkin":0|1,"reach":0|1}
-  GET/POST /api/v1/apps/perms?id=    READ / APPS       &cap=<name>&on=0|1
+  GET      /api/v1/apps/perms?id=    READ              (the POST that switched one is gone:
+                                                        owner ruling 2026-12-02, shown not switched)
 
 Both are write doors into what the orb does on its owner's behalf, the second into access
 control, so this suite is built around the hostile cases as much as the happy ones:
@@ -82,7 +83,7 @@ def lifts(net):
         lift(net, r"static esp_err_t sound_refuse\(httpd_req_t \*req, const char \*why\)\n\{[\s\S]*?\n\}",
              "sound_refuse"),
         lift(net, r"static const char \*studio_reach_word\(orb_reach_display_t d\)\n\{[\s\S]*?"
-                  r"static esp_err_t h_app_perms_post\(httpd_req_t \*req\)\n\{[\s\S]*?\n\}", "the two doors"),
+                  r"static esp_err_t h_app_perms_get\(httpd_req_t \*req\)\n\{[\s\S]*?\n\}", "the two doors"),
     ])
 
 
@@ -100,7 +101,7 @@ typedef int esp_err_t;
 #define MALLOC_CAP_SPIRAM 0
 #define ESP_LOGI(tag, ...) ((void)(tag))
 #define ESP_LOGW(tag, ...) ((void)(tag))
-static const char *TAG = "t";
+static const char *TAG __attribute__((unused)) = "t";
 static const char *esp_err_to_name(esp_err_t e) { (void)e; return "e"; }
 
 /* The request: a query string and a body; the answer: a status and the bytes sent. */
@@ -327,76 +328,6 @@ int main(void)
     req("id=sound", NULL); h_app_perms_get(&R);
     ck("perms GET: nor is a service row (404)", g_status == 404);
 
-    /* ---- POST /api/v1/apps/perms: the good ones ---- */
-    reset_broker(); req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST revokes a declared cap through the broker's own setter, and answers the new list",
-       g_status == 200 && g_set_calls == 1 && g_set_cap == CAP_NET && g_set_on == 0 &&
-       !(g_grants & (1u << CAP_NET)) &&
-       strstr(g_sent, "{\"cap\":\"net\",\"declared\":true,\"allowed\":false,\"refused\":false}"));
-    req("id=clock&cap=power&on=1", ""); h_app_perms_post(&R);
-    ck("perms POST gives a revoked declared cap back",
-       g_status == 200 && g_set_cap == CAP_POWER && g_set_on == 1 && (g_grants & (1u << CAP_POWER)));
-
-    /* ---- POST /api/v1/apps/perms: the hostile ones ---- */
-    reset_broker(); req("id=clock&cap=location&on=1", ""); h_app_perms_post(&R);
-    ck("perms POST: turning on a permission the app never declared is 409 not_declared",
-       g_status == 409 && strstr(g_sent, "\"code\":\"not_declared\"") && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&cap=themes&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: and turning it off is refused the same way, the broker never asked",
-       g_status == 409 && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&cap=time&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: a free cap is no permission (400 no_such_permission)",
-       g_status == 400 && strstr(g_sent, "\"code\":\"no_such_permission\"") && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&cap=root&on=1", ""); h_app_perms_post(&R);
-    ck("perms POST: a cap name that is nothing is 400", g_status == 400 && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&on=1", ""); h_app_perms_post(&R);
-    ck("perms POST: no cap is 400", g_status == 400 && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&cap=net", ""); h_app_perms_post(&R);
-    ck("perms POST: no on is 400 on_range", g_status == 400 && strstr(g_sent, "on_range") && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&cap=net&on=yes", ""); h_app_perms_post(&R);
-    ck("perms POST: on=yes is 400", g_status == 400 && UNCHANGED_BROKER);
-    reset_broker(); req("id=clock&cap=net&on=10", ""); h_app_perms_post(&R);
-    ck("perms POST: on=10 is 400, not read as its first digit", g_status == 400 && UNCHANGED_BROKER);
-    reset_broker(); req("cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: no id is 400", g_status == 400 && UNCHANGED_BROKER);
-    reset_broker(); req("id=radar&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: a slug that is not installed is 404 and writes nothing", g_status == 404 && UNCHANGED_BROKER);
-    reset_broker(); req("id=menu&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: the shell's slug is 404 and writes nothing", g_status == 404 && UNCHANGED_BROKER);
-    reset_broker(); req("id=../clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: a path is not a slug (404)", g_status == 404 && UNCHANGED_BROKER);
-    reset_broker(); g_set_rc = ESP_FAIL; req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: a refused store is 500 permission_not_saved, not a claimed toggle",
-       g_status == 500 && strstr(g_sent, "permission_not_saved") && (g_grants & (1u << CAP_NET)));
-
-    /* ---- the grant lands on the LVGL task, never on httpd's ---- */
-    reset_broker(); g_async_mode = 2; g_delays = 0; g_async_calls = 0;
-    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: the change is handed to the LVGL task and lands when its poll runs it",
-       g_status == 200 && g_async_calls == 1 && g_set_calls == 1 && g_delays >= 3 &&
-       !(g_grants & (1u << CAP_NET)));
-    reset_broker(); g_async_mode = 1; g_delays = 0; g_async_calls = 0; g_async_cb = NULL;
-    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: a dial that does not take it in the wait is 503 permission_busy, and nothing changed",
-       g_status == 503 && strstr(g_sent, "\"code\":\"permission_busy\"") && UNCHANGED_BROKER &&
-       g_async_cb != NULL && g_delays >= 75);
-    req("id=clock&cap=power&on=1", ""); h_app_perms_post(&R);
-    ck("perms POST: while that request is still queued, the next one is busy too",
-       g_status == 503 && UNCHANGED_BROKER && g_async_calls == 1);
-    { lv_async_cb_t late = g_async_cb; g_async_cb = NULL; late(g_async_arg); }
-    ck("perms POST: the poll's late call applies nothing the door already said it did not",
-       UNCHANGED_BROKER);
-    g_async_mode = 0;
-    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: and frees the slot: the next request goes through",
-       g_status == 200 && g_set_calls == 1 && !(g_grants & (1u << CAP_NET)));
-    reset_broker(); g_async_mode = 3;
-    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: an async call LVGL refuses is 503 and frees the slot",
-       g_status == 503 && UNCHANGED_BROKER);
-    g_async_mode = 0;
-    req("id=clock&cap=net&on=0", ""); h_app_perms_post(&R);
-    ck("perms POST: after which the door works again", g_status == 200 && g_set_calls == 1);
     printf(fails ? "HARNESS FAILURES %d\n" : "HARNESS OK\n", fails);
     return fails ? 1 : 0;
 }
@@ -442,21 +373,23 @@ int main(void)
     ck("POST /api/v1/studio is SETTINGS, its neighbour studio/check's class", sw == ORB_AUTH_SETTINGS &&
        cls("/api/v1/studio/check", ORB_AUTH_M_POST) == sw);
     ck("GET /api/v1/studio is READ", sr == ORB_AUTH_READ);
-    ck("POST /api/v1/apps/perms is APPS, its neighbours install/uninstall/clear's class", pw == ORB_AUTH_APPS &&
-       cls("/api/v1/apps/clear", ORB_AUTH_M_POST) == pw && cls("/api/v1/apps/install", ORB_AUTH_M_POST) == pw);
+    /* owner ruling 2026-12-02 (bench item 29): permissions are shown, never switched. The POST row is
+     * gone, so a POST there is no door the table names: NEVER, which no caller of any kind holds. */
+    ck("POST /api/v1/apps/perms is no door: the table names no write to it (NEVER)", pw == ORB_AUTH_NEVER &&
+       cls("/api/v1/apps/clear", ORB_AUTH_M_POST) == ORB_AUTH_APPS);
     ck("GET /api/v1/apps/perms is READ", pr == ORB_AUTH_READ);
     ck("a method the table does not name is NEVER", cls("/api/v1/studio", 99) == ORB_AUTH_NEVER &&
        cls("/api/v1/apps/perms/x", ORB_AUTH_M_POST) == ORB_AUTH_PAGE);
     /* the caller classes, by kind */
-    ck("a person (manager, phone, sdk) may write both", may(ORB_KIND_MANAGER, 0, 0, sw) && may(ORB_KIND_MANAGER, 0, 0, pw)
-       && may(ORB_KIND_PHONE, 0, 0, sw) && may(ORB_KIND_PHONE, 0, 0, pw) && may(ORB_KIND_SDK, 0, 0, pw));
+    ck("a person (manager, phone, sdk) may write the studio switches and read the permissions",
+       may(ORB_KIND_MANAGER, 0, 0, sw) && may(ORB_KIND_PHONE, 0, 0, sw) && may(ORB_KIND_PHONE, 0, 0, pr));
     ck("a bearer key (control only) may write neither, nor read",
        !may(ORB_KIND_KEY, ORB_KEY_BEARER, 0xFF, sw) && !may(ORB_KIND_KEY, ORB_KEY_BEARER, 0xFF, pw) &&
        !may(ORB_KIND_KEY, ORB_KEY_BEARER, 0xFF, pr));
-    ck("a signed key with the settings scope writes the studio switches and not the permissions",
-       may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_SETTINGS, sw) && !may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_SETTINGS, pw));
-    ck("a signed key with the apps scope writes the permissions and not the studio switches",
-       may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_APPS, pw) && !may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_APPS, sw));
+    ck("a signed key with the settings scope writes the studio switches",
+       may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_SETTINGS, sw));
+    ck("no key of any scope can write a permission", !may(ORB_KIND_KEY, ORB_KEY_SIGNED, 0xFF, pw) &&
+       !may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_APPS, pw));
     ck("a read-only key reads both and writes neither",
        may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_READ, sr) && may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_READ, pr) &&
        !may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_READ, sw) && !may(ORB_KIND_KEY, ORB_KEY_SIGNED, ORB_SCOPE_READ, pw));
@@ -473,14 +406,14 @@ int main(void)
         r.port = 80; r.now = 1767225600; r.now_ms = 1000; r.peer_ok = true; r.content_len = 12;
         orb_auth_verdict_t v; memset(&v, 0, sizeof v);
         orb_auth_check(&a, &r, &v);
-        char what[96]; snprintf(what, sizeof what, "an unsigned POST %s is refused 401", targets[i]);
-        ck(what, v.status == 401);
+        char what[120]; snprintf(what, sizeof what, "an unsigned POST %s is refused%s", targets[i], i ? "" : " 401");
+        ck(what, i ? v.status >= 400 : v.status == 401);
         r.caller = "0011223344556677"; r.boot = "x"; r.time = "1767225600"; r.nonce = "abcd";
         r.sig = "00";
         memset(&v, 0, sizeof v);
         orb_auth_check(&a, &r, &v);
-        snprintf(what, sizeof what, "a POST %s signed by an unpaired caller is refused 401", targets[i]);
-        ck(what, v.status == 401);
+        snprintf(what, sizeof what, "a POST %s signed by an unpaired caller is refused%s", targets[i], i ? "" : " 401");
+        ck(what, i ? v.status >= 400 : v.status == 401);
     }
     printf(fails ? "GATE FAILURES %d\n" : "GATE OK\n", fails);
     return fails ? 1 : 0;
@@ -515,32 +448,12 @@ MUTATIONS = [
      "    if (has_ck) orb_studio_set_checkin(ck == 1);\n    (void)orb_studio_start(false);\n"),
     ("the reach key turns the check-in",
      "    if (has_rc) orb_reach_set_reachable(rc == 1);", "    if (has_rc) orb_studio_set_checkin(rc == 1);"),
-    ("an undeclared permission is toggled",
-     "    if (!(orb_svc_declared(a) & (1u << cap))) {", "    if (0) {"),
-    ("a free cap is a permission",
-     "        for (int c = CAP_POWER; c < CAP_N; c++)\n            if (!strcmp(cn,",
-     "        for (int c = 0; c < CAP_N; c++)\n            if (!strcmp(cn,"),
-    ("on=10 reads as on",
-     "(strcmp(on, \"0\") && strcmp(on, \"1\"))", "(on[0] != '0' && on[0] != '1')"),
     ("the shell answers as an app",
      "    if (!a || a->kind != ORB_APP_KIND_APP || !a->installed || orb_app_is_menu_only(a)) {",
      "    if (!a || !a->installed || orb_app_is_menu_only(a)) {"),
     ("an uninstalled app answers",
      "    if (!a || a->kind != ORB_APP_KIND_APP || !a->installed || orb_app_is_menu_only(a)) {",
      "    if (!a || a->kind != ORB_APP_KIND_APP || orb_app_is_menu_only(a)) {"),
-    ("the late poll applies a cancelled change",
-     "    if (!perm_move(PERM_QUEUED, PERM_RUNNING)) {           /* the door gave up: apply nothing */",
-     "    if (0) {"),
-    ("a timed-out request keeps the slot",
-     "    if (perm_move(PERM_QUEUED, PERM_CANCELLED)) return ESP_ERR_TIMEOUT;     /* never taken */",
-     "    if (0) return ESP_ERR_TIMEOUT;"),
-    ("a refused async call keeps the slot",
-     "        __atomic_store_n(&s_perm.state, PERM_IDLE, __ATOMIC_SEQ_CST);\n        return ESP_ERR_TIMEOUT;",
-     "        return ESP_ERR_TIMEOUT;"),
-    ("a timeout answers 500 instead of 503",
-     '    if (e == ESP_ERR_TIMEOUT) {\n        ESP_LOGW(TAG, "apps/perms: %s %s not taken', '    if (0) {\n        ESP_LOGW(TAG, "apps/perms: %s %s not taken'),
-    ("a refused store claims the toggle",
-     "    if (e != ESP_OK) {\n        ESP_LOGW(TAG, \"apps/perms:", "    if (0) {\n        ESP_LOGW(TAG, \"apps/perms:"),
     ("the list shows an undeclared grant as allowed",
      "((dcl & bit) && (g & bit)) ? \"true\" : \"false\"", "(g & bit) ? \"true\" : \"false\""),
 ]
@@ -552,19 +465,25 @@ def fn_body(src, sig):
 
 
 def pins(net):
-    """The grant reaches the broker from the LVGL task's callback and nowhere else in orb_net.c."""
-    post = fn_body(net, "static esp_err_t h_app_perms_post(httpd_req_t *req)\n{")
-    landed = fn_body(net, "static void perm_landed(void *arg)\n{")
-    handoff = fn_body(net, "static esp_err_t perm_set_on_lvgl(const orb_app_t *a, orb_cap_t cap, bool on)\n{")
-    check("the door's handler does not call orb_svc_set_grant itself", "orb_svc_set_grant(" not in post)
-    check("the handler hands the change over (perm_set_on_lvgl)", "perm_set_on_lvgl(" in post)
-    check("the handoff posts to the LVGL task and waits a bound",
-          "lv_async_call(perm_landed, NULL)" in handoff and "waited < PERM_WAIT_MS" in handoff
-          and re.search(r"#define PERM_WAIT_MS\s+\d+", net) is not None)
-    check("the setter runs in the LVGL callback, after it claims the request",
-          "orb_svc_set_grant(s_perm.app, s_perm.cap, s_perm.on)" in landed
-          and landed.index("perm_move(PERM_QUEUED, PERM_RUNNING)") < landed.index("orb_svc_set_grant("))
-    check("orb_net.c calls the setter in that one place", net.count("orb_svc_set_grant(") == 1)
+    """Owner ruling 2026-12-02 (bench item 29): no door switches a permission, and nothing in the
+    firmware can revoke one: the broker has no setter."""
+    svc_h, svc_c = (open(p, encoding="utf-8").read() for p in (SVC_H, SVC_C))
+    auth = open(os.path.join(ROOT, "main", "net", "orb_auth.c"), encoding="utf-8").read()
+    check("orb_net.c registers no POST /api/v1/apps/perms",
+          re.search(r'\.uri = "/api/v1/apps/perms",\s*\.method = HTTP_POST', net) is None
+          and "h_app_perms_post" not in net)
+    check("orb_auth.c's table has no POST row for it",
+          re.search(r'"/api/v1/apps/perms",\s*ORB_AUTH_M_POST', auth) is None)
+    check("the broker has no grant setter, declared or defined",
+          "orb_svc_set_grant" not in svc_h and "orb_svc_set_grant" not in svc_c)
+    others = []
+    for base, _, files in os.walk(os.path.join(ROOT, "main")):
+        for f in files:
+            if f.endswith((".c", ".h")):
+                t = open(os.path.join(base, f), encoding="utf-8", errors="replace").read()
+                if "orb_svc_set_grant(" in t or re.search(r'nvs_set_u32\([^;]*"g%d"', t):
+                    others.append(f)
+    check("no firmware file calls a grant setter or writes a grant word", not others, ", ".join(others))
 
 
 def main():

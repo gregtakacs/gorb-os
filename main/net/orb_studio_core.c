@@ -1089,7 +1089,11 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
                 u->has_move = true;
             }
         } else if (key_is(&t, "holder")) {    /* M1f: the orb's account tag */
-            if (!once(&seen, 32) || !skip_value(&j, r)) goto bad;
+            /* v1.9.16 bench round 2 (11 + 16): its own bit. It shared `wait`'s 32, so every answer
+             * carrying both (the site sends both to a linked orb) was refused whole: no holder
+             * (paid apps refused), no wait (the wake channel never opened). host_studio_test
+             * holds every once() bit in this reader distinct. */
+            if (!once(&seen, 256) || !skip_value(&j, r)) goto bad;
             if (r == ORB_JSON_STR && !t.str_trunc && strlen(t.str) == ORB_STUDIO_HOLDER_HEX) {
                 bool hex = true;
                 for (const char *c = t.str; *c; c++)
@@ -1137,9 +1141,7 @@ static int read_answer(const char *body, size_t len, bool over, bool notice, uin
             if (r == ORB_JSON_OBJ && at >= body && *at == '{') {
                 seed_at = at;
                 seed_n = (size_t)(j.p - at);
-            } else {
-                seed_at = NULL;
-            }
+            }                               /* a broken seed leaves seed_at as it stood */
         } else if (!skip_value(&j, r)) {
             goto bad;
         }

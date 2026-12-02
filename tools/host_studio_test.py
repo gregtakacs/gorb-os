@@ -291,6 +291,12 @@ int main(void)
                 for (int i = 0; i < w.n && i < ORB_STUDIO_DELIV_MAX; i++)
                     printf(" %d:%s", w.d[i].has_licence, w.d[i].has_licence ? w.d[i].licence : "-");
                 printf("\n");
+            } else if (kind == 'S' || kind == 'C') {   /* bench2 (11 + 16): holder, licences and wait together */
+                static orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
+                const int r = kind == 'S' ? orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &u)
+                                          : orb_studio_core_checkin(body, (size_t)n, false, 3000000, 0x00820000u, &u);
+                printf("LICW %d %d %s %d %d wait=%d work=%d\n", r, u.has_holder, u.has_holder ? u.holder : "-",
+                       u.has_licences, u.n_lic, (int)u.wait, (int)u.work);
             } else {
                 static orb_studio_updates_t u; memset(&u, 0x5a, sizeof u);
                 const int r = kind == 's' ? orb_studio_core_session(body, (size_t)n, false, 3000000, 0x00820000u, &u)
@@ -844,6 +850,22 @@ def core_checks(exe):
                lic(k, '{"licences":{},"licences":{}}').startswith("LIC -1 "))
             ck("M1f %s: an empty licences object is read (and names nothing)" % k,
                lic(k, {"licences": {}}) == "LIC 2 0 - 1 0 N 0")
+        # v1.9.16 bench round 2 (11 + 16): the site's real answer to a linked orb carries holder,
+        # licences and wait together; `holder` shared `wait`'s once() bit and every such answer was
+        # refused whole, so no holder (paid apps refused) and no wait (the wake channel never opened)
+        for k, K in (("s", "S"), ("c", "C")):
+            for wv in (True, False):
+                real = {"updates": None, "orb": {"name": "Bronze"}, "holder": HOLD,
+                        "licences": {"weather": L200}, "wait": wv}
+                if k == "c":
+                    real["work"] = False
+                ck("bench2 %s: holder + licences + wait:%s, as the site sends them, is work with all kept"
+                   % (k, str(wv).lower()),
+                   lic(K, real) == "LICW %d 1 %s 1 1 wait=%d work=0" % (A_WORK, HOLD, int(wv)))
+            ck("bench2 %s: wait twice still breaks the answer" % k,
+               lic(K, '{"holder":"%s","wait":true,"wait":true}' % HOLD).startswith("LICW -1 "))
+            ck("bench2 %s: a malformed holder beside a seed leaves the answer standing" % k,
+               lic(K, {"holder": 7, "wait": True}) == "LICW %d 0 - 0 0 wait=1 work=0" % A_WORK)
         ck("F1 five deliveries: ignored whole", work({"deliveries": ok4 + [d(id="d9")]}) == "WORK -1 0")
         big = json.dumps({"deliveries": [DEL], "pad": "x" * 8200})
         ck("F1 a work answer over 8 KiB is ignored whole", work(big) == "WORK -1 0")
@@ -2759,6 +2781,14 @@ def lint_checks(files):
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
        "orb_studio_core_holds_mark(&s_holds_dirty);" in fns.get("orb_studio_holds_changed", "x") and
        glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 9)
+    # v1.9.16 bench round 2 (11 + 16): every top-level key in read_answer owns its own seen bit.
+    # `holder` reused `wait`'s 32 and every answer carrying both was refused whole.
+    core_c = code_only(files["main/net/orb_studio_core.c"])
+    ra = fn_body(core_c, "static int read_answer(")
+    bits = [int(b) for b in re.findall(r"once\(&seen, (\d+)\)", ra)]
+    bits += [int(b) for b in re.findall(r"seen \|= (\d+);", ra)]
+    ck("bench2 read_answer's once() and |= bits are distinct powers of two (%s)" % sorted(bits),
+       len(bits) >= 9 and len(set(bits)) == len(bits) and all(b and not b & (b - 1) for b in bits))
     # v1.9.16 bench round 2 (R1b prep): an app-list change outside a delivery is told at once
     hc = fns.get("orb_studio_holds_changed", "x")
     hs = fns.get("holds_push_in_session", "x")
@@ -2957,6 +2987,8 @@ TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    ("bench2: holder back on wait's bit", CORE, "if (!once(&seen, 256) || !skip_value(&j, r)) goto bad;",
+     "if (!once(&seen, 32) || !skip_value(&j, r)) goto bad;"),
     # v1.9.16 bench round 2 (R1b prep): an app-list change is told at once
     ("bench2: an uninstall tells nobody", "main/app/orb_app_install.c",
      'slug, fslot);\n    orb_studio_holds_changed();', 'slug, fslot);\n    (void)0;'),

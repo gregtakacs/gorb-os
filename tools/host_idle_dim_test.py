@@ -845,7 +845,7 @@ def run_app(vectors, mutations=()):
 PREVIEW_MUTATIONS = [
     ("the preview is ignored", "    if (preview >= 0) return", "    if (0) return"),
     ("the preview is ignored in the dark", "    if (preview >= 0) return", "    if (preview >= 0 && !dimmed) return"),
-    ("the dark shows the lit level", "    return dimmed ? dim_pct : user_pct;", "    return user_pct;"),
+    ("the dark shows the lit level", "    return dimmed ? dim_pct : user_pct;", "    return (dimmed && dim_pct > 200) ? dim_pct : user_pct;"),
     ("an over-100 preview is passed on", "(uint8_t)(preview > 100 ? 100 : preview)", "(uint8_t)preview"),
 ]
 
@@ -887,7 +887,12 @@ def lint_preview_writes():
 def main():
     if "--mutations" in sys.argv:
         for mut in PREVIEW_MUTATIONS:
-            if run_preview(mutations=[mut]):
+            try:
+                caught = run_preview(mutations=[mut])
+            except SystemExit as e:
+                ok(False, "preview mutant does not compile (%s): %s" % (mut[0][:40], str(e)[:80]))
+                continue
+            if caught:
                 print("ok    preview mutant caught: %s" % mut[0][:50])
             else:
                 ok(False, "preview mutant SURVIVED: %s" % mut[0][:50])

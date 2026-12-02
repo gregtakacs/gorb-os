@@ -33,6 +33,15 @@ static int32_t floor_div(int32_t a, int32_t b)
 int32_t knob_edit_move(int32_t v, int32_t delta, int32_t step, const knob_range_t *r)
 {
     if (step < 1) step = 1;
+    /* v1.9.16 bench round 2 (R9, owner): a fast spin lands on round numbers only. A step part
+     * way up the speed curve (2..4 on a 5 range) snapped to its own multiples, so a spin read
+     * 94, 90, 88, 84, 81, 76, 69. A step above 1 is raised to the smallest divisor of the
+     * range's own largest step it reaches: on a 5 range any fast step is 5, so the first fast
+     * jump lands on the next multiple of 5 in the turn's direction and every later one stays round. */
+    if (r->step_max > 1 && step > 1) {
+        if (step > r->step_max) step = r->step_max;
+        while (r->step_max % step != 0) step++;
+    }
     for (int32_t n = delta < 0 ? -delta : delta; n > 0; n--) {
         if (step == 1) v += delta > 0 ? 1 : -1;
         else if (delta > 0) v = (floor_div(v, step) + 1) * step;           /* next multiple up */

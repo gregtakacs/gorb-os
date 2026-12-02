@@ -47,6 +47,19 @@ int main(void)
     CK(knob_edit_move(1, -1, 3, &hour) == 0, "a fast hour down snaps to 0");
     CK(knob_edit_move(0, -1, 3, &hour) == 21, "a fast hour down wraps to 21: %d", knob_edit_move(0, -1, 3, &hour));
 
+    /* v1.9.16 bench round 2 (R9): a step part way up the curve keeps a fast spin on round numbers */
+    CK(knob_edit_move(94, -1, 3, &vol) == 90, "a middling first jump down from 94 lands on 90: %d", knob_edit_move(94, -1, 3, &vol));
+    CK(knob_edit_move(94, 1, 2, &vol) == 95, "a middling first jump up from 94 lands on 95: %d", knob_edit_move(94, 1, 2, &vol));
+    CK(knob_edit_move(90, -1, 4, &vol) == 85, "a middling step from a round number stays round: %d", knob_edit_move(90, -1, 4, &vol));
+    {   int32_t v = 94; int ok = 1; const int32_t sts[] = { 5, 2, 4, 3, 4, 5, 2 };
+        for (int i = 0; i < 7; i++) { v = knob_edit_move(v, -1, sts[i], &vol); ok &= v % 5 == 0; }
+        CK(ok && v == 60, "the bench's spin (94, then steps 5 2 4 3 4 5 2) is round all the way: %d", v); }
+    {   const knob_range_t ten = { 0, 1000, false, 10 };
+        CK(knob_edit_move(13, 1, 3, &ten) == 15, "a 10 range moves by a divisor of 10 (5 for a 3): %d", knob_edit_move(13, 1, 3, &ten));
+        CK(knob_edit_move(13, 1, 7, &ten) == 20, "and 10 for a 7: %d", knob_edit_move(13, 1, 7, &ten));
+        CK(knob_edit_move(13, 1, 10, &ten) == 20, "and by 10 at full speed"); }
+    CK(knob_edit_move(37, 1, 9, &vol) == 40, "a step past the range's largest is cut to it");
+
     /* the speed */
     knob_speed_t s; knob_speed_reset(&s);
     CK(knob_speed_step(&s, 1, 1000000, 5) == 1, "the first turn is slow");
@@ -72,6 +85,7 @@ MUTANTS = (
     ("the clamp low", "} else if (v < r->min) {", "} else if (0) {"),
     ("the clamp high", "} else if (v > r->max) {", "} else if (0) {"),
     ("the idle reset", "now_us - s->last_us > KNOB_EDIT_IDLE_US", "0"),
+    ("bench2: a middling step keeps its own size", "while (r->step_max % step != 0) step++;", "(void)0;"),
     ("the per-detent loop", "for (int32_t n = delta < 0 ? -delta : delta; n > 0; n--) {", "for (int32_t n = 1; n > 0; n--) {"),
 )
 

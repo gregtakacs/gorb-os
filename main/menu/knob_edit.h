@@ -33,7 +33,8 @@ void knob_speed_reset(knob_speed_t *s);
 /** The step for a turn of `delta` detents at `now_us`: 1..step_max. */
 int32_t knob_speed_step(knob_speed_t *s, int32_t delta, int64_t now_us, int32_t step_max);
 
-/** `v` moved by `delta` detents at `step` each. A step above 1 lands on the next multiple
- *  of itself in the turn's direction, so a fast turn rests on round numbers. The result
+/** `v` moved by `delta` detents at `step` each. The step is first raised to the smallest divisor
+ *  of r->step_max it reaches (a 5 range moves by 1 or 5), and a step above 1 lands on the next
+ *  multiple of itself in the turn's direction, so a fast turn rests on round numbers. The result
  *  clamps to [min, max], or wraps when the range does. */
 int32_t knob_edit_move(int32_t v, int32_t delta, int32_t step, const knob_range_t *r);

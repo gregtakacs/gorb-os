@@ -292,7 +292,11 @@ func (p *runPhases) phaseOf(st installStep) string {
 // "not needed" is a row the owner should never have been shown. installed names the run's
 // slugs that already have a row — the updates, whose restart step C keeps owed — so live
 // firmware lists the row only when the run can still reach it.
-func installPlan(lib *Library, slugs []string, card, chooses, live bool, installed map[string]bool, seeded, keeps map[string]bool) []planStep {
+//
+// spare names the starter apps whose shelf second theme the automatic arm files behind the
+// run (fileStarterSecondThemes, plan §72). Each gets its own row at the end, so the list
+// shows the two copies that land rather than one row carrying both (bench v1.9.16 step 1).
+func installPlan(lib *Library, slugs []string, card, chooses, live bool, installed map[string]bool, seeded, keeps, spare map[string]bool) []planStep {
 	titles := map[string]string{}
 	p := &LibraryPayload{}
 	lib.listApps(p) // both layers: a closed app's title is in the container the hub carries
@@ -349,8 +353,16 @@ func installPlan(lib *Library, slugs []string, card, chooses, live bool, install
 		plan = append(plan, planLabel("hub.line.install.plan-restarting-the-orb", "restart", "wait", restart))
 	}
 	plan = append(plan, seedRows(false)...)
+	for _, slug := range slugs {
+		if spare[slug] {
+			plan = append(plan, planLabel("hub.line.install.plan-copying-the-second-theme", spareThemePhase(slug), "bytes", 0, "title", title(slug)))
+		}
+	}
 	return plan
 }
+
+// spareThemePhase is the plan row a starter app's second theme is copied under.
+func spareThemePhase(slug string) string { return "theme-spare:" + slug }
 
 // owesOne reports whether any slug in the run already has a row on the dial, which on live
 // firmware is the one case that still ends in a restart: an app built this boot cannot have
@@ -671,7 +683,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.installRun(ctx, ip, only, force, card, send); err != nil {
+	if err := s.installRunWith(ctx, ip, only, force, card, automatic, send); err != nil {
 		// The step goes to the browser AND the log. A run that fails after a reboot
 		// can leave the page before the line does — the whole ladder then disappears
 		// with the tab, and the hub's log shows only the probe exemption that said
@@ -795,6 +807,12 @@ func noCardSentence(why string) *hubRefusal {
 // but every step still streams, because a press without visible steps is a press the
 // owner cannot trust.
 func (s *Server) installRun(ctx context.Context, ip, only string, force, card bool, send func(installStep)) error {
+	return s.installRunWith(ctx, ip, only, force, card, false, send)
+}
+
+// installRunWith is installRun with the automatic arm's one extra: spares lists the starter
+// apps' second-theme copies in the plan (fileStarterSecondThemes files them behind the run).
+func (s *Server) installRunWith(ctx context.Context, ip, only string, force, card, spares bool, send func(installStep)) error {
 	lib := s.library()
 	slugs := []string{}
 	if only != "" {
@@ -843,7 +861,16 @@ func (s *Server) installRun(ctx context.Context, ip, only string, force, card bo
 			seeded[slug] = cardHoldsSeed(lib, tl, slug, installed[slug]) || (keeps[slug] && !files)
 		}
 	}
-	send(installStep{Step: "install", Action: "plan", Phase: "check", Plan: installPlan(lib, slugs, card, phases.chooses, live, installed, seeded, keeps)})
+	// spares (the automatic arm): the starter apps whose second theme is filed behind the run,
+	// by the very rules fileSecondTheme stands down on that the plan can know before a dial.
+	var spare map[string]bool
+	if spares && !s.firmwareBefore(ip, removeNoRebootFW) {
+		spare = map[string]bool{}
+		for _, slug := range slugs {
+			spare[slug] = lib.secondTheme(slug, starterWears(slug)) != ""
+		}
+	}
+	send(installStep{Step: "install", Action: "plan", Phase: "check", Plan: installPlan(lib, slugs, card, phases.chooses, live, installed, seeded, keeps, spare)})
 	send = phases.stamp(send)
 	st, err := s.device.Status(ip)
 	if err != nil {
@@ -1841,7 +1868,13 @@ func cardHoldsThemeID(tl *orbnet.ThemeList, id string) bool {
 // fileSecondTheme files one starter app's spare theme onto the card without choosing it: the
 // same door installTheme's keep branch uses (POST /api/v1/sd/theme?overwrite=1&keep=1), for
 // the same reason: a file the store files and does not wear.
-func (s *Server) fileSecondTheme(ctx context.Context, ip, slug string, send func(installStep)) {
+func (s *Server) fileSecondTheme(ctx context.Context, ip, slug string, sendRaw func(installStep)) {
+	// Every line of the filing lands on its own plan row (spareThemePhase), not on the
+	// app's main theme row, which used to carry both copies' bytes and time.
+	send := func(st installStep) {
+		st.Phase = spareThemePhase(slug)
+		sendRaw(st)
+	}
 	lib := s.library()
 	file := lib.secondTheme(slug, starterWears(slug))
 	if file == "" {

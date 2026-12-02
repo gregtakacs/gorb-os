@@ -177,7 +177,12 @@ async function readDeviceJSON(r) {
   // passes: any orb answer that says pair-first puts the bar up, wherever it
   // came from. The tabs face owns what the bar does; this only lifts it.
   if (!r.ok && typeof d.error === "string" && typeof pairNoticed === "function") pairNoticed(d.error);
-  if (!r.ok) throw new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
+  if (!r.ok) {
+    const err = new Error(said(d) || (W("hub.pair.http-status", { status: r.status })));
+    err.status = r.status;                 // the caller can tell the hub's own lane wait from the orb's no
+    err.code = typeof d.code === "string" ? d.code : "";
+    throw err;
+  }
   return d;
 }
 
@@ -2092,7 +2097,11 @@ function joinDone(ip, st) {
       return;
     }
     $("#ob-watch").textContent = W("hub.join.paired-over-the-cable-setting-its");
-    setJoinHome(ip).then(async (line) => {
+    setJoinHome(ip).then(async (home) => {
+      const line = home.line;
+      // the row says how the home ended: a tick only for a home the orb stored
+      if (journey && home.state === "failed") journey.fail(line);
+      else if (journey && home.state === "skipped") journey.skip(W("hub.join.not-set"));
       $("#ob-done-msg").textContent += " " + line[0].toUpperCase() + line.slice(1) + ".";
       const named = await setJoinName(ip);
       if (named) $("#ob-done-msg").textContent += " " + named[0].toUpperCase() + named.slice(1) + ".";
@@ -2463,6 +2472,14 @@ function stepList(ui) {
     const st = sl.plan[sl.at];
     if (st) sl.mark(st, "skipped", note);
   };
+  // fail marks the running stage failed and keeps its sentence under it; the next enter()
+  // leaves a failed row as it is (it only ticks an active one).
+  sl.fail = function (note) {
+    const st = sl.plan[sl.at];
+    if (!st) return;
+    sl.mark(st, "failed", stepClock(elapsed()));
+    st.li.querySelector(".fp-note").textContent = note || "";
+  };
   sl.note = function (text) {
     const st = sl.plan[sl.at];
     if (st && (st.state === "active" || st.state === "failed")) st.li.querySelector(".fp-note").textContent = text;
@@ -2820,10 +2837,19 @@ async function setJoinName(ip) {
   return W("hub.join.the-orb-did-not-take-its-name-last", { last: last && last.message });
 }
 
+// v1.9.16 bench step 1: the home write met "orb busy: another transfer is on its lane" (a
+// transfer of this hub's own to the same orb), gave up after three quick tries, and the step
+// still ticked. A busy lane is a wait, not the orb's answer: it is ridden out for up to
+// joinHomeBusyMs, while any other failure still gets three tries. The answer says how the
+// step ended, so the row ticks only for a home the orb stored.
+const joinHomeBusyMs = 180000;
+const joinHomeLaneBusy = "hub.refuse.proxy-orb-busy";
+
 async function setJoinHome(ip) {
-  if (!joinHome) return W("hub.join.no-home-set-the-clock-runs-on-utc");
-  let last = null;
-  for (let i = 0; i < 3; i++) {
+  if (!joinHome) return { state: "skipped", line: W("hub.join.no-home-set-the-clock-runs-on-utc") };
+  let last = null, tries = 0;
+  const t0 = Date.now();
+  for (;;) {
     try {
       const d = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/home", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -2831,13 +2857,17 @@ async function setJoinHome(ip) {
         body: JSON.stringify(joinHome.name ? { lat: joinHome.lat, lon: joinHome.lon, place: joinHome.name } : { lat: joinHome.lat, lon: joinHome.lon }),
       }));
       if (!d || !d.home || !d.home.set) throw new Error(W("hub.join.the-orb-did-not-store-it"));
-      return W("hub.join.home-place-clock-on-zonelabel", { place: d.home.place, zonelabel: d.zone_label || d.tz });
+      return { state: "done", line: W("hub.join.home-place-clock-on-zonelabel", { place: d.home.place, zonelabel: d.zone_label || d.tz }) };
     } catch (e) {
       last = e;
-      await new Promise((r) => setTimeout(r, 2000));
+      const busy = !!(e && e.code === joinHomeLaneBusy);
+      if (!busy) tries++;
+      if (tries >= 3 || Date.now() - t0 >= joinHomeBusyMs) break;
+      if (busy && journey) journey.note(W("hub.join.home-waits-for-a-transfer"));
+      await new Promise((r) => setTimeout(r, busy ? 3000 : 2000));
     }
   }
-  return W("hub.join.the-orb-did-not-take-its-home-last", { last: last && last.message });
+  return { state: "failed", line: W("hub.join.the-orb-did-not-take-its-home-last", { last: last && last.message }) };
 }
 
 // The join dialog's own doors, wired here rather than inline: Cancel abandons

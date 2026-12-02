@@ -365,7 +365,7 @@ func TestTheRunSaysItsPlanFirst(t *testing.T) {
 	// them so its one restart boots the app already wearing its face (owner, 2026-11-09)
 	planIDs := func(chooses bool, seeded map[string]bool) string {
 		var out []string
-		for _, p := range installPlan(&Library{}, []string{"clock"}, true, chooses, false, nil, seeded, nil) {
+		for _, p := range installPlan(&Library{}, []string{"clock"}, true, chooses, false, nil, seeded, nil, nil) {
 			out = append(out, p.ID)
 		}
 		return strings.Join(out, " ")
@@ -1690,7 +1690,7 @@ func TestAPlanOnLiveFirmwareSaysNoRestart(t *testing.T) {
 	// only the check, the install and — when it is owed — the restart row.
 	ids := func(live bool, installed map[string]bool) []string {
 		var out []string
-		for _, p := range installPlan(&Library{}, []string{"weather"}, true, false, live, installed, map[string]bool{"clock": true}, nil) {
+		for _, p := range installPlan(&Library{}, []string{"weather"}, true, false, live, installed, map[string]bool{"clock": true}, nil, nil) {
 			out = append(out, p.ID)
 		}
 		return out

@@ -146,17 +146,25 @@
       <button id="mn-flashbtn" class="ghost" disabled data-w-title="hub.page.flash-this-orb" data-w="hub.page.flash-firmware"></button>
       <button id="mn-resetbtn" class="ghost" disabled data-w-title="hub.page.reset-firmware-or-settings" data-w="hub.page.reset-this-orb"></button>
     </div>
-    <!-- The Wi-Fi panel (wm-design §6): the network route, the USB route, and the
-         hotspot as the last resort. wifi.js paints which doors stand from the
-         card's address and cable, and drives every flow under one generation. -->
+    <!-- The Wi-Fi panel (wm-design §6): one Change network flow that offers the
+         route as it goes (this network, the USB cable, the orb's own hotspot),
+         each only while it stands. wifi.js paints the routes from the card's
+         address and cable, and drives every flow under one generation. -->
     <section id="mn-wifi" hidden>
       <h4 data-w="hub.wifi.title"></h4>
       <p class="hint" data-w="hub.wifi.intro"></p>
+      <p class="hint" id="mn-wifi-loading" data-w="hub.wifi.loading"></p>
       <p class="hint" id="mn-wifi-plug" hidden data-w="hub.wifi.plug-in"></p>
       <div class="row">
         <button id="mn-wifi-change" class="ghost" hidden data-w="hub.wifi.change"></button>
-        <button id="mn-wifi-usb" class="ghost" hidden data-w="hub.wifi.change-usb"></button>
-        <button id="mn-wifi-hotspot" class="ghost" hidden data-w="hub.wifi.hotspot"></button>
+      </div>
+      <div id="mn-wifi-routes" hidden>
+        <p class="hint" data-w="hub.wifi.route-ask"></p>
+        <div class="row">
+          <button id="mn-wifi-netroute" class="ghost" type="button" aria-pressed="false" hidden data-w="hub.wifi.route-net"></button>
+          <button id="mn-wifi-usb" class="ghost" type="button" aria-pressed="false" hidden data-w="hub.wifi.route-usb"></button>
+          <button id="mn-wifi-hotspot" class="ghost" type="button" hidden data-w="hub.wifi.route-hotspot"></button>
+        </div>
       </div>
       <div id="mn-wifi-chooser" hidden>
         <div class="row">
@@ -164,7 +172,10 @@
           <button id="mn-wifi-rescan" class="ghost" data-w="hub.wifi.rescan"></button>
         </div>
         <div class="row">
-          <input id="mn-wifi-pass" type="password" maxlength="64" autocomplete="off" data-w-placeholder="hub.wifi.password" data-w-title="hub.wifi.pass-rule">
+          <span class="passfield">
+            <input id="mn-wifi-pass" type="password" maxlength="64" autocomplete="off" data-w-placeholder="hub.wifi.password" data-w-title="hub.wifi.pass-rule">
+            <button id="mn-wifi-pass-show" class="ghost pw-toggle" type="button" data-w-aria-label="hub.page.show-the-passphrase" data-w="hub.page.show"></button>
+          </span>
           <button id="mn-wifi-try" class="primary" data-w="hub.wifi.try"></button>
           <button id="mn-wifi-cancel" class="ghost" data-w="hub.wifi.cancel"></button>
         </div>

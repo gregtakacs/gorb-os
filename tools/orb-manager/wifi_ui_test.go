@@ -164,7 +164,7 @@ func TestWifiPanelIsInTheFirmwareCard(t *testing.T) {
 		t.Error("§6 puts the Wi-Fi panel under the firmware rows and above the technical details")
 	}
 	for _, id := range []string{"mn-wifi", "mn-wifi-plug", "mn-wifi-change", "mn-wifi-usb",
-		"mn-wifi-hotspot", "mn-wifi-chooser", "mn-wifi-net", "mn-wifi-rescan", "mn-wifi-pass",
+		"mn-wifi-hotspot", "mn-wifi-loading", "mn-wifi-routes", "mn-wifi-netroute", "mn-wifi-pass-show", "mn-wifi-chooser", "mn-wifi-net", "mn-wifi-rescan", "mn-wifi-pass",
 		"mn-wifi-try", "mn-wifi-cancel", "mn-wifi-status"} {
 		if !strings.Contains(text, `id="`+id+`"`) {
 			t.Errorf("index.html has no #%s", id)
@@ -215,7 +215,7 @@ func TestWifiPanelAsksBeforeItMoves(t *testing.T) {
 	}
 	// Each button is wired once: a second assignment would override the first
 	// silently, and the two halves of a duplicated block always drift.
-	for _, id := range []string{"mn-wifi-change", "mn-wifi-usb", "mn-wifi-hotspot",
+	for _, id := range []string{"mn-wifi-change", "mn-wifi-netroute", "mn-wifi-usb", "mn-wifi-hotspot",
 		"mn-wifi-rescan", "mn-wifi-try", "mn-wifi-cancel"} {
 		if n := strings.Count(text, `$("#`+id+`").onclick`); n != 1 {
 			t.Errorf("#%s is wired %d times, want once", id, n)
@@ -290,7 +290,8 @@ func TestWifiPanelKeepsTheDesignsClocks(t *testing.T) {
 }
 
 // TestWifiWordsAreTheSentencesAndNothingElse: the panel's sentences are exactly
-// the 25 §7 lists — same keys, same English, no extras of its own — and every
+// the §7 list as bench round 2 amended it (one Change network press offering its
+// routes, and a loading line) — same keys, same English, no extras of its own — and every
 // one of them is named by the page it stands on.
 func TestWifiWordsAreTheSentencesAndNothingElse(t *testing.T) {
 	words := hubWords(t)
@@ -300,33 +301,36 @@ func TestWifiWordsAreTheSentencesAndNothingElse(t *testing.T) {
 	}
 	pageText := string(page)
 	want := map[string]string{
-		"hub.wifi.title":       "Wi-Fi",
-		"hub.wifi.intro":       "Move this orb to another network. It keeps the new one only once it has an address there; if not, it goes back.",
-		"hub.wifi.change":      "Change network",
-		"hub.wifi.change-usb":  "Change network over USB",
-		"hub.wifi.rescan":      "Rescan",
-		"hub.wifi.network":     "Network",
-		"hub.wifi.password":    "Password",
-		"hub.wifi.try":         "Try",
-		"hub.wifi.cancel":      "Cancel",
-		"hub.wifi.scanning":    "Looking for networks\u2026",
-		"hub.wifi.none":        "No networks found. Try Rescan.",
-		"hub.wifi.pass-rule":   "A Wi-Fi password is 8 to 63 characters, or 64 hex digits.",
-		"hub.wifi.move-ask":    "Move this orb to \u201c{ssid}\u201d?\n\nIf this computer is not on \u201c{ssid}\u201d, Orb Manager finds the orb again only once it is.",
-		"hub.wifi.trying":      "Trying \u201c{ssid}\u201d\u2026",
-		"hub.wifi.back":        "The orb could not join \u201c{ssid}\u201d ({why}) and is back on \u201c{from}\u201d.",
-		"hub.wifi.joined":      "The orb joined \u201c{ssid}\u201d at {ip}.",
-		"hub.wifi.returning":   "The orb could not join \u201c{ssid}\u201d ({why}) and is going back to \u201c{from}\u201d.",
-		"hub.wifi.looking":     "Looking for the orb on this computer's network\u2026",
-		"hub.wifi.found":       "Found the orb again at {ip}.",
-		"hub.wifi.not-found":   "The orb left this network. Orb Manager finds it again when this computer is on \u201c{ssid}\u201d.",
-		"hub.wifi.busy":        "The orb is already trying a network. Wait for its answer.",
-		"hub.wifi.failed":      "The orb did not take the network: {why}",
-		"hub.wifi.plug-in":     "The orb answers on no network. Plug it into this computer with a USB cable to change its network.",
-		"hub.wifi.hotspot":     "Set up again from the hotspot",
-		"hub.wifi.hotspot-ask": "Restart the orb as its own Wi-Fi hotspot? Its screen shows a code to join. If nobody sets it up within 10 minutes it goes back to its network.",
+		"hub.wifi.title":         "Wi-Fi",
+		"hub.wifi.intro":         "Move this orb to another network. It keeps the new one only once it has an address there; if not, it goes back.",
+		"hub.wifi.change":        "Change network",
+		"hub.wifi.loading":       "Checking how Orb Manager can reach this orb\u2026",
+		"hub.wifi.route-ask":     "How should Orb Manager reach the orb to change it?",
+		"hub.wifi.route-net":     "Over this network",
+		"hub.wifi.route-usb":     "Over the USB cable",
+		"hub.wifi.route-hotspot": "Set it up again from its own hotspot",
+		"hub.wifi.rescan":        "Rescan",
+		"hub.wifi.network":       "Network",
+		"hub.wifi.password":      "Password",
+		"hub.wifi.try":           "Try",
+		"hub.wifi.cancel":        "Cancel",
+		"hub.wifi.scanning":      "Looking for networks\u2026",
+		"hub.wifi.none":          "No networks found. Try Rescan.",
+		"hub.wifi.pass-rule":     "A Wi-Fi password is 8 to 63 characters, or 64 hex digits.",
+		"hub.wifi.move-ask":      "Move this orb to \u201c{ssid}\u201d?\n\nIf this computer is not on \u201c{ssid}\u201d, Orb Manager finds the orb again only once it is.",
+		"hub.wifi.trying":        "Trying \u201c{ssid}\u201d\u2026",
+		"hub.wifi.back":          "The orb could not join \u201c{ssid}\u201d ({why}) and is back on \u201c{from}\u201d.",
+		"hub.wifi.joined":        "The orb joined \u201c{ssid}\u201d at {ip}.",
+		"hub.wifi.returning":     "The orb could not join \u201c{ssid}\u201d ({why}) and is going back to \u201c{from}\u201d.",
+		"hub.wifi.looking":       "Looking for the orb on this computer's network\u2026",
+		"hub.wifi.found":         "Found the orb again at {ip}.",
+		"hub.wifi.not-found":     "The orb left this network. Orb Manager finds it again when this computer is on \u201c{ssid}\u201d.",
+		"hub.wifi.busy":          "The orb is already trying a network. Wait for its answer.",
+		"hub.wifi.failed":        "The orb did not take the network: {why}",
+		"hub.wifi.plug-in":       "The orb answers on no network. Plug it into this computer with a USB cable to change its network.",
+		"hub.wifi.hotspot-ask":   "Restart the orb as its own Wi-Fi hotspot? Its screen shows a code to join. If nobody sets it up within 10 minutes it goes back to its network.",
 	}
-	if len(want) != 25 {
+	if len(want) != 28 {
 		t.Fatalf("the §7 table this test carries has %d rows", len(want))
 	}
 	for key, en := range want {
@@ -354,5 +358,59 @@ func TestWifiWordsAreTheSentencesAndNothingElse(t *testing.T) {
 			continue // app.js's own, from before this slice
 		}
 		t.Errorf("words.en.js holds %s, which §7 never wrote", key)
+	}
+}
+
+// TestWifiOneChangeNetworkFlow (v1.9.16 bench round 2, owner): the three side-by-side
+// doors became one Change network press that offers its routes, the cable only while a
+// lead is attached, and the panel follows the card live rather than after a reload.
+func TestWifiOneChangeNetworkFlow(t *testing.T) {
+	js := panelSource(t)
+	node, err := exec.LookPath("node")
+	if err == nil {
+		body := jsFuncBody(t, js, "function wifiRoutes(")
+		file := filepath.Join(t.TempDir(), "routes.js")
+		prog := body + `
+console.log(JSON.stringify([wifiRoutes({ip:"192.168.2.32",port:""}), wifiRoutes({ip:"192.168.2.32",port:"COM4"}),
+  wifiRoutes({ip:"",port:"COM4"}), wifiRoutes({ip:"",port:""}), wifiRoutes(null)]));`
+		if err := os.WriteFile(file, []byte(prog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(node, file)
+		cmd.Env = []string{}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("node: %v", err)
+		}
+		want := `[["net","hotspot"],["net","usb","hotspot"],["usb"],[],[]]`
+		if strings.TrimSpace(string(out)) != want {
+			t.Errorf("wifiRoutes answered %s, want %s (the cable only with a lead, the hotspot only with an address)", out, want)
+		}
+	}
+	for _, want := range []string{
+		`if (routes.length === 1 && routes[0] !== "hotspot") wfStartRoute(routes[0]);`, // one way: straight on
+		`observe($("#mn-fwcard"), { attributes: true, attributeFilter: ["hidden"] })`,  // no late pop-in
+		`const loading = !current.answered && !has("usb");`,                            // the loading line
+		`$("#mn-wifi-rescan").disabled = true;`,                                        // no rescan mid-scan
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("wifi.js lost %s", want)
+		}
+	}
+	app, err := os.ReadFile(filepath.Join("web", "app.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`current.port = (Array.isArray(o.ports) && o.ports[0]) || "";`, // a lead plugged in later is news
+		`if (typeof wifiPaint === "function") wifiPaint();`,
+		`["#mn-wifi-pass", "#mn-wifi-pass-show"]`,
+	} {
+		if !strings.Contains(string(app), want) {
+			t.Errorf("app.js lost %s", want)
+		}
+	}
+	if strings.Count(string(app), "current.answered = true;") < 4 {
+		t.Error("every ending of loadOrb must end the Wi-Fi panel's loading line")
 	}
 }

@@ -479,3 +479,7 @@ label.check.inline{display:inline-flex;gap:6px;align-items:center}
   .kv{grid-template-columns:minmax(0,1fr)}
   .view{padding:16px}
 }
+/* The Wi-Fi panel's routes (bench round 2): they wrap rather than scroll, and the one the
+   running flow took reads as chosen. */
+#mn-wifi-routes .row{flex-wrap:wrap}
+#mn-wifi-routes button[aria-pressed="true"]{border-color:var(--acc);color:var(--fg);font-weight:600}

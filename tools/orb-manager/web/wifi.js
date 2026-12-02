@@ -19,6 +19,7 @@ let wfScanTimer = null;    // the scan poll, while the orb is still looking
 let wfScanTime = 0;        // when the running scan's first "still looking" came back
 let wfRoute = "net";       // which route the running flow took, for the MAC hunt
 let wfLastMac = "";        // the board the last paint drew
+let wfRoutesOpen = false;  // the Change network press is showing its routes
 
 function wfStop() {
   wfGen++;                 // any answer still in flight belongs to the old flow
@@ -83,28 +84,54 @@ function wfRefusal(c) {
   return said(c.d) || W("hub.pair.http-status", { status: c.status });
 }
 
-// wifiPaint answers the panel from the card as it stands: the network route when
-// the hub has an address, the USB route beside it while a cable is attached, and
-// the plug-in sentence when the board answers on neither. Opening another board
-// (openOrbByIP repaints the headline) or pressing the Firmware tab re-runs it; a
-// running flow is stopped when the board under it changes.
+// wifiRoutes is the set of routes the card offers right now (v1.9.16 bench round 2,
+// owner: one Change network flow that offers the route as it goes): this network while
+// the hub has an address, the cable while one is attached, and the orb's own hotspot,
+// which the network door asks for, while the address stands. Pure, for the suite.
+function wifiRoutes(c) {
+  const out = [];
+  if (c && c.ip) out.push("net");
+  if (c && c.port) out.push("usb");
+  if (c && c.ip) out.push("hotspot");
+  return out;
+}
+
+// wifiPaint answers the panel from the card as it stands. Until the board's first status
+// read has answered (current.answered, app.js's loadOrb) the panel says it is checking,
+// rather than popping in late; then one Change network press, or the plug-in sentence when
+// the board answers on neither route. The routes under the press follow the card live: a
+// cable plugged in while the routes are up shows its route on the next fleet frame
+// (paintFound -> gateFwButtons -> here), not only after a reload. Opening another board or
+// pressing a tab re-runs it; a running flow is stopped when the board under it changes.
 function wifiPaint() {
   const pane = $("#mn-fwcard");
   if (!pane || pane.hidden) return;              // dormancy: an unseen face says nothing
-  if (!current.mac) { $("#mn-wifi").hidden = true; return; }
+  if (!current.mac && !current.ip && !current.port) { $("#mn-wifi").hidden = true; return; }
   if (wfLastMac && wfLastMac !== current.mac) wfCloseFlow();
   wfLastMac = current.mac;
   $("#mn-wifi").hidden = false;
-  const net = !!current.ip, usb = !!current.port;
-  $("#mn-wifi-change").hidden = !net;
-  $("#mn-wifi-usb").hidden = !usb;
-  $("#mn-wifi-hotspot").hidden = !net;
-  $("#mn-wifi-plug").hidden = !!(net || usb);
+  const routes = wifiRoutes(current);
+  const has = (r) => routes.indexOf(r) >= 0;
+  const loading = !current.answered && !has("usb");
+  $("#mn-wifi-loading").hidden = !loading;
+  $("#mn-wifi-change").hidden = loading || wfRoutesOpen || !routes.length;
+  $("#mn-wifi-plug").hidden = loading || routes.length > 0;
+  $("#mn-wifi-routes").hidden = !wfRoutesOpen;
+  $("#mn-wifi-netroute").hidden = !has("net");
+  $("#mn-wifi-usb").hidden = !has("usb");
+  $("#mn-wifi-hotspot").hidden = !has("hotspot");
+  const flowing = !$("#mn-wifi-chooser").hidden;
+  $("#mn-wifi-netroute").setAttribute("aria-pressed", String(flowing && wfRoute === "net"));
+  $("#mn-wifi-usb").setAttribute("aria-pressed", String(flowing && wfRoute === "usb"));
+  if (wfRoutesOpen && !routes.length) wfCloseFlow();   // every route went away under the press
 }
 
 // The card's headline is what app.js repaints when the board on view changes, so
-// its text is the seam: a change there re-fires the paint without app.js knowing.
+// its text is the seam: a change there re-fires the paint without app.js knowing. The
+// Firmware face's own hidden flag is the other seam: a face shown by the tab router (not
+// by a press) used to keep the panel unpainted until the tab was left and re-entered.
 new MutationObserver(wifiPaint).observe($("#mn-orbname"), { childList: true, characterData: true, subtree: true });
+new MutationObserver(wifiPaint).observe($("#mn-fwcard"), { attributes: true, attributeFilter: ["hidden"] });
 document.querySelectorAll("#orb-tabs .tab").forEach((b) => b.addEventListener("click", wifiPaint));
 wifiPaint();
 
@@ -121,9 +148,14 @@ function wfShowChooser(route) {
 
 function wfCloseFlow() {
   wfStop();
+  wfRoutesOpen = false;
   $("#mn-wifi-chooser").hidden = true;
+  $("#mn-wifi-routes").hidden = true;
   $("#mn-wifi-pass").value = "";
+  $("#mn-wifi-pass").type = "password";
   $("#mn-wifi-net").textContent = "";
+  $("#mn-wifi-rescan").disabled = false;
+  wifiPaint();
 }
 
 // wfDrawNets fills the picker: every SSID once, a lock's word for a closed one,
@@ -158,16 +190,17 @@ function wifiScanStill(d) {
 async function wfScan(gen, fresh) {
   if (gen !== wfGen) return;
   wfSay(W("hub.wifi.scanning"));
+  $("#mn-wifi-rescan").disabled = true;          // bench round 2: no second look during a look
   let c;
   try {
     c = await wfOrbCall("/api/v1/wifi/scan" + (fresh ? "?fresh=1" : ""));
   } catch (e) {
-    if (gen === wfGen) wfSay(String((e && e.message) || e));
+    if (gen === wfGen) { wfSay(String((e && e.message) || e)); $("#mn-wifi-rescan").disabled = false; }
     return;
   }
   if (gen !== wfGen) return;
   const refused = wfRefusal(c);
-  if (refused) { wfSay(refused); return; }
+  if (refused) { wfSay(refused); $("#mn-wifi-rescan").disabled = false; return; }
   if (wifiScanStill(c.d)) {
     if (!wfScanTime) wfScanTime = Date.now();
     if (Date.now() - wfScanTime < wfScanMax) {
@@ -176,9 +209,11 @@ async function wfScan(gen, fresh) {
     }
     wfScanTime = 0;
     wfSay(W("hub.wifi.none"));          // still looking after 20 s: Rescan asks again
+    $("#mn-wifi-rescan").disabled = false;
     return;
   }
   wfScanTime = 0;
+  $("#mn-wifi-rescan").disabled = false;
   wfDrawNets(c.d && c.d.networks);
 }
 const wfScanEvery = 1500;          // while the orb says "scanning", ask again (wm-design §4.1)
@@ -323,7 +358,10 @@ async function wfUsbCmd(command, extra) {
 async function wfUsbScan(gen) {
   if (gen !== wfGen) return;
   wfSay(W("hub.wifi.scanning"));
-  const res = await wfUsbCmd("scan");
+  $("#mn-wifi-rescan").disabled = true;
+  let res;
+  try { res = await wfUsbCmd("scan"); }
+  finally { if (gen === wfGen) $("#mn-wifi-rescan").disabled = false; }
   if (gen !== wfGen) return;
   wfDrawNets(res && res.networks);
 }
@@ -360,18 +398,28 @@ async function wfHotspot() {
   wfSay(refused || (said(c.d) || W("hub.wifi.looking")));
 }
 
+// wfStartRoute opens the network chooser on one route; pressing the other route while
+// it runs starts over on that one (the generation retires the old flow's answers).
+function wfStartRoute(route) {
+  wfStop();
+  const gen = wfGen;
+  wfShowChooser(route);
+  wifiPaint();
+  const look = route === "usb" ? wfUsbScan(gen) : wfScan(gen, true);
+  look.catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
+}
+
+// The one Change network press: it offers the routes the card has, and goes straight on
+// when there is only one way to the orb (a board on a cable with no address).
 $("#mn-wifi-change").onclick = () => {
   wfStop();
-  const gen = wfGen;
-  wfShowChooser("net");
-  wfScan(gen, true).catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
+  wfRoutesOpen = true;
+  wifiPaint();
+  const routes = wifiRoutes(current);
+  if (routes.length === 1 && routes[0] !== "hotspot") wfStartRoute(routes[0]);
 };
-$("#mn-wifi-usb").onclick = () => {
-  wfStop();
-  const gen = wfGen;
-  wfShowChooser("usb");
-  wfUsbScan(gen).catch((e) => { if (gen === wfGen) wfSay(String((e && e.message) || e)); });
-};
+$("#mn-wifi-netroute").onclick = () => wfStartRoute("net");
+$("#mn-wifi-usb").onclick = () => wfStartRoute("usb");
 $("#mn-wifi-hotspot").onclick = wfHotspot;
 $("#mn-wifi-rescan").onclick = () => {
   const gen = wfGen;
@@ -383,6 +431,7 @@ $("#mn-wifi-try").onclick = () => wfTry().catch((e) => {
   wfSay(String((e && e.message) || e));
 });
 $("#mn-wifi-cancel").onclick = wfCloseFlow;
+// The password's reveal is the join form's (app.js wires #mn-wifi-pass-show with it).
 // The password is hidden until a closed network is picked; an open one says so
 // by hiding the field, which is §4.1's rule kept in the DOM rather than a sentence.
 $("#mn-wifi-net").onchange = () => {

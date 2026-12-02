@@ -637,6 +637,7 @@ function gateFwButtons() {
   btn.classList.toggle("upd", update);
   btn.title = (update ? W("hub.flash.install-this-hub-s-newer-firmware-on") : W("hub.page.flash-this-orb"));
   if (typeof tabBadge === "function") tabBadge("fw", update ? 1 : 0, W("hub.flash.a-firmware-update-is-available"));
+  if (typeof wifiPaint === "function") wifiPaint();   // the Wi-Fi routes follow the same facts
   const hub = $("#mn-hubfw");
   if (hub) {
     const mine = fwRelease(hubFirmware && hubFirmware.version);
@@ -983,6 +984,7 @@ function openOrbByIP(ip, mac, row) {
     mac: mac || "", ip: ip || "", name: (row && row.name) || "", row: row || null,
     port: (row && Array.isArray(row.ports) && row.ports[0]) || "",
     fw: (row && row.fw) || "",
+    answered: false,                        // the Wi-Fi panel says "checking" until loadOrb has
   };
   orbIP = current.ip;                       // the scan/join doors dial this, one source
   paintOrbHead();                           // an address until the board says its name
@@ -1035,6 +1037,8 @@ async function loadOrb(returned) {
   const wasBack = orbWaking || returned === true;
   if (!current.ip) {
     $("#mn-curfw").textContent = W("hub.orb.not-on-the-lan-the-doors-that-work");
+    current.answered = true;
+    gateFwButtons();
     return;
   }
   const tok = current.mac || current.ip;
@@ -1068,6 +1072,7 @@ async function loadOrb(returned) {
     // demands a paired caller. The switch-over bar and the reset dialog's LAN
     // arm both read it off `current`, and the tab's gate decides the bar.
     current.auth = st.auth === 1;
+    current.answered = true;
     gateFwButtons();
     // The themes are the Apps face's clock sub-tab now: no face prefetches them.
     // What a fresh status does instead is hand the stamp to the tab gate and let
@@ -1103,6 +1108,7 @@ async function loadOrb(returned) {
       const refused = refusalWords((e && e.message) || e);
       $("#mn-curfw").textContent = refused;
       $("#mn-orbident").textContent = refused;
+      current.answered = true;
       gateFwButtons();
       return;
     }
@@ -1111,6 +1117,7 @@ async function loadOrb(returned) {
     // row, always visible under the name, carries the failure too, so an open
     // but silent board says so on the face the operator is looking at.
     $("#mn-orbident").textContent = W("hub.orb.no-orb-answering-at-ip-message", { ip: current.ip, message: e.message });
+    current.answered = true;
     gateFwButtons();
     orbWakeTmr = setTimeout(async () => {
       orbWakeTmr = 0;
@@ -3021,7 +3028,7 @@ $("#sp-go").onclick = async () => {
 // ---- passphrase reveal ---------------------------------------------------------
 // The join form's whole failure mode is one mistyped character, and the one that
 // costs a re-provision is the one nobody can see.
-for (const pair of [["#sp-pass", "#sp-pass-show"]]) {
+for (const pair of [["#sp-pass", "#sp-pass-show"], ["#mn-wifi-pass", "#mn-wifi-pass-show"]]) {
   const inp = $(pair[0]), btn = $(pair[1]);
   if (!inp || !btn) continue;
   btn.onclick = () => {
@@ -3348,6 +3355,9 @@ function paintFound(li, o) {
     const wasWaiting = orbWakeTmr !== 0 && current.ip === o.ip;
     current.row = o;
     current.ip = o.ip || current.ip;
+    // bench round 2: the cable is live news too. A lead plugged in after the card opened is the
+    // Wi-Fi panel's USB route and the reset button's door now, not after a reload.
+    current.port = (Array.isArray(o.ports) && o.ports[0]) || "";
     // Adopt a name this frame carries — it came from the board, so it outranks
     // an address, and it is the cheapest word that the board is answering again.
     // The name input below is left alone: unsaved typing is the operator's.

@@ -104,6 +104,12 @@
 #define ORB_STUDIO_W_ARRIVING      "Arriving: %s"
 #define ORB_STUDIO_W_ARRIVING_ANON "A design is arriving"
 #define ORB_STUDIO_W_ARRIVING_N    "Arriving: %d designs"
+/* v1.9.16 bench round 2 (step 11, R1b): an app is announced as an app, firmware as firmware,
+ * and a batch that is not all designs is counted as what it is */
+#define ORB_STUDIO_W_ARRIVING_APP     "An app is arriving"
+#define ORB_STUDIO_W_ARRIVING_FW      "New firmware is arriving"
+#define ORB_STUDIO_W_ARRIVING_N_APPS  "Arriving: %d apps"
+#define ORB_STUDIO_W_ARRIVING_N_MIXED "Arriving: %d things"
 /* the pill while it downloads: "receiving", "receiving 43%", "receiving 1/3 43%" */
 #define ORB_STUDIO_W_PILL_RECV     "receiving"
 

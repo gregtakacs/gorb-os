@@ -1848,7 +1848,7 @@ int orb_studio_core_arrivals(orb_studio_arrive_t *a, const orb_studio_work_t *w,
 {
     if (card && cap) card[0] = '\0';
     if (!a || !w) return 0;
-    int fresh = 0;
+    int fresh = 0, themes = 0, apps = 0;
     const orb_studio_delivery_t *one = NULL;
     for (int i = 0; i < w->n && i < ORB_STUDIO_DELIV_MAX; i++) {
         const orb_studio_delivery_t *d = &w->d[i];
@@ -1859,17 +1859,26 @@ int orb_studio_core_arrivals(orb_studio_arrive_t *a, const orb_studio_work_t *w,
         snprintf(a->seen[a->next], sizeof a->seen[a->next], "%s", d->id);
         a->next = (a->next + 1) % ORB_STUDIO_SEEN_MAX;
         if (!fresh++) one = d;
+        if (d->k == ORB_STUDIO_K_APP) apps++;
+        else if (d->k != ORB_STUDIO_K_FIRMWARE) themes++;
     }
     if (!fresh || !card || !cap) return fresh;
+    /* v1.9.16 bench round 2: the card says what is coming, an app as an app (step 11 and R1b
+     * announced Weather and News as "A design is arriving") */
     if (fresh > 1) {
-        snprintf(card, cap, ORB_STUDIO_W_ARRIVING_N, fresh);
+        snprintf(card, cap, themes == fresh ? ORB_STUDIO_W_ARRIVING_N
+                            : apps == fresh ? ORB_STUDIO_W_ARRIVING_N_APPS : ORB_STUDIO_W_ARRIVING_N_MIXED,
+                 fresh);
         return fresh;
     }
     char nm[3 * ORB_STUDIO_GLASS_GLYPHS + 1];
-    if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)
+    if (one->k == ORB_STUDIO_K_FIRMWARE)
+        snprintf(card, cap, "%s", ORB_STUDIO_W_ARRIVING_FW);
+    else if (one->has_name && orb_studio_core_glass_name(one->name, nm, sizeof nm) > 0)
         snprintf(card, cap, ORB_STUDIO_W_ARRIVING, nm);
     else
-        snprintf(card, cap, "%s", ORB_STUDIO_W_ARRIVING_ANON);
+        snprintf(card, cap, "%s", one->k == ORB_STUDIO_K_APP ? ORB_STUDIO_W_ARRIVING_APP
+                                                            : ORB_STUDIO_W_ARRIVING_ANON);
     return fresh;
 }
 

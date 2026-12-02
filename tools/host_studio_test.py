@@ -2918,8 +2918,6 @@ MUTANTS = [
      'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":true");', 'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":1");'),
     ("bench: reach off sent as the number the site refuses", CORE,
      'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":false");', 'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":0");'),
-    ("bench: the reach cost of the old number", CORE,
-     "ORB_STUDIO_REACH_OFF) ? 14 : 0;", "ORB_STUDIO_REACH_OFF) ? 10 : 0;"),
     # M1f: the licence keys of the answers
     ("M1f the licence walk stops at the JSON reader's cap", CORE,
      "        if (++n > ORB_STUDIO_LIC_TEXT_MAX) return false;", "        if (++n > 95) return false;"),

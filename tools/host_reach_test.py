@@ -424,6 +424,16 @@ int main(void)
         h.face_s = face;
         snprintf(tag, sizeof tag, "sweep-face-%d", k);
         body(tag, orb_studio_core_checkin_body(out, 4096, &h, &t));
+        /* v1.9.16: "reach":false is the longest the switch writes (14 bytes with its comma) */
+        h.reach = ORB_STUDIO_REACH_OFF;
+        h.face_s = NULL;
+        snprintf(tag, sizeof tag, "sweep-soff-%d", k);
+        body(tag, orb_studio_core_session_body(out, 4096, &h, false));
+        snprintf(tag, sizeof tag, "sweep-coff-%d", k);
+        body(tag, orb_studio_core_checkin_body(out, 4096, &h, &t));
+        h.face_s = face;
+        snprintf(tag, sizeof tag, "sweep-foff-%d", k);
+        body(tag, orb_studio_core_checkin_body(out, 4096, &h, &t));
     }
     h.face_s = NULL;
 
@@ -633,6 +643,16 @@ def body_checks(out):
             bad_sweep.append("%s-%d" % (kind, k))
     ck("bodies: at every offset of the themes' cut (300 bodies) both writers stay whole JSON under %d B with reach and wake"
        % SITE_MAX + ("" if not bad_sweep else "  (broke: %s)" % ", ".join(bad_sweep[:6])), not bad_sweep)
+    bad_off = []
+    for k in range(100):
+        for kind in ("soff", "coff", "foff"):
+            tag = "sweep-%s-%d" % (kind, k)
+            b = j(tag)
+            n = bodies.get(tag, (-1, ""))[0]
+            if not (b is not None and 0 < n < SITE_MAX and b.get("reach") is False):
+                bad_off.append(tag)
+    ck("bodies: the same 300 offsets with the switch off (\"reach\":false, the longest it writes) stay whole"
+       + ("" if not bad_off else "  (broke: %s)" % ", ".join(bad_off[:6])), not bad_off)
     b = j("session-wake-max")
     ck("bodies: the session never carries the wake echo", b is not None and "wake" not in b and b.get("reach") is False)
     b = j("session-unsaid")
@@ -853,6 +873,8 @@ MUTATIONS = [
     # wake 2b: the reach field
     ("studio core: the switch off still says reach 1", "main/net/orb_studio_core.c",
      'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":false");', 'else if (h->reach == ORB_STUDIO_REACH_OFF) put(w, ",\\"reach\\":true");'),
+    ("studio core: the reach cost of the old number (false is 14 bytes)", "main/net/orb_studio_core.c",
+     "ORB_STUDIO_REACH_OFF) ? 14 : 0;", "ORB_STUDIO_REACH_OFF) ? 10 : 0;"),
     # v1.9.16 bench: the number the site refuses (400) instead of its boolean
     ("studio core: reach sent as a number again", "main/net/orb_studio_core.c",
      'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":true");', 'if (h->reach == ORB_STUDIO_REACH_ON) put(w, ",\\"reach\\":1");'),

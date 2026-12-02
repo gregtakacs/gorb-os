@@ -286,8 +286,14 @@ void app_main(void)
          * is left), and the card erase it asked for waited for the first normal boot after Wi-Fi
          * setup: the reset's own boot showed only "erasing" and no bar. The erase runs here, on
          * the boot that erases, with its bar on the overlay, before the setup screen; the same
-         * holds for an erase confirmed on the setup screen of a board that is still unset. */
-        orb_sdw_boot();
+         * holds for an erase confirmed on the setup screen of a board that is still unset.
+         * sdw-design §4.3 keeps the card out of a setup boot, whose internal RAM is the tightest
+         * of any: so a boot that touched the card restarts clean (its record is cleared) and the
+         * setup boot that follows never mounts it. */
+        if (orb_sdw_boot()) {
+            orb_restart_note("setup erase done");
+            esp_restart();
+        }
 #endif
         setup_boot();
         return;

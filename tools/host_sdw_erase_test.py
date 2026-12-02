@@ -314,7 +314,7 @@ def lints():
     if n != 3:
         fail("orb_sdw.c: R6's fresh bit should appear at exactly three places, declared, set "
              "and read (%d)" % n)
-    block = sdw[sdw.find("#define ORB_SDW_ERASE_PAINT_US"):sdw.find("void orb_sdw_boot(void)")]
+    block = sdw[sdw.find("#define ORB_SDW_ERASE_PAINT_US"):sdw.find("bool orb_sdw_boot(void)")]
     if re.search(r"nvs_|SDW_NVS_KEY|orb_sdw_door|orb_sdw_serial|knob|rec_store", block):
         fail("orb_sdw.c: the erase's progress code reaches for storage or the press gate")
     for name in ("orb_sd_format_mounted", "orb_sd_format_unreadable"):

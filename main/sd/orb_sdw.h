@@ -14,8 +14,10 @@
 #include "esp_err.h"
 
 /** The boot step: main.c calls it once, before display_init() and the jobs worker, network
- *  and USB start. With no stored request it costs one NVS read and returns. */
-void orb_sdw_boot(void);
+ *  and USB start. With no stored request it costs one NVS read and returns false. True when
+ *  a stored request made it look at the card (mounted it, erased it or refused it): a setup
+ *  boot then restarts clean, so its tight internal RAM never carries a card mount. */
+bool orb_sdw_boot(void);
 
 /** v1.9.16 (owner, bench 27): a factory reset asks for the card erase. Writes the same
  *  "requested" record the knob's confirm writes, into `storage` (which the reset has just

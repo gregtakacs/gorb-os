@@ -521,7 +521,7 @@ def lints(t=None):
 
     # -- the boot step: STARTED is stored before the format; an unreadable card's CID is
     #    read only for a STARTED record --
-    boot = fn_body(t["sdw"], "void orb_sdw_boot(void)") or ""
+    boot = fn_body(t["sdw"], "bool orb_sdw_boot(void)") or ""
     i_store = boot.find("const esp_err_t se = rec_store(&rec);")
     i_fmt = boot.find("orb_sd_format_mounted(erase_pct")
     i_bail = boot.find("if (se != ESP_OK) {")
@@ -538,6 +538,15 @@ def lints(t=None):
     app = re.sub(r"/\*.*?\*/|//[^\n]*", "", fn_body(mn, "void app_main(void)") or "", flags=re.S)
     if "orb_sdw_boot" in setup:
         print("FAIL main.c: the setup boot must not touch the card (sdw-design §4.3)"); rc = 1
+    # v1.9.16 bench round 2 (R11): the setup branch runs a pending erase on the reset's own boot,
+    # and a boot that touched the card restarts before the setup screen, so the setup boot that
+    # serves the hotspot still never holds a mount (§4.3)
+    sb = re.search(r"if \(orb_net_setup_boot\(\)\) \{([\s\S]*?)setup_boot\(\);", app)
+    if not sb or not re.search(r"if \(orb_sdw_boot\(\)\) \{\s*orb_restart_note\([^;]*\);\s*esp_restart\(\);",
+                                sb.group(1)):
+        print("FAIL main.c: the setup branch must erase a pending card and restart clean before "
+              "setup_boot()"); rc = 1
+    app = app.replace(sb.group(1), "") if sb else app      # the normal boot's order below
     k = app.find("orb_sdw_boot();")
     order = [app.find(x) for x in ("orb_net_setup_boot()", "orb_sdw_boot();", "display_init()",
                                     "orb_jobs_start()", "orb_net_start()", "orb_sd_init()")]

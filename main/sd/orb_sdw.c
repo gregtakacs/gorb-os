@@ -274,10 +274,10 @@ static void erase_stage(const char *line)
     orb_boot_overlay(line, ORB_SDW_NO_FIGURES, ORB_SDW_NO_FIGURES, ORB_SDW_NO_FIGURES);
 }
 
-void orb_sdw_boot(void)
+bool orb_sdw_boot(void)
 {
     orb_sdw_rec_t rec;
-    if (!rec_load(&rec)) return;
+    if (!rec_load(&rec)) return false;
 
     ESP_LOGW(TAG, "a confirmed SD card erase is waiting (%s, resume %u)",
              rec.st == ORB_SDW_REC_STARTED ? "started" : "requested", (unsigned)rec.tries);
@@ -305,14 +305,14 @@ void orb_sdw_boot(void)
 
     const char *res = "";
     const int act = orb_sdw_boot_plan(&rec, mount, have ? cid : NULL, &res);
-    if (act == ORB_SDW_ACT_NONE) return;
+    if (act == ORB_SDW_ACT_NONE) return true;
     if (act == ORB_SDW_ACT_CLEAR) {
         const esp_err_t ce = rec_store(&rec);
         ESP_LOGW(TAG, "SD card not erased: %s (mount %s)%s", res, esp_err_to_name(me),
                  ce == ESP_OK ? "" : " — and the request could not be cleared");
         erase_stage("sd erase refused");     /* not a bar: nothing is being erased */
         result_set(res);
-        return;
+        return true;
     }
 
     /* STARTED goes to flash BEFORE the first sector is written: a power cut from here on
@@ -324,7 +324,7 @@ void orb_sdw_boot(void)
                  esp_err_to_name(se));
         erase_stage("sd erase refused");     /* the same reason: no erase is starting */
         result_set("failed");
-        return;
+        return true;
     }
     const esp_err_t fe = act == ORB_SDW_ACT_FORMAT ? orb_sd_format_mounted(erase_pct, NULL)
                                                    : orb_sd_format_unreadable(erase_pct, NULL);
@@ -340,6 +340,7 @@ void orb_sdw_boot(void)
     if (ce != ESP_OK) ESP_LOGE(TAG, "the finished erase could not clear its record (%s)",
                                esp_err_to_name(ce));
     result_set(res);
+    return true;
 }
 
 esp_err_t orb_sdw_request(bool from_reset)
@@ -356,7 +357,7 @@ esp_err_t orb_sdw_request(bool from_reset)
 #else  /* !CONFIG_ORB_SD_ENABLE */
 
 esp_err_t orb_sdw_request(bool from_reset) { (void)from_reset; return ESP_ERR_NOT_SUPPORTED; }
-void orb_sdw_boot(void) { }
+bool orb_sdw_boot(void) { return false; }
 /* With the socket off there is no card to erase: a confirmed press stores nothing. */
 static esp_err_t rec_store(const orb_sdw_rec_t *rec) { (void)rec; return ESP_ERR_NOT_SUPPORTED; }
 

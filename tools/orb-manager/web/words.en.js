@@ -197,8 +197,6 @@
   "hub.apps.delete-from-library": { "text": "Delete from library" },
   "hub.apps.uninstall-this-app": { "text": "Uninstall this app?" },
   "hub.apps.remove-from-hub-library": { "text": "Remove from hub library" },
-  "hub.apps.ships-with-orb-manager": { "text": "ships with Orb Manager" },
-  "hub.apps.uninstall-it-from-an-orb": { "text": "uninstall it from an orb instead" },
   "hub.apps.clear-the-fault-record": { "text": "Clear the fault record?" },
   "hub.apps.ahead-of-the-hub-library": { "text": "ahead of the hub library" },
   "hub.apps.the-dial-did-not-say-why": { "text": "the dial did not say why" },

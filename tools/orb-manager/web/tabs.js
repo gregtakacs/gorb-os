@@ -717,12 +717,13 @@ function appRow(e) {
     slots[2] = addToCardButton(e, txt);
   if (c)
     slots[2] = eraseCardButton(e, txt);
-  // A shipped app's row carries a label where every other row carries Remove. The
-  // sentence on the label is the reason: the hub's library is what a shipped app ships
-  // in, so there is no file here for a press to take away (the design's own words,
-  // docs/specs/vendored-shelf-design.md §11.5).
-  if (f)
-    slots[3] = f.shipped ? shippedInHubLabel() : removeFromLibraryButton(f, txt);
+  // A shipped app's row has no Remove: the hub's library is what a shipped app ships in, so
+  // there is no file here for a press to take away (vendored-shelf-design.md §11.5). Its slot
+  // stays empty, like any other press a row does not offer, so the buttons keep their columns
+  // (owner, v1.9.16 bench 20: the "ships with Orb Manager" note sat out of line and told an
+  // owner nothing they could act on).
+  if (f && !f.shipped)
+    slots[3] = removeFromLibraryButton(f, txt);
   for (const b of slots) {
     if (b) { acts.appendChild(b); continue; }
     const sp = document.createElement("span");
@@ -735,18 +736,6 @@ function appRow(e) {
 }
 
 
-
-// shippedInHubLabel is what a hub-library row shows where every other row shows Remove from
-// hub library. An app that ships with this hub is in its library for good: taking it out of
-// the library is not a way to uninstall it anywhere, and it leaves nothing to install back.
-// The label is the state; its title is the reason and the verb that does the job (§11.5).
-function shippedInHubLabel() {
-  const s = document.createElement("span");
-  s.className = "mut";
-  s.textContent = W("hub.apps.ships-with-orb-manager");
-  s.title = W("hub.apps.uninstall-it-from-an-orb");
-  return s;
-}
 
 // installButton is the run that puts bytes on the dial: the shared progress
 // panel opens BEFORE the first byte leaves, the hub streams NDJSON into it, and

@@ -1571,11 +1571,12 @@ func TestLibraryRowYieldsToWhatTheDialAlreadyRuns(t *testing.T) {
 	}
 }
 
-// A shipped app's row shows a label where every other hub-library row shows Remove from hub
-// library (docs/specs/vendored-shelf-design.md §11.5). The press is gone for those rows because
-// taking a shipped app out of the hub's library is not a way to uninstall it and leaves nothing
-// to install back; the label states the state and its title carries the verb that does the job.
-func TestShippedLibraryRowShowsALabelWhereRemoveWas(t *testing.T) {
+// A shipped app's row offers no Remove from hub library (docs/specs/vendored-shelf-design.md
+// §11.5): taking a shipped app out of the hub's library is not a way to uninstall it and leaves
+// nothing to install back. Its slot is left empty like any press a row does not offer, so the
+// buttons keep their columns; the "ships with Orb Manager" note that stood there is gone (owner,
+// v1.9.16 bench 20: out of line, too long, nothing an owner can act on).
+func TestShippedLibraryRowLeavesTheRemoveSlotEmpty(t *testing.T) {
 	tabs := readWebFile(t, "tabs.js")
 	start := strings.Index(tabs, "function appRow(")
 	if start < 0 {
@@ -1586,31 +1587,14 @@ func TestShippedLibraryRowShowsALabelWhereRemoveWas(t *testing.T) {
 	if end > 0 {
 		body = tabs[start : start+end]
 	}
-	if !strings.Contains(body, "f.shipped ? shippedInHubLabel() : removeFromLibraryButton(f, txt)") {
-		t.Error("appRow's fourth slot does not answer a shipped row with a label: the Remove press is still live on an app that ships")
+	if !strings.Contains(body, "if (f && !f.shipped)\n    slots[3] = removeFromLibraryButton(f, txt);") {
+		t.Error("appRow's fourth slot offers Remove on a shipped row, or no longer offers it on the others")
 	}
-	label := strings.Index(tabs, "function shippedInHubLabel(")
-	if label < 0 {
-		t.Fatal("shippedInHubLabel is gone, so the row has nothing to show")
+	if strings.Contains(tabs, "shippedInHubLabel") {
+		t.Error("the shipped row's note is back")
 	}
-	shelf := tabs[label:]
-	if n := strings.Index(shelf, "\nfunction "); n > 0 {
-		shelf = shelf[:n]
-	}
-	if strings.Contains(shelf, `createElement("button")`) {
-		t.Error("the shipped row's label is a button dressed as text")
-	}
-	// The words as the page reads them: readWebFile expands a hub key into its English, which is
-	// the check that the label says the sentence rather than merely naming a key.
-	if got := hubText(t, "hub.apps.ships-with-orb-manager"); !strings.Contains(shelf, got) {
-		t.Errorf("the label does not read %q, the sentence the design names", got)
-	}
-	if got := hubText(t, "hub.apps.uninstall-it-from-an-orb"); !strings.Contains(shelf, got) {
-		t.Errorf("the label's title does not carry %q, the verb that does the job", got)
-	}
-	// The label is a class the face already styles muted, and it sits in the same slot.
-	if !strings.Contains(shelf, `"mut"`) {
-		t.Error("the label is not muted, so it reads as a press that failed to draw")
+	if !strings.Contains(body, `sp.className = "slot";`) {
+		t.Error("an empty slot is no longer drawn, so the row's buttons would leave their columns")
 	}
 }
 

@@ -793,7 +793,8 @@ def lints(files):
     # v1.9.16 (owner 2026-12-01): the owner's switch left the dial's STUDIO MODE page for the
     # phone page's Orb Studio section, through POST /api/v1/studio's "reach".
     ck("page: the owner's switch is the studio door's reach key",
-       "if (has_rc) orb_reach_set_reachable(rc == 1);" in fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
+       "orb_reach_set_reachable(rc == 1);" in fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
+       and "if (has_rc) {" in fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
        and "orb_reach" not in menu)
     ck("wake 2b: the door wears the module's one decision, and every whole answer stamps the freshness",
        "studio_reach_word(orb_reach_display_state())" in fn_body(net, "static esp_err_t studio_reply(httpd_req_t *req)") and

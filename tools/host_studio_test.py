@@ -516,6 +516,10 @@ int main(void)
                     printf("ARR %d ", f); for (const char *q = card; *q; q++) printf("%02x", (unsigned char)*q); printf("-\n");
                 }
             }
+            else if (!strcmp(wd, "reachat")) {   /* bench2: reachat <now> <last> <pending> <pending_at> */
+                long long nw = 0, la = 0, pa = 0; int pe = 0;
+                sscanf(rest, "%lld %lld %d %lld", &nw, &la, &pe, &pa);
+                printf("RAT %lld\n", (long long)orb_studio_core_reach_checkin_at(nw, la, pe != 0, pa)); }
             else if (!strcmp(wd, "pill")) { char o[64]; sscanf(rest, "%d %d %d", &a1, &a2, &a3);
                 orb_studio_core_pill(o, sizeof o, a1, a2, a3); printf("PILL %s\n", o); }
             else if (!strcmp(wd, "pct")) { unsigned g = 0, wn = 0; sscanf(rest, "%u %u", &g, &wn);
@@ -2013,6 +2017,16 @@ def bf_core_checks(exe):
         ck("A7.1 an item this orb cannot take raises no card", arr([dict(DLV, id="c1", kind="widget")]) == (0, ""))
         ck("A7.1 an empty list raises no card", arr([]) == (0, ""))
 
+        # ---- owner 2026-12-02: a reach flip's check-in, at once but at most one a minute ----
+        def rat(now, last, pend=0, pat=0):
+            return int(c.op("@ reachat %d %d %d %d" % (now, last, pend, pat)).split()[1])
+        S = 1000000
+        ck("bench2 reach: a first flip checks in 3 s on", rat(100 * S, 0) == 103 * S)
+        ck("bench2 reach: a flip long after the last one checks in 3 s on", rat(500 * S, 100 * S) == 503 * S)
+        ck("bench2 reach: a flip 10 s after a check-in waits out the minute", rat(110 * S, 100 * S) == 160 * S)
+        ck("bench2 reach: a flip while one waits joins it", rat(105 * S, 0, 1, 103 * S) == 103 * S)
+        ck("bench2 reach: a later flip joins the waiting minute too", rat(130 * S, 100 * S, 1, 160 * S) == 160 * S)
+
         # ---- §7.2: the pill, monotone percentages ----
         ck("§7.2 the pill before the first byte", c.op("@ pill 1 1 -1") == "PILL receiving")
         ck("§7.2 the pill with its percentage", c.op("@ pill 1 1 43") == "PILL receiving 43%")
@@ -2394,7 +2408,8 @@ def functions(src):
 # for updates now button, which may read the link, read the session and ask. Nothing else may.
 ASK_ONLY_NAMES = ("h_studio_check",)
 SWITCH_ONLY_NAMES = ("h_studio_post",)
-SWITCH_ONLY = {"orb_studio_set_checkin"}
+SWITCH_ONLY = {"orb_studio_set_checkin",
+               "orb_studio_reach_changed"}   # owner 2026-12-02: a reach flip asks one check-in
 
 
 def lint_checks(files):
@@ -2443,7 +2458,7 @@ def lint_checks(files):
         elif name in SWITCH_ONLY_NAMES:
             # v1.9.16 (owner 2026-12-01): the daily check-in switch left the dial's STUDIO MODE
             # page for the phone page. Its door sets that one setting and starts nothing.
-            ck("F6 %s reaches Studio Mode only to set the check-in switch" % name,
+            ck("F6 %s reaches Studio Mode only to set the check-in switch and tell a reach flip" % name,
                reached == SWITCH_ONLY and not re.search(r"\bsd|install|stage|flash", b))
         else:
             ck("F6 no LAN handler reaches Studio Mode or the link: %s" % name, not reached)
@@ -2789,6 +2804,20 @@ def lint_checks(files):
     bits += [int(b) for b in re.findall(r"seen \|= (\d+);", ra)]
     ck("bench2 read_answer's once() and |= bits are distinct powers of two (%s)" % sorted(bits),
        len(bits) >= 9 and len(set(bits)) == len(bits) and all(b and not b & (b - 1) for b in bits))
+    # owner 2026-12-02: a reach flip is told by one check-in now, the daily one left where it was
+    rcd = fns.get("reach_checkin_due", "x")
+    ck("bench2 reach: the flip's check-in is the ordinary one, held, and puts the day's time back",
+       re.search(r"const int64_t daily = s_checkin_at;[\s\S]*?orb_reach_hold\(ORB_REACH_BY_STUDIO\);\s*checkin\(\);"
+                 r"[\s\S]*?s_checkin_at = daily;", rcd) is not None and
+       "if (!due || !s_checkin_at || !orb_studio_linked()) return;" in rcd and
+       "reach_checkin_due();" in fns.get("studio_task", "x"))
+    rch = fns.get("orb_studio_reach_changed", "x")
+    ck("bench2 reach: an unlinked orb schedules nothing; a linked one asks the core when",
+       rch.find("if (!s_mu || !orb_studio_linked()) return;") <
+       rch.find("orb_studio_core_reach_checkin_at(now_us(), s_reach_last, s_reach_push, s_reach_at)"))
+    ck("bench2 reach: the phone page's switch tells the studio only on a real change",
+       re.search(r"const bool was = orb_reach_reachable\(\);\s*orb_reach_set_reachable\(rc == 1\);[\s\S]{0,160}"
+                 r"if \(was != \(rc == 1\)\) orb_studio_reach_changed\(\);", files["main/net/orb_net.c"]) is not None)
     # v1.9.16 bench round 2 (R1b prep): an app-list change outside a delivery is told at once
     hc = fns.get("orb_studio_holds_changed", "x")
     hs = fns.get("holds_push_in_session", "x")
@@ -2987,6 +3016,9 @@ TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    ("bench2: reach flips hammer the site", CORE,
+     "    if (last_us && last_us + ORB_STUDIO_REACH_GAP_US > at) at = last_us + ORB_STUDIO_REACH_GAP_US;\n", "\n"),
+    ("bench2: a reach flip moves the daily check-in", G, "    s_checkin_at = daily;\n}", "    (void)daily;\n}"),
     ("bench2: holder back on wait's bit", CORE, "if (!once(&seen, 256) || !skip_value(&j, r)) goto bad;",
      "if (!once(&seen, 32) || !skip_value(&j, r)) goto bad;"),
     # v1.9.16 bench round 2 (R1b prep): an app-list change is told at once

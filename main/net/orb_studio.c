@@ -147,6 +147,9 @@ static volatile bool      s_link_arms;
 static volatile bool      s_holds_dirty;   /* BF35 (v1.9.2 §4): holds changed since the site was last told */
 static volatile bool      s_holds_push;    /* R1b prep: ...and the change is worth telling now */
 static volatile int64_t   s_holds_push_at; /* when, so a burst of changes is one report */
+static bool               s_reach_push;    /* owner 2026-12-02: a reach flip owes a check-in now */
+static int64_t            s_reach_at;      /* when it runs (under the lock) */
+static int64_t            s_reach_last;    /* when the last one ran, for the minute's gap */
 /* v192 §5: the owed report. One record, the newest debt; the radio task keeps the flash (§16's idiom). */
 static volatile bool      s_pend_report;   /* the radio task writes s_rpt (an empty id: erases it) */
 EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;   /* the debt, this boot's copy; dl_id "" = nothing owed */
@@ -2717,12 +2720,39 @@ static uint32_t idle_wait_ms(void)
         if (c < w) w = c;
     }
     if (s_order_due && w > 1000) w = 1000;          /* BF13: a lease is looked for each second */
+    lock();
+    const bool rp = s_reach_push;
+    const int64_t ra = s_reach_at;
+    unlock();
+    if (!on && rp) {                                /* a reach flip's check-in is due */
+        const int64_t left = ra - now_us();
+        const uint32_t c = left <= 0 ? 0 : (uint32_t)(left / 1000) + 1;
+        if (c < w) w = c;
+    }
     if (!on && s_holds_push) {                      /* R1b prep: the change's report is due */
         const int64_t left = s_holds_push_at - now_us();
         const uint32_t c = left <= 0 ? 0 : (uint32_t)(left / 1000) + 1;
         if (c < w) w = c;
     }
     return w;
+}
+
+/* Owner ruling 2026-12-02 (v1.9.16 bench round 2): the flip's one check-in, the ordinary one
+ * (its body carries `reach`), on the studio task with the wake channel held. The daily check-in's
+ * time is put back afterwards whatever this one did, so the flip never moves the day's schedule. */
+static void reach_checkin_due(void)
+{
+    lock();
+    const bool due = s_reach_push && now_us() >= s_reach_at;
+    if (due) { s_reach_push = false; s_reach_last = now_us(); }
+    unlock();
+    if (!due || !s_checkin_at || !orb_studio_linked()) return;
+    const int64_t daily = s_checkin_at;
+    ESP_LOGI(TAG, "reachable remotely changed: checking in now");
+    orb_reach_hold(ORB_REACH_BY_STUDIO);
+    checkin();
+    if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
+    s_checkin_at = daily;
 }
 
 static void studio_task(void *arg)
@@ -2782,6 +2812,7 @@ static void studio_task(void *arg)
             checkin();
             if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
         }
+        reach_checkin_due();                           /* owner 2026-12-02: a reach flip, told now */
         /* R1b prep: after the check-in, which pays the same debt when it is due */
         if (s_holds_push && now_us() >= s_holds_push_at) {
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: one TLS connection at a time */
@@ -3184,6 +3215,16 @@ void orb_studio_stop(void)
 
 bool orb_studio_on(void) { return s_mu && session_on(); }
 
+void orb_studio_reach_changed(void)
+{
+    if (!s_mu || !orb_studio_linked()) return;       /* unlinked: nobody to tell */
+    lock();
+    s_reach_at = orb_studio_core_reach_checkin_at(now_us(), s_reach_last, s_reach_push, s_reach_at);
+    s_reach_push = true;
+    unlock();
+    kick_task();
+}
+
 void orb_studio_holds_changed(void)
 {
     if (!s_mu || !orb_studio_linked()) return;       /* unlinked: the site is owed nothing */
@@ -3356,6 +3397,7 @@ void orb_studio_nvs_on_radio(void) {}
 void orb_studio_owe_session(void) {}
 void orb_studio_link_changed(void) {}
 void orb_studio_holds_changed(void) {}
+void orb_studio_reach_changed(void) {}
 bool orb_studio_start(bool ask) { (void)ask; return false; }
 void orb_studio_stop(void) {}
 bool orb_studio_on(void) { return false; }

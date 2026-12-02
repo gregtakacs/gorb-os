@@ -47,6 +47,11 @@ void orb_studio_link_changed(void);
  *  unlinked orb. */
 void orb_studio_holds_changed(void);
 
+/** Owner ruling 2026-12-02: "Reachable remotely" changed. A linked orb whose check-ins run tells
+ *  the site with one check-in at once (at most one a minute, flips coalesced), leaving the daily
+ *  check-in where it was. Any task. */
+void orb_studio_reach_changed(void);
+
 /** Studio Mode on (the menu row, the claim, a notice's Update with ask). False when this orb
  *  is not linked or a session already runs. */
 bool orb_studio_start(bool ask);

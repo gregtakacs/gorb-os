@@ -2454,6 +2454,14 @@ int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd)
     return now_us + 24 * HOUR_US + ((int64_t)(rnd % 3601u) - 1800) * 1000000;
 }
 
+int64_t orb_studio_core_reach_checkin_at(int64_t now_us, int64_t last_us, bool pending, int64_t pending_at)
+{
+    if (pending) return pending_at;                         /* later flips coalesce */
+    int64_t at = now_us + ORB_STUDIO_REACH_SETTLE_US;
+    if (last_us && last_us + ORB_STUDIO_REACH_GAP_US > at) at = last_us + ORB_STUDIO_REACH_GAP_US;
+    return at;
+}
+
 /* Text for the glass: printable ASCII only (orb_confirm's rule), a slug or version that is not
  * would not have passed the reader. */
 static void cat(char *out, size_t cap, const char *s)

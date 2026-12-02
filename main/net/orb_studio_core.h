@@ -680,6 +680,14 @@ int orb_studio_core_rpt_after(const orb_studio_rpt_t *r, bool heard);
 int64_t orb_studio_core_checkin_first(int64_t boot_us, uint32_t rnd);
 /** The next: now + 24 h +/- 30 min. */
 int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd);
+/** Owner ruling 2026-12-02 (v1.9.16 bench round 2): a flip of "Reachable remotely" is told to
+ *  the site by one check-in at once, not at the daily one. When that check-in runs: a flip with
+ *  one already waiting joins it (`pending`, at `pending_at`); otherwise ORB_STUDIO_REACH_SETTLE_US
+ *  from now, and never sooner than ORB_STUDIO_REACH_GAP_US after the last one (`last_us`, 0 for
+ *  none), so flipping the switch over and over costs the site one check-in a minute. */
+#define ORB_STUDIO_REACH_SETTLE_US (3LL * 1000000)
+#define ORB_STUDIO_REACH_GAP_US    (60LL * 1000000)
+int64_t orb_studio_core_reach_checkin_at(int64_t now_us, int64_t last_us, bool pending, int64_t pending_at);
 
 /** The prompt's body (§9.5), ASCII, at most cap - 1: "weather v1.9.1, pomodoro v1.9.2.
  *  firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now". */

@@ -6991,7 +6991,12 @@ static esp_err_t h_studio_post(httpd_req_t *req)
     if ((has_ck && ck != 0 && ck != 1) || (has_rc && rc != 0 && rc != 1))
         return sound_refuse(req, "checkin and reach are 0 or 1");
     if (has_ck) orb_studio_set_checkin(ck == 1);
-    if (has_rc) orb_reach_set_reachable(rc == 1);
+    if (has_rc) {
+        const bool was = orb_reach_reachable();
+        orb_reach_set_reachable(rc == 1);
+        /* owner 2026-12-02: a real flip is told to the site at once (one check-in a minute) */
+        if (was != (rc == 1)) orb_studio_reach_changed();
+    }
     return studio_reply(req);
 }
 

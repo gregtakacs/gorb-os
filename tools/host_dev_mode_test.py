@@ -207,14 +207,13 @@ def lint_menu_row_page_and_badge():
 
     # DEVELOPER is a physical row on the top page, directly after APPS.
     top_rows = re.search(r"s_top\[\] = \{(.*?)\};", MENU, re.S).group(1)
-    labels = re.findall(r'\{\s*"([A-Z ]+)",\s*(PG_\w+),\s*NULL\s*\}', top_rows)
+    labels = re.findall(r'\{\s*"([A-Z ]+)",\s*(PG_\w+|MENU_GO_NONE),\s*NULL,\s*(?:NULL|MENU_SVC_\w+)\s*\}', top_rows)
     t += 1; n += check(("DEVELOPER", "PG_DEV") in labels,
-                       f"the top page has the row {{ \"DEVELOPER\", PG_DEV, NULL }}: {labels}")
-    app_i = next((i for i, (_, pg) in enumerate(labels) if pg == "PG_APPS"), -1)
+                       f"the top page has the row {{ \"DEVELOPER\", PG_DEV, NULL, NULL }}: {labels}")
+    pair_i = next((i for i, (_, pg) in enumerate(labels) if pg == "PG_PAIRED"), -1)
     dev_i = next((i for i, (_, pg) in enumerate(labels) if pg == "PG_DEV"), -1)
-    t += 1; n += check(dev_i == app_i + 1,
-                       "DEVELOPER sits directly after APPS (the spec fixes its place, and "
-                       "every back_cur into the run above keeps its number)")
+    t += 1; n += check(dev_i == pair_i + 1 and pair_i >= 0,
+                       "DEVELOPER sits directly after PAIRING (v1.9.16's order, owner 2026-12-01)")
 
     # And a wired page: two rows, a title, a hint, an action - in the lifted window,
     # so host_menu_test's harness compiles and walks exactly this code.
@@ -240,8 +239,8 @@ def lint_menu_row_page_and_badge():
     if table:
         for fn in ("rows_dev", "label_dev", "title_dev", "hint_dev", "act_dev"):
             t += 1; n += check(fn in table.group(1), f"the PG_DEV table entry wires {fn}()")
-        t += 1; n += check(".back_to = PG_TOP" in table.group(1) and ".back_cur = 5" in table.group(1),
-                           "back from DEVELOPER lands on the top page's DEVELOPER row (5, under K2's PAIRED)")
+        t += 1; n += check(".back_to = PG_TOP" in table.group(1) and ".ordinal = ord_top" in table.group(1),
+                           "back from DEVELOPER lands on the top page's DEVELOPER row (ord_top finds it)")
     t += 1; n += check(re.search(r"\(1u << PG_DEV\)", MENU) is None,
                        "PG_DEV is not pos-restorable: the arm it would restore into belongs "
                        "to a boot, not to a session (and the flag only changes across one)")

@@ -2353,6 +2353,8 @@ def functions(src):
 # The one LAN handler om-fw-design §2 OM-R2 lets reach Studio Mode: the settings page's own Check
 # for updates now button, which may read the link, read the session and ask. Nothing else may.
 ASK_ONLY_NAMES = ("h_studio_check",)
+SWITCH_ONLY_NAMES = ("h_studio_post",)
+SWITCH_ONLY = {"orb_studio_set_checkin"}
 
 
 def lint_checks(files):
@@ -2398,6 +2400,11 @@ def lint_checks(files):
         if name in ASK_ONLY_NAMES:
             ck("F6 %s reaches Studio Mode only to read the link, read the session and ask" % name,
                reached == ASK_ONLY and not re.search(r"\bsd|install|stage|flash", b))
+        elif name in SWITCH_ONLY_NAMES:
+            # v1.9.16 (owner 2026-12-01): the daily check-in switch left the dial's STUDIO MODE
+            # page for the phone page. Its door sets that one setting and starts nothing.
+            ck("F6 %s reaches Studio Mode only to set the check-in switch" % name,
+               reached == SWITCH_ONLY and not re.search(r"\bsd|install|stage|flash", b))
         else:
             ck("F6 no LAN handler reaches Studio Mode or the link: %s" % name, not reached)
     ck("F6 the one handler allowed to ask is the settings page's button",
@@ -2613,13 +2620,16 @@ def lint_checks(files):
     ck("flash: the settings are written only by the menu's setters and the radio task",
        sorted(puts) == ["orb_studio_nvs_on_radio", "orb_studio_set_checkin"])   # R1: no usage-data setting
 
-    # The menu: no usage-data row (R1); the row toggles the session.
-    act = fn_body(menu, "static void act_studio(int row)")
-    ck("R1 menu: STUDIO MODE has no usage-data row (session, check, reach, notice, back)",
-       "telemetry" not in fn_body(menu, "static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)") + act
-       and "static int rows_studio(void) { return 5; }" in menu)
-    ck("menu: the session row toggles", re.search(r"if \(orb_studio_on\(\)\) orb_studio_stop\(\);\s*else \(void\)orb_studio_start\(false\);", act) is not None)
-    ck("menu: the notice row opens a session that asks", "(void)orb_studio_start(true);" in act)
+    # v1.9.16 (owner 2026-12-01): the dial's STUDIO MODE page is gone (the carousel opens and
+    # leaves Studio Mode); its two switches are the phone page's, through /api/v1/studio. Usage
+    # data still has no switch anywhere (R1): the door's keys are the check-in and the reach.
+    sreply = fn_body(net, "static esp_err_t studio_reply(httpd_req_t *req)")
+    spost = fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
+    ck("R1 page: the studio door has no usage-data key (linked, checkin, reach_on, reach)",
+       "telemetry" not in sreply + spost and
+       re.findall(r'\\"([a-z_]+)\\":', sreply) == ["linked", "checkin", "reach_on", "reach"])
+    ck("menu: no STUDIO MODE page on the dial, and no session started from it",
+       "act_studio" not in menu and "orb_studio_start(" not in menu and "orb_studio_stop(" not in menu)
 
     # The claim's one session.
     ck("claim: CLAIM-OK opens one session, after the commit",
@@ -3125,7 +3135,9 @@ MUTANTS = [
     ("R8 the notice ignores the setting", G, "            if (s_checkin_on) orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);",
      "            orb_studio_core_notice(&s_cupd, s_notice, sizeof s_notice);"),
     ("R8 off keeps the old notice", G, "    if (!on) {\n        lock();\n        s_notice[0] = '\\0';", "    if (0) {\n        lock();\n        s_notice[0] = '\\0';"),
-    ("R1 a usage-data row is back", "main/menu/menu_view.c", "static int rows_studio(void) { return 5; }", "static int rows_studio(void) { return 6; }"),
+    ("R1 a usage-data key is back", "main/net/orb_net.c", '"{\\"linked\\":%s,\\"checkin\\":%d,', '"{\\"linked\\":%s,\\"telemetry\\":1,\\"checkin\\":%d,'),
+    ("the studio door starts a session", "main/net/orb_net.c", "    if (has_ck) orb_studio_set_checkin(ck == 1);\n",
+     "    if (has_ck) orb_studio_set_checkin(ck == 1);\n    (void)orb_studio_start(false);\n"),
     ("a LAN door reaches the studio", "main/net/orb_net.c", "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n",
      "static esp_err_t h_app_upload(httpd_req_t *req)\n{\n    orb_studio_stop();\n"),
     ("the radio task never erases", "main/net/orb_net.c", "            orb_studio_nvs_on_radio();    /* flash from this internal stack, never the studio task's */", ""),

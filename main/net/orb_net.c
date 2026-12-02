@@ -6958,7 +6958,7 @@ static const orb_app_t *perms_app(httpd_req_t *req, char *id, size_t idsz)
     if (!a || a->kind != ORB_APP_KIND_APP || !a->installed || orb_app_is_menu_only(a)) {
         httpd_resp_set_status(req, "404 Not Found");
         httpd_resp_sendstr(req, "{\"error\":\"no app by that name is installed on this dial\","
-                                "\"code\":\"app_not_installed\"}");
+                                "\"code\":\"not_installed\"}");
         return NULL;
     }
     return a;

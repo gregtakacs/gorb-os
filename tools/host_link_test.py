@@ -932,7 +932,9 @@ def lint_checks(files, cfiles):
     ck("§5 the QR's text buffer holds the longest link", "static char s_qr_url[ORB_LINK_QR_MAX + 1];" in menu)
     ck("§5 the QR rests after two minutes", "#define LINK_QR_REST_US (120LL * 1000000)" in menu and
        "esp_timer_get_time() < s_link_qr_until" in fn_body(menu, "link_qr_on"))
-    ck("§5 the page's row is the words file's", "{ ORB_LINK_W_PAGE, PG_LINK," in menu)
+    # v1.9.16 (owner 2026-12-01): no top row opens the page; the carousel's Link card does.
+    ck("§5 the page's title is the words file's", "return ORB_LINK_W_PAGE;" in fn_body(menu, "title_link"))
+    ck("§5 the carousel opens the page", "s_pg = P(PG_LINK);" in fn_body(menu, "menu_view_open_link"))
     ck("the build compiles the core", '"net/orb_link_core.c"' in files["main/CMakeLists.txt"])
 
     # ---- SM: the site move's glue (docs/specs/sm-site-move-firmware.md) ----

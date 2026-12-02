@@ -1008,12 +1008,34 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     for banned in ["nvs_flash_erase", "net_factory_reset(", "esp_erase", "esp_flash_erase",
                    "partition_erase"]:
         check(banned not in conf, "net_reset_confirmed erases something itself: %s" % banned)
-    # And the one call it has is inside orb_net_reset_answer, after the core's true.
+    # And it has two calls, both a knob in a hand: inside orb_net_reset_answer, after the core's
+    # true, and v1.9.16's orb_net_factory_reset_local, the dial's own FACTORY RESET row. The
+    # second is called from one place only, menu_view.c's act_erase, behind its two-press gate
+    # (cfm_press reads the router's physical latch), and from no route handler.
     calls = [m.start() for m in re.finditer(r"net_reset_confirmed\(\);", net)]
     a0 = net.index("bool orb_net_reset_answer(bool yes)")
     a1 = re.compile(r"\n}").search(net, a0).end()
-    onecall = len(calls) == 1 and a0 < calls[0] < a1
-    check(onecall, "net_reset_confirmed is called from somewhere other than orb_net_reset_answer")
+    l0 = net.index("void orb_net_factory_reset_local(void)\n{")
+    l1 = re.compile(r"\n}").search(net, l0).end()
+    in_answer = [c for c in calls if a0 < c < a1]
+    in_local = [c for c in calls if l0 < c < l1]
+    onecall = len(calls) == 2 and len(in_answer) == 1 and len(in_local) == 1
+    check(onecall, "net_reset_confirmed is called from somewhere other than orb_net_reset_answer "
+                   "and the dial's orb_net_factory_reset_local")
+    if onecall:
+        calls = in_answer
+    menu = read("main/menu/menu_view.c")
+    local_calls = [m.start() for m in re.finditer(r"orb_net_factory_reset_local\(\)", menu)]
+    e0 = menu.index("static void act_erase(int row)\n{")
+    e1 = re.compile(r"\n}").search(menu, e0).end()
+    check(len(local_calls) == 1 and e0 < local_calls[0] < e1 and
+          "if (!cfm_press(PG_ERASE)) return;" in menu[e0:local_calls[0]],
+          "the dial's factory reset is reached from somewhere other than act_erase's two presses")
+    cfm = func(menu, "static bool cfm_press(int pg)", "cfm_press")
+    check("if (!input_router_press_physical())" in cfm,
+          "the dial's factory reset ask does not read the physical latch")
+    check(net.count("orb_net_factory_reset_local(") == 2,     # the definition and its stub
+          "orb_net.c calls the dial's factory reset itself")
     if onecall:                       # guarded: a second call is the failure, not a crash here
         seg = net[a0:calls[0]]
         i = seg.find("orb_auth_reset_answer(")

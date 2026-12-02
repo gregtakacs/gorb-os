@@ -15,7 +15,7 @@ The lints then pin what a host build cannot see (main/net/orb_reach.c and its ca
   - the token never reaches a log or a print; the request buffer is wiped after it is sent;
   - one TLS connection at a time: Studio Mode's session, its check-in and its seed order, the
     LAN firmware door, the bulk lane's uploads and every orb_jobs job hold the channel closed;
-  - the session and check-in answers' `wait` reach the channel; the owner's switch is a menu row.
+  - the session and check-in answers' `wait` reach the channel; the owner's switch is a phone page row (v1.9.16; a menu row before).
 
 Wake 2b, firmware step 1 (wake2b-design §2.1, §2.2): main/net/orb_studio_core.c, compiled verbatim
 beside orb_claim_core.c, writes "reach":<0|1> after freeKb in the session and check-in bodies and the
@@ -770,10 +770,13 @@ def lints(files):
     ck("jobs: every orb_jobs job runs with the channel held",
        re.search(r"orb_reach_hold\(ORB_REACH_BY_JOB\);\s*j\.fn\(j\.arglen \? j\.arg : NULL\);\s*orb_reach_release\(ORB_REACH_BY_JOB\);", jobs))
     ck("status: the full frame carries the wake object", "wake_json," in net and "orb_reach_core_json(wake_json" in net)
-    ck("menu: the STUDIO MODE page's third row is the owner's switch",
-       "orb_reach_set_reachable(!orb_reach_reachable());" in fn_body(menu, "static void act_studio(int row)"))
-    ck("wake 2b: the row wears the module's one decision, and every whole answer stamps the freshness",
-       "reach_word(orb_reach_display_state())" in fn_body(menu, "static void label_studio(int row, char *out, size_t outsz, bool *sel_hi)") and
+    # v1.9.16 (owner 2026-12-01): the owner's switch left the dial's STUDIO MODE page for the
+    # phone page's Orb Studio section, through POST /api/v1/studio's "reach".
+    ck("page: the owner's switch is the studio door's reach key",
+       "if (has_rc) orb_reach_set_reachable(rc == 1);" in fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
+       and "orb_reach" not in menu)
+    ck("wake 2b: the door wears the module's one decision, and every whole answer stamps the freshness",
+       "studio_reach_word(orb_reach_display_state())" in fn_body(net, "static esp_err_t studio_reply(httpd_req_t *req)") and
        "s_ans_ms = now_us() / 1000;" in fn_body(glue, "static void on_answer(void)"))
 
     # ---- wake 2b (wake2b-design §2.1, §2.2) ----

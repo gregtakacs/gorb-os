@@ -31,7 +31,7 @@ Windows, use WSL.
 
 Download the SDK from a gorb-os release. Each release attaches
 `orb-sdk-<version>.tar.gz`. Replace `<version>` with the release you want, for example
-`v1.2.6`:
+`v1.9.13-2`:
 
 ```sh
 curl -fsSL https://github.com/gregtakacs/gorb-os/releases/download/<version>/orb-sdk-<version>.tar.gz | tar -xz
@@ -128,9 +128,11 @@ already has the app to take a new build.
 Publishing has two sides: your account on the site, and your CI.
 
 **Account side.** Sign in at theorb.studio, open `/dev`, accept the developer agreement,
-claim your app's slug, and mint a developer token. The site's `/dev/start` page walks
-through each of these steps, so this guide does not repeat them. The token is shown
-once. Copy it into your repository's secrets as `ORB_SITE_TOKEN`.
+and mint an app token for your app's slug. Your first upload with it claims the slug for
+you. (A developer token publishes every app you already own, so it cannot claim a new
+one.) The site's `/dev/start` page walks through each of these steps, so this guide does
+not repeat them. The token is shown once. Copy it into your repository's secrets as
+`ORB_SITE_TOKEN`.
 
 **CI side.** The template's workflow already does this. When you push a tag equal to the
 contents of `version.txt`:

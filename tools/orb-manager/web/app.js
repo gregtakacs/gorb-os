@@ -1002,6 +1002,14 @@ function isBlankRow(o) {
 // openOrbByIP is the one door into the manage view. The ip may be empty — a
 // board on a cable with no address is still openable, and its card is exactly
 // where the cable-only truth earns its buttons.
+// paintOrbIdent is the line under the orb's name: its MAC, address and cable. A failed
+// read replaces it with "no orb answering ..."; the next good answer from the orb puts it
+// back (bench v1.9.16e: the line from a look during a reboot stayed an hour over working tabs).
+function paintOrbIdent() {
+  $("#mn-orbident").textContent = [current.mac && (W("hub.orb.mac-mac", { mac: current.mac })), current.ip && (W("hub.orb.at-ip", { ip: current.ip })),
+    current.port && (W("hub.orb.on-cable-port", { port: current.port }))].filter(Boolean).join("  \u00b7  ");
+}
+
 function openOrbByIP(ip, mac, row) {
   current = {
     mac: mac || "", ip: ip || "", name: (row && row.name) || "", row: row || null,
@@ -1011,8 +1019,7 @@ function openOrbByIP(ip, mac, row) {
   };
   orbIP = current.ip;                       // the scan/join doors dial this, one source
   paintOrbHead();                           // an address until the board says its name
-  $("#mn-orbident").textContent = [current.mac && (W("hub.orb.mac-mac", { mac: current.mac })), current.ip && (W("hub.orb.at-ip", { ip: current.ip })),
-    current.port && (W("hub.orb.on-cable-port", { port: current.port }))].filter(Boolean).join("  \u00b7  ");
+  paintOrbIdent();
   $('#ob-identify').hidden = !current.port;
   gateFwButtons();
   $("#mn-curfw").textContent = W("hub.page.loading");
@@ -1083,6 +1090,7 @@ async function loadOrb(returned) {
       orbWakeTok = current.mac || current.ip;
     }
     paintOrbHead();   // the name the board just gave is the headline's, too
+    paintOrbIdent();  // and a "no orb answering" line from an earlier miss is over
     // The release is the owner's fact; the build tail, the link state and the signal
     // are the bench's, and live under Technical details.
     current.fw = st.fw || "";
@@ -1267,27 +1275,25 @@ async function flashJoinedAgain(port, mac) {
 let ffForced = false;
 let ffFinished = false;   // the dialog's update went through to the new version
 
-// The Wi-Fi update's progress bar follows the bytes the orb has taken. The bytes cross
-// hub-to-orb, not page-to-hub, and the board itself is silent through the whole upload
-// (h_ota holds the one httpd task), so the hub is the one that knows: asked with
-// Accept: application/x-ndjson, its POST answers {"progress":{…}} lines as the figures
-// move and then one {"status","final"} line (adopt.go streamOrbUpdate). v1.9.16d bench
-// (M2): the page polled a second route beside the POST, skipped every poll while the tab
-// was in the background, and the bar sat at 0% for the whole 76 s upload.
+// The Wi-Fi update shows an animated back-and-forth bar and no figure (greg, bench v1.9.16e,
+// M2: "the orb itself shows it and that is good enough"). The bytes cross hub-to-orb and the
+// board is silent through the upload (h_ota holds the one httpd task), so the page cannot
+// know a percentage and does not pretend to. What the hub CAN tell, in the progress lines
+// of the update POST (adopt.go streamOrbUpdate), is the phase: an upload that waits for a
+// knob press says so, and the line under the bar says it then.
+let ffAsked = false;      // the hub said this push waits for a press of the orb's knob
 function ffWatchStart() {
-  const bar = $("#ff-bar > div"), barBox = $("#ff-bar");
-  if (barBox) barBox.hidden = false;
-  if (bar) bar.style.width = "0%";
+  const barBox = $("#ff-bar");
+  ffAsked = false;
+  if (barBox) { barBox.classList.add("sweep"); barBox.hidden = false; }
 }
 
-// ffShowProgress paints one progress frame: the bar and the line under it.
+// ffShowProgress paints one phase frame: the line under the bar. The figures in it are not read.
 function ffShowProgress(p) {
   if (!p || !p.phase || p.phase === "idle") return;
-  const fill = $("#ff-bar > div");
-  if (fill && typeof p.pct === "number") fill.style.width = p.pct + "%";
-  const kb = (n) => Math.round((n || 0) / 1024);
+  if (p.phase === "confirm on the orb") ffAsked = true;
   const line = p.phase === "uploading"
-    ? W("hub.orb.sending-sent-of-total-kb-pct", { sent: kb(p.sent), total: kb(p.total), pct: p.pct })
+    ? W(ffAsked ? "hub.orb.waiting-for-the-knob-press-it-on-the" : "hub.orb.sending-the-update-to-the-orb")
     : p.phase === "confirm on the orb" ? W("hub.orb.waiting-for-the-knob-press-it-on-the")
     : p.phase === "staged" ? W("hub.orb.staged-in-the-spare-slot-asking-the")
     : p.phase === "confirming" ? W("hub.orb.the-reboot-answer-died-on-the-wire")
@@ -1331,7 +1337,7 @@ async function wifiUpdate() {
   if (!current.ip) return;
   const state = $("#ff-state"), go = $("#ff-go");
   let finished = false;
-  state.textContent = W("hub.orb.uploading-to-ip", { ip: current.ip });
+  state.textContent = W("hub.orb.sending-the-update-to-the-orb");
   ffUploadOpen = true; ffCancelLabel();
   ffWatchStart();
   try {
@@ -1366,10 +1372,8 @@ async function wifiUpdate() {
     $("#mn-verdict").textContent = "";
     pullFound();
     // The dialog stays open through the restart (bench v1.9.16c: the owner saw no
-    // progress anywhere). The bar is full, the line says the orb is restarting, and
+    // progress anywhere). The bar keeps sweeping, the line says the orb is restarting, and
     // then it names the version the orb answers with.
-    const fill = $("#ff-bar > div");
-    if (fill) fill.style.width = "100%";
     go.disabled = true;
     await ffAwaitBoot(current.ip, d.to || "");
     $("#ff-bar").hidden = true;
@@ -5658,6 +5662,7 @@ function startPolling(ip) {
       // board as a return, which re-arms the faces, and let loadOrb restart this poll.
       if (st.fw && current.ip === ip && st.fw !== current.fw) { loadOrb(true); pullFound(); return; }
       row.textContent = W("hub.orb.this-orb-runs-fwrelease", { fwrelease: fwRelease(st.fw) || W("hub.orb.an-unknown-version") });
+      if (current.ip === ip) paintOrbIdent();
       pollDelay = 15000;
     } catch (e) {
       // v1.9.2 §9: a refusal is an answer, and a final one. Retire the poll on it and show the

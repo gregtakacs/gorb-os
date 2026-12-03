@@ -1257,12 +1257,16 @@ function rtSay() {
   const sub = $("#rt-sub");
   const why = { unpaired: (" " + W("hub.reset.the-lan-reset-needs-orb-manager")),
     unreachable: (" " + W("hub.reset.the-orb-does-not-answer-over-the-lan")) }[p.why] || "";
+  // OM-a (bench v1.9.16e): over the network the firmware erase is not offered, and nothing
+  // said why. One line, whichever LAN plan stands.
+  const needsCable = (p.path === "lan" || p.path === "lan-old") && !p.firmware && !p.port
+    ? " " + W("hub.reset.erase-firmware-needs-the-cable") : "";
   if ($("#rt-firmware").checked && p.firmware) {
     sub.textContent = W("hub.reset.over-the-cable-port-erases-the", { port: p.port });
   } else if (p.path === "lan") {
-    sub.textContent = (p.firmware ? W("hub.reset.over-the-lan-at-ip-erases-wi-fi", { ip: p.ip }) : W("hub.reset.over-the-lan-at-ip-erases-wi-fi-2", { ip: p.ip }));
+    sub.textContent = (p.firmware ? W("hub.reset.over-the-lan-at-ip-erases-wi-fi", { ip: p.ip }) : W("hub.reset.over-the-lan-at-ip-erases-wi-fi-2", { ip: p.ip })) + needsCable;
   } else if (p.path === "lan-old") {
-    sub.textContent = W("hub.reset.over-the-lan-at-ip-erases-wi-fi-and", { ip: p.ip });
+    sub.textContent = W("hub.reset.over-the-lan-at-ip-erases-wi-fi-and", { ip: p.ip }) + needsCable;
   } else if (p.path === "cable") {
     sub.textContent = W("hub.reset.over-the-cable-port-erases-wi-fi", { port: p.port }) + why;
   } else {

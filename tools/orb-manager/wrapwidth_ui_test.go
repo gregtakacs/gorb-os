@@ -66,8 +66,8 @@ async function main(){
       } else if (sc === "flash-progress") {
         $("#ff-go").textContent = W("hub.orb.push-it-anyway"); $("#ff-go").disabled = true;
         $("#ff-cancel").textContent = W("hub.page.close");
-        $("#ff-bar").hidden = false; $("#ff-bar > div").style.width = "42%";
-        $("#ff-state").textContent = W("hub.orb.sending-sent-of-total-kb-pct", {sent: 1211, total: 2884, pct: 42});
+        $("#ff-bar").classList.add("sweep"); $("#ff-bar").hidden = false;
+        $("#ff-state").textContent = W("hub.orb.sending-the-update-to-the-orb");
       } else {
         $("#ff-go").textContent = W("hub.flash.update-over-wi-fi"); $("#ff-go").disabled = true;
         $("#ff-cancel").textContent = W("hub.page.close");

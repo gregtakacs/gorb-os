@@ -730,6 +730,42 @@ def lint_checks(texts):
     bad += glass_word_checks(texts)
     bad += sys_evt_checks(texts)
     bad += return_ap_checks(texts)
+    bad += lease_nudge_checks(texts)
+    return bad
+
+
+# v1.9.16d F12 (bench D6 try 3): the return re-associated with the access point it had left, no
+# lease came in 15 s, the watchdog dropped it, the ladder waited 5 s and joined the same access
+# point again: 43.8 s from "returning" to "back". Each association now restarts the DHCP client
+# once at NET_LEASE_NUDGE_S, and the watchdog's own drop reconnects in NET_LEASE_REDO_S.
+def lease_nudge_checks(texts):
+    bad = []
+    g = texts[GLUE]
+    if not re.search(r"#define NET_LEASE_NUDGE_S \d+", g) or \
+            int(re.search(r"#define NET_LEASE_NUDGE_S (\d+)", g).group(1)) >= \
+            int(re.search(r"#define NET_LEASE_WATCHDOG_S (\d+)", g).group(1)):
+        bad.append("the lease nudge does not come before the watchdog's drop (F12)")
+    conn = _region(g, r"case WIFI_EVENT_STA_CONNECTED:", r"case WIFI_EVENT_STA_DISCONNECTED:")
+    if conn is None or 'arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");' not in conn:
+        bad.append("an association does not arm the lease nudge (F12)")
+    nud = _region(g, r"case NET_CMD_LEASE_NUDGE:", r"case NET_CMD_SERIAL:")
+    if nud is None or not re.search(r"if \(!lease_watch_should_drop\(s_associated, s_sta_up, prov_ap_idle\(s_provisioning, "
+                                    r"s_joining\)\)\)\s*break;", nud) \
+            or not re.search(r"esp_netif_dhcpc_stop\(s_sta_netif\);[\s\S]*?esp_netif_dhcpc_start\(s_sta_netif\)", nud) \
+            or "esp_wifi_disconnect" in nud:
+        bad.append("the lease nudge does not restart DHCP, only while associated with no lease (F12)")
+    disc = _region(g, r"case WIFI_EVENT_STA_DISCONNECTED: \{", r"case WIFI_EVENT_AP_START:")
+    if disc is None or "esp_timer_stop(s_nudge_timer);" not in disc \
+            or "sta_retry_after_s(refused, s_lease_dropped, attempt)" not in disc \
+            or disc.find("sta_retry_after_s(") > disc.find("s_lease_dropped = false;"):
+        bad.append("a leave does not stop the nudge or spend the watchdog's drop flag (F12)")
+    ip = _region(g, r"static void on_ip\(void \*arg", r"\n\}")
+    if ip is None or "esp_timer_stop(s_nudge_timer);" not in ip:
+        bad.append("a lease does not stop the nudge (F12)")
+    wd = _region(g, r"case NET_CMD_LEASE_WATCH:", r"case NET_CMD_LEASE_NUDGE:")
+    if wd is None or wd.find("s_lease_dropped = true;") < 0 \
+            or wd.find("s_lease_dropped = true;") > wd.find("esp_wifi_disconnect()"):
+        bad.append("the watchdog's drop is not marked before it disconnects (F12)")
     return bad
 
 
@@ -867,6 +903,15 @@ MUTANTS = [
     dict(name="G13 F12_pin_never_dropped", where="glue",
          old="            if (s_ret_pin) {\n",
          new="            if (false) {\n"),
+    dict(name="G14 F12_no_lease_nudge", where="glue",
+         old='        arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");',
+         new='        (void)0;'),
+    dict(name="G15 F12_nudge_drops_instead", where="glue",
+         old="                (void)esp_netif_dhcpc_stop(s_sta_netif);",
+         new="                (void)esp_wifi_disconnect(); (void)esp_netif_dhcpc_stop(s_sta_netif);"),
+    dict(name="G16 F12_drop_not_marked", where="glue",
+         old="            s_lease_dropped = true;                  /* F12",
+         new="            (void)0;                  /* F12"),
     dict(name="G4 the_try_fallback_commits", where="glue",
          old="if (!try_running)\n            creds_commit(ssid, pass);",
          new="if (true)\n            creds_commit(ssid, pass);"),

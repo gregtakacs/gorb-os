@@ -81,7 +81,7 @@ tiles_body_fn = lift(r"static const char \*tiles_body_value\(const char \*body.*
 # both are off-by-one-prone, so the ladder is pinned here rather than watched
 # for ten minutes at a serial console.
 retry_defs = "\n".join(lift(rf"#define {k} +\d+ +/[^\n]*")
-                       for k in ("NET_STA_RETRY_S", "NET_STA_RETRY_MAX_S"))
+                       for k in ("NET_STA_RETRY_S", "NET_STA_RETRY_MAX_S", "NET_LEASE_REDO_S"))
 # The NAME/MODE mirrors ride inside the lifted timezone block, so their sizes and
 # their NVS key must be lifted with them rather than hand-copied: NET_NAME_MAX is
 # the same 32 the hub enforces (orbfleet.MaxName), and a harness that typed its own
@@ -105,6 +105,9 @@ si_fn = lift(r"static bool sta_leave_is_self_inflicted\(uint8_t reason\).*?\n\}"
 # from every direction so a future edit cannot drift them shut or open.
 moot_fn = lift(r"static bool connect_attempt_is_moot\(bool[^;]*?return[^;]*;\n\}")
 drop_fn = lift(r"static bool lease_watch_should_drop\(bool[^;]*?return[^;]*;\n\}")
+# v1.9.16d F12 (bench D6 try 3): the watchdog's own drop of a leaseless association reconnects in
+# NET_LEASE_REDO_S; a refusal, or any other leave, keeps the ladder's back-off.
+redo_fn = lift(r"static uint32_t sta_retry_after_s\(bool refused, bool lease_dropped, unsigned attempt\)\n\{.*?\n\}")
 # The join-intent guard added 2026-10-13 after a bench join with a wrong
 # passphrase produced auth-fail and then silence: the ladder, the failure counter,
 # the rescue and the AP timeout all sit behind a STA_DISCONNECTED event that
@@ -281,6 +284,7 @@ harness = f"""
 {si_fn}
 {moot_fn}
 {drop_fn}
+{redo_fn}
 {pidle_fn}
 {commit_fn}
 {erase_fn}
@@ -383,6 +387,12 @@ static void moot_case(int assoc, int up, int prov, int want){{
     printf("%-5s connect(assoc=%d up=%d prov=%d) -> %-4s (want %s)\\n",
            pass ? "ok" : "FAIL", assoc, up, prov,
            got ? "moot" : "try", want ? "moot" : "try");
+}}
+static void redo_case(int refused, int dropped, unsigned attempt, unsigned want){{
+    const uint32_t got = sta_retry_after_s(refused != 0, dropped != 0, attempt);
+    if (got != want) fails++;
+    printf("%-5s F12 retry_after(refused=%d lease_dropped=%d attempt=%u) -> %u s (want %u)\\n",
+           got == want ? "ok" : "FAIL", refused, dropped, attempt, (unsigned)got, want);
 }}
 static void drop_case(int assoc, int up, int prov, int want){{
     const bool got = lease_watch_should_drop(assoc, up, prov);
@@ -698,6 +708,11 @@ int main(void)
     life_case("bit-flipped miss", PROV_INTENT_MAGIC ^ 1u, 0, 0u);
     rollback_case("after a refused POST");
     drop_case(1, 0, 0, 1);   /* the wedge state: drop it; the ladder owns the retry */
+    /* F12: the watchdog's own drop comes back at once; everything else keeps the ladder */
+    redo_case(0, 1, 0, NET_LEASE_REDO_S); redo_case(0, 1, 3, NET_LEASE_REDO_S);
+    redo_case(0, 0, 0, NET_STA_RETRY_S);  redo_case(1, 0, 1, NET_STA_RETRY_S);
+    redo_case(1, 1, 1, NET_STA_RETRY_S);  redo_case(1, 0, 3, 4 * NET_STA_RETRY_S);
+    redo_case(1, 1, 3, 4 * NET_STA_RETRY_S);
     drop_case(0, 0, 0, 0); drop_case(1, 1, 0, 0); drop_case(1, 0, 1, 0);
     drop_case(0, 1, 0, 0); drop_case(0, 0, 1, 0);
     drop_case(1, 1, 1, 0); drop_case(0, 1, 1, 0);
@@ -1094,6 +1109,11 @@ MUTATIONS = [
     ('tile source reset unreachable again (F25)',
      'if (v + 1 < body + len && v[0] == \'"\' && v[1] == \'"\') return NULL;   /* "": the default */',
      ''),
+    # v1.9.16d F12: the watchdog's drop reconnects at once; a refusal never does
+    ('F12 the lease drop waits the ladder 5 s again',
+     '    if (!refused && lease_dropped) return NET_LEASE_REDO_S;', '    if (!refused && lease_dropped) return NET_STA_RETRY_S;'),
+    ('F12 a refusal reconnects at once too',
+     '    if (!refused && lease_dropped) return NET_LEASE_REDO_S;', '    if ((refused || !refused) && lease_dropped) return NET_LEASE_REDO_S;'),
     ('httpd route cap lowered',
      'cfg.max_uri_handlers  = %s;' % re.search(r'max_uri_handlers\s*=\s*(\d+)',
                                                src).group(1),

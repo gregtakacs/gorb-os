@@ -183,6 +183,9 @@ static const char *TAG = "orb_net";
                                  * or the association is dropped and the ladder
                                  * retries it from a real DISCONNECTED event */
 #define NET_STA_RETRY_MAX_S 120 /* ceiling — see retry_delay_s() */
+#define NET_LEASE_NUDGE_S 5     /* v1.9.16d F12: no lease this long after associating: the
+                                 * DHCP client is restarted once, before the watchdog drops it */
+#define NET_LEASE_REDO_S  1     /* v1.9.16d F12: after the watchdog's own drop, reconnect this soon */
 #define NET_SSID_MAX     32
 #define NET_PASS_MAX     64
 #define NET_TZ_MAX       64     /* a POSIX TZ rule is short by construction */
@@ -255,6 +258,7 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
        NET_CMD_WTRY_TICK,       /* WM: the 30 s try limit expired — settle the state on the net
                                     task, not in the timer callback: arming a retry needs its queue */
        NET_CMD_WTRY_OLD,        /* WM: the try failed — re-apply the stored network */
+       NET_CMD_LEASE_NUDGE,     /* v1.9.16d F12: associated, no lease yet: restart the DHCP client */
        NET_CMD_WTRY_LOG };      /* v1.9.16 bench: print the try's owed WIFI-TRY line here, never
                                     on sys_evt (CRASH 1/2: its stack overflowed on the JSON) */
 static QueueHandle_t      s_net_q;
@@ -272,6 +276,10 @@ static bool    s_left_ok;      /* s_left_bssid holds the access point a join lef
 static bool    s_ret_pin;      /* the driver's config names that access point now */
 static esp_timer_handle_t s_ap_timer;      /* one-shot, AP expiry            */
 static esp_timer_handle_t s_watch_timer;   /* one-shot, lease watchdog       */
+static esp_timer_handle_t s_nudge_timer;   /* one-shot, F12 lease nudge      */
+/* v1.9.16d F12: the lease watchdog dropped the association itself; the DISCONNECTED it causes
+ * reconnects in NET_LEASE_REDO_S, not the ladder's 5 s (radio task sets, event loop spends). */
+static volatile bool      s_lease_dropped;
 /* BF1 §2.2: one one-shot for the whole scan — the 8 s of a deferral, the 2 s of a retry, and the
  * 15 s that owes the console its ending. The core holds every deadline and says which to arm. */
 static esp_timer_handle_t s_scan_timer;
@@ -1486,6 +1494,7 @@ esp_err_t orb_net_apply_pending_factory_reset(void)
  * block, and the esp_wifi_* calls do block on the driver's own task. */
 static void retry_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_CONNECT, 0); }
 static void lease_watch_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_LEASE_WATCH, 0); }
+static void lease_nudge_timer_cb(void *arg) { (void)arg; net_post(NET_CMD_LEASE_NUDGE, 0); }
 static void ap_timer_cb(void *arg)    { (void)arg; net_post(NET_CMD_AP_EXPIRED, 0); }
 static void scan_timer_cb(void *arg)  { (void)arg; net_post(NET_CMD_SCAN_TICK, 0); }
 static void arm_oneshot(esp_timer_handle_t t, uint32_t secs, const char *what)
@@ -2309,8 +2318,29 @@ static void net_task_loop(void *arg)
                 break;
             ESP_LOGW(TAG, "no lease %u s after associating; dropping the association",
                      (unsigned)NET_LEASE_WATCHDOG_S);
-            if (esp_wifi_disconnect() != ESP_OK)
+            s_lease_dropped = true;                  /* F12: its DISCONNECTED reconnects at once */
+            if (esp_wifi_disconnect() != ESP_OK) {
+                s_lease_dropped = false;
                 arm_oneshot(s_watch_timer, NET_LEASE_WATCHDOG_S, "lease watchdog");
+            }
+            break;
+
+        case NET_CMD_LEASE_NUDGE:
+            /* v1.9.16d F12 (bench D6 try 3): the return re-associated with the access point it had
+             * left and no lease came in 15 s; the watchdog dropped it twice and the orb was back
+             * after 44 s. Once per association, NET_LEASE_NUDGE_S in, a fresh DHCP client asks
+             * again (a new DISCOVER at once, not lwIP's backed-off resend) before the drop. */
+            if (!lease_watch_should_drop(s_associated, s_sta_up, prov_ap_idle(s_provisioning, s_joining)))
+                break;
+            ESP_LOGW(TAG, "no lease %u s after associating; asking for one again (DHCP restarted)",
+                     (unsigned)NET_LEASE_NUDGE_S);
+            if (s_sta_netif) {
+                (void)esp_netif_dhcpc_stop(s_sta_netif);
+                const esp_err_t de = esp_netif_dhcpc_start(s_sta_netif);
+                if (de != ESP_OK && de != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED)
+                    ESP_LOGW(TAG, "DHCP restart: %s; the watchdog still drops it at %u s",
+                             esp_err_to_name(de), (unsigned)NET_LEASE_WATCHDOG_S);
+            }
             break;
 
         case NET_CMD_SERIAL:
@@ -2465,6 +2495,15 @@ static bool lease_watch_should_drop(bool associated, bool sta_up, bool ap_idle)
     return associated && !sta_up && !ap_idle;
 }
 
+/* v1.9.16d F12: how soon a DISCONNECTED reconnects. The ladder's back-off for a refusal or any
+ * other leave; but a leave the lease watchdog made itself (an association that never produced a
+ * lease) is the orb's own decision to try again, so it goes in NET_LEASE_REDO_S, not 5 s. */
+static uint32_t sta_retry_after_s(bool refused, bool lease_dropped, unsigned attempt)
+{
+    if (!refused && lease_dropped) return NET_LEASE_REDO_S;
+    return retry_delay_s(attempt ? attempt : 1);
+}
+
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg; (void)base; (void)data;
@@ -2497,6 +2536,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_retry_pending = false;
         esp_timer_stop(s_retry_timer);
         arm_oneshot(s_watch_timer, NET_LEASE_WATCHDOG_S, "lease watchdog");
+        arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");   /* F12: once, before it */
         break;
 
     case WIFI_EVENT_STA_DISCONNECTED: {
@@ -2521,9 +2561,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
          * so it costs the ladder nothing. The retry is armed regardless, because
          * an unowned disconnect must never end with the device sitting down
          * forever with nothing pending. */
+        esp_timer_stop(s_nudge_timer);           /* F12: the association it nudged is gone */
         const bool refused = !sta_leave_is_self_inflicted(reason);
         const unsigned attempt = refused ? ++s_assoc_fails : s_assoc_fails;
-        const uint32_t delay   = retry_delay_s(attempt ? attempt : 1);
+        const uint32_t delay   = sta_retry_after_s(refused, s_lease_dropped, attempt);
+        s_lease_dropped = false;
         char fb[16];
         const char *nm = reason_name(reason);
         if (!nm) { snprintf(fb, sizeof(fb), "code-%u", reason); nm = fb; }
@@ -2785,6 +2827,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     /* The association delivered the lease: the watchdog that guards exactly
      * this hand-off has nothing left to guard. */
     esp_timer_stop(s_watch_timer);
+    esp_timer_stop(s_nudge_timer);               /* F12: nothing left to nudge */
     s_provisioning = false;
 #if CONFIG_ORB_NET_MDNS
     /* The lease is the address a browser should be sent to, so the advertisement
@@ -12185,6 +12228,10 @@ esp_err_t orb_net_start(void)
                                                .name = "netlease" };
     if (esp_timer_create(&watch_ta, &s_watch_timer) != ESP_OK)
         ESP_LOGE(TAG, "lease watchdog timer: creation failed — a stalled association will not recover");
+    const esp_timer_create_args_t nudge_ta = { .callback = lease_nudge_timer_cb,
+                                               .name = "netnudge" };
+    if (esp_timer_create(&nudge_ta, &s_nudge_timer) != ESP_OK)
+        ESP_LOGE(TAG, "lease nudge timer: creation failed — the watchdog alone recovers a stalled lease");
     /* BF1 §2.2: the scan's one deadline timer — a deferral's 8 s, a retry's 2 s, a console
      * request's 15 s. The core holds all three and says which to arm, so one handle is enough;
      * without it a deferred scan never starts and a lost scan never ends in a line. */

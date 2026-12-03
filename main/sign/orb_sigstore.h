@@ -35,7 +35,7 @@ void orb_sigstore_print_downlog(void);
 
 /* The same kept entries as text, for /api/v1/log after a reboot has rolled the boot
  * print out of the log ring (bench F8): one line per entry, newest first, in the boot
- * print's words with a "# " prefix — "# <what> #<i> (up +<s>s): <kind> <from> -> <to>\n", where
+ * print's words with a "# " prefix: "# <what> #<i> (up +<s>s): <kind> <from> -> <to>\n", where
  * <what> is "downgrade", "same-release rebuild" (the two stamps share a release, F9) or
  * "unprovable install" (a stamp that does not parse).
  * Read-only (nothing is written to NVS). Never writes past cap and always terminates

@@ -253,7 +253,7 @@ int orb_files_walk(const orb_file_src_t *src, orb_file_each_fn cb, void *arg,
              * directory under another app's prefix used to vanish with only "0 of N
              * entries listed" as its obituary, and an owner who put two files on the
              * card watched the page swear the card was empty. The skip is still right
-             * — this walk's rows belong to one app — and the log still says why, but
+             * (this walk's rows belong to one app), and the log still says why, but
              * once per listing (v1.9.16c bench F10: a line per file per listing filled
              * the log after every theme upload): the count and the first name, after
              * the loop. */

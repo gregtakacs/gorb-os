@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""host_upload_park_test.py — F5 (v1.9.16c bench): the glass an update parks, driven.
+"""host_upload_park_test.py: F5 (v1.9.16c bench): the glass an update parks, driven.
 
 Bronze, logs/20261202-232615.log 23:31:41-23:32:40: a LAN update the knob allowed showed no
 progress at all. The confirm card handed the glass back to the clock, the update's park asked
@@ -260,7 +260,7 @@ def lift(src):
     c = src.find("static portMUX_TYPE s_hold_mux")
     d = src.find("/* The store parks the glass on the menu for its own reasons")
     if min(a, b, c, d) < 0 or not (a < c < d) or not (b < c):
-        sys.exit("could not lift the upload park from orb_theme.c — did the code move? "
+        sys.exit("could not lift the upload park from orb_theme.c: did the code move? "
                  "(a pre-F5 tree has no s_hold_mux: that is the finding)")
     stat = src[a:src.index("\n", a)] + "\n" + src[b:src.index("\n", b)] + "\n"
     return stat + src[c:d]

@@ -119,7 +119,7 @@ static void dl_fix(char *dst, size_t dstsz, const char *src)
 /* F9 (v1.9.16c bench): what an allowed entry was, in words. The log keeps every allow the
  * knob blessed, and they are not all downgrades: two stamps of the same release with a
  * different build ("v1.9.16+11cfd01 -> v1.9.16+c7e2df0") are a same-release rebuild, and a
- * stamp that does not parse cannot be placed at all — the same three-way split the OTA card's
+ * stamp that does not parse cannot be placed at all: the same three-way split the OTA card's
  * own words make. Read from the stored fields (bounded: a field may fill its width with no
  * NUL), using the last word of each so an app entry's "clock v1.8.2" compares its version. */
 static void dl_last_word(char *dst, size_t dstsz, const char *field, size_t width)

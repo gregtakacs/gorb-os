@@ -327,7 +327,7 @@ int main(void)
     printf("FAIL 7 small-cap (no orb_sigstore_downlog_text in this tree)\n");
     fails++;
 #endif
-    /* 8: F9 (v1.9.16c bench) — a same-release rebuild the knob allowed is named as one, live,
+    /* 8: F9 (v1.9.16c bench): a same-release rebuild the knob allowed is named as one, live,
      * at the boot print and on the door; a real downgrade and an unplaceable stamp keep theirs. */
     reset_nvs();
     g_now_us = 30LL * 1000000;

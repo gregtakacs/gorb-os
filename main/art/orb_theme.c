@@ -2013,8 +2013,8 @@ static void upload_paint(uint32_t total, const char *stage)
 static bool upload_park(uint32_t total, const char *stage, const orb_app_t *back)
 {
     if (hold_take()) {
-        /* A held last frame still owns the glass: this park takes it over as it stands —
-         * the dial is already parked, and the way back is the one the first park read. */
+        /* A held last frame still owns the glass: this park takes it over as it stands.
+         * The dial is already parked, and the way back is the one the first park read. */
         upload_paint(total, stage);
         return true;
     }
@@ -2027,7 +2027,7 @@ static bool upload_park(uint32_t total, const char *stage, const orb_app_t *back
         /* F5: the park lost to a resume that set the dial running. Undo only what this
          * park did: its own switch to home, if it has not landed, is taken back; if it has
          * landed, the glass goes back where it was. A resume that already took the glass
-         * elsewhere stands — re-requesting the screen read at the start (under a question
+         * elsewhere stands; re-requesting the screen read at the start (under a question
          * card that was the menu) is the replay that put Settings up for a whole update. */
         if (home) input_router_unrequest(home);
         if (s_upload_was && home && input_router_current() == home && s_upload_was != home)
@@ -2071,7 +2071,7 @@ void orb_theme_upload_unpark(void)
 void orb_theme_upload_unpark_after(const char *stage, uint32_t hold_ms)
 {
     if (stage && stage[0]) {
-        /* The line alone, on black: the stage word, no bar, no figures — a failed update's
+        /* The line alone, on black: the stage word, no bar, no figures; a failed update's
          * bar left standing under its sentence would read as progress. */
         char folded[ORB_BOOT_STAGE_MAX + 1];
         strlcpy(s_upload_stage, orb_boot_fold_into(stage, folded, sizeof folded),

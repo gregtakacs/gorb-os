@@ -2283,7 +2283,7 @@ bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress)
         } else if (keep) {
             /* No repaint: the card stays drawn until the asker's backdrop covers it, and
              * the menu page under it comes back with the next show, not over the update. */
-            ESP_LOGI(TAG, "confirm ask over — yes: the glass stays home for the asker");
+            ESP_LOGI(TAG, "confirm ask over, yes: the glass stays home for the asker");
             if (prev) s_pg = prev;
         } else {
             if (prev) s_pg = prev;

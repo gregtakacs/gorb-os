@@ -14,9 +14,9 @@ func TestAnnotateUpdateOffersAnotherBuildOfTheSameRelease(t *testing.T) {
 	s := newHub()
 	s.adoptFirmware(stampedBundle(t, "v1.9.16+c7e2df0"))
 	cases := []struct {
-		fw               string
-		update, rebuild  bool
-		why              string
+		fw              string
+		update, rebuild bool
+		why             string
 	}{
 		{"v1.9.16+11cfd01", true, true, "another build of the release the hub carries"},
 		{"v1.9.16+c7e2df0-dirty", true, true, "a dirty build of the same commit is another build"},
@@ -40,7 +40,7 @@ func TestAnnotateUpdateOffersAnotherBuildOfTheSameRelease(t *testing.T) {
 func TestFirmwareFaceComparesWholeStamps(t *testing.T) {
 	app := readWebFileRaw(t, "app.js")
 	due := webFn(t, app, "function fwUpdateDue")
-	if strings.Contains(due, "fwRelease") {
+	if strings.Contains(due, "fwRelease(") {
 		t.Error("fwUpdateDue still compares releases, so a newer build of one release reads as up to date")
 	}
 	gate := webFn(t, app, "function gateFwButtons")

@@ -192,6 +192,11 @@ type Server struct {
 	// number to give. updMu guards it; see adopt.go.
 	updMu   sync.Mutex
 	uploads map[string]*uploadState
+	// resets are the addresses whose orb said, through this hub, that it is erasing
+	// itself (a LAN factory reset the knob confirmed): the tile says so until the
+	// address answers again. resetMu guards it; see liveness.go.
+	resetMu sync.Mutex
+	resets  map[string]time.Time
 
 	// identities caches what each port turned out to be, because a probe reboots
 	// the orb and the answer must not be paid for twice.
@@ -909,6 +914,7 @@ func main() {
 		// only way the wired-reflash detection stays alive after the false alarm this one
 		// would otherwise cause on every install.
 		s.clearSelfReboot(st.MAC)
+		s.clearReset(ip)
 		s.foldProbeStatus(ip, st)
 		return true, true
 	}

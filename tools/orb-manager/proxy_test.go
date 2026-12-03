@@ -87,8 +87,14 @@ func TestProxyUnreachableIsJSON(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("error body is not JSON (%q): %v", rr.Body.String(), err)
 	}
-	if !strings.HasPrefix(body.Error, "orb unreachable:") {
-		t.Errorf("error = %q, want it to start with 'orb unreachable:'", body.Error)
+	if !strings.HasPrefix(body.Error, "The orb at 192.0.2.1 did not answer: ") {
+		t.Errorf("error = %q, want it to say the orb at 192.0.2.1 did not answer", body.Error)
+	}
+	// Bench v1.9.16c (M5): raw Go errors never reach the owner.
+	for _, raw := range []string{"Get \"", "Post \"", "dial tcp", "context deadline", "Client.Timeout", "http://"} {
+		if strings.Contains(body.Error, raw) {
+			t.Errorf("error = %q carries the raw Go error (%q)", body.Error, raw)
+		}
 	}
 }
 

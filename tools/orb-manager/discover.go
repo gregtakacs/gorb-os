@@ -299,6 +299,11 @@ type orbRow struct {
 	// the orb's own order (docs/signing.md §5) asks for a same-release rebuild.
 	Rebuild bool `json:"rebuild,omitempty"`
 
+	// Reset says the orb at this address told the hub it is erasing itself (a factory
+	// reset its knob confirmed) and nothing has answered there since: the tile says the
+	// orb was reset and needs setting up, not "connected" (bench v1.9.16c, M7).
+	Reset bool `json:"reset,omitempty"`
+
 	// Orb says the hub has evidence this chip has been an orb — named, addressed,
 	// heard announcing, or read off a chip that answered as one. It is the ONE
 	// predicate the page reads to decide whether a board is a card, and the same

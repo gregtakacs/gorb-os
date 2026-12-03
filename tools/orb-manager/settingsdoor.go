@@ -344,7 +344,8 @@ func (s *Server) settingsStatic(w http.ResponseWriter, r *http.Request, mac, mem
 			refuse("hub.refuse.page-member-over-cap-by", "size", len(body), "cap", settingsStaticCap))
 		return
 	case err != nil:
-		settingsRefuse(w, r, http.StatusBadGateway, refuse("hub.refuse.proxy-orb-unreachable", "err", err.Error()))
+		log.Printf("orb-manager: settings page %s %s: %v", ip, member, err)
+		settingsRefuse(w, r, http.StatusBadGateway, refuse("hub.refuse.proxy-orb-unreachable", "ip", ip, "err", netWhy(err)))
 		return
 	case resp.StatusCode != http.StatusOK:
 		settingsRefuse(w, r, http.StatusBadGateway,

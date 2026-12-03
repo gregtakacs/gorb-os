@@ -3374,18 +3374,21 @@ function foundRow(o) {
 // fleet list is for. The port rides along on a lead row because it names where the
 // cable actions run, which is an action, not a source.
 function statusBadge(o) {
+  // A factory reset the orb confirmed through this hub: it is its own setup hotspot now,
+  // not on this network (bench v1.9.16c, M7).
+  if (o.reset === true && !o.onCable) return W("hub.fleet.reset-needs-setup");
   if (o.connected !== true) {
     if (o.onCable) {
       const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
       return W("hub.fleet.on-cable-where", { where: where });
     }
-    return o.reachable === "unknown" ? "asking" : "disconnected";
+    return o.reachable === "unknown" ? W("hub.fleet.asking") : W("hub.fleet.not-answering");
   }
   if (o.onCable && (!Array.isArray(o.via) || o.via.indexOf("lan") < 0)) {
     const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
     return W("hub.fleet.on-cable-where", { where: where });
   }
-  return "connected";
+  return W("hub.fleet.connected");
 }
 
 // paintFound writes what the hub currently believes onto a row that already exists. It runs on

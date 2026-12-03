@@ -63,6 +63,7 @@ static orb_studio_sm_t sm;
 void orb_studio_core_holds_mark(bool *dirty);
 bool orb_studio_core_holds_owed(const bool *dirty);
 void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered);
+uint32_t orb_studio_core_holds_retry_s(bool card_busy, unsigned tries);
 static bool s_dirty;
 
 static int unhexb(const char *h, char *out, size_t cap)
@@ -397,6 +398,8 @@ int main(void)
             else if (sub == 'm') orb_studio_core_holds_mark(&s_dirty);
             else if (sub == 'f') { int cd, an; sscanf(a + 1, "%d %d", &cd, &an);
                 orb_studio_core_holds_fold(&s_dirty, cd != 0, an != 0); }
+            else if (sub == 'r') { int busy; unsigned tries; sscanf(a + 1, "%d %u", &busy, &tries);   /* W7 */
+                printf("RETRY %u\n", (unsigned)orb_studio_core_holds_retry_s(busy != 0, tries)); fflush(stdout); continue; }
             else if (sub != 'o') { puts("BAD"); continue; }
             printf("%s %d\n", sub == 'o' ? "OWED" : "DIRTY",
                    sub == 'o' ? (int)orb_studio_core_holds_owed(&s_dirty) : (int)s_dirty);
@@ -1624,6 +1627,12 @@ def core_checks(exe):
         ck("dirty: an answered fresh carry pays it (the set-report-clear leg)", c.op("U f 1 1") == "DIRTY 0" and c.op("U o") == "OWED 0")
         ck("dirty: and marking again starts the round trip anew (the clear-set leg)", c.op("U m") == "DIRTY 1" and c.op("U o") == "OWED 1")
         ck("dirty: a fold with nothing owed changes nothing", c.op("U i") == "DIRTY 0" and c.op("U f 1 1") == "DIRTY 0")
+        # v1.9.16d W7: a push that did not go is tried again, never dropped on the first miss
+        busy = [c.op("U r 1 %d" % t) for t in range(26)]
+        ck("W7 a busy card is tried again every 5 s, 24 times (two minutes), then left to the session or check-in",
+           busy[:24] == ["RETRY 5"] * 24 and busy[24:] == ["RETRY 0"] * 2)
+        ck("W7 a failed report is tried again after 30, 60 and 120 s, then left to the session or check-in",
+           [c.op("U r 0 %d" % t) for t in range(5)] == ["RETRY 30", "RETRY 60", "RETRY 120", "RETRY 0", "RETRY 0"])
 
         # ---- the schedule (§9.1) ----------------------------------------------------------------------
         H = 3600 * SEC
@@ -2837,7 +2846,7 @@ def lint_checks(files):
            for f in ("take_delivery", "update_app", "run_seed", "handover")) and
        fns.get("run_seed", "x").count("orb_studio_core_holds_mark(&s_holds_dirty)") == 2 and
        "orb_studio_core_holds_mark(&s_holds_dirty);" in fns.get("orb_studio_holds_changed", "x") and
-       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 9)
+       glue.count("orb_studio_core_holds_mark(&s_holds_dirty);") == 10)   # v1.9.16d W7: + the boot's RTC carry
     # v1.9.16 bench round 2 (11 + 16): every top-level key in read_answer owns its own seen bit.
     # `holder` reused `wait`'s 32 and every answer carrying both was refused whole.
     core_c = code_only(files["main/net/orb_studio_core.c"])
@@ -2962,6 +2971,29 @@ def lint_checks(files):
        re.search(r'uninstalled \\"%s\\" from app slot %d", slug, fslot\);\s*orb_studio_holds_changed\(\);', inst)
        is not None and
        re.search(r"if \(h->code_size\) s_installed_code = true;\s*orb_studio_holds_changed\(\);", inst) is not None)
+    # v1.9.16d W7 (bench D9): the Clock install from Orb Manager met the card held by the theme
+    # upload after it; the push carried nothing and was dropped, so the site never heard of Clock
+    hpa = fns.get("holds_push_again", "x")
+    init = fns.get("orb_studio_init", "x")
+    ck("W7 the dial waits for a busy card (before any client) and tries a failed report again",
+       re.search(r"if \(hd\.n_themes < 0\) \{ wipe\(&s_link, sizeof s_link\); holds_push_again\(true\); return; \}", hdl)
+       is not None and hdl.find("holds_push_again(true)") < hdl.find("client_new(false)") and
+       "if (!h) { wipe(&s_link, sizeof s_link); holds_push_again(false); return; }" in hdl and
+       "else if (rn >= 0) holds_push_again(false);" in hdl and
+       "if (hd.n_themes >= 0)" not in hdl)
+    ck("W7 the session's push waits for a busy card and tries an unpaid report again",
+       "if (h.n_themes < 0) { holds_push_again(true); return; }" in hs and "else holds_push_again(false);" in hs)
+    ck("W7 the retry rearms the push at the core's pace, and stops when the core says 0",
+       "orb_studio_core_holds_retry_s(card_busy, tries)" in hpa and
+       hpa.find("if (!in_s) {") < hpa.find("return;") < hpa.find("s_holds_push = true;") and
+       "s_holds_push_at = now_us() + (int64_t)in_s * 1000000;" in hpa)
+    ck("W7 a fresh change starts fresh tries and is owed across a restart until a report is paid",
+       hc.find("s_holds_tries = 0;") < hc.find("s_rtc_holds = ST_HOLDS_MAGIC;") < hc.find("kick_task();") and
+       "if (paid) { s_holds_tries = 0; s_rtc_holds = 0; }" in hdl and
+       "if (paid) { s_holds_tries = 0; s_rtc_holds = 0; }" in hs and
+       re.search(r"if \(s_rtc_holds == ST_HOLDS_MAGIC && esp_reset_reason\(\) == ESP_RST_SW\) \{\s*"
+                 r"orb_studio_core_holds_mark\(&s_holds_dirty\);[\s\S]{0,160}s_holds_push = true;", init) is not None and
+       "RTC_NOINIT_ATTR static uint32_t s_rtc_holds;" in glue)
     ck("BF35 a marked debt survives no refusal: the fold only pays in the answered and carried arms",
        "orb_studio_core_holds_fold" not in ci.split("if (v == ORB_STUDIO_V_AGAIN)")[0] and
        ci.count("orb_studio_core_holds_fold(") == 1)
@@ -3170,6 +3202,19 @@ MUTANTS = [
      'slug, fslot);\n    orb_studio_holds_changed();', 'slug, fslot);\n    (void)0;'),
     ("bench2: the change waits for the next session's poll only", G,
      '    holds_push_in_session();                         /* R1b prep', '    (void)0;                         /* R1b prep'),
+    # v1.9.16d W7
+    ("W7: a busy card drops the dial's push again", G,
+     "if (hd.n_themes < 0) { wipe(&s_link, sizeof s_link); holds_push_again(true); return; }",
+     "if (hd.n_themes < 0) { wipe(&s_link, sizeof s_link); return; }"),
+    ("W7: a busy card drops the session's push again", G,
+     "if (h.n_themes < 0) { holds_push_again(true); return; }", "if (h.n_themes < 0) { return; }"),
+    ("W7: a busy card given one try only", CORE,
+     "if (card_busy) return tries < HOLDS_BUSY_TRIES ? HOLDS_BUSY_RETRY_S : 0;",
+     "if (card_busy) return tries < 1u ? HOLDS_BUSY_RETRY_S : 0;"),
+    ("W7: a failed report never tried again", CORE,
+     "return tries < HOLDS_FAIL_TRIES ? HOLDS_FAIL_RETRY_S << tries : 0;", "return 0;"),
+    ("W7: the debt forgotten at an update's restart", G,
+     "    s_rtc_holds = ST_HOLDS_MAGIC;                    /* W7", "    (void)0;                    /* W7"),
     ("bench2: the dial's answer never pays the debt", G,
      '        orb_studio_core_holds_fold(&s_holds_dirty, true, paid);\n        ESP_LOGI(TAG, "holds changed: reported %s',
      '        (void)paid;\n        ESP_LOGI(TAG, "holds changed: reported %s'),

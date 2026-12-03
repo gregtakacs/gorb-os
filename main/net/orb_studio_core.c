@@ -2454,6 +2454,22 @@ void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered)
     if (dirty && carried_fresh && answered) *dirty = false;
 }
 
+/* v1.9.16d W7: a pushed holds report that did not go, tried again rather than left for the next
+ * session or the daily check-in. The bench's Clock install from Orb Manager met a card the next
+ * upload (its theme) held, so the report carried nothing and was dropped: the site then offered
+ * "Also install Clock". A busy card is tried every 5 s for two minutes (an upload holds it for
+ * tens of seconds); a call that failed (no client, the network, a refusal) after 30, 60 and 120 s.
+ * `tries` is how many retries have already gone; 0 = stop, the session or check-in pays it. */
+#define HOLDS_BUSY_RETRY_S   5u
+#define HOLDS_BUSY_TRIES     24u
+#define HOLDS_FAIL_RETRY_S   30u
+#define HOLDS_FAIL_TRIES     3u
+uint32_t orb_studio_core_holds_retry_s(bool card_busy, unsigned tries)
+{
+    if (card_busy) return tries < HOLDS_BUSY_TRIES ? HOLDS_BUSY_RETRY_S : 0;
+    return tries < HOLDS_FAIL_TRIES ? HOLDS_FAIL_RETRY_S << tries : 0;
+}
+
 /* ---- the schedule and the words ----------------------------------------------------------------- */
 
 #define HOUR_US (3600LL * 1000000)

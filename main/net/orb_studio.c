@@ -149,6 +149,7 @@ static volatile bool      s_link_arms;
 static volatile bool      s_holds_dirty;   /* BF35 (v1.9.2 §4): holds changed since the site was last told */
 static volatile bool      s_holds_push;    /* R1b prep: ...and the change is worth telling now */
 static volatile int64_t   s_holds_push_at; /* when, so a burst of changes is one report */
+static volatile unsigned  s_holds_tries;   /* v1.9.16d W7: retries of this push so far */
 static bool               s_reach_push;    /* owner 2026-12-02: a reach flip owes a check-in now */
 static int64_t            s_reach_at;      /* when it runs (under the lock) */
 static int64_t            s_reach_last;    /* when the last one ran, for the minute's gap */
@@ -177,9 +178,15 @@ EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;   /* the debt, this boot's copy;
 void orb_studio_core_holds_mark(bool *dirty);
 bool orb_studio_core_holds_owed(const bool *dirty);
 void orb_studio_core_holds_fold(bool *dirty, bool carried_fresh, bool answered);
+uint32_t orb_studio_core_holds_retry_s(bool card_busy, unsigned tries);   /* v1.9.16d W7 */
 void orb_info_holds_counted(int themes, uint32_t apps);
 
 RTC_NOINIT_ATTR static uint32_t s_rtc_owed;
+/* v1.9.16d W7: a holds change not yet told survives the restart an app update ends in (an update
+ * of a code app reboots within seconds, before the 3 s push): RTC memory, like s_rtc_owed. */
+RTC_NOINIT_ATTR static uint32_t s_rtc_holds;
+#define ST_HOLDS_MAGIC 0x484f4c44u                   /* "HOLD" */
+#define ST_HOLDS_BOOT_US (10LL * 1000000)            /* after a restart: the lease first */
 
 /* PSRAM: the CPU alone reads these, never with the cache off. */
 EXT_RAM_BSS_ATTR static orb_studio_sm_t s_sm;
@@ -2457,19 +2464,43 @@ static void session_open(void)
  * open or the daily check-in, so My orbs listed an app the orb no longer had. A pushed change
  * is paid at the next session poll, over the session's own connection, by the holds-only
  * report the check-in already sends (BF35): `{"holds":{...}}`, the report door's grammar. */
+/* v1.9.16d W7: a push that did not go is armed again at the core's pace (a busy card 5 s apart,
+ * a failed call 30/60/120 s), not dropped: the bench's Clock install from Orb Manager met the card
+ * held by the theme upload that followed it, the report was dropped, and the site never heard of
+ * Clock until a session. Past the core's tries the session or the check-in pays it. */
+static void holds_push_again(bool card_busy)
+{
+    const unsigned tries = s_holds_tries;
+    const uint32_t in_s = orb_studio_core_holds_retry_s(card_busy, tries);
+    if (!in_s) {
+        ESP_LOGW(TAG, "holds changed: not reported after %u tries; the next session or check-in carries it",
+                 tries);
+        return;
+    }
+    s_holds_tries = tries + 1;
+    s_holds_push_at = now_us() + (int64_t)in_s * 1000000;
+    s_holds_push = true;
+    if (!card_busy || tries == 0)
+        ESP_LOGI(TAG, "holds changed: %s; reporting in %u s",
+                 card_busy ? "the card is busy (an upload or a store holds it)" : "the report did not go",
+                 (unsigned)in_s);
+}
+
 static void holds_push_in_session(void)
 {
     if (!s_holds_push || !orb_studio_core_holds_owed(&s_holds_dirty)) { s_holds_push = false; return; }
     if (now_us() < s_holds_push_at) return;
+    s_holds_push = false;
     orb_studio_holds_t h;
     holds_of(&h, true);
-    if (h.n_themes < 0) { s_holds_push = false; return; }   /* a card that will not list: the
-                                                            * session's or check-in's gather pays */
-    s_holds_push = false;
+    if (h.n_themes < 0) { holds_push_again(true); return; }   /* W7: a card that will not list */
     const orb_studio_report_t r = { .holds = &h };
     const int v = report(&r);                        /* folds s_holds_dirty on a 204 */
+    const bool paid = v == ORB_STUDIO_V_ANSWER && !s_holds_dirty;
     ESP_LOGI(TAG, "holds changed: reported in session %s (apps=%u)",
-             v == ORB_STUDIO_V_ANSWER && !s_holds_dirty ? "whole" : "for later", (unsigned)h.n_apps);
+             paid ? "whole" : "for later", (unsigned)h.n_apps);
+    if (paid) { s_holds_tries = 0; s_rtc_holds = 0; }
+    else holds_push_again(false);
 }
 
 /* ...and outside a session: one dial that carries only the report, the check-in's way (its
@@ -2478,13 +2509,19 @@ static void holds_push_dial(void)
 {
     s_holds_push = false;
     if (!orb_studio_core_holds_owed(&s_holds_dirty)) return;
-    if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) return;   /* the
-                                                            * session or check-in pays it later */
-    orb_https_t *h = client_new(false);
-    if (!h) { wipe(&s_link, sizeof s_link); return; }
+    if (!orb_studio_linked()) return;                /* unlinked: the site is owed nothing */
+    if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) {
+        holds_push_again(false);                     /* W7: no network or link read now */
+        return;
+    }
+    /* W7: the card first, before a client is built for nothing: an upload or a store holding it
+     * (the bench's theme upload right after an app install) is a wait, not a drop */
     orb_studio_holds_t hd;
     holds_of(&hd, true);
-    if (hd.n_themes >= 0) {
+    if (hd.n_themes < 0) { wipe(&s_link, sizeof s_link); holds_push_again(true); return; }
+    orb_https_t *h = client_new(false);
+    if (!h) { wipe(&s_link, sizeof s_link); holds_push_again(false); return; }
+    {
         const orb_studio_report_t rr = { .holds = &hd };
         const int rn = orb_studio_core_report_body(s_body, sizeof s_body, &rr);
         const call_t rc = rn < 0 ? (call_t){ 0 } : call(h, ORB_HTTPS_POST, P_REPORT, s_body, rn, NULL, NULL);
@@ -2492,6 +2529,8 @@ static void holds_push_dial(void)
         orb_studio_core_holds_fold(&s_holds_dirty, true, paid);
         ESP_LOGI(TAG, "holds changed: reported %s (%d; apps=%u)", paid ? "whole" : "for later",
                  rc.status, (unsigned)hd.n_apps);
+        if (paid) { s_holds_tries = 0; s_rtc_holds = 0; }
+        else if (rn >= 0) holds_push_again(false);   /* a body that cannot be built will not fit later */
     }
     orb_https_free(h);
     wipe(s_resp, sizeof s_resp);
@@ -3177,6 +3216,15 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
      * memory, read once and cleared, and only after a restart this firmware asked for. */
     if (s_rtc_owed == ST_OWED_MAGIC && esp_reset_reason() == ESP_RST_SW) s_owed = true;
     s_rtc_owed = 0;
+    /* W7: the holds push the last boot owed when it restarted itself (an app update's reboot) */
+    if (s_rtc_holds == ST_HOLDS_MAGIC && esp_reset_reason() == ESP_RST_SW) {
+        orb_studio_core_holds_mark(&s_holds_dirty);
+        s_holds_tries = 0;
+        s_holds_push_at = now_us() + ST_HOLDS_BOOT_US;
+        s_holds_push = true;
+        ESP_LOGI(TAG, "holds changed before the restart; reporting them once the network is up");
+    }
+    s_rtc_holds = 0;
     nvs_handle_t h;
     if (nvs_open_from_partition(ST_NVS_PARTITION, ST_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
         s_checkin_on = nvs_u8(h, ST_KEY_CHECKIN, 1) != 0;
@@ -3385,6 +3433,8 @@ void orb_studio_holds_changed(void)
 {
     if (!s_mu || !orb_studio_linked()) return;       /* unlinked: the site is owed nothing */
     orb_studio_core_holds_mark(&s_holds_dirty);
+    s_holds_tries = 0;                               /* W7: a fresh change, a fresh set of tries */
+    s_rtc_holds = ST_HOLDS_MAGIC;                    /* W7: and owed across a restart until told */
     s_holds_push_at = now_us() + ST_HOLDS_PUSH_US;
     s_holds_push = true;
     kick_task();

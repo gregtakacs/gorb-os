@@ -1604,10 +1604,12 @@ function pairedRun() {
   }).then(function () { sortApps(); return loadThemes(); }).then(null, fail);
 }
 // The folds that wait on an answer keep their place while it comes: Paired devices is shown now,
-// its list filled when the view opens (API keys, the last fold, moves nothing when it comes); Orb
-// Studio is shown with a loading note until /api/v1/studio says whether it belongs.
+// its list filled when the view opens (API keys, the last fold, moves nothing when it comes); Wi-Fi
+// now on the page's own address (hosted it never shows: authView's rule, known from the start);
+// Orb Studio with a loading note until /api/v1/studio says whether it belongs.
 function foldsEarly() {
   $("pairedSec").hidden = false;
+  $("wifiSec").hidden = HOSTED;
   if (!STUDIO_SEEN) $("studioSec").classList.remove("hidden");
 }
 // The home-screen tip. Since K2b (ruling 55 as amended) the QR and this icon point at the

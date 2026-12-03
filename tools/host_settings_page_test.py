@@ -131,7 +131,7 @@ def main():
     check("var jobs = [loadStudio, loadDisplay," in js, "the Orb Studio switches are not loaded first in the lane")
     fe = js[js.find("function foldsEarly()"):js.find("// The home-screen tip.")]
     pr = js[js.find("function pairedRun()"):js.find("function foldsEarly()")]
-    check('$("pairedSec").hidden = false;' in fe and '$("studioSec").classList.remove("hidden")' in fe
+    check('$("pairedSec").hidden = false;' in fe and '$("wifiSec").hidden = HOSTED;' in fe and '$("studioSec").classList.remove("hidden")' in fe
           and pr.find("foldsEarly();") >= 0 and pr.find("foldsEarly();") < pr.find("var jobs"),
           "pairedRun shows the Paired devices and Orb Studio folds before the loads start")
     check('id="studioWait">loading…</span>' in page and 'STUDIO_SEEN = true;' in ds and '$("studioWait").textContent = "";' in ds
@@ -396,7 +396,8 @@ def main():
         return out
     fns = bodies(js)
     # inviteLink (v1.9.16 bench 9c): hosted, the invite's QR carries the orb's LAN address
-    gated = ["authView", "homeTip", "inviteLink", "loadStatus", "pageBox", "pairedDraw"]
+    # foldsEarly (v1.9.17, bench 16c F8): shows the Wi-Fi fold before the loads, by authView's rule
+    gated = ["authView", "foldsEarly", "homeTip", "inviteLink", "loadStatus", "pageBox", "pairedDraw"]
     # editor reads it only to pick the map's tile URL (checked below); it gates no feature
     users = sorted(n for n, b in fns.items() if n != "editor" and re.search(r"\bHOSTED\b", b))
     check(all(n in fns for n in gated + ["orbFetch", "orbSign"]),
@@ -421,9 +422,12 @@ def main():
           "om-settings §7: hosted, homeTip returns at once")
     check('$("keysSec").hidden = !paired || !KEYS_ON || HOSTED;' in fns.get("authView", ""),
           "om-settings §7: hosted, no API keys fold")
+    # v1.9.17 (bench 16c F8): foldsEarly applies the same one rule before the loads, so the fold
+    # does not pop in late; nothing else writes it, and no write can show it hosted
     check('$("wifiSec").hidden = HOSTED;' in fns.get("authView", "")
-          and js.count('$("wifiSec").hidden') == 1,
-          "wm-design §4.1: the Wi-Fi fold is shown or hidden from inside authView alone")
+          and '$("wifiSec").hidden = HOSTED;' in fns.get("foldsEarly", "")
+          and js.count('$("wifiSec").hidden') == 2 and js.count('$("wifiSec").hidden = HOSTED;') == 2,
+          "wm-design §4.1: the Wi-Fi fold is shown or hidden by authView's one rule alone (and foldsEarly's copy of it)")
     check(re.search(r'<details class="sec" id="wifiSec" hidden>', open(SRC, encoding="utf-8").read()) is not None,
           "bench round 2: the Wi-Fi fold starts hidden, so a hosted page never flashes it before authView")
     src = open(SRC, encoding="utf-8").read()

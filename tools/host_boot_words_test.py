@@ -396,7 +396,7 @@ def check(files, words):
 
     # Aliases bracket exactly the upload family.
     want_alias = {"ORB_BOOT_UPLOAD_STAGE_FIRST": "ORB_BOOT_UPLOAD_COPYING",
-                  "ORB_BOOT_UPLOAD_STAGE_LAST": "ORB_BOOT_UPLOAD_REMOVING"}
+                  "ORB_BOOT_UPLOAD_STAGE_LAST": "ORB_BOOT_UPLOAD_FAILED"}
     for a, v in want_alias.items():
         if aliases.get(a) != v:
             fails.append("FAIL alias %s = %r, want %s" % (a, aliases.get(a), v))

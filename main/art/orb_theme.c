@@ -1951,41 +1951,149 @@ static bool glass_settled(const orb_app_t *home)
     return true;
 }
 
-bool orb_theme_upload_park(uint32_t total, const char *stage)
+/* F5 (v1.9.16c bench): the last frame's hold. A failed update says so on the glass for a
+ * moment before the dial comes back, and a staged LAN update keeps its full bar up for the
+ * reboot request that follows it (Orb Manager sends it ~0.3 s later) instead of flashing
+ * the clock in between. The glass stays parked; a timer ends the hold through the jobs
+ * worker (the unpark may wait on the display's ring lock, which the esp_timer task must
+ * never do), and a park that arrives first (the reboot's) takes the parked glass over. */
+static portMUX_TYPE s_hold_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_holding;                     /* a held last frame owns the parked glass */
+static esp_timer_handle_t s_hold_timer;
+
+static bool hold_take(void)                /* true: the hold was ours to end; it is now */
 {
-    s_upload_was = input_router_current();
-    orb_sched_set_running(false);
-    const orb_app_t *home = orb_app_home();
-    if (home) input_router_request(home);
-    vTaskDelay(pdMS_TO_TICKS(120));       /* one router poll, doubled — as in store_park_dial */
-    if (orb_sched_running()) {
-        if (s_upload_was) input_router_request(s_upload_was);
-        return false;
+    taskENTER_CRITICAL(&s_hold_mux);
+    const bool h = s_holding;
+    s_holding = false;
+    taskEXIT_CRITICAL(&s_hold_mux);
+    if (h && s_hold_timer) (void)esp_timer_stop(s_hold_timer);
+    return h;
+}
+
+static void upload_back(void)              /* the dial back whole: the unpark's body */
+{
+    orb_boot_overlay_release();           /* the dial is back: the band's RAM is too */
+    orb_sched_set_running(true);
+    if (s_upload_was) input_router_request(s_upload_was);
+    s_upload_was = NULL;
+}
+
+static void hold_end_job(void *arg)
+{
+    (void)arg;
+    if (hold_take()) {
+        ESP_LOGI(TAG, "upload: the held last frame ends; the glass goes back");
+        upload_back();
     }
-    /* Fold before the copy: the park draws s_upload_stage through the direct
-     * orb_boot_overlay(), and "Updating over USB…" is the one upload word
-     * whose ruled text carries a typographic byte (v192 §2). */
+}
+
+static void hold_timer_cb(void *arg)
+{
+    (void)arg;
+    /* One job at a time on the worker: a busy worker gets asked again in half a second,
+     * and the hold simply lasts that much longer. */
+    if (orb_jobs_post(hold_end_job, NULL, 0) != ESP_OK && s_hold_timer)
+        (void)esp_timer_start_once(s_hold_timer, 500 * 1000);
+}
+
+/* The stage frame a park paints. A frame with a bar carries no seconds: the bar and its
+ * percent are the progress, and "Updating the firmware 104s" would run off the round glass. */
+static void upload_paint(uint32_t total, const char *stage)
+{
     char stage_folded[ORB_BOOT_STAGE_MAX + 1];
     strlcpy(s_upload_stage,
             orb_boot_fold_into(stage && stage[0] ? stage : orb_boot_word(ORB_BOOT_UPLOAD_COPYING),
                                stage_folded, sizeof stage_folded),
             sizeof s_upload_stage);
     orb_boot_overlay_backdrop();
-    orb_boot_overlay(s_upload_stage, 0, total, 0);
+    orb_boot_overlay(s_upload_stage, 0, total, total ? ORB_BOOT_OVERLAY_NO_SECS : 0);
+}
+
+static bool upload_park(uint32_t total, const char *stage, const orb_app_t *back)
+{
+    if (hold_take()) {
+        /* A held last frame still owns the glass: this park takes it over as it stands —
+         * the dial is already parked, and the way back is the one the first park read. */
+        upload_paint(total, stage);
+        return true;
+    }
+    s_upload_was = back ? back : input_router_current();
+    orb_sched_set_running(false);
+    const orb_app_t *home = orb_app_home();
+    if (home && input_router_current() != home) input_router_request(home);
+    vTaskDelay(pdMS_TO_TICKS(120));       /* one router poll, doubled — as in store_park_dial */
+    if (orb_sched_running()) {
+        /* F5: the park lost to a resume that set the dial running. Undo only what this
+         * park did: its own switch to home, if it has not landed, is taken back; if it has
+         * landed, the glass goes back where it was. A resume that already took the glass
+         * elsewhere stands — re-requesting the screen read at the start (under a question
+         * card that was the menu) is the replay that put Settings up for a whole update. */
+        if (home) input_router_unrequest(home);
+        if (s_upload_was && home && input_router_current() == home && s_upload_was != home)
+            input_router_request(s_upload_was);
+        ESP_LOGW(TAG, "upload: the park lost to a resume; no progress frames this time");
+        s_upload_was = NULL;
+        return false;
+    }
+    /* Fold before the copy: the park draws s_upload_stage through the direct
+     * orb_boot_overlay(), and "Updating over USB…" is the one upload word
+     * whose ruled text carries a typographic byte (v192 §2). */
+    upload_paint(total, stage);
     return true;
+}
+
+bool orb_theme_upload_park(uint32_t total, const char *stage)
+{
+    return upload_park(total, stage, NULL);
+}
+
+bool orb_theme_upload_park_after_card(uint32_t total, const char *stage, bool took)
+{
+    /* The kept card left the glass on home; where it stood before the card is where an
+     * unpark goes back (the clock), not home. A card that never took the glass (the owner
+     * was on the menu) leaves the menu as the place to go back to, read as usual. */
+    return upload_park(total, stage, took ? input_router_shell_back() : NULL);
 }
 
 void orb_theme_upload_progress(uint32_t done, uint32_t total)
 {
-    orb_boot_overlay(s_upload_stage, done, total, 0);   /* the overlay's 10 Hz rule applies */
+    /* the overlay's 10 Hz rule applies */
+    orb_boot_overlay(s_upload_stage, done, total, total ? ORB_BOOT_OVERLAY_NO_SECS : 0);
 }
 
 void orb_theme_upload_unpark(void)
 {
-    orb_boot_overlay_release();           /* the dial is back: the band's RAM is too */
-    orb_sched_set_running(true);
-    if (s_upload_was) input_router_request(s_upload_was);
-    s_upload_was = NULL;
+    (void)hold_take();                    /* an explicit unpark ends any hold at once */
+    upload_back();
+}
+
+void orb_theme_upload_unpark_after(const char *stage, uint32_t hold_ms)
+{
+    if (stage && stage[0]) {
+        /* The line alone, on black: the stage word, no bar, no figures — a failed update's
+         * bar left standing under its sentence would read as progress. */
+        char folded[ORB_BOOT_STAGE_MAX + 1];
+        strlcpy(s_upload_stage, orb_boot_fold_into(stage, folded, sizeof folded),
+                sizeof s_upload_stage);
+        orb_boot_overlay_backdrop();
+        orb_boot_overlay(s_upload_stage, 0, 0, ORB_BOOT_OVERLAY_NO_SECS);
+    }
+    if (!hold_ms) { orb_theme_upload_unpark(); return; }
+    if (!s_hold_timer) {
+        const esp_timer_create_args_t ta = { .callback = hold_timer_cb, .name = "upload_hold" };
+        if (esp_timer_create(&ta, &s_hold_timer) != ESP_OK) {
+            s_hold_timer = NULL;
+            orb_theme_upload_unpark();    /* no timer, no hold: the dial comes back now */
+            return;
+        }
+    }
+    taskENTER_CRITICAL(&s_hold_mux);
+    s_holding = true;
+    taskEXIT_CRITICAL(&s_hold_mux);
+    (void)esp_timer_stop(s_hold_timer);
+    if (esp_timer_start_once(s_hold_timer, (uint64_t)hold_ms * 1000) != ESP_OK)
+        hold_end_job(NULL);               /* never a hold nothing will end */
 }
 
 /* The store parks the glass on the menu for its own reasons (§6.3), and that

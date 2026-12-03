@@ -554,6 +554,16 @@ bool orb_theme_upload_busy(void);
 bool orb_theme_upload_park(uint32_t total, const char *stage);
 void orb_theme_upload_progress(uint32_t done, uint32_t total);
 void orb_theme_upload_unpark(void);
+/* F5 (v1.9.16c bench): the park after a kept confirm card (orb_confirm_ask_keep). The card
+ * left the glass on home; `took` (from the ask) says it had pulled the glass off another
+ * entry, which is then where the unpark goes back instead of home. */
+bool orb_theme_upload_park_after_card(uint32_t total, const char *stage, bool took);
+/* F5: end a park with a held last frame. `stage` non-empty paints that one line alone on
+ * black first (a failed update's sentence); NULL keeps the frame on the glass as it is (a
+ * staged update's full bar). The glass stays parked for hold_ms, then goes back exactly as
+ * orb_theme_upload_unpark() would; a park that arrives meanwhile (the reboot's) takes the
+ * parked glass over instead, and an unpark ends the hold at once. hold_ms 0 = unpark now. */
+void orb_theme_upload_unpark_after(const char *stage, uint32_t hold_ms);
 
 /** Delete one theme file from the card by its device-issued id (12 hex chars),
  *  resolved by walking the themes directory and re-verified against the file's

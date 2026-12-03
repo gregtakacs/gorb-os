@@ -229,6 +229,7 @@ def lifts(src):
         "static uint32_t s_confirm_secs;",
         'bool orb_confirm_pending(const char **title, const char **body, uint32_t *left_ms);',
         'void orb_confirm_answer(bool yes);',
+        'bool orb_confirm_card_off(bool took);',
         'void idle_dim_activity(const char *why);',
         # D19: the revocation ladder's state, the four caps, and the row
         # helpers - one block, lifted ahead of the page functions that call
@@ -1201,12 +1202,24 @@ void orb_confirm_answer(bool yes)
     g_cf_yes = yes ? 1 : 0;
     g_cf_on = false;                        /* the ask ends with the answer */
 }
+/* F5: the ask's keep flag (orb_confirm_ask_keep); the exit hears it once, for a yes. */
+static bool g_cf_keep;
+static int  g_cf_offs, g_cf_off_took = -1;
+bool orb_confirm_card_off(bool took)
+{
+    g_cf_offs++;
+    g_cf_off_took = took ? 1 : 0;
+    const bool k = g_cf_keep && g_cf_yes == 1;
+    g_cf_keep = false;
+    return k;
+}
 /* Every ask starts where the last one ended, for the gate's own record too: the
  * up-edge memory is the card-up flag now, and a spent card's page must not leak
  * into the next ask's edge. */
 static void confirm_clear(void)
 {
     g_cf_on = false; g_cf_answers = 0; g_cf_yes = -1; g_cf_left = 30000;
+    g_cf_keep = false; g_cf_offs = 0; g_cf_off_took = -1;
     s_confirm_prev = NULL; s_confirm_took = false; s_confirm_on = false;
     s_confirm_secs = 0;
 }
@@ -3249,6 +3262,36 @@ int main(void)
     g_cf_on = false;
     (void)menu_view_confirm_gate(0, false, false);   /* the give-back it owes */
 
+    /* F5 (v1.9.16c bench): the OTA's ask keeps the glass on a yes. Over an app, the yes
+     * does NOT give the glass back (the clock's first frame then raced the update's park
+     * and Settings stayed up for the transfer): the exit stays home, tells the asker the
+     * card had taken the glass, and leaves the card drawn for the asker's backdrop. A no
+     * to the same ask gives the glass back as ever. */
+    confirm_clear();
+    g_menu_exits = 0; g_homes = 0; g_dim_wakes = 0; g_repaints = 0;
+    g_current = NULL; g_home_of = FAKE_SERVICE;
+    s_armed = true; s_pg = &s_pages[PG_TOP]; s_cur = 0;
+    g_cf_on = true; g_cf_keep = true;
+    (void)menu_view_confirm_gate(0, false, false);
+    (void)menu_view_confirm_gate(0, true, false);    /* the press: yes */
+    {
+        const int rp = g_repaints;
+        ck("F5: a yes to a kept ask over an app stays home: no give-back, the asker told the card took the glass",
+           !menu_view_confirm_gate(0, false, false) && g_menu_exits == 0 && g_cf_offs == 1
+           && g_cf_off_took == 1 && s_confirm_prev == NULL && s_pg == &s_pages[PG_TOP]);
+        ck("F5: and the card is left drawn for the asker's backdrop (no repaint of the page under it)",
+           g_repaints == rp);
+    }
+    confirm_clear();
+    g_menu_exits = 0; g_current = NULL; g_home_of = FAKE_SERVICE;
+    g_cf_on = true; g_cf_keep = true;
+    (void)menu_view_confirm_gate(0, false, false);
+    (void)menu_view_confirm_gate(g_delta_down, false, false);   /* a turn: no */
+    ck("F5: a no to the kept ask gives the glass back as ever",
+       !menu_view_confirm_gate(0, false, false) && g_menu_exits == 1 && g_cf_offs == 1);
+    confirm_clear();
+    g_menu_exits = 0;
+
     /* The same ask over the menu's OWN glass (Settings current, today's path —
      * the bench saw the card at once there): no screen move, and the page under
      * the card comes back without the router being asked at all. */
@@ -4490,10 +4533,14 @@ def main():
     # on the menu has nowhere to walk back to). §61: an empty memory walks to the
     # carousel's first app, and Settings' landing only when no app will start.
     check("the menu exit resolves the remembered slug, then the first app, then home (router)",
-          re.search(r"void input_router_menu_exit\(void\)[\s\S]*?"
-                    r"back = s_before_shell\[0\] \? orb_app_find_slug\(s_before_shell\) : NULL;"
+          # F5: the resolution moved into input_router_shell_back (an update's park reads it
+          # too); the exit sets exactly what it answers.
+          re.search(r"void input_router_menu_exit\(void\)\n\{[^}]*?"
+                    r"set_screen\(input_router_shell_back\(\), true\);\n\}", router_src) is not None and
+          re.search(r"const orb_app_t \*input_router_shell_back\(void\)\n\{\s*"
+                    r"const orb_app_t \*back = s_before_shell\[0\] \? orb_app_find_slug\(s_before_shell\) : NULL;"
                     r"\s*if \(!back\) back = first_app\(\);[^\n]*"
-                    r"\s*set_screen\(back \? back : orb_app_home\(\), true\);",
+                    r"\s*return back \? back : orb_app_home\(\);",
                     router_src) is not None)
     check("a boot lands on the carousel's first app that starts, not where the glass stood (router, §61)",
           re.search(r"const esp_err_t err0 = boot_first\(home\);", router_src) is not None and

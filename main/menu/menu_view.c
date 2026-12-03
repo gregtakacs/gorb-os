@@ -2269,12 +2269,22 @@ bool menu_view_confirm_gate(int32_t delta, bool press, bool lpress)
         s_confirm_prev = NULL;
         s_confirm_took = false;
         s_confirm_on   = false;             /* a later ask is a fresh ask     */
-        if (took) {
+        /* F5 (v1.9.16c bench): a yes to an ask made with keep (the OTA's) leaves the glass
+         * on home: its asker parks it there next and draws the update's progress card. The
+         * hand-back used to put the clock up first; its first frame raced the park, the park
+         * lost, and its leftover request put Settings on the glass for the whole transfer. */
+        const bool keep = orb_confirm_card_off(took);
+        if (took && !keep) {
             /* The glass showed an entry other than home when the ask arrived:
              * give it back the way the pairing card comes off, to the entry the
              * router remembers under the shell. */
             ESP_LOGI(TAG, "confirm ask over — the glass goes back where it stood");
             input_router_menu_exit();
+        } else if (keep) {
+            /* No repaint: the card stays drawn until the asker's backdrop covers it, and
+             * the menu page under it comes back with the next show, not over the update. */
+            ESP_LOGI(TAG, "confirm ask over — yes: the glass stays home for the asker");
+            if (prev) s_pg = prev;
         } else {
             if (prev) s_pg = prev;
             repaint();

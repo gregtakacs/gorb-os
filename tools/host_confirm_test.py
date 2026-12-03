@@ -51,6 +51,8 @@ static orb_confirm_core_t s;
  *   Y now / N now                     answer -> ANS state
  *   C                                 consume-> CONS was state
  *   T                                 copy   -> TEXT <title> | <body>
+ *   K                                 keep   -> KEEP keep     (F5: mark the ask a keep ask)
+ *   O                                 off    -> OFF stay off  (F5: the card's exit)
  */
 int main(int argc, char **argv)
 {
@@ -80,6 +82,12 @@ int main(int argc, char **argv)
             printf("CONS was %d state %d\n", was, s.state);
         } else if (strcmp(o, "T") == 0) {
             printf("TEXT %s | %s\n", s.title, s.body);
+        } else if (strcmp(o, "K") == 0) {
+            orb_confirm_core_keep(&s);
+            printf("KEEP %d\n", (int)s.keep);
+        } else if (strcmp(o, "O") == 0) {
+            const bool stay = orb_confirm_core_card_off(&s);
+            printf("OFF %d %d\n", (int)stay, (int)s.off);
         }
     }
     return 0;
@@ -110,6 +118,10 @@ MUTATIONS = [
     # the mutant turns the sweep branch into a permanent busy refusal
     ("    if (s->state != ORB_CONFIRM_CORE_IDLE) {",
      "    if (s->state != ORB_CONFIRM_CORE_IDLE) { return -1;"),
+    # F5: a no to a keep ask must hand the glass back, not keep it
+    ("    s->kept = yes && s->keep;", "    s->kept = s->keep;"),
+    # F5: the keep is spent by the exit, never inherited by the next ask's exit
+    ("    s->kept = false;\n    s->off = true;", "    s->off = true;"),
 ]
 
 
@@ -217,6 +229,28 @@ def checks(exe, quiet=False):
         ls = lines(*ops)
         ck(ls[1][2] == "-2" and ls[2][2] == "0",
            "%s refused up front, state never left idle (r %s)" % (what, ls[1][2]))
+
+    # F5 (v1.9.16c bench): the glass after a yes. A keep ask answered yes tells the card's
+    # exit to stay on home, whether the exit runs before or after the asker's consume; a no,
+    # a timeout and a plain ask hand the glass back; the keep is spent by its one exit.
+    ls = lines("I", "A 0 1000 OLDER|b", "K", "Y 500", "O", "O")
+    ck(ls[2] == ["KEEP", "1"] and ls[4] == ["OFF", "1", "1"],
+       "F5: a yes to a keep ask keeps the glass on home at the card's exit")
+    ck(ls[5] == ["OFF", "0", "1"], "F5: the keep is spent by the one exit it was for")
+    ls = lines("I", "A 0 1000 OLDER|b", "K", "Y 500", "C", "O")
+    ck(ls[4][2] == "2" and ls[5] == ["OFF", "1", "1"],
+       "F5: the asker's consume first, the exit after: the glass still stays home")
+    ls = lines("I", "A 0 1000 OLDER|b", "K", "N 500", "O")
+    ck(ls[4] == ["OFF", "0", "1"], "F5: a no to a keep ask hands the glass back")
+    ls = lines("I", "A 0 1000 OLDER|b", "K", "P 2000", "O")
+    ck(ls[4] == ["OFF", "0", "1"], "F5: a timed-out keep ask hands the glass back")
+    ls = lines("I", "A 0 1000 OLDER|b", "Y 500", "O")
+    ck(ls[3] == ["OFF", "0", "1"], "F5: a yes to a plain ask hands the glass back as ever")
+    ls = lines("I", "A 0 1000 OLDER|b", "K", "Y 500", "C", "A 600 1000 NEXT|b", "Y 700", "O")
+    ck(ls[7] == ["OFF", "0", "1"], "F5: a later plain ask never inherits an earlier keep")
+    ls = lines("I", "K", "A 0 1000 T|b", "Y 1", "O")
+    ck(ls[1] == ["KEEP", "0"] and ls[4] == ["OFF", "0", "1"],
+       "F5: keep with nothing pending marks nothing")
     return fails
 
 
@@ -245,7 +279,8 @@ def lint_net(bad):
           "the version comes off the buffered first chunk BEFORE any erase")
     order("orb_version_order(running_v", "esp_ota_begin(s->target",
           "the one version order decides BEFORE any erase")
-    order("orb_confirm_ask(", "s->parked = orb_theme_upload_park(",
+    # F5: the OTA asks with keep (a yes leaves the glass on home) and parks after that card
+    order("orb_confirm_ask_keep(", "s->parked = orb_theme_upload_park_after_card(",
           "the knob answer arrives BEFORE the glass is parked")
     order("e = esp_ota_end(s->h)", "orb_sig_fw_check(",
           "the signature is checked over the fully staged slot")
@@ -405,12 +440,16 @@ def lint_confirm(bad, glue=None, hdr=None):
         bad.append("confirm: a malformed ask must answer ORB_CONFIRM_BAD; NO is the knob's alone")
 
     # BF §16: the ask and the notice share one body, ask_card; every rule below is its.
+    # F5: and the keep ask (the OTA's) is the same ask_card with keep set.
     if (re.search(r"orb_confirm_t orb_confirm_ask\(const char \*title, const char \*body, uint32_t timeout_ms\)\n\{\s*"
-                  r"return ask_card\(title, body, timeout_ms, false\);\s*\}", glue) is None or
+                  r"return ask_card\(title, body, timeout_ms, false, false, NULL\);\s*\}", glue) is None or
             re.search(r"orb_confirm_t orb_confirm_notice\(const char \*title, const char \*body, uint32_t timeout_ms\)\n\{\s*"
-                      r"return ask_card\(title, body, timeout_ms, true\);\s*\}", glue) is None):
+                      r"return ask_card\(title, body, timeout_ms, true, false, NULL\);\s*\}", glue) is None or
+            re.search(r"if \(took\) \*took = false;\s*return ask_card\(title, body, timeout_ms, false, true, took\);",
+                      glue) is None):
         bad.append("confirm: orb_confirm_ask and orb_confirm_notice must both be ask_card, nothing else")
-    j = glue.find("static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice)\n{")
+    j = glue.find("static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice,\n"
+                  "                              bool keep, bool *took)\n{")
     if j < 0:
         bad.append("confirm: orb_confirm_ask vanished")
         return

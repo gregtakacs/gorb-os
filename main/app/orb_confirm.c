@@ -67,16 +67,36 @@ bool orb_confirm_would_busy(void)
     return busy;
 }
 
-static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice);
+static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice,
+                              bool keep, bool *took);
 
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms)
 {
-    return ask_card(title, body, timeout_ms, false);
+    return ask_card(title, body, timeout_ms, false, false, NULL);
+}
+
+orb_confirm_t orb_confirm_ask_keep(const char *title, const char *body, uint32_t timeout_ms,
+                                   bool *took)
+{
+    if (took) *took = false;
+    return ask_card(title, body, timeout_ms, false, true, took);
+}
+
+/* F5: what the card's exit said, for the keep-asker waiting on it. */
+static bool s_off_took;
+
+bool orb_confirm_card_off(bool took)
+{
+    pthread_mutex_lock(&s_mux);
+    const bool keep = orb_confirm_core_card_off(&s_core);
+    s_off_took = took;
+    pthread_mutex_unlock(&s_mux);
+    return keep;
 }
 
 orb_confirm_t orb_confirm_notice(const char *title, const char *body, uint32_t timeout_ms)
 {
-    return ask_card(title, body, timeout_ms, true);
+    return ask_card(title, body, timeout_ms, true, false, NULL);
 }
 
 bool orb_confirm_is_notice(void)
@@ -87,7 +107,8 @@ bool orb_confirm_is_notice(void)
     return n;
 }
 
-static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice)
+static orb_confirm_t ask_card(const char *title, const char *body, uint32_t timeout_ms, bool notice,
+                              bool keep, bool *took)
 {
     /* Never the LVGL task: the card that answers this ask is painted there, so
      * blocking it would freeze the glass and the answer both. */
@@ -117,6 +138,7 @@ static orb_confirm_t ask_card(const char *title, const char *body, uint32_t time
         s_guard_leave();
         return ORB_CONFIRM_BAD;
     }
+    if (keep) orb_confirm_core_keep(&s_core);   /* F5: a yes leaves the glass on home */
     s_asker = xTaskGetCurrentTaskHandle();
     s_notice = notice;
     /* Drain any stale notification a previous aborted ask could have left. */
@@ -143,6 +165,22 @@ static orb_confirm_t ask_card(const char *title, const char *body, uint32_t time
     s_asker = NULL;
     s_notice = false;
     pthread_mutex_unlock(&s_mux);
+
+    /* F5: a kept yes returns once the card is off the glass, so the asker's park starts on a
+     * settled home and reads where the card stood. Polled, bounded: a card whose exit never
+     * runs (the gate never saw the ask up) costs the asker a second, not the update. */
+    if (keep && got == ORB_CONFIRM_CORE_YES) {
+        const int64_t until = now_us() + (int64_t)ORB_CONFIRM_OFF_WAIT_MS * 1000;
+        for (;;) {
+            pthread_mutex_lock(&s_mux);
+            const bool off = s_core.off;
+            const bool t = s_off_took;
+            pthread_mutex_unlock(&s_mux);
+            if (off) { if (took) *took = t; break; }
+            if (now_us() >= until) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
 
     switch (got) {
         case ORB_CONFIRM_CORE_YES: return ORB_CONFIRM_YES;

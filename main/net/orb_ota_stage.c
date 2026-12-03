@@ -117,6 +117,7 @@ struct orb_ota_stage {
     const esp_partition_t *target;
     esp_ota_handle_t h;     /* 0 until the decision is passed */
     bool parked;
+    bool card_took;         /* F5: the kept confirm card had pulled the glass off an entry */
     bool wrote;             /* bytes reached the slot: a refusal after this erases its first sector */
     bool committed;         /* finish() set the boot partition: the one written slot abort() keeps */
     char incoming[32];      /* the image's own descriptor stamp, read at the gate */
@@ -300,6 +301,24 @@ static void st_unpark(orb_ota_stage_t *s)
     orb_theme_upload_unpark();
     s->parked = false;
     st_ring_return(s);            /* after the band is freed: the dial owns the glass again */
+}
+
+/* F5 (v1.9.16c bench): how long the glass says an update failed before the dial comes back,
+ * and how long a staged LAN update keeps its full bar up waiting for the reboot request the
+ * hub sends right behind the 200 (Orb Manager: ~0.3 s). Past that the dial comes back, as
+ * the staged-but-unbooted rule below wants. */
+#define OTA_FAIL_HOLD_MS   3000
+#define OTA_STAGED_HOLD_MS 10000
+
+/* Every refusal after the park: one line on the glass ("Update failed"), held, then the
+ * dial. The ring goes back now; a band still drawn from it re-funds at the next flush. */
+static void st_unpark_failed(orb_ota_stage_t *s)
+{
+    if (!s->parked)
+        return;
+    orb_theme_upload_unpark_after(orb_boot_word(ORB_BOOT_UPLOAD_FAILED), OTA_FAIL_HOLD_MS);
+    s->parked = false;
+    st_ring_return(s);
 }
 
 /* ---- OTA1: the stage's accounting ------------------------------------------------- */
@@ -540,6 +559,7 @@ esp_err_t orb_ota_stage_begin(orb_ota_stage_t **out, int clen, orb_ota_policy_t 
     s->target = NULL;
     s->h = 0;
     s->parked = false;
+    s->card_took = false;
     s->wrote = false;
     s->committed = false;
     s->sha_live = false;
@@ -660,7 +680,7 @@ static esp_err_t st_write(orb_ota_stage_t *s, const void *bytes, size_t n)
  * raised first exactly as today. */
 static const char *st_write_failed(orb_ota_stage_t *s, esp_err_t e)
 {
-    st_unpark(s);
+    st_unpark_failed(s);
     return st_reject(s, &s->h, "500 Internal Server Error", "flash write failed", e);
 }
 
@@ -738,7 +758,9 @@ static void ota_stage_gate(orb_ota_stage_t *s)
         ota_confirm_words(running_v, incoming, which, title, body);
         orb_restart_ota_mark("asking");
         st_ring_return(s);       /* the card is drawn through the ring: never ask with it lent */
-        const orb_confirm_t a = orb_confirm_ask(title, body, ORB_CONFIRM_WAIT_MS);
+        /* F5: a yes keeps the glass on home for the park below, so the progress card
+         * follows the card with no clock in between (and no park lost to its first frame). */
+        const orb_confirm_t a = orb_confirm_ask_keep(title, body, ORB_CONFIRM_WAIT_MS, &s->card_took);
         if (a == ORB_CONFIRM_YES) {
             ESP_LOGW(TAG, "ota: owner allowed %s over the knob: %s -> %s",
                      which == 0 ? "downgrade" : which == 1 ? "same-release rebuild" : "unprovable install",
@@ -770,7 +792,8 @@ static void ota_stage_gate(orb_ota_stage_t *s)
      * A park that loses to a raced resume says so once and the staging
      * proceeds anyway: the frames are courtesy, the image is the job. */
     st_ring_lend(s);             /* LAN, or a SITE claim that got none: before the park, its band comes from these */
-    s->parked = orb_theme_upload_park((uint32_t)s->clen, orb_boot_word(ORB_BOOT_UPLOAD_UPDATING));
+    s->parked = orb_theme_upload_park_after_card((uint32_t)s->clen,
+                                                 orb_boot_word(ORB_BOOT_UPLOAD_UPDATING), s->card_took);
     if (!s->parked)
         st_ring_return(s);        /* the dial raced back and is drawing: the ring is its own */
     st_sample(s, true);
@@ -786,7 +809,7 @@ static void ota_stage_gate(orb_ota_stage_t *s)
          * the second upgrade is the point of that check — it stops a still-unproven
          * image from overwriting its own fallback before anyone knows whether it
          * works. */
-        st_unpark(s);
+        st_unpark_failed(s);
         st_reject(s, NULL, "500 Internal Server Error", "ota_begin failed", e);
         return;
     }
@@ -923,7 +946,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
         /* Client vanished mid-upload. The slot is left uncommitted and the
          * boot partition still points at the working image — this failure
          * mode is the whole reason staging and rebooting are two requests. */
-        st_unpark(s);
+        st_unpark_failed(s);
         st_reject(s, &s->h, "400 Bad Request", "upload aborted by client", ESP_OK);
         return ESP_ERR_INVALID_SIZE;
     }
@@ -932,7 +955,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     esp_err_t e = esp_ota_end(s->h);
     s->h = 0;
     if (e == ESP_ERR_OTA_VALIDATE_FAILED) {
-        st_unpark(s);
+        st_unpark_failed(s);
         if (s->policy == ORB_OTA_SITE) {
             (void)esp_partition_erase_range(s->target, 0, 4096);
             st_refuse_site(s, "400 Bad Request", ORB_OTA_W_DAMAGED);
@@ -943,7 +966,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
         return e;
     }
     if (e != ESP_OK) {
-        st_unpark(s);
+        st_unpark_failed(s);
         st_reject(s, NULL, "500 Internal Server Error", "ota_end failed", e);
         return e;
     }
@@ -964,7 +987,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     orb_tls_mem_psram_end();
     if (sv.result != ORB_SIG_OK) {
         (void)esp_partition_erase_range(s->target, 0, 4096);
-        st_unpark(s);
+        st_unpark_failed(s);
         /* A build that trusts no release key says so plainly — the owner did
          * nothing wrong and the fix is a cable, not a different file. */
         bool have_release = false;
@@ -998,12 +1021,12 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
             !site_pair_ok(s->want_version, s->want_sha)) {
             /* The offer named a version the delivered bytes do not carry —
              * the sentence says exactly that, whatever else is true of them. */
-            st_unpark(s);
+            st_unpark_failed(s);
             st_refuse_site(s, "409 Conflict", ORB_OTA_W_NOT_OFFERED);
             return ESP_FAIL;
         }
         if (!site_sha_matches(s)) {
-            st_unpark(s);
+            st_unpark_failed(s);
             st_refuse_site(s, "400 Bad Request", ORB_OTA_W_DAMAGED);
             return ESP_FAIL;
         }
@@ -1015,7 +1038,7 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     /* Commits the slot as next-to-boot (and re-validates independently). */
     e = esp_ota_set_boot_partition(s->target);
     if (e != ESP_OK) {
-        st_unpark(s);
+        st_unpark_failed(s);
         st_reject(s, NULL, "500 Internal Server Error", "set_boot_partition failed", e);
         return e;
     }
@@ -1028,8 +1051,18 @@ esp_err_t orb_ota_stage_finish(orb_ota_stage_t *s)
     /* The staging verb's debt is paid: the glass comes back to its owner. The
      * reboot is a separate request and may not come for minutes — a dial
      * parked on "updating" while a board runs a staged-but-unbooted slot would
-     * be a lie and a freeze in one. h_reboot parks again on its way out. */
-    st_unpark(s);
+     * be a lie and a freeze in one. h_reboot parks again on its way out.
+     * F5: the LAN door's hub sends that reboot right behind this answer, so its full bar
+     * stays up a little while for it (h_reboot's park takes the held glass over) and the
+     * clock is not flashed in between; a reboot that does not come gives the dial back. A
+     * site update goes back at once: its restart notice is a card that needs the glass. */
+    if (s->policy == ORB_OTA_LAN && s->parked) {
+        orb_theme_upload_unpark_after(NULL, OTA_STAGED_HOLD_MS);
+        s->parked = false;
+        st_ring_return(s);
+    } else {
+        st_unpark(s);
+    }
 
     char resp[160];
     snprintf(resp, sizeof(resp),
@@ -1070,10 +1103,9 @@ void orb_ota_stage_abort(orb_ota_stage_t *s)
      * refusal in finish() (a short body) answers without erasing itself. */
     if (s->wrote && !s->committed && s->target)
         (void)esp_partition_erase_range(s->target, 0, 4096);
-    if (s->parked) {
-        orb_theme_upload_unpark();
-        s->parked = false;
-    }
+    /* Still parked here means no success unparked it: a dead connection mid-body, or a
+     * stage abandoned after its park (F5: the glass says the update failed, then goes back). */
+    st_unpark_failed(s);
     st_ring_return(s);            /* after the unpark, and on every path: no loan outlives its stage */
     if (s->sha_live) {
         mbedtls_sha256_free(&s->sha);

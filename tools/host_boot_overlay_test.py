@@ -162,8 +162,46 @@ static const struct { int64_t t; const char *stage; unsigned done, total; } STEP
     { 7100000, "theme load failed 0123456789abcdef0123456789abcdef0123456789abcdef", 0, 0 },
                                                 /* 7: over-wide line (§32.3)   */
 };
+/* F5 (v1.9.16c bench): the update card, mid-run, long after the boot's first frame. A frame
+ * with a bar names no seconds (ORB_BOOT_OVERLAY_NO_SECS), the failure line names none either,
+ * and the 4 s rule's seconds count from the card's own backdrop, not from the boot. */
+static int card_scenario(void)
+{
+    const unsigned total = 2953216u;
+    g_now_us = 600000000;                       /* +600 s: the boot's frames are long gone */
+    orb_boot_overlay("starting", 0, 0, 0);      /* the boot's own first frame (wipe + clock) */
+    g_now_us = 700000000;
+    int c0 = g_calls;
+    orb_boot_overlay_backdrop();
+    g_now_us += 200000;
+    orb_boot_overlay("Updating the firmware", 1210000u, total, ORB_BOOT_OVERLAY_NO_SECS);
+    printf("card calls %d\n", g_calls - c0);
+    g_now_us += 6000000;                        /* 6 s into the card: still no seconds */
+    c0 = g_calls;
+    orb_boot_overlay("Updating the firmware", total, total, ORB_BOOT_OVERLAY_NO_SECS);
+    printf("full calls %d\n", g_calls - c0);
+    orb_boot_overlay_backdrop();
+    g_now_us += 100000;
+    c0 = g_calls;
+    orb_boot_overlay("Update failed", 0, 0, ORB_BOOT_OVERLAY_NO_SECS);
+    printf("failed calls %d\n", g_calls - c0);
+    orb_boot_overlay_backdrop();
+    g_now_us += 300000;
+    orb_boot_overlay("rebooting", 0, 0, 0);
+    g_now_us += 5000000;
+    orb_boot_overlay("rebooting", 0, 0, 0);
+    for (int i = 0; i < g_calls && i < 16; i++) {
+        char path[160];
+        snprintf(path, sizeof path, "%s.b%d.y%d", getenv("OV_TAG"), i, g_y[i]);
+        FILE *f = fopen(path, "wb");
+        fwrite(g_b[i], 1, 466 * 24 * 2, f); fclose(f);
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (getenv("OV_CARD")) return card_scenario();
     for (int i = 0; i < NSTEP; i++) {
         int before = g_calls;
         g_now_us = STEPS[i].t;
@@ -474,6 +512,34 @@ def main():
         ok('snprintf(line, sizeof line, "theme load failed %.6s"' in main_src
            and "char line[32];" in main_src,
            "the glass names the failure and six hex; the whole id rides the log")
+
+        # F5: the update card, driven in its own process (card_scenario above)
+        cenv = dict(os.environ, OV_TAG=os.path.join(tmp, "cv"), OV_CARD="1")
+        cout = subprocess.run([exe], capture_output=True, text=True, check=True, env=cenv).stdout
+        cb = {}
+        for f in os.listdir(tmp):
+            m = re.fullmatch(r"cv\.b(\d+)\.y(\d+)", f)
+            if m:
+                raw = open(os.path.join(tmp, f), "rb").read()
+                cb[int(m.group(1))] = (int(m.group(2)), list(struct.unpack("<" + "H" * (W * BANDS), raw)))
+        ok("card calls 3" in cout and "full calls 3" in cout and "failed calls 1" in cout,
+           "F5: the update card is three bands, its last frame three, the failure line one", cout)
+        ok(len(cb) >= 10 and band_has_string(cb[1][1], F, "Updating the firmware")
+           and band_has_string(cb[2][1], F, "40% 1181/2884 KB"),
+           "F5: the update card names its stage with no seconds 700 s into the boot, and its percent")
+        ok(len(cb) >= 10 and band_has_string(cb[4][1], F, "Updating the firmware")
+           and band_has_string(cb[5][1], F, "100% 2884/2884 KB"),
+           "F5: 6 s into the card it still names no seconds (the bar is the progress)")
+        ok(len(cb) >= 10 and band_has_string(cb[7][1], F, "Update failed") and cb[7][0] == 184,
+           "F5: the failure line alone, on the stage row, no seconds")
+        ok(len(cb) >= 10 and band_has_string(cb[8][1], F, "rebooting")
+           and band_has_string(cb[9][1], F, "rebooting 5s"),
+           "F5: a reboot parked mid-run counts its seconds from its own backdrop, not from the boot "
+           "(it read \"rebooting 158s\" on the bench)")
+        full = cb.get(6, (0, []))[1]
+        if full:
+            fill = {(x, y) for y in range(7, 17) for x in range(W) if full[y * W + x] == 0xF507}
+            ok(len(fill) == 320 * 10, "F5: the last frame's bar is full", "px=%d" % len(fill))
 
         ok(F[0] == [0, 0, 0, 0, 0], "codepoint 0x20 is blank")
         ok(F[ord("A") - 0x20][0] == 0x7E and F[ord("Z") - 0x20][0] == 0x61,

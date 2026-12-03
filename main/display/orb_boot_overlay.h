@@ -33,6 +33,10 @@ extern "C" {
  * exists; the boot ladder calls display_panel_early() first.
  */
 void orb_boot_overlay(const char *stage, uint32_t done, uint32_t total, uint32_t secs);
+/* F5: `secs` for a frame that names no seconds at all, whatever the 4 s rule says: a frame
+ * whose bar and percent are the progress (the update card), or a one-line sentence that
+ * is not a wait (a failed update). */
+#define ORB_BOOT_OVERLAY_NO_SECS UINT32_MAX
 
 /**
  * Paint the whole glass black and clear the throttle so the next orb_boot_overlay

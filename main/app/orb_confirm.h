@@ -56,6 +56,13 @@ typedef struct {
     char  title[ORB_CONFIRM_TITLE_MAX + 1];
     char  body[ORB_CONFIRM_BODY_MAX + 1];
     int64_t deadline_us;                /* valid in PENDING only             */
+    /* F5 (v1.9.16c bench): the glass after a yes. An ask made with keep set wants the glass
+     * left on home when the owner says yes (its asker parks the glass there next), not handed
+     * back to the screen the card pulled it from. These three outlive consume: the card's
+     * exit, on the LVGL task, may land before or after the asker collects its answer. */
+    bool  keep;                         /* this ask keeps the glass on a yes */
+    bool  kept;                         /* answered yes with keep: the exit stays home */
+    bool  off;                          /* the card's exit has run for this ask */
 } orb_confirm_core_t;
 
 void orb_confirm_core_init(orb_confirm_core_t *s);
@@ -75,6 +82,11 @@ void orb_confirm_core_answer(orb_confirm_core_t *s, bool yes, int64_t now_us);
 int  orb_confirm_core_consume(orb_confirm_core_t *s);
 /* Time left in PENDING, microseconds, floored at 0; 0 in every other state. */
 int64_t orb_confirm_core_left_us(const orb_confirm_core_t *s, int64_t now_us);
+/* F5: mark the ask just armed as one whose yes keeps the glass (no-op unless PENDING). */
+void orb_confirm_core_keep(orb_confirm_core_t *s);
+/* F5: the card's exit. Records that the card is off the glass and answers whether the exit
+ * must stay on home (true only once, for an ask made with keep that was answered yes). */
+bool orb_confirm_core_card_off(orb_confirm_core_t *s);
 
 /* ------------------------------------------------------------------------- */
 /* The FreeRTOS glue (orb_confirm.c)                                          */
@@ -85,6 +97,22 @@ int64_t orb_confirm_core_left_us(const orb_confirm_core_t *s, int64_t now_us);
  * time: a second caller gets ORB_CONFIRM_BUSY at once. title <= 15 chars, body
  * <= 160 chars, ASCII; copied. */
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t timeout_ms);
+
+/* F5 (v1.9.16c bench): an ask whose yes keeps the glass. The OTA's own question: on a yes the
+ * card does not hand the glass back to the screen it pulled it from (the clock, whose first
+ * frame then raced the update's park and lost: the park's leftover request put Settings up
+ * for the whole transfer); it leaves the glass on home for the asker, which parks it there
+ * at once and draws its progress card. Returns only once the card's exit has run (bounded,
+ * ORB_CONFIRM_OFF_WAIT_MS), so the asker never parks under a card still on the glass.
+ * *took (may be NULL) says the card pulled the glass off another entry: that entry, not
+ * home, is where the asker's unpark goes back (input_router_shell_back()). Every other
+ * answer behaves exactly as orb_confirm_ask(). */
+#define ORB_CONFIRM_OFF_WAIT_MS 1000
+orb_confirm_t orb_confirm_ask_keep(const char *title, const char *body, uint32_t timeout_ms,
+                                   bool *took);
+/* LVGL side, the card's exit: tells a waiting keep-asker the card is off and whether it had
+ * pulled the glass off another entry; returns true when the exit must stay on home. */
+bool orb_confirm_card_off(bool took);
 
 /* BF §16: a notice, not a question — the same card and the same one-at-a-time rule, shown for
  * at most timeout_ms; any answer (or the time) puts it away and nobody acts on it. Blocks the

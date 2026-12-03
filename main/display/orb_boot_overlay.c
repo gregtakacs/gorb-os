@@ -367,6 +367,10 @@ void orb_boot_overlay_backdrop(void)
     }
     overlay_fill_black();
     s_wiped = true;
+    /* F5: a backdrop starts a new card, and the 4 s rule's seconds count from it. They
+     * counted from the boot's first frame, so a reboot parked mid-run read "rebooting
+     * 158s" (v1.9.16c bench, 23:32:39) for a wait that had just begun. */
+    s_first_us = esp_timer_get_time();
     /* The whole glass just changed; a following stage word must repaint, so
      * forget the last frame and any starved state the backdrop cleared. */
     s_band_starved = false;
@@ -411,7 +415,9 @@ void orb_boot_overlay(const char *stage, uint32_t done, uint32_t total, uint32_t
     /* §6.4's elapsed rule: with no caller-supplied figure, every frame drawn
      * 4 s or more after the first names its seconds, so a long boot says so on
      * the glass. A caller that knows better (the copy loop) passes secs. */
-    if (!secs) {
+    if (secs == ORB_BOOT_OVERLAY_NO_SECS) {
+        secs = 0;                          /* the caller's frame names no seconds */
+    } else if (!secs) {
         const int64_t el = now_us - s_first_us;
         if (el >= 4000000) secs = (uint32_t)(el / 1000000);
     }

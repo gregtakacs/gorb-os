@@ -35,6 +35,7 @@ void orb_confirm_core_init(orb_confirm_core_t *s)
     s->title[0] = '\0';
     s->body[0] = '\0';
     s->deadline_us = 0;
+    s->keep = s->kept = s->off = false;
 }
 
 int orb_confirm_core_ask(orb_confirm_core_t *s, const char *title, const char *body,
@@ -61,6 +62,7 @@ int orb_confirm_core_ask(orb_confirm_core_t *s, const char *title, const char *b
     memcpy(s->body, body, strlen(body) + 1);
     s->deadline_us = timeout_us > 0 ? now_us + timeout_us : now_us;
     s->state = ORB_CONFIRM_CORE_PENDING;
+    s->keep = s->kept = s->off = false;      /* a fresh ask: no glass promise yet */
     return 0;
 }
 
@@ -79,6 +81,22 @@ void orb_confirm_core_answer(orb_confirm_core_t *s, bool yes, int64_t now_us)
     orb_confirm_core_poll(s, now_us);
     if (s->state != ORB_CONFIRM_CORE_PENDING) return;   /* nothing pending: no-op */
     s->state = yes ? ORB_CONFIRM_CORE_YES : ORB_CONFIRM_CORE_NO;
+    s->kept = yes && s->keep;                /* F5: only a hand's yes keeps the glass */
+}
+
+void orb_confirm_core_keep(orb_confirm_core_t *s)
+{
+    if (s->state == ORB_CONFIRM_CORE_PENDING) s->keep = true;
+}
+
+bool orb_confirm_core_card_off(orb_confirm_core_t *s)
+{
+    /* Once per ask: the flag is spent here, so a second exit (there is none today) or a
+     * later ask's exit can never inherit this ask's yes. A timeout or a no never kept. */
+    const bool k = s->kept;
+    s->kept = false;
+    s->off = true;
+    return k;
 }
 
 int orb_confirm_core_consume(orb_confirm_core_t *s)

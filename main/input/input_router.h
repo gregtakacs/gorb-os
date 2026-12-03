@@ -67,6 +67,15 @@ void input_router_home(void);
 void input_router_menu_exit(void);
 
 /**
+ * F5: the entry input_router_menu_exit() would go back to, without going: what the glass
+ * showed when the shell took it over, else the first app, else home. Read by an update's
+ * park after a kept confirm card (orb_confirm_ask_keep): the card left the glass on home,
+ * and this is where the glass goes back if the update does not end in a reboot. Any task
+ * (a pointer read of the registry; the shell's memory is a slug the LVGL task writes).
+ */
+const orb_app_t *input_router_shell_back(void);
+
+/**
  * Feed the router one synthetic knob event. It enters at the same point a real
  * detent or tap would, so the whole two-level model — screen step, arming,
  * scrolling, selecting — is reachable without a hand on the encoder.
@@ -137,6 +146,14 @@ bool input_router_switching(void);
  * talked into loading a screen that does not exist.
  */
 void input_router_request(const orb_app_t *app);
+
+/**
+ * F5: take back a request this caller made that has not been applied yet: clears the
+ * pending request only when it is still `app`. A park that lost its race to a resume calls
+ * it so its own switch to home cannot land later over the screen that won (v1.9.16c bench:
+ * a dropped-then-replayed request put Settings up for a whole update). Any task.
+ */
+void input_router_unrequest(const orb_app_t *app);
 
 /** BF7/BF8 (docs/specs/bf-v191-bench-fixes-firmware.md §7.3): watch the next switch to app, so
  *  a delivery's report can say what it met. Call before input_router_request(app). One watch at

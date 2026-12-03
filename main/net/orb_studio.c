@@ -2850,6 +2850,7 @@ static void reset_post(void)
 {
     s_reset_ask = false;
     s_resetting = true;
+    session_close();                                 /* a session's client goes first (stop_for ended it) */
     orb_reach_hold(ORB_REACH_BY_STUDIO);             /* one TLS connection at a time */
     if (!orb_claim_link_get(&s_link)) { s_reset_busy = false; return; }
     orb_https_t *h = client_new(false);              /* the check-in's door, at 3 s (s_reset_busy) */

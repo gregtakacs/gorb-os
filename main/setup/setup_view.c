@@ -29,6 +29,7 @@
 #include "orb_confirm.h"    /* BF §3: the cable claim's card, painted here in a setup boot */
 
 #include "orb_claim_words.h"   /* v1.9.8: ORB_EMPTY_W_SETUP */
+#include "orb_link_badge.h"    /* v1.9.16d F-glass: the pill steps off this screen's title */
 
 static const char *TAG = "setup";
 
@@ -227,6 +228,13 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t rgb, in
     return l;
 }
 
+/* v1.9.16d F-glass: the title (28 px, centred 150 px above the middle: y ~69..97) and the cable
+ * claim's knob question share the Studio pill's band; while this screen is up the pill steps aside. */
+static bool setup_band_taken(void)
+{
+    return s_scr && lv_screen_active() == s_scr;
+}
+
 esp_err_t setup_view_start(void)
 {
     orb_net_ap_ssid(s_ssid, sizeof s_ssid);
@@ -253,6 +261,7 @@ esp_err_t setup_view_start(void)
 
     show_mode();
     lv_screen_load(s_scr);
+    orb_link_badge_band_probe(setup_band_taken);   /* F-glass */
     s_last_touch_us = esp_timer_get_time();
     lv_timer_create(poll_cb, 20, NULL);
     ESP_LOGW(TAG, "setup screen up: join code for \"%s\" (hold the knob for %s)",

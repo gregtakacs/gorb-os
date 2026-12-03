@@ -10,6 +10,7 @@
 #define ORB_LINK_BADGE_H
 
 #include <esp_err.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Build the (hidden) pill and its timer, once, at boot, on the LVGL task. Not fatal: a dial
@@ -48,5 +49,19 @@ void orb_link_badge_held(void);
  * copy is laid over the band in its capsule (orb_pill_core), and while it is hidden nothing is.
  * Any task; it never blocks (a spinlock around two pointers). */
 void orb_link_badge_overlay(int y0, int rows, uint16_t *dst, int dst_w);
+
+/* v1.9.16d F-glass (bench D2/D3, greg): the pill's band (LINK_TOP.., the top middle of the glass)
+ * is where the menu's and set-up's titles stand: the pill covered "your" in "Getting your designs"
+ * and the middle of the same-release knob question. A view whose own words own that band (the
+ * menu with its full-screen cards, knob questions and landing; the set-up screen) registers a
+ * probe; while any probe says its screen is up the pill steps aside (the LVGL pill, its keep-out
+ * box and the pushed-frame copy), and comes back on the next tick after. LVGL task, both the
+ * probe and the call; ORB_LINK_BAND_PROBES at most (a repeat is one). */
+#define ORB_LINK_BAND_PROBES 4
+typedef bool (*orb_link_band_probe_t)(void);
+void orb_link_badge_band_probe(orb_link_band_probe_t taken);
+/* The probe's answer may have changed (a card painted, a screen loaded): look again on the next
+ * LVGL timer pass instead of the next 500 ms tick, so no card stands under the pill for a beat. */
+void orb_link_badge_band_poke(void);
 
 #endif /* ORB_LINK_BADGE_H */

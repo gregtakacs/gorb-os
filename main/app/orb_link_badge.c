@@ -44,6 +44,32 @@
 static lv_obj_t *s_pill;
 static lv_obj_t *s_text;
 static char      s_shown[24];            /* "" = hidden */
+static lv_timer_t *s_tick;
+/* v1.9.16d F-glass: the views whose words own the pill's band (LVGL task only) */
+static orb_link_band_probe_t s_band[ORB_LINK_BAND_PROBES];
+
+void orb_link_badge_band_probe(orb_link_band_probe_t taken)
+{
+    if (!taken) return;
+    for (int i = 0; i < ORB_LINK_BAND_PROBES; i++) {
+        if (s_band[i] == taken) return;
+        if (!s_band[i]) { s_band[i] = taken; return; }
+    }
+    ESP_LOGE(TAG, "band probe table full: the pill may cover a card's title");
+}
+
+void orb_link_badge_band_poke(void)
+{
+    if (s_tick) lv_timer_ready(s_tick);
+}
+
+/* A full-screen card, a knob question, the menu or set-up holds the band the pill stands in. */
+static bool band_taken(void)
+{
+    for (int i = 0; i < ORB_LINK_BAND_PROBES; i++)
+        if (s_band[i] && s_band[i]()) return true;
+    return false;
+}
 
 static lv_obj_t *s_note;
 static lv_obj_t *s_note_text;
@@ -324,6 +350,9 @@ static void badge_tick(lv_timer_t *t)
     }
     else if (orb_studio_receiving(want, sizeof want)) { /* BF7: "receiving 43%" */ }
     else if (orb_studio_on()) snprintf(want, sizeof want, "STUDIO");
+    /* F-glass: never over a card's title or a knob question: the pill steps aside while the view
+     * holding the band is up, and stands again on the tick after it goes */
+    if (want[0] && band_taken()) want[0] = '\0';
     if (!strcmp(want, s_shown)) return;
     snprintf(s_shown, sizeof s_shown, "%s", want);
     if (!want[0]) {
@@ -408,7 +437,8 @@ esp_err_t orb_link_badge_init(void)
     lv_obj_center(s_text);
     lv_obj_set_hidden(s_pill, true);
     note_init(top);
-    if (!lv_timer_create(badge_tick, LINK_MS, NULL)) {
+    s_tick = lv_timer_create(badge_tick, LINK_MS, NULL);
+    if (!s_tick) {
         lv_obj_delete(s_pill);
         s_pill = NULL;
         return ESP_ERR_NO_MEM;

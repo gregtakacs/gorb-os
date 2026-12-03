@@ -3115,9 +3115,23 @@ static bool empty_refresh(void)
     return true;
 }
 
+/* v1.9.16d F-glass (bench D2/D3, greg): this screen's full-screen cards (the knob question,
+ * pairing, reset, moved, USB share, the link and about codes) and its landing ("Getting your
+ * designs", SETTINGS) wear their title at TOP_MID 60, the Studio pill's own band (58..82): the
+ * pill covered "your" and the middle of the same-release question. While one of them is up the
+ * pill steps aside (orb_link_badge_band_probe); the armed list pages keep it (the owner's
+ * 2026-11-28 "pill on every screen"). The flags are the ones repaint() stamps, LVGL task. */
+static bool menu_band_taken(void)
+{
+    if (!s_scr || lv_screen_active() != s_scr) return false;
+    return !s_armed || s_confirm_on || s_pair_painted >= 0 || s_reset_painted >= 0 ||
+           s_moved_painted >= 0 || s_share_painted >= 0 || link_qr_on() || about_qr_on();
+}
+
 static void repaint(void)
 {
     if (!s_scr) return;
+    orb_link_badge_band_poke();     /* F-glass: a card painted now has the band at once */
 
 #if CONFIG_ORB_USB_MSC
     /* The share card owns the glass for the whole window, through disarm and
@@ -3411,6 +3425,7 @@ esp_err_t menu_view_init(void)
      * costs no fault strike, and is retried clean on the next boot. */
     s_scr = lv_obj_create(NULL);
     if (!s_scr) return ESP_ERR_NO_MEM;
+    orb_link_badge_band_probe(menu_band_taken);   /* F-glass: the title band is this screen's */
     lv_obj_set_style_bg_color(s_scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(s_scr, 0, 0);

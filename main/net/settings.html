@@ -3513,29 +3513,35 @@ function loadStudio() {
   });
 }
 // bench 16d F7 (n18-net: the orb's "now" is now the truth, held only while the site holds its wait,
-// and it can come a minute after a flip's check-in): while the fold is open and the page is in
-// view, the line is read again every REACH_EVERY ms, so it follows the orb without a reload. A
-// re-read whose switches match the drawn ones changes the line alone, never the switches under a
-// finger or the keyboard's focus; a failed read keeps the line it had.
-var REACH_EVERY = 15000, reachTimer = 0;
+// and it can come a minute after a flip's check-in): while the fold is open, the line is read again
+// every REACH_EVERY ms, so it follows the orb without a reload. A re-read whose switches match the
+// drawn ones changes the line alone, never the switches under a finger or the keyboard's focus; a
+// failed read keeps the line it had.
+// bench 16e E4: the first build stopped its chain of timers whenever one tick found the page hidden
+// (a window behind another, a tab in the back), the fold not yet drawn, or a read that threw, and only
+// closing and reopening the fold started it again: the line sat on "asleep" for 90 s while the orb
+// held its wait. Now one interval runs for the page's life and each tick decides afresh: a closed
+// fold asks nothing; an open one asks, in view or not (one small read every 15 s), one at a time; and
+// coming back into view reads at once.
+var REACH_EVERY = 15000, reachBusy = false;
 function reachLine(d) {
   if (!d || d.linked !== true || STUDIO_DRAWN !== d.checkin + "/" + d.reach_on) { drawStudio(d); return; }
   if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];
 }
-function reachWatch() {
-  clearTimeout(reachTimer);
-  reachTimer = 0;
+function reachOpen() {
   var sec = $("studioSec");
-  if (!sec.open || document.hidden || sec.classList.contains("hidden")) return;
-  reachTimer = setTimeout(function () {
-    call("/api/v1/studio").then(reachLine, function () { }).then(reachWatch);
-  }, REACH_EVERY);
+  return sec.open && STUDIO_SEEN && !sec.classList.contains("hidden");
 }
+function reachTick() {
+  if (reachBusy || !reachOpen()) return;
+  reachBusy = true;
+  call("/api/v1/studio").then(reachLine, function () { }).then(function () { reachBusy = false; }, function () { reachBusy = false; });
+}
+setInterval(reachTick, REACH_EVERY);
 $("studioSec").addEventListener("toggle", function () {
   if ($("studioSec").open && STUDIO_SEEN) call("/api/v1/studio").then(reachLine, function () { });
-  reachWatch();
 });
-document.addEventListener("visibilitychange", reachWatch);
+document.addEventListener("visibilitychange", function () { if (!document.hidden) reachTick(); });
 
 // ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----
 // The card waits on the orb's glass and only its physical knob can confirm it; this page

@@ -63,9 +63,11 @@ function box(){var d=document.documentElement,a=document.querySelector("#askmask
  return {sh:d.scrollHeight,ch:d.clientHeight,sw:d.scrollWidth,cw:d.clientWidth,vh:innerHeight,ord:o?!o.hidden:null,reach:rl?rl.textContent:null,
   fitted:d.classList.contains("fitted"),dlg:r?{top:Math.round(r.top),bottom:Math.round(r.bottom)}:null};}
 function answer(m,reply){
+ if(m.hidden!==undefined){Object.defineProperty(document,"hidden",{configurable:true,get:function(){return !!m.hidden;}});document.dispatchEvent(new Event("visibilitychange"));}
  if(m.open){m.open.forEach(function(id){var e=document.getElementById(id);if(e)e.open=true;});}
  if(m.close){m.close.forEach(function(id){var e=document.getElementById(id);if(e)e.open=false;});}
  if(m.ask){var b=document.getElementById("rb");if(b)b.click();}
+ if(m.click){m.click.forEach(function(c){var e=document.querySelectorAll("#"+c[0]+" button")[c[1]];if(e)e.click();});}
  stop=true;
  setTimeout(function(){var r=box();r.log=log;r.first=first;r.id=m.id;reply(r);},m.wait||400);}
 window.__layoutAnswer=answer;
@@ -576,9 +578,19 @@ func TestSettingsLayoutLive(t *testing.T) {
 		}
 		return *s.Inner.Reach
 	}
-	if got, want := reach(`{open:["studioSec"],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
+	// the page is in the back (a window behind another), as the bench's was: the line must still follow
+	if got, want := reach(`{hidden:true,open:["studioSec"],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
 		t.Errorf("F7: the line before the orb's change reads %q, want %q", got, want)
 	}
+	// bench 16e E4: the same, after a flip. Off, then On, as a person does; the orb's answer to the
+	// On is asleep (its check-in has not told the site yet), and a minute later it is holding.
+	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":0,"reach":"off"}`), delay: 40 * time.Millisecond})
+	reach(`{click:[["streach",0]],wait:300}`)
+	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":1,"reach":"asleep"}`), delay: 40 * time.Millisecond})
+	if got, want := reach(`{click:[["streach",1]],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
+		t.Errorf("E4: after the flip the line reads %q, want %q", got, want)
+	}
+	time.Sleep(5 * time.Second) // past the flip's own two re-reads (now and 4 s): only the poll can tell
 	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":1,"reach":"now"}`), delay: 40 * time.Millisecond})
 	time.Sleep(16500 * time.Millisecond)
 	if got, want := reach(`{wait:50}`), fmt.Sprint(words["orb.settings.reach-now"].Text); got != want {

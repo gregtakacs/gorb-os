@@ -273,19 +273,12 @@ Click an orb in the **Orbs** list to open its card. The tabs are:
 
 | Tab | What it does |
 |---|---|
-| **Orb** | the orb's name; its sound, with quiet hours in half-hour steps; its **Location**, set by search, this browser, or a click on the map beside it (the clock's time zone comes from it, and apps that need a place read it); and **App settings**, a page per installed app with every one of its settings, each with its help: the same ones the orb's menu shows, plus the ones you type (Weather's places, Flights' adsb.lol API key and where to get one) |
-| **Wi-Fi** | move the orb to another network |
-| **Apps** | the apps on this orb and in your library, one row each with its presses in fixed columns: **Install** or **Update** (amber when the library holds a newer build; the tab shows the count), **Uninstall**, the card copy, the library copy; **Import an app** (an `.orbapp` file) and **Restore bundled apps**. The apps on the orb come first, in the order the knob and the carousel walk them: drag a row by its ⠿ grip to move it (or focus the grip and use the arrow keys). Apps only on the card or in your library follow under **Not on this orb**. **Rotate apps** above the list turns rotation on, with how long the dial waits; while it is on, each app on the orb has a checkbox for whether the rotation stops on it. |
+| **Orb settings** | the orb's own settings page, served by the orb and shown inside Orb Manager (it is offered only for an orb that has an address on your network; a cable-only board is set up from **+ New Orb**). Everything about how the orb behaves lives here: its name, sound and quiet hours, location, the order of the apps and the rotation, each app's settings, pairing and the rest of what the orb's own page offers (open the same page in a browser at the orb's address) |
+| **Firmware** | the version the orb runs and the version this Orb Manager carries; **Flash firmware…** and **Reset this orb…**; and the **Wi-Fi** panel, with **Change network** to move the orb to another network (over the network, the USB cable or the orb's own hotspot, whichever applies). A read-only USB console sits below |
+| **Apps** | the apps on this orb and in your library, one row each with its presses: **Install** or **Update** (amber when the library holds a newer build; the tab shows the count), **Uninstall**, the card copy, the library copy; and **Import an app** (an `.orbapp` file). Apps only on the card or in your library follow under **Not on this orb**. The order of the apps and the rotation are set in **Orb settings**, not here |
 | **Themes** | each app's themes under its own tab, the app named over the list; **Refresh from Orb**, **Compose new theme** and **Import a theme** (an `.orbtheme` file) above it. A theme the library holds a newer bake of shows an amber **Update** |
-| **Files** | the files on the orb's microSD card |
-| **Firmware** | the version the orb runs; **Update firmware** lights up when Orb Manager carries a newer one |
 
-When the orb is behind this Orb Manager, a strip above the tabs says what is out of date, and
-**Update everything** brings it level in one go: the firmware first, then every app with an
-update, in one progress panel that counts the steps. (App updates show once the Apps tab has
-read the orb; the run checks them again before it starts.)
-
-After any restart the orb opens the first app in your carousel order (set on the Apps tab).
+After any restart the orb opens the first app in your carousel order (set in **Orb settings**).
 Installing or removing an app reboots the orb, because apps load at startup. Uninstalling
 an app also erases its settings and keys, so installing it again starts it fresh.
 
@@ -322,9 +315,9 @@ Orb Manager keeps the apps and themes it installs in a library folder:
 The first run fills it with the apps and the default theme that come with that release.
 After that it is yours:
 
-- Delete something and it stays deleted. A new release does not put it back.
+- Delete something you added and it stays deleted. A new release does not put it back.
 - A new release updates a shipped file only if you have not changed it.
-- **Restore bundled apps** on the Apps tab puts back any shipped app you deleted.
+- The apps that ship inside Orb Manager always stay in its library and cannot be deleted there; uninstall one from an orb instead.
 
 ## Updating
 

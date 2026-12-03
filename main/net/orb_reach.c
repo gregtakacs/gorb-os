@@ -458,7 +458,7 @@ static void take_wake(const orb_reach_verdict_t *v)
     if (status == 200 && !strstr(s_resp.body, "\"end\"")) {
         ESP_LOGI(TAG, "a wake found work; opening Studio Mode");
         close_all();                                 /* the session holds the channel anyway */
-        (void)orb_studio_start(false);
+        (void)orb_studio_start_work();          /* F4: ends when the work is done */
     }
 }
 

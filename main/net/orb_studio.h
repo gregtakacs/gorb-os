@@ -55,6 +55,19 @@ void orb_studio_reach_changed(void);
 /** Studio Mode on (the menu row, the claim, a notice's Update with ask). False when this orb
  *  is not linked or a session already runs. */
 bool orb_studio_start(bool ask);
+/** v1.9.16c F4 (contract 4): Studio Mode for work the site holds (a wake that found work, a
+ *  check-in's "work waits"): the same session, ended by the first poll that finds nothing more
+ *  waiting instead of the 15-minute window. False as orb_studio_start; a session already running
+ *  stays as it is. */
+bool orb_studio_start_work(void);
+/** v1.9.16c F14 (contract 2): a factory reset was confirmed (the knob, or a paired request's card
+ *  answered on the knob). A linked orb that is online asks this module's task to send POST
+ *  /api/orb/v1/reset with {} through the check-in's door, 3 s at most, best effort. Never blocks:
+ *  true when the post was asked, false when there is nobody to tell (unlinked, offline, setup).
+ *  The caller's reboot waits on orb_studio_reset_telling() for at most 3 s. Any task. */
+bool orb_studio_reset_tell(void);
+/** True from orb_studio_reset_tell() until that post has an outcome (any). Any task. */
+bool orb_studio_reset_telling(void);
 /** Studio Mode off (the menu row pressed again). */
 void orb_studio_stop(void);
 bool orb_studio_on(void);

@@ -178,6 +178,20 @@ bool orb_studio_sm_start(orb_studio_sm_t *sm, bool ask, int64_t now_us)
     return true;
 }
 
+bool orb_studio_sm_once(orb_studio_sm_t *sm)
+{
+    if (sm->state != ORB_STUDIO_OPENING) return false;
+    sm->once = true;
+    return true;
+}
+
+bool orb_studio_sm_idle_done(orb_studio_sm_t *sm)
+{
+    if (sm->state != ORB_STUDIO_POLLING || !sm->once || sm->updating) return false;
+    orb_studio_sm_stop(sm, ORB_STUDIO_END_DONE);
+    return true;
+}
+
 void orb_studio_sm_stop(orb_studio_sm_t *sm, int why)
 {
     if (sm->state == ORB_STUDIO_OFF) return;
@@ -2452,6 +2466,17 @@ int64_t orb_studio_core_checkin_first(int64_t boot_us, uint32_t rnd)
 int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd)
 {
     return now_us + 24 * HOUR_US + ((int64_t)(rnd % 3601u) - 1800) * 1000000;
+}
+
+uint32_t orb_studio_core_checkin_busy_ms(uint32_t retry_after_s, uint32_t *step_ms)
+{
+    uint32_t step = *step_ms;
+    if (step < ORB_STUDIO_CI_BUSY_MIN_MS) step = ORB_STUDIO_CI_BUSY_MIN_MS;
+    if (step > ORB_STUDIO_CI_BUSY_MAX_MS) step = ORB_STUDIO_CI_BUSY_MAX_MS;
+    *step_ms = step >= ORB_STUDIO_CI_BUSY_MAX_MS / 2u ? ORB_STUDIO_CI_BUSY_MAX_MS : step * 2u;
+    const uint32_t ra = retry_after_s > ORB_STUDIO_CI_RA_MAX_S ? ORB_STUDIO_CI_RA_MAX_S : retry_after_s;
+    const uint32_t ra_ms = ra * 1000u;                        /* 86,400,000: fits 32 bits */
+    return ra_ms > step ? ra_ms : step;
 }
 
 int64_t orb_studio_core_reach_checkin_at(int64_t now_us, int64_t last_us, bool pending, int64_t pending_at)

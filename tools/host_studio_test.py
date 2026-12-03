@@ -516,6 +516,14 @@ int main(void)
                     printf("ARR %d ", f); for (const char *q = card; *q; q++) printf("%02x", (unsigned char)*q); printf("-\n");
                 }
             }
+            else if (!strcmp(wd, "cibusy")) {    /* v1.9.16c F3: cibusy <retry-after s> <step ms> */
+                unsigned ra = 0, st = 0; sscanf(rest, "%u %u", &ra, &st); uint32_t step = st;
+                const uint32_t w = orb_studio_core_checkin_busy_ms(ra, &step);
+                printf("CIBUSY %u %u\n", w, step); }
+            else if (!strcmp(wd, "once")) { const bool r = orb_studio_sm_once(&sm);        /* F4 */
+                printf("ONCE %d %d\n", r, sm.once); }
+            else if (!strcmp(wd, "idledone")) { const bool r = orb_studio_sm_idle_done(&sm);  /* F4 */
+                printf("IDLEDONE %d %d %d\n", r, sm.state, sm.why); }
             else if (!strcmp(wd, "reachat")) {   /* bench2: reachat <now> <last> <pending> <pending_at> */
                 long long nw = 0, la = 0, pa = 0; int pe = 0;
                 sscanf(rest, "%lld %lld %d %lld", &nw, &la, &pe, &pa);
@@ -2027,6 +2035,40 @@ def bf_core_checks(exe):
         ck("bench2 reach: a flip while one waits joins it", rat(105 * S, 0, 1, 103 * S) == 103 * S)
         ck("bench2 reach: a later flip joins the waiting minute too", rat(130 * S, 100 * S, 1, 160 * S) == 160 * S)
 
+        # ---- v1.9.16c F3 (contract 1): a 429'd check-in waits max(Retry-After, 60 s doubling to 30 min) ----
+        def cib(ra, step):
+            o = c.op("@ cibusy %d %d" % (ra, step)).split()
+            return int(o[1]), int(o[2])
+        ladder, step = [], 0
+        for _ in range(8):
+            w, step = cib(10, step)
+            ladder.append(w // 1000)
+        ck("F3 a busy site's ladder: 60 s, doubling, held at 30 min (%s)" % ladder,
+           ladder == [60, 120, 240, 480, 960, 1800, 1800, 1800])
+        ck("F3 a Retry-After longer than the step is waited whole", cib(300, 0) == (300000, 120000))
+        ck("F3 a Retry-After shorter than 60 s still waits the minute", cib(5, 0) == (60000, 120000))
+        ck("F3 no Retry-After at all is the step alone", cib(0, 240000) == (240000, 480000))
+        ck("F3 a day's cap (Retry-After hours) is honoured up to a day, never past it",
+           cib(7200, 0)[0] == 7200000 and cib(10 ** 9, 0)[0] == 86400000)
+        ck("F3 a step past the cap stays at it", cib(0, 99999999) == (1800000, 1800000))
+
+        # ---- v1.9.16c F4 (contract 4): a work session ends at the first empty poll ----
+        once = lambda: c.op("@ once")
+        done = lambda: c.op("@ idledone")
+        c.op("I"); c.op("S 0 0")
+        ck("F4 a session being opened can be marked a work session", once() == "ONCE 1 1")
+        c.op("P 1000 0")
+        ck("F4 an empty poll ends a work session, DONE (7)", done() == "IDLEDONE 1 0 7")
+        c.op("I"); c.op("S 0 0"); c.op("P 1000 0")
+        ck("F4 an owner's session goes on past an empty poll", done() == "IDLEDONE 0 2 0")
+        ck("F4 and a polling session cannot be made a work session afterwards", once() == "ONCE 0 0")
+        c.op("I"); c.op("S 0 0"); once(); c.op("P 1000 0"); c.op("Z 2000")
+        ck("F4 a work session mid-update is not ended by the poll", done().startswith("IDLEDONE 0 2"))
+        c.op("I")
+        ck("F4 nothing to mark with no session", once() == "ONCE 0 0")
+        c.op("S 0 0"); once(); c.op("T 2"); c.op("S 5000 0"); c.op("P 6000 0")
+        ck("F4 a new session after a work one starts as the owner's", done() == "IDLEDONE 0 2 2")
+
         # ---- §7.2: the pill, monotone percentages ----
         ck("§7.2 the pill before the first byte", c.op("@ pill 1 1 -1") == "PILL receiving")
         ck("§7.2 the pill with its percentage", c.op("@ pill 1 1 43") == "PILL receiving 43%")
@@ -2491,9 +2533,9 @@ def lint_checks(files):
     ck("D54 the accept lives in RAM only: no store of any kind names it",
        not re.search(r"nvs_[a-z_]+\([^;]*s_theme_app", glue, re.S))
     callers = [n for n, b in fns.items() if "client_new(" in b]
-    ck("F5 the client is made in exactly the session's open, the check-in, the handover and the "
-       "holds-changed dial (v1.9.16 bench round 2)",
-       sorted(callers) == ["checkin", "handover", "holds_push_dial", "session_open"])
+    ck("F5 the client is made in exactly the session's open, the check-in, the handover, the "
+       "holds-changed dial (v1.9.16 bench round 2) and the factory reset's tell (v1.9.16c F14)",
+       sorted(callers) == ["checkin", "handover", "holds_push_dial", "reset_post", "session_open"])
     ho = fns.get("handover", "")
     ck("B12 the handover runs only with a link in hand, once per handed-over link",
        re.search(r"if \(s_fresh_handover \|\| !s_link\.id\[0\] \|\| !s_link\.origin\[0\]\) return false;", ho) is not None and
@@ -2811,6 +2853,81 @@ def lint_checks(files):
                  r"[\s\S]*?s_checkin_at = daily;", rcd) is not None and
        "if (!due || !s_checkin_at || !orb_studio_linked()) return;" in rcd and
        "reach_checkin_due();" in fns.get("studio_task", "x"))
+    # v1.9.16c F3 (contract 1): a 429 on a check-in is waited out and asked again, never dropped
+    ci3 = fns.get("checkin", "x")
+    ck("F3 a check-in's 429/503 waits on the busy ladder and sets the gate every check-in waits behind",
+       re.search(r"if \(c\.ok && \(c\.status == 429 \|\| c\.status == 503\)\) \{[\s\S]*?"
+                 r"wait = orb_studio_core_checkin_busy_ms\(c\.ra, &s_ci_busy\);\s*"
+                 r"s_ci_gate = now_us\(\) \+ \(int64_t\)wait \* 1000;", ci3) is not None and
+       re.search(r"s_ci_retry_at = s_checkin_at;\s*s_ci_out = CI_LATER;", ci3) is not None)
+    ck("F3 only an answer ends the busy run, and pays a reach push only if no flip came after the body",
+       re.search(r"if \(v == ORB_STUDIO_V_ANSWER\) \{[\s\S]*?s_ci_busy = 0;\s*s_ci_gate = 0;[\s\S]*?"
+                 r"if \(s_reach_push && s_reach_gen == gen\) s_reach_push = false;", ci3) is not None and
+       ci3.find("const uint32_t gen = s_reach_gen;") < ci3.find("orb_studio_core_checkin_body("))
+    ck("F3 the flip's check-in that the site did not read stays owed, at the time the check-in named",
+       re.search(r"checkin\(\);\s*const int r = s_ci_out;[\s\S]*?if \(r != CI_DONE && orb_studio_linked\(\)\) \{"
+                 r"[\s\S]*?if \(!s_reach_push\) \{\s*s_reach_push = true;\s*s_reach_at = s_ci_retry_at;", rcd) is not None)
+    ck("F3 neither the daily check-in nor a flip's passes the gate",
+       "now_us() >= s_checkin_at && now_us() >= s_ci_gate" in fns.get("studio_task", "x") and
+       "now_us() >= s_reach_at && now_us() >= s_ci_gate" in rcd and
+       "s_checkin_at > s_ci_gate ? s_checkin_at : s_ci_gate" in fns.get("idle_wait_ms", "x") and
+       "s_reach_at > s_ci_gate ? s_reach_at : s_ci_gate" in fns.get("idle_wait_ms", "x"))
+    ck("F3 every flip moves the generation, so an older body never pays a newer push",
+       "s_reach_gen++;" in fns.get("orb_studio_reach_changed", "x"))
+    # v1.9.16c F2 (bench C2): a boot asks the site when it has not said wait
+    ini = fns.get("orb_studio_init", "x")
+    ck("F2 a linked orb with reach on and no stored wait arms one check-in at boot, after the reach module loaded the switch",
+       re.search(r"orb_reach_init\(s_hooks\.leased, kick_task, s_wake_site, s_hooks\.post_nvs\);[\s\S]*?"
+                 r"if \(orb_studio_linked\(\) && orb_reach_reachable\(\) && !s_wake_site\) \{\s*"
+                 r"s_reach_at = now_us\(\) \+ ORB_STUDIO_REACH_SETTLE_US;\s*s_reach_push = true;\s*s_reach_boot = true;", ini) is not None)
+    ck("F2 the push waits for a lease rather than failing into the day",
+       rcd.lstrip().startswith("if (!s_hooks.leased || !s_hooks.leased()) return;"))
+    ck("F2 the idle wait counts the push only with a lease (no spin without one)",
+       "if (!on && rp && s_hooks.leased && s_hooks.leased())" in fns.get("idle_wait_ms", "x"))
+    # v1.9.16c F4 (contract 4): work sessions end when the work is done
+    reach_c = code_only(files["main/net/orb_reach.c"])
+    ck("F4 a wake that found work opens a work session",
+       "(void)orb_studio_start_work();" in fn_body(reach_c, "static void take_wake(") and
+       "orb_studio_start(" not in reach_c)
+    ck("F4 a check-in's work waits opens a work session too",
+       "(void)orb_studio_start_work();" in ci3)
+    sp4 = fns.get("session_poll", "x")
+    ck("F4 an empty poll (204) ends a work session, before the next poll is timed",
+       re.search(r"const bool done = c\.status == 204 && orb_studio_sm_idle_done\(&s_sm\);\s*"
+                 r"orb_studio_sm_polled\(&s_sm, now_us\(\), esp_random\(\)\);", sp4) is not None and
+       sp4.find("holds_push_in_session();") < sp4.find("orb_studio_sm_idle_done"))
+    sst = fns.get("orb_studio_start", "x")
+    ck("F4 only the module's own task marks a work session; an owner's start over one makes it the owner's",
+       "const bool work = s_start_work && xTaskGetCurrentTaskHandle() == s_task;" in sst and
+       "if (ok && work) (void)orb_studio_sm_once(&s_sm);" in sst and "if (!ok && !work) s_sm.once = false;" in sst)
+    # v1.9.16c F14 (contract 2): a confirmed factory reset tells the site first, 3 s at most
+    rt = fns.get("orb_studio_reset_tell", "x")
+    rp = fns.get("reset_post", "x")
+    ck("F14 the tell is asked only of a linked, online orb's running task, and never blocks",
+       "!orb_studio_linked() || !s_hooks.leased || !s_hooks.leased()" in rt and "xTaskNotifyGive(s_task);" in rt and
+       "vTaskDelay" not in rt and "xSemaphoreTake" not in rt)
+    ck("F14 the tell is one POST {} to the reset door on the check-in's keyed client, then nothing more",
+       re.search(r"orb_https_t \*h = client_new\(false\);[\s\S]*?call\(h, ORB_HTTPS_POST, P_RESET, \"\{\}\", 2, NULL, NULL\)", rp) is not None and
+       '#define P_RESET    "/api/orb/v1/reset"' in glue and "s_resetting = true;" in rp and
+       "s_reset_busy = false;" in rp)
+    ck("F14 the client for the tell is held to 3 s",
+       "s_reset_busy ? ST_RESET_TIMEOUT_MS : ST_TIMEOUT_MS" in fn_body(glue, "static orb_https_t *client_new(bool keep)") and
+       "#define ST_RESET_TIMEOUT_MS 3000" in glue)
+    stk = fns.get("studio_task", "x")
+    ck("F14 the studio task posts before anything else it does, and stops after",
+       stk.find("if (s_reset_ask) reset_post();") < stk.find("idle_wait_ms()") and
+       "if (s_resetting) { (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }" in stk)
+    netc14 = code_only(files["main/net/orb_net.c"])
+    nrc = fn_body(netc14, "static void net_reset_confirmed(void)")
+    frc = fn_body(netc14, "static void factory_restart_cb(void *arg)")
+    ck("F14 the confirmed reset (knob row and the paired request's card) asks the tell before arming the reboot",
+       0 <= nrc.find("s_reset_deadline_us = esp_timer_get_time() + NET_RESET_TELL_MS * 1000LL;") <
+       nrc.find("orb_studio_reset_tell()") < nrc.find("esp_timer_start_once(s_reset_timer, NET_RESET_CARD_MS * 1000)") and
+       "net_reset_confirmed();" in fn_body(netc14, "void orb_net_factory_reset_local(void)"))
+    ck("F14 the reboot waits for the tell only until the 3 s deadline, then restarts whatever it heard",
+       re.search(r"if \(orb_studio_reset_telling\(\) && esp_timer_get_time\(\) < s_reset_deadline_us &&\s*"
+                 r"esp_timer_start_once\(s_reset_timer, NET_RESET_POLL_MS \* 1000\) == ESP_OK\)\s*return;", frc) is not None and
+       frc.find("return;") < frc.find("esp_restart();") and "#define NET_RESET_TELL_MS 3000" in netc14)
     rch = fns.get("orb_studio_reach_changed", "x")
     ck("bench2 reach: an unlinked orb schedules nothing; a linked one asks the core when",
        rch.find("if (!s_mu || !orb_studio_linked()) return;") <
@@ -2977,7 +3094,7 @@ def lint_checks(files):
        and fet.rindex("stage_abort(") < fet.index("hop_close()") < fet.index("orb_io_heavy_end"))
     ck("F3 work:true opens a session only through the Check-for-updates setting (F-D5)",
        "if (s_checkin_on && s_cupd.work" in ci
-       and ci.index("if (s_checkin_on && s_cupd.work") < ci.index("orb_studio_start(false)"))
+       and ci.index("if (s_checkin_on && s_cupd.work") < ci.index("orb_studio_start_work()"))
     ck("F3 a fetchable firmware offer alone still prompts on the glass",
        "s_upd.fw_cable" in pr and "!s_upd.n && !fw_now" in pr and "offer_firmware(steps, steps)" in pr)
     ck("F3 the glass's and the work reports' words are one table in the core, %d entries" % OM_WORDS_N,
@@ -3009,13 +3126,40 @@ def lint_checks(files):
 
 
 SOURCES = ["main/net/orb_studio_core.h", "main/net/orb_studio.c", "main/net/orb_studio_core.c", "main/net/orb_net.c", "main/net/orb_claim.c",
-           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h", "main/app/orb_app_install.c"] + BF_SOURCES
+           "main/menu/menu_view.c", "main/CMakeLists.txt", "main/art/orb_theme.h", "main/app/orb_app_install.c",
+           "main/net/orb_reach.c"] + BF_SOURCES
 
 G = "main/net/orb_studio.c"
 TH = "main/art/orb_theme.c"
 IR = "main/input/input_router.c"
 WJ = "main/net/words.en.json"
 MUTANTS = [
+    # v1.9.16c F2/F3/F4/F14
+    ("F3: a 429 on a flip's check-in drops the change", G,
+     "        if (!s_reach_push) {\n            s_reach_push = true;\n            s_reach_at = s_ci_retry_at;",
+     "        if (false) {\n            s_reach_push = true;\n            s_reach_at = s_ci_retry_at;"),
+    ("F3: the busy ladder never doubles", CORE,
+     "    *step_ms = step >= ORB_STUDIO_CI_BUSY_MAX_MS / 2u ? ORB_STUDIO_CI_BUSY_MAX_MS : step * 2u;",
+     "    *step_ms = step;"),
+    ("F3: a short Retry-After is taken at its word", CORE,
+     "    return ra_ms > step ? ra_ms : step;", "    return ra_ms ? ra_ms : step;"),
+    ("F3: the daily check-in hammers past the gate", G,
+     "now_us() >= s_checkin_at && now_us() >= s_ci_gate", "now_us() >= s_checkin_at"),
+    ("F3: an old body pays a newer flip", G,
+     "if (s_reach_push && s_reach_gen == gen) s_reach_push = false;", "if (s_reach_push) s_reach_push = false;"),
+    ("F2: a boot never asks the site", G,
+     "if (orb_studio_linked() && orb_reach_reachable() && !s_wake_site) {",
+     "if (false && orb_studio_linked() && orb_reach_reachable() && !s_wake_site) {"),
+    ("F4: a work session holds its 15 minutes", CORE,
+     "    if (sm->state != ORB_STUDIO_POLLING || !sm->once || sm->updating) return false;",
+     "    if (sm->state != ORB_STUDIO_POLLING || sm->updating) return false;"),
+    ("F4: a wake opens an owner's session", "main/net/orb_reach.c",
+     "(void)orb_studio_start_work();", "(void)orb_studio_start(false);"),
+    ("F14: the reset never tells the site", "main/net/orb_net.c",
+     "    if (orb_studio_reset_tell())\n", "    if (false)\n"),
+    ("F14: the reboot waits for the site forever", "main/net/orb_net.c",
+     "if (orb_studio_reset_telling() && esp_timer_get_time() < s_reset_deadline_us &&",
+     "if (orb_studio_reset_telling() &&"),
     ("bench2: reach flips hammer the site", CORE,
      "    if (last_us && last_us + ORB_STUDIO_REACH_GAP_US > at) at = last_us + ORB_STUDIO_REACH_GAP_US;\n", "\n"),
     ("bench2: a reach flip moves the daily check-in", G, "    s_checkin_at = daily;\n}", "    (void)daily;\n}"),

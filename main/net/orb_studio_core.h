@@ -73,6 +73,7 @@ enum { ORB_STUDIO_OFF = 0, ORB_STUDIO_OPENING, ORB_STUDIO_POLLING };
 enum {
     ORB_STUDIO_END_NONE = 0, ORB_STUDIO_END_IDLE, ORB_STUDIO_END_MENU, ORB_STUDIO_END_SITE,
     ORB_STUDIO_END_UNLINKED, ORB_STUDIO_END_NETWORK, ORB_STUDIO_END_REFUSED,
+    ORB_STUDIO_END_DONE,        /* v1.9.16c F4: a work session (a wake's, a check-in's) whose work is done */
 };
 
 typedef struct {
@@ -80,6 +81,7 @@ typedef struct {
     int     why;                /* ORB_STUDIO_END_*, the last end                          */
     bool    ask;                /* the open asks for updates whatever was declined (§3.1)  */
     bool    updating;           /* an update runs: the idle timer is paused                */
+    bool    once;               /* F4: a work session; it ends at the first poll with nothing waiting */
     int     fails;              /* transport failures in a row                             */
     int64_t idle_from_us;       /* the idle timer's start (moved on by a pause)            */
     int64_t paused_us;          /* when the pause began                                    */
@@ -92,6 +94,13 @@ void orb_studio_sm_init(orb_studio_sm_t *sm);
 /** Studio Mode on: OPENING, the open due now, the idle timer from now. False when a
  *  session already runs (an ask then still raises the next open's ask: no-op here). */
 bool orb_studio_sm_start(orb_studio_sm_t *sm, bool ask, int64_t now_us);
+/** v1.9.16c F4 (contract 4): mark the session just started as a work session (a wake's or a
+ *  check-in's "work waits"): it ends, ORB_STUDIO_END_DONE, at the first poll the site answers with
+ *  nothing waiting (orb_studio_sm_idle_done). False, nothing marked, when no session is opening. */
+bool orb_studio_sm_once(orb_studio_sm_t *sm);
+/** A poll was answered with nothing waiting (204): a work session ends here, DONE. True when it
+ *  did; an owner's session (not once), or one mid-update, goes on. */
+bool orb_studio_sm_idle_done(orb_studio_sm_t *sm);
 /** Studio Mode off, for `why`. */
 void orb_studio_sm_stop(orb_studio_sm_t *sm, int why);
 /** The session answer came: POLLING, the first poll one interval on. */
@@ -688,6 +697,17 @@ int64_t orb_studio_core_checkin_next(int64_t now_us, uint32_t rnd);
 #define ORB_STUDIO_REACH_SETTLE_US (3LL * 1000000)
 #define ORB_STUDIO_REACH_GAP_US    (60LL * 1000000)
 int64_t orb_studio_core_reach_checkin_at(int64_t now_us, int64_t last_us, bool pending, int64_t pending_at);
+/** v1.9.16c F3 (cross-stream contract 1, bench C3): a check-in the site answered 429 (or 503) is
+ *  never dropped. The site allows one check-in per orb per 60 s (429, Retry-After = seconds left)
+ *  and 48 a day. The wait before the next try, in ms: max(Retry-After, the backoff step), the step
+ *  starting at ORB_STUDIO_CI_BUSY_MIN_MS and doubling to at most ORB_STUDIO_CI_BUSY_MAX_MS. *step_ms
+ *  is the caller's state (0 = none yet) and moves on by one doubling; a check-in the site answers
+ *  sets it back to 0. A Retry-After past ORB_STUDIO_CI_RA_MAX_S (garbage, or a day's cap) is held
+ *  to that bound, so one bad header never parks the orb for longer than a day. */
+#define ORB_STUDIO_CI_BUSY_MIN_MS 60000u
+#define ORB_STUDIO_CI_BUSY_MAX_MS 1800000u
+#define ORB_STUDIO_CI_RA_MAX_S    86400u
+uint32_t orb_studio_core_checkin_busy_ms(uint32_t retry_after_s, uint32_t *step_ms);
 
 /** The prompt's body (§9.5), ASCII, at most cap - 1: "weather v1.9.1, pomodoro v1.9.2.
  *  firmware v1.9.1 needs the cable (/setup). push: update now  turn: not now". */

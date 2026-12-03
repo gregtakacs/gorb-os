@@ -2995,9 +2995,20 @@ static esp_err_t h_status(httpd_req_t *req)
      * the driver per request is cheap and is always the current value, which is
      * what makes the number usable for placement decisions. */
     int rssi = s_rssi;
+    /* v1.9.16c F13 (bench C8): neither page could name the network the orb is on. "ssid" is the
+     * network of the association that holds the lease, from the same driver read as rssi, JSON
+     * escaped the Wi-Fi try's way (orb_wtry_esc: `"` and `\` escaped, control bytes dropped);
+     * "" while there is none (joining, the hotspot, down). Both frames carry it. */
+    char ssid_js[2 * NET_SSID_MAX + 1] = "";
     if (s_sta_up) {
         wifi_ap_record_t cur;
-        if (esp_wifi_sta_get_ap_info(&cur) == ESP_OK) rssi = (int)cur.rssi;
+        if (esp_wifi_sta_get_ap_info(&cur) == ESP_OK) {
+            rssi = (int)cur.rssi;
+            char raw[NET_SSID_MAX + 1];
+            memcpy(raw, cur.ssid, NET_SSID_MAX);
+            raw[NET_SSID_MAX] = '\0';
+            if (orb_wtry_esc(ssid_js, sizeof ssid_js, raw) == (size_t)-1) ssid_js[0] = '\0';
+        }
     }
 
     /* One reading of the clock, used for both the epoch echo and the zone
@@ -3099,7 +3110,7 @@ static esp_err_t h_status(httpd_req_t *req)
         const int sn = snprintf(json, sizeof(json),
             /* host: the .local name mDNS answers to ("" while the responder is down or
              * built out), so the setup page can show it beside the new ip after a join. */
-            "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\","
+            "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"ssid\":\"%s\",\"fw\":\"%s\","
             "\"idf\":\"%s\",\"art_ready\":%s,\"art_bytes\":%u,\"slot\":\"%s\",\"img\":\"%s\","
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -3118,7 +3129,7 @@ static esp_err_t h_status(httpd_req_t *req)
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
-            s_ip, orb_mdns_hostname(), mac_str, rssi, app->version, app->idf_ver,
+            s_ip, orb_mdns_hostname(), mac_str, rssi, ssid_js, app->version, app->idf_ver,
             art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
             (slot ? slot->label : "?"), img_str,
             s_time_synced ? "true" : "false", (long long)now,
@@ -3302,7 +3313,7 @@ static esp_err_t h_status(httpd_req_t *req)
     uint32_t pace_asks = 0, pace_runs = 0, pace_floor = 0;
     orb_sched_pace(&pace_asks, &pace_runs, &pace_floor);
     const int n = snprintf(json, sizeof(json),
-        "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
+        "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"ssid\":\"%s\",\"fw\":\"%s\",\"idf\":\"%s\","
         "\"heap_internal\":%u,\"heap_internal_largest\":%u,\"heap_psram\":%u,"
         /* F4: seconds since power-on, so a hub can tell a young boot from an old one
          * without reading a boot log. */
@@ -3412,7 +3423,7 @@ static esp_err_t h_status(httpd_req_t *req)
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
         s_provisioning ? "provisioning" : "down",
-        s_ip, orb_mdns_hostname(), mac_str, rssi, app->version, app->idf_ver,
+        s_ip, orb_mdns_hostname(), mac_str, rssi, ssid_js, app->version, app->idf_ver,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -7123,9 +7134,22 @@ static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t ou
  * reboot happens there and then, because a card that was confirmed must not be left
  * wondering.  Nothing here touches a partition: the only eraser is the boot-top
  * apply, which is the same one the serial verb defers to. */
+/* v1.9.16c F14 (cross-stream contract 2): a linked, online orb tells the site before the reboot
+ * (orb_studio_reset_tell: POST /api/orb/v1/reset, 3 s at most). The reboot still waits the card's
+ * 2 s, then on for the tell while it runs, but never past NET_RESET_TELL_MS from the confirmation:
+ * the site is told on a best-effort basis and the reset is never held longer than that. */
+#define NET_RESET_CARD_MS 2000
+#define NET_RESET_TELL_MS 3000
+#define NET_RESET_POLL_MS 100
+static int64_t s_reset_deadline_us;
+static esp_timer_handle_t s_reset_timer;
+
 static void factory_restart_cb(void *arg)
 {
     (void)arg;
+    if (orb_studio_reset_telling() && esp_timer_get_time() < s_reset_deadline_us &&
+        esp_timer_start_once(s_reset_timer, NET_RESET_POLL_MS * 1000) == ESP_OK)
+        return;                                      /* the site's answer is still on its way */
     orb_restart_note("factory reset (knob)");
     esp_restart();
 }
@@ -7136,8 +7160,10 @@ static void net_reset_confirmed(void)
     ESP_LOGW(TAG, "factory: confirmed on the knob — erasing at the next boot");
     ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
     orb_svc_note_clean_reboot();
+    s_reset_deadline_us = esp_timer_get_time() + NET_RESET_TELL_MS * 1000LL;
+    if (orb_studio_reset_tell())
+        ESP_LOGI(TAG, "factory: telling Orb Studio first (%d s at most)", NET_RESET_TELL_MS / 1000);
 
-    static esp_timer_handle_t s_reset_timer;
     if (!s_reset_timer) {
         const esp_timer_create_args_t ta = { .callback = factory_restart_cb };
         if (esp_timer_create(&ta, &s_reset_timer) != ESP_OK) {
@@ -7146,7 +7172,7 @@ static void net_reset_confirmed(void)
             esp_restart();
         }
     }
-    if (esp_timer_start_once(s_reset_timer, 2000 * 1000) != ESP_OK) {
+    if (esp_timer_start_once(s_reset_timer, NET_RESET_CARD_MS * 1000) != ESP_OK) {
         ESP_LOGE(TAG, "factory: reboot not scheduled — erasing at once");
         orb_restart_note("factory reset (knob), timer not armed");
         esp_restart();

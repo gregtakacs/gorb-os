@@ -1626,6 +1626,35 @@ function settingsViewShown(on) {
   frame.addEventListener("load", () => { $("#mn-settings-veil").hidden = true; });
 })();
 
+// One scroll bar, the orb page's own (v1.9.17, bench 16c M8, greg asked twice): the frame was at
+// least 70% of the window tall and Orb Manager's page scrolled around it, so a long orb page wore
+// two bars, the frame's and the window's. The frame now takes exactly the window's height left
+// under the view's header, tabs and bars, so Orb Manager's page has nothing to scroll and the orb
+// page scrolls inside its frame alone (its sticky tabs and its own question box stay in view).
+// Measured, not guessed: what sits above the frame and below it (the card's and the view's
+// padding) is read off the layout each time, so a pairing bar that comes or goes, a name that
+// wraps or a resized window all fit again. Below SETTINGS_FIT_MIN the frame stops shrinking and
+// the window scrolls as well: a frame too short to read is worse than a second bar.
+const SETTINGS_FIT_MIN = 280;
+function settingsFit() {
+  const frame = $("#mn-settings-frame");
+  if (!frame || frame.offsetParent === null) return;      // the face (or the view) is not shown
+  const doc = document.documentElement;
+  const fr = frame.getBoundingClientRect(), b = document.body.getBoundingClientRect();
+  const above = fr.top - b.top, below = b.bottom - fr.bottom;
+  const h = Math.max(SETTINGS_FIT_MIN, Math.floor(doc.clientHeight - above - below));
+  if (Math.abs(h - fr.height) >= 1) frame.style.height = h + "px";
+}
+(function settingsFitWatch() {
+  let queued = 0;
+  const soon = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; settingsFit(); }); };
+  window.addEventListener("resize", soon);
+  const frame = $("#mn-settings-frame");
+  if (frame) frame.addEventListener("load", soon);
+  // the page around the frame changing height (a bar shown, a line wrapping, the face shown)
+  if (typeof ResizeObserver === "function") new ResizeObserver(soon).observe(document.body);
+})();
+
 // Orb Manager's look reaches the orb's page while it is open: the page has no switch of its own
 // inside Orb Manager (owner 2026-11-30), so a flip of the hub's switch is sent to the one window
 // this page framed, on the origin it opened.

@@ -157,10 +157,12 @@ body.editing{overflow:hidden}
 #mn-theme-editor .edveil::before{content:"";width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--focus);animation:edspin .9s linear infinite}
 @keyframes edspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){#mn-theme-editor .edveil::before{animation:none}}
-/* The Orb settings face: the orb's own page fills its card, at least most of a window tall,
-   and the editor's veil (the same spinner) stands over it until the frame's load. */
+/* The Orb settings face: the orb's own page fills its card to the window's foot (tabs.js
+   settingsFit sets the height it measures; 70vh is only the first paint's), so the orb page's own
+   scroll bar is the only one (bench 16c M8). The editor's veil (the same spinner) stands over it
+   until the frame's load. */
 #mn-settingscard{position:relative}
-#mn-settings-frame{display:block;width:100%;min-height:70vh;border:0;border-radius:var(--r);background:var(--bg)}
+#mn-settings-frame{display:block;width:100%;height:70vh;border:0;border-radius:var(--r);background:var(--bg)}
 #mn-settings-veil{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;background:var(--bg);color:var(--mut);font-size:13px;text-align:center;padding:20px;border-radius:var(--r)}
 #mn-settings-veil[hidden]{display:none}
 #mn-settings-veil::before{content:"";width:34px;height:34px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--focus);animation:edspin .9s linear infinite}

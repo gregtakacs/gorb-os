@@ -1009,9 +1009,14 @@ void input_router_menu_exit(void)
      * came from has since uninstalled — the exit is the plain C8 home. */
     orb_carousel_cancel();
     disarm_all();
+    set_screen(input_router_shell_back(), true);
+}
+
+const orb_app_t *input_router_shell_back(void)
+{
     const orb_app_t *back = s_before_shell[0] ? orb_app_find_slug(s_before_shell) : NULL;
     if (!back) back = first_app();       /* §61: an app, never the Settings landing */
-    set_screen(back ? back : orb_app_home(), true);
+    return back ? back : orb_app_home();
 }
 
 const orb_app_t *input_router_current(void)
@@ -1033,6 +1038,13 @@ void input_router_request(const orb_app_t *app)
     const orb_app_t *was = (const orb_app_t *)s_requested;
     if (was && was != app) watch_end(was, ORB_STUDIO_ROUTE_OVERTAKEN);   /* point F: one slot */
     s_requested = app;
+}
+
+void input_router_unrequest(const orb_app_t *app)
+{
+    /* One pointer compare-and-clear; the poll reads and clears the same word on the LVGL
+     * task, and either order leaves at most the one switch the poll had already taken. */
+    if (app && s_requested == app) s_requested = NULL;
 }
 
 void input_router_watch(const orb_app_t *app)

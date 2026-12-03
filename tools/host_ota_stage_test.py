@@ -187,14 +187,16 @@ def stager_shape_checks():
         "site_pair_ok demands the version half is present and not empty")
 
     # the knob lives behind the policy, not behind a caller
-    ask = src.find("orb_confirm_ask(")
-    say(0 < gate < ask, "the only orb_confirm_ask call sits inside the gate")
+    # F5: the OTA's ask is the keep ask (a yes leaves the glass on home for the park)
+    ask = src.find("orb_confirm_ask_keep(")
+    say(0 < gate < ask and src.count("orb_confirm_ask(") == 0 and src.count("orb_confirm_ask_keep(") == 1,
+        "the only orb_confirm_ask call sits inside the gate")
     say(src.find("orb_ota_policy_decide") < ask,
         "the gate asks only where orb_ota_policy_decide says ASK_KNOB")
     # the decide() call is real, and the switch that routes its answer is glued
     # to it: a rename or a detached ask must not pass.
     dec = re.search(r"switch\s*\(\s*orb_ota_policy_decide\s*\(", src)
-    say(bool(dec) and dec.start() < src.find("orb_confirm_ask("),
+    say(bool(dec) and dec.start() < src.find("orb_confirm_ask_keep("),
         "the gate switches on the live orb_ota_policy_decide() call BEFORE the knob")
 
     # one stage: the struct is a single static, the flag moved in with the ladder
@@ -383,7 +385,7 @@ int  mbedtls_sha256(const unsigned char *in, size_t n, unsigned char out[32], in
 int orb_auth_glass_busy_json(const char *target, char *out, size_t cap);
 """,
     "orb_boot_words.h": r"""#pragma once
-typedef enum { ORB_BOOT_UPLOAD_UPDATING = 1 } orb_boot_word_id_t;
+typedef enum { ORB_BOOT_UPLOAD_UPDATING = 1, ORB_BOOT_UPLOAD_FAILED } orb_boot_word_id_t;
 const char *orb_boot_word(orb_boot_word_id_t id);
 """,
     "orb_confirm.h": r"""#pragma once
@@ -393,6 +395,7 @@ const char *orb_boot_word(orb_boot_word_id_t id);
 #include <stdbool.h>
 typedef enum { ORB_CONFIRM_YES = 1, ORB_CONFIRM_NO, ORB_CONFIRM_TIMEOUT, ORB_CONFIRM_BUSY } orb_confirm_t;
 orb_confirm_t orb_confirm_ask(const char *title, const char *body, uint32_t wait_ms);
+orb_confirm_t orb_confirm_ask_keep(const char *title, const char *body, uint32_t wait_ms, bool *took);
 bool orb_confirm_would_busy(void);
 """,
     "orb_restart.h": r"""#pragma once
@@ -424,6 +427,8 @@ void orb_sigstore_downlog(const char *kind, const char *from, const char *to);
 bool orb_theme_upload_park(uint32_t total, const char *stage);
 void orb_theme_upload_progress(uint32_t done, uint32_t total);
 void orb_theme_upload_unpark(void);
+bool orb_theme_upload_park_after_card(uint32_t total, const char *stage, bool took);
+void orb_theme_upload_unpark_after(const char *stage, uint32_t hold_ms);
 """,
     "orb_tls_mem.h": r"""#pragma once
 void orb_tls_mem_psram_begin(void);
@@ -709,15 +714,26 @@ void orb_sig_fw_check(orb_sig_read_fn rd, void *ctx, size_t file_len,
 const char *orb_sig_result_name(orb_sig_result_t r) { return r == ORB_SIG_OK ? "ok" : "untrusted"; }
 
 int orb_auth_glass_busy_json(const char *t, char *out, size_t cap) { (void)t; return snprintf(out, cap, "{\"error\":\"confirm_busy\"}"); }
-const char *orb_boot_word(orb_boot_word_id_t id) { (void)id; return "updating"; }
+const char *orb_boot_word(orb_boot_word_id_t id) { return id == ORB_BOOT_UPLOAD_FAILED ? "Update failed" : "updating"; }
 int g_ask_lent;   /* the knob asked while the ring was lent: its card could not be drawn */
 orb_confirm_t orb_confirm_ask(const char *t, const char *b, uint32_t w) { (void)t; (void)b; (void)w; g_asks++; if (g_lent) g_ask_lent++; return g_knob; }
+/* F5: the OTA's ask keeps the glass on a yes; the card "took" the glass off the clock. */
+int g_kept_park_took, g_fail_frames, g_staged_holds;
+char g_last_hold_word[48];
+orb_confirm_t orb_confirm_ask_keep(const char *t, const char *b, uint32_t w, bool *took) { if (took) *took = g_knob == ORB_CONFIRM_YES; return orb_confirm_ask(t, b, w); }
 void orb_restart_ota_stage(const char *s, uint32_t d, uint32_t t) { (void)s; (void)d; (void)t; }
 void orb_restart_ota_mark(const char *s) { snprintf(g_mark, sizeof g_mark, "%s", s); }
 void orb_sigstore_downlog(const char *k, const char *f, const char *t) { (void)k; (void)f; (void)t; }
 bool orb_theme_upload_park(uint32_t t, const char *s) { (void)t; (void)s; g_parked++; if (g_lent) g_ring_parked_when_lent++; return true; }
 void orb_theme_upload_progress(uint32_t d, uint32_t t) { (void)d; (void)t; }
 void orb_theme_upload_unpark(void) { g_parked--; }
+bool orb_theme_upload_park_after_card(uint32_t t, const char *s, bool took) { if (took) g_kept_park_took++; return orb_theme_upload_park(t, s); }
+void orb_theme_upload_unpark_after(const char *s, uint32_t ms)
+{
+    (void)ms; g_parked--;
+    if (s) { g_fail_frames++; snprintf(g_last_hold_word, sizeof g_last_hold_word, "%s", s); }
+    else g_staged_holds++;
+}
 void orb_tls_mem_psram_begin(void) {}
 void orb_tls_mem_psram_end(void) {}
 """
@@ -745,6 +761,8 @@ extern esp_app_desc_t g_desc;
 extern size_t g_ring_lend, g_wr_max, g_wr_calls;
 extern int g_lent, g_lends, g_ring_parked_when_lent, g_wr_off_grid, g_mon, g_mon_busy, g_ask_lent, g_ring_nested;
 extern int g_ota1;
+extern int g_kept_park_took, g_fail_frames, g_staged_holds;
+extern char g_last_hold_word[48];
 extern char g_ota1_line[400];
 
 /* "LINE": the formatter alone, on fixed numbers, whole and cut. */
@@ -840,6 +858,7 @@ int main(void)
         g_ring_lend = 18640; g_mon_busy = 0; g_ring_nested = 0;
         g_lends = 0; g_ring_parked_when_lent = 0; g_ask_lent = 0; g_wr_max = 0; g_wr_calls = 0; g_wr_off_grid = 0;
         g_ota1 = 0; g_ota1_line[0] = '\0';
+        g_kept_park_took = 0; g_fail_frames = 0; g_staged_holds = 0; g_last_hold_word[0] = '\0';
         for (char *t = strtok(opts, ","); t; t = strtok(NULL, ",")) {
             if (!strncmp(t, "cut=", 4)) cut = atol(t + 4);
             else if (!strcmp(t, "ring=0")) g_ring_lend = 0;
@@ -894,11 +913,12 @@ int main(void)
         unsigned char d[32]; char hx[65];
         mbedtls_sha256(g_slot, clen, d, 0);
         hex32(d, hx);
-        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%d\t%d\t%d\t%s\t%s\n",
+        printf("RES\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%02x\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%u\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%s\n",
                be, fe, stb, jsb, whyb, hx,
                g_boot_set, (int)orb_ota_stage_busy(), g_slot[0], g_open_handles, g_asks, g_parked,
                g_ota1, g_lent, g_lends, g_ring_parked_when_lent, (unsigned)g_wr_max, g_wr_off_grid, g_mon,
-               g_ask_lent, g_ota1_line[0] ? g_ota1_line : "-", g_mark[0] ? g_mark : "-");
+               g_ask_lent, g_ota1_line[0] ? g_ota1_line : "-", g_mark[0] ? g_mark : "-",
+               g_kept_park_took, g_fail_frames, g_staged_holds, g_last_hold_word[0] ? g_last_hold_word : "-");
     }
     return 0;
 }
@@ -961,14 +981,16 @@ def run_stage_cases(exe, lines):
                              mark=f[5], frozen=int(f[6]), busy=f[7] == "1", slot="", body="",
                              ota1_line=""))
             continue
-        if f[0] != "RES" or len(f) != 23:
+        if f[0] != "RES" or len(f) != 27:
             rows.append(None)
             continue
         rows.append(dict(begin=int(f[1]), finish=int(f[2]), status=f[3], body=f[4], why=f[5], slot=f[6],
                          boot=f[7] == "1", busy=f[8] == "1", head=f[9], handles=int(f[10]),
                          asks=int(f[11]), parked=int(f[12]), ota1=int(f[13]), lent=int(f[14]),
                          lends=int(f[15]), park_lent=int(f[16]), wr_max=int(f[17]), off_grid=int(f[18]),
-                         mon=int(f[19]), ask_lent=int(f[20]), ota1_line=f[21], mark=f[22]))
+                         mon=int(f[19]), ask_lent=int(f[20]), ota1_line=f[21], mark=f[22],
+                         kept_took=int(f[23]), fail_frames=int(f[24]), staged_holds=int(f[25]),
+                         hold_word=f[26]))
     while len(rows) < len(lines):
         rows.append(None)
     if r.returncode:
@@ -1159,6 +1181,43 @@ def drive_checks(stager_src=None, quiet=False):
                 and row["mon"] == 0 and row["wr_max"] <= 256 and row["off_grid"] == 0
             say(ok, name + ("" if ok or quiet else "  (got %r)" % (row and {k: row[k] for k in
                                                                               ("status", "ota1", "lends", "lent", "mon", "wr_max", "ota1_line")})))
+
+        # F5 (v1.9.16c bench): the glass during an update. A knob yes parks through the kept
+        # card (its unpark goes back where the card stood, not to the menu it is drawn on);
+        # every failure after the park ends on the one failure line before the dial comes
+        # back; a staged LAN image keeps its full bar up for the reboot; a staged site image
+        # gives the glass straight back (its restart notice is a card that needs it).
+        glass = [
+            ("F5: a LAN image the knob allows parks after the kept card, which had the glass",
+             "lan push %s 1000 - - v1.0.0 knob=yes" % op,
+             lambda r: r["status"] == "200 OK" and r["kept_took"] == 1 and r["staged_holds"] == 1
+             and r["fail_frames"] == 0),
+            ("F5: a staged LAN image holds its full bar for the reboot, no failure line",
+             "lan push %s 4097 - - v1.0.0 -" % gp,
+             lambda r: r["status"] == "200 OK" and r["staged_holds"] == 1 and r["fail_frames"] == 0
+             and r["kept_took"] == 0),
+            ("F5: a staged site image gives the glass straight back: no hold, no failure line",
+             "site push %s 4097 v1.1.0 %s v1.0.0 -" % (gp, gsha),
+             lambda r: r["status"] == "200 OK" and r["staged_holds"] == 0 and r["fail_frames"] == 0),
+            ("F5: a body cut mid-write says the update failed on the glass, then the dial",
+             "lan push %s 1000 - - v1.0.0 cut=9000" % gp,
+             lambda r: r["fail_frames"] == 1 and r["hold_word"] == "Update failed" and r["staged_holds"] == 0),
+            ("F5: a signature refusal after the writes says the update failed",
+             "lan push %s 7 - - v1.0.0 -" % up,
+             lambda r: r["status"] == "403 Forbidden" and r["fail_frames"] == 1
+             and r["hold_word"] == "Update failed"),
+            ("F5: a site hash mismatch says the update failed",
+             "site push %s 1000 v1.1.0 %s v1.0.0 -" % (gp, "0" * 64),
+             lambda r: r["status"] == "400 Bad Request" and r["fail_frames"] == 1),
+            ("F5: a refusal before the park (the knob said no) paints nothing on the glass",
+             "lan push %s 1000 - - v1.0.0 knob=no" % op,
+             lambda r: r["fail_frames"] == 0 and r["staged_holds"] == 0 and r["kept_took"] == 0),
+        ]
+        rows = run_stage_cases(exe, [c for _, c, _ in glass])
+        for (name, _, pred), row in zip(glass, rows):
+            ok = row is not None and pred(row) and row["parked"] == 0 and not row["busy"] and row["lent"] == 0
+            say(ok, name + ("" if ok or quiet else "  (got %r)" % (row and {k: row[k] for k in
+                ("status", "parked", "kept_took", "fail_frames", "staged_holds", "hold_word")})))
 
         rows = run_stage_cases(exe, [c for _, c, _ in neg])
         for (name, _, pred), row in zip(neg, rows):

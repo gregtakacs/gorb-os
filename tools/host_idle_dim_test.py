@@ -884,6 +884,22 @@ def lint_preview_writes():
     return picks == 2 and "s_relevel = true" in pv and "s_last_ms = now_ms()" in pv and "settings_persist" not in pv
 
 
+def lint_touch_before_clock(text=None):
+    """F11 (v1.9.16c bench): the dim decision reads the last touch, THEN a fresh clock.
+
+    The tick's `now` is read at its top and the relevel can wait out a render pass; a
+    setter on the menu worker stamped s_last_ms in that window, last ran ahead of now, the
+    unsigned elapsed wrapped, and saving DISPLAY > Brightness dimmed the glass to 20% for one
+    tick (00:30:08.601) before the next tick put it back (.624)."""
+    text = open(SRC).read() if text is None else text
+    task = text[text.index("static void idle_task(void *arg)"):]
+    task = task[:re.search(r"^\}", task, re.M).end()]
+    calls = re.findall(r"idle_dim_app_decide\((\w+), (\w+),", task)
+    order = re.search(r"const uint32_t last = s_last_ms;\s*const uint32_t at = now_ms\(\);\s*"
+                      r"const bool want = idle_dim_app_decide\(at, last,", task)
+    return calls == [("at", "last")] and order is not None
+
+
 def main():
     if "--mutations" in sys.argv:
         for mut in PREVIEW_MUTATIONS:
@@ -1005,6 +1021,14 @@ def main():
                               "level in force once it ends (8 cases)")
         ok(lint_preview_writes(), "both of idle_task's panel writes pick the level through the "
                                   "preview, and a preview counts as a touch and saves nothing")
+        ok(lint_touch_before_clock(),
+           "idle_task reads the last touch before a fresh clock, so a touch stamped during the "
+           "tick never reads as a wrapped 49-day idle (F11: the save's 20% blink)")
+        src_now = open(SRC).read()
+        ok(not lint_touch_before_clock(src_now.replace(
+               "const bool want = idle_dim_app_decide(at, last,",
+               "const bool want = idle_dim_app_decide(now, s_last_ms,")),
+           "mutant: the pre-F11 decide on the tick's stale now is caught")
         ok(lint_task_commits(),
            "idle_task commits the dimmed state only through "
            "idle_dim_level_apply_decide, and only after apply_level answers")

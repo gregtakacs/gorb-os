@@ -37,9 +37,10 @@ static const struct {
     [ORB_BOOT_STORING]          = { "storing",        "storing" },
     [ORB_BOOT_STORE_FAILED]     = { "store-failed",   "store failed" },
     [ORB_BOOT_UPLOAD_COPYING]   = { "upload.copying",  "copying" },
-    [ORB_BOOT_UPLOAD_UPDATING]  = { "upload.updating", "updating" },
+    [ORB_BOOT_UPLOAD_UPDATING]  = { "upload.updating", "Updating the firmware" },
     [ORB_BOOT_UPLOAD_REBOOTING] = { "upload.rebooting", "rebooting" },
     [ORB_BOOT_UPLOAD_REMOVING]  = { "upload.removing", "removing" },
+    [ORB_BOOT_UPLOAD_FAILED]    = { "upload.failed",   "Update failed" },
     /* clang-format on */
 };
 

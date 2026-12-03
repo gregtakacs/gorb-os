@@ -22,7 +22,8 @@ extern "C" {
 
 /* One id per orb.boot.* key. The upload family (the stages orb_theme.c parks
  * the glass on) shares the slug family orb.boot.upload.<stage>; the last two
- * names bracket that range for callers and tests that walk it. */
+ * names bracket that range for callers and tests that walk it. UPLOAD_FAILED
+ * (F5) is the one line a firmware update that did not stage leaves on the glass. */
 typedef enum {
     ORB_BOOT_STARTING,
     ORB_BOOT_MAPPING,
@@ -35,8 +36,9 @@ typedef enum {
     ORB_BOOT_UPLOAD_UPDATING,
     ORB_BOOT_UPLOAD_REBOOTING,
     ORB_BOOT_UPLOAD_REMOVING,
+    ORB_BOOT_UPLOAD_FAILED,
     ORB_BOOT_UPLOAD_STAGE_FIRST = ORB_BOOT_UPLOAD_COPYING,
-    ORB_BOOT_UPLOAD_STAGE_LAST = ORB_BOOT_UPLOAD_REMOVING
+    ORB_BOOT_UPLOAD_STAGE_LAST = ORB_BOOT_UPLOAD_FAILED
 } orb_boot_word_id_t;
 
 /* The stage line's budget: the overlay's s_last_stage is 48 bytes, so a stage

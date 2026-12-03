@@ -275,8 +275,21 @@ def run(tmp_root):
     # The format and the argument span lines, so check by counting occurrences.
     if src.count("(unsigned)src->max_entries") < 2:
         bad.append("FAIL  text-lint: %%u printf of max_entries lacks (unsigned) cast")
+    # F10 (v1.9.16c bench): a name the prefix hides is logged ONCE per listing, as a count
+    # and the first name, after the loop. A line per file per listing filled the log after
+    # every theme upload ("hides \"flights-...\" ... lacks the clock-prefix" x5).
+    wm = re.search(r"int orb_files_walk\(.*?\n\}\n", src, re.S)
+    walk = wm.group(0) if wm else ""
+    loop = walk[walk.find("while ((de = readdir(d)) != NULL)"):walk.find("closedir(d);")]
+    tail = walk[walk.find("closedir(d);"):]
+    if not walk or not loop:
+        bad.append("FAIL  text-lint: orb_files_walk or its readdir loop could not be found")
+    elif re.search(r"ESP_LOG\w\(TAG, \"%s: hides", loop):
+        bad.append("FAIL  text-lint: the walk logs a hidden name per file inside the loop (F10)")
+    elif not re.search(r"if \(hidden\) ESP_LOGI\(TAG, \"%s: hides %d file\(s\)", tail):
+        bad.append("FAIL  text-lint: the walk's one summary line for hidden names is missing (F10)")
 
-    return (1 if bad else 0), out
+    return (1 if bad else 0), out + "\n".join(bad)
 
 
 def main():

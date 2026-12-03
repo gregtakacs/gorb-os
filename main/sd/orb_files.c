@@ -212,6 +212,9 @@ int orb_files_walk(const orb_file_src_t *src, orb_file_each_fn cb, void *arg,
     int kept = 0;
     int seen = 0;
     int counted = 0;
+    int hidden = 0;                       /* named the extension, lacked the prefix */
+    char hid_first[48];                   /* the first of them, cut to fit: a log line */
+    hid_first[0] = '\0';
     if (counted_p) *counted_p = 0;
 
     DIR *d = opendir(src->dir);
@@ -246,14 +249,15 @@ int orb_files_walk(const orb_file_src_t *src, orb_file_each_fn cb, void *arg,
         if (!orb_sd_name_ok(rec.name)) continue;
         counted++;
         if (plen && strncmp(rec.name, src->name_prefix, plen) != 0) {
-            /* Counted, not opened, and now NAMED. A file copied into this app's own
+            /* Counted, not opened, and NAMED. A file copied into this app's own
              * directory under another app's prefix used to vanish with only "0 of N
              * entries listed" as its obituary, and an owner who put two files on the
              * card watched the page swear the card was empty. The skip is still right
-             * — this walk's rows belong to one app — but the log says which files and
-             * why, so the silence is at least diagnosable. */
-            ESP_LOGI(TAG, "%s: hides \"%s\" — the name lacks the %sprefix",
-                     src->dir, de->d_name, src->name_prefix);
+             * (this walk's rows belong to one app), and the log still says why, but
+             * once per listing (v1.9.16c bench F10: a line per file per listing filled
+             * the log after every theme upload): the count and the first name, after
+             * the loop. */
+            if (!hidden++) strlcpy(hid_first, de->d_name, sizeof hid_first);
             continue;
         }
         if (kept >= (unsigned)src->max_entries) continue;
@@ -284,6 +288,8 @@ int orb_files_walk(const orb_file_src_t *src, orb_file_each_fn cb, void *arg,
     orb_sd_unlock();
 
     if (counted_p) *counted_p = counted;
+    if (hidden) ESP_LOGI(TAG, "%s: hides %d file(s) whose name lacks the %sprefix (first \"%s\")",
+                         src->dir, hidden, src->name_prefix, hid_first);
     if (seen) ESP_LOGI(TAG, "%s: kept %d of %d *%s (%d named the extension)",
                        src->dir, kept, seen, src->ext, counted);
     return kept;

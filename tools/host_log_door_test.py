@@ -327,6 +327,30 @@ int main(void)
     printf("FAIL 7 small-cap (no orb_sigstore_downlog_text in this tree)\n");
     fails++;
 #endif
+    /* 8: F9 (v1.9.16c bench): a same-release rebuild the knob allowed is named as one, live,
+     * at the boot print and on the door; a real downgrade and an unplaceable stamp keep theirs. */
+    reset_nvs();
+    g_now_us = 30LL * 1000000;
+    orb_sigstore_downlog("firmware", "v1.9.16+11cfd01", "v1.9.16+c7e2df0");
+    char live8[2048];
+    orb_log_tail(live8, sizeof live8);
+    g_now_us = 31LL * 1000000;
+    orb_sigstore_downlog("firmware", "v1.9.16+c7e2df0", "v1.9.15+0a1b2c3");
+    g_now_us = 32LL * 1000000;
+    orb_sigstore_downlog("firmware", "v1.9.16+c7e2df0", "nightly");
+    door();
+    flood(4096);
+    orb_sigstore_print_downlog();
+    char tail8[2048];
+    orb_log_tail(tail8, sizeof tail8);
+    check("8 same-release-words",
+          strstr(live8, "sigstore: same-release rebuild allowed: firmware v1.9.16+11cfd01 -> v1.9.16+c7e2df0") &&
+          !strstr(live8, "downgrade allowed: firmware v1.9.16+11cfd01") &&
+          strstr(g_body, "# unprovable install #1 (up +32s): firmware v1.9.16+c7e2df0 -> nightly\n") &&
+          strstr(g_body, "# downgrade #2 (up +31s): firmware v1.9.16+c7e2df0 -> v1.9.15+0a1b2c3\n") &&
+          strstr(g_body, "# same-release rebuild #3 (up +30s): firmware v1.9.16+11cfd01 -> v1.9.16+c7e2df0\n") &&
+          strstr(tail8, "sigstore: same-release rebuild #3 (up +30s): firmware v1.9.16+11cfd01 -> v1.9.16+c7e2df0\n"));
+
     printf("DONE fails=%d\n", fails);
     return fails ? 1 : 0;
 }
@@ -380,7 +404,8 @@ def build_run(root, work, sig_text, net_text, tag):
            "-Wno-unused-parameter", "-DCONFIG_ORB_USB_MTP=0"] + (["-DHAVE_DOWNLOG_TEXT"] if have else []) + [
            "-I", shim, "-I", os.path.join(root, "main", "util"), "-I", os.path.join(root, "main", "sign"),
            "-o", exe, os.path.join(w, "door.c"), os.path.join(w, "sig.c"),
-           os.path.join(root, "main", "util", "orb_log.c")]
+           os.path.join(root, "main", "util", "orb_log.c")] + (
+           [os.path.join(root, "main", "sign", "orb_version.c")] if '"orb_version.h"' in sig_text else [])
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if r.returncode:
         return 99, "BUILD FAILED (%s)%s%s" % (tag, NL, r.stderr[-3000:])

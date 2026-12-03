@@ -524,7 +524,15 @@ static void idle_task(void *arg)
                                                  (uint8_t)s_user_pct), s_preview >= 0 ? "preview" : "level set"))
                 s_relevel = true;           /* refused: the next tick tries again */
         }
-        const bool want = idle_dim_app_decide(now, s_last_ms,
+        /* F11 (v1.9.16c bench, 00:30:08): the last touch first, then a fresh clock. `now` was
+         * read at the top of the tick, and the relevel above can wait out a render pass; a
+         * setter on the menu worker (a saved brightness, a preview's end) stamps s_last_ms
+         * in that window, so last ran AHEAD of now, the unsigned elapsed wrapped to ~49
+         * days, and the save dimmed the glass to 20% for one tick before the next put it
+         * back. Read in this order, the clock is never behind the touch it is measured from. */
+        const uint32_t last = s_last_ms;
+        const uint32_t at = now_ms();
+        const bool want = idle_dim_app_decide(at, last,
                                               s_timeout_ms, s_enabled,
                                               s_app_hold, s_app_until_ms);
         if (want != s_dimmed) {

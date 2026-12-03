@@ -18,6 +18,7 @@
 #include "orb_boot_words.h"
 #include "orb_sd.h"
 #include "orb_sdw_core.h"
+#include "orb_restart.h"      /* F9: what the blank nvs follows */
 
 static const char *TAG = "sdw";
 
@@ -68,7 +69,17 @@ void orb_sdw_note_boot_flash(void)
     for (size_t off = 0; blank && p && off + ORB_SDW_NVS_PAGE <= p->size; off += ORB_SDW_NVS_PAGE)
         blank = esp_partition_read(p, off, hdr, sizeof hdr) == ESP_OK && orb_sdw_blank(hdr, sizeof hdr);
     s_fresh_chip = blank;
-    if (blank) ESP_LOGI(TAG, "first boot after a full chip erase: a clean-slate SD erase needs no press");
+    if (!blank) return;
+    /* F9 (v1.9.16c bench): a blank `nvs` is not only a chip erase. A factory reset erases it
+     * too (reset_default_nvs_reinit), and a reset boot that restarts before anything writes
+     * it (the SD card's format does, at 18 s) leaves the next boot looking at blank pages.
+     * The restart note says which one this boot follows (orb_restart_boot ran first). */
+    const char *last = orb_restart_last();
+    if (last && (strstr(last, "setup erase") || strstr(last, "factory reset")))
+        ESP_LOGI(TAG, "default nvs blank after a factory reset (not a chip erase): "
+                 "a clean-slate SD erase needs no press");
+    else
+        ESP_LOGI(TAG, "first boot after a full chip erase: a clean-slate SD erase needs no press");
 }
 
 static esp_err_t rec_store(const orb_sdw_rec_t *rec);

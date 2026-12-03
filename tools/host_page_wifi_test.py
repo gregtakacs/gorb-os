@@ -90,8 +90,20 @@ function runTimers(ms) {
 
 // ---- window shims the page script wants at load ----
 var CONFIRM_LOG = [], CONFIRM_ON = true;
-globalThis.confirm = function (m) { CONFIRM_LOG.push(String(m)); return CONFIRM_ON; };
-globalThis.alert = function (m) { CONFIRM_LOG.push("alert:" + String(m)); };
+// v1.9.17 (bench 16c F6): the page asks in its own box, never the browser's; a call of either
+// browser dialog is a crash here. The box is answered as the owner would: when it opens, its
+// question is logged and OK or Cancel is pressed, as CONFIRM_ON says.
+globalThis.confirm = function () { throw new Error("the page called the browser's confirm()"); };
+globalThis.alert = function () { throw new Error("the page called the browser's alert()"); };
+function askAnswers() {
+  var mask = BYID.get("askmask"), rm = mask.classList.remove;
+  mask.classList.remove = function () {
+    rm.apply(this, arguments);
+    if (Array.prototype.indexOf.call(arguments, "hidden") < 0) return;
+    CONFIRM_LOG.push(BYID.get("askh").textContent + "\n\n" + BYID.get("askb").textContent);
+    Promise.resolve().then(function () { BYID.get(CONFIRM_ON ? "askok" : "askno").click(); });
+  };
+}
 globalThis.requestAnimationFrame = function (fn) { return setTimeout(fn, 16); };
 globalThis.cancelAnimationFrame = function () {};
 globalThis.addEventListener = function () {};
@@ -194,6 +206,8 @@ var document = {
     return all.length ? all[0] : null;
   },
   addEventListener: function () {},
+  removeEventListener: function () {},
+  contains: function () { return true; },
 };
 globalThis.document = document;
 document.documentElement = makeEl("html", "");
@@ -270,6 +284,7 @@ function fresh(seedPairing, hosted, hash) {
     }
   }
   BYID.get("wcPass").type = "password";
+  askAnswers();
   LS.clear();
   delete globalThis.orbHosted;
   globalThis.location.hash = hash || "";

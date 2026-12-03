@@ -540,15 +540,15 @@ function ask(text, o) {
   no.hidden = !!o.tell;
   mask.setAttribute("role", o.tell ? "dialog" : "alertdialog");
   return new Promise(function (done) {
-    var back = document.activeElement;
+    var back = document.activeElement, main = document.querySelector("main");
     function settle(v) {
       document.removeEventListener("keydown", keys, true);
       mask.removeEventListener("click", shade);
       mask.classList.add("hidden");
       document.documentElement.classList.remove("asking");
-      document.querySelector("main").inert = false;
+      if (main) main.inert = false;
       askLive = null;
-      if (back && back.focus && document.contains(back)) { try { back.focus(); } catch (e) { } }
+      try { if (back && back.focus && document.contains(back)) back.focus(); } catch (e) { }
       done(v);
     }
     function keys(ev) {
@@ -566,7 +566,7 @@ function ask(text, o) {
     no.onclick = function () { settle(false); };
     document.addEventListener("keydown", keys, true);
     mask.addEventListener("click", shade);
-    document.querySelector("main").inert = true;
+    if (main) main.inert = true;
     document.documentElement.classList.add("asking");
     mask.classList.remove("hidden");
     ok.focus();

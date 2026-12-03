@@ -52,16 +52,20 @@ void orb_link_badge_overlay(int y0, int rows, uint16_t *dst, int dst_w);
 
 /* v1.9.16d F-glass (bench D2/D3, greg): the pill's band (LINK_TOP.., the top middle of the glass)
  * is where the menu's and set-up's titles stand: the pill covered "your" in "Getting your designs"
- * and the middle of the same-release knob question. A view whose own words own that band (the
- * menu with its full-screen cards, knob questions and landing; the set-up screen) registers a
- * probe; while any probe says its screen is up the pill steps aside (the LVGL pill, its keep-out
- * box and the pushed-frame copy), and comes back on the next tick after. LVGL task, both the
- * probe and the call; ORB_LINK_BAND_PROBES at most (a repeat is one). */
+ * and the middle of the same-release knob question. A text screen (the menu with its list pages,
+ * full-screen cards, knob questions and landing; the set-up screen) registers a probe that says
+ * when it is the glass. v1.9.16e (greg: "the studio pill on every text/menu page should move
+ * further down so the text is not covered by it. On app pages ... it's in the right spot"): while
+ * a probe says so the pill no longer steps aside; it stands at the first y below LINK_TOP that
+ * keeps clear of every word, code and worded row on that screen (orb_pill_place_y), the LVGL
+ * pill, its keep-out box and the pushed-frame copy alike, and back at LINK_TOP after. LVGL task,
+ * both the probe and the call; ORB_LINK_BAND_PROBES at most (a repeat is one). */
 #define ORB_LINK_BAND_PROBES 4
 typedef bool (*orb_link_band_probe_t)(void);
 void orb_link_badge_band_probe(orb_link_band_probe_t taken);
-/* The probe's answer may have changed (a card painted, a screen loaded): look again on the next
- * LVGL timer pass instead of the next 500 ms tick, so no card stands under the pill for a beat. */
+/* The probe's answer or the screen's words may have changed (a card painted, a list scrolled, a
+ * screen loaded): place the pill again on the next LVGL timer pass instead of the next 500 ms
+ * tick, so no card stands under the pill for a beat. */
 void orb_link_badge_band_poke(void);
 
 #endif /* ORB_LINK_BADGE_H */

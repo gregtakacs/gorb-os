@@ -3118,14 +3118,13 @@ static bool empty_refresh(void)
 /* v1.9.16d F-glass (bench D2/D3, greg): this screen's full-screen cards (the knob question,
  * pairing, reset, moved, USB share, the link and about codes) and its landing ("Getting your
  * designs", SETTINGS) wear their title at TOP_MID 60, the Studio pill's own band (58..82): the
- * pill covered "your" and the middle of the same-release question. While one of them is up the
- * pill steps aside (orb_link_badge_band_probe); the armed list pages keep it (the owner's
- * 2026-11-28 "pill on every screen"). The flags are the ones repaint() stamps, LVGL task. */
+ * pill covered "your" and the middle of the same-release question. v1.9.16e (greg): every page of
+ * this screen is a text page, the Settings lists too, so while it is the glass the pill stands
+ * lower, clear of its words (orb_link_badge places it from the labels painted here). The theme
+ * strip pushes its own pictures over this screen: an app's glass, the pill keeps its spot. */
 static bool menu_band_taken(void)
 {
-    if (!s_scr || lv_screen_active() != s_scr) return false;
-    return !s_armed || s_confirm_on || s_pair_painted >= 0 || s_reset_painted >= 0 ||
-           s_moved_painted >= 0 || s_share_painted >= 0 || link_qr_on() || about_qr_on();
+    return s_scr && lv_screen_active() == s_scr && !theme_strip_active();
 }
 
 static void repaint(void)

@@ -25,6 +25,7 @@
 #include "orb_claim_words.h"
 #include "orb_pill_core.h"     /* v1.9.8: the pill laid into the frames the carousel pushes */
 #include "orb_glass.h"
+#include "board_config.h"      /* v1.9.16e: SCREEN_WIDTH, the disc the pill must stay inside */
 
 #define TAG "linkbadge"
 
@@ -34,6 +35,10 @@
 #define LINK_H   24
 #define LINK_TOP 58
 #define LINK_MS  500
+/* v1.9.16e (greg, bench 16e): on a text screen the pill stands lower, at the first y from
+ * LINK_TOP down whose box keeps LINK_CLEAR px off every word on that screen (orb_pill_place_y). */
+#define LINK_CLEAR   4
+#define LINK_BANDS  32           /* the most word boxes one screen hands the placement */
 /* BF v1.9.1: the note card, low on the glass. At 70 px above the bottom of the 466 px circle
  * its chord is +/-166 px, so a 280 px card of up to four lines stays inside it. */
 #define NOTE_W      280
@@ -44,8 +49,10 @@
 static lv_obj_t *s_pill;
 static lv_obj_t *s_text;
 static char      s_shown[24];            /* "" = hidden */
+static int       s_shown_y = LINK_TOP;  /* where it stands now; -1: no clear place on this screen */
 static lv_timer_t *s_tick;
-/* v1.9.16d F-glass: the views whose words own the pill's band (LVGL task only) */
+/* v1.9.16d F-glass: the text screens (LVGL task only); since v1.9.16e the pill moves lower on
+ * them instead of stepping aside */
 static orb_link_band_probe_t s_band[ORB_LINK_BAND_PROBES];
 
 void orb_link_badge_band_probe(orb_link_band_probe_t taken)
@@ -63,7 +70,7 @@ void orb_link_badge_band_poke(void)
     if (s_tick) lv_timer_ready(s_tick);
 }
 
-/* A full-screen card, a knob question, the menu or set-up holds the band the pill stands in. */
+/* A text screen is up: the menu (its list pages, cards, knob questions and landing) or set-up. */
 static bool band_taken(void)
 {
     for (int i = 0; i < ORB_LINK_BAND_PROBES; i++)
@@ -329,6 +336,59 @@ void orb_link_badge_overlay(int y0, int rows, uint16_t *dst, int dst_w)
     if (pl) orb_pill_blit_rows(pl, x, y, w, h, y0, rows, dst, dst_w);
 }
 
+/* v1.9.16e: the boxes of every word on the glass under o: a label with words, a code image (as
+ * drawn, scaled about its centre; a theme preview, most of the glass wide, is a backdrop, not
+ * words: the menu's codes are 232 px at most), and
+ * a box narrower than the glass that holds words (a list row, the message box) as a whole, so
+ * the pill never stands on a row's coloured strip between two lines. Hidden subtrees add none. */
+static void bands_of(lv_obj_t *o, orb_pill_band_t *b, int *n, int depth)
+{
+    const uint32_t cnt = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < cnt && *n < LINK_BANDS; i++) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (!c || lv_obj_is_hidden(c)) continue;
+        lv_area_t a;
+        lv_obj_get_coords(c, &a);
+        if (lv_obj_check_type(c, &lv_label_class)) {
+            const char *t = lv_label_get_text(c);
+            if (!t || !t[0]) continue;
+        } else if (lv_obj_check_type(c, &lv_image_class)) {
+            const int32_t sc = lv_image_get_scale(c);
+            const int32_t w = lv_area_get_width(&a) * sc / 256, h = lv_area_get_height(&a) * sc / 256;
+            if (w <= 0 || h <= 0 || w >= SCREEN_WIDTH * 3 / 4) continue;   /* a preview: a backdrop */
+            const int32_t cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+            a.x1 = cx - w / 2; a.x2 = a.x1 + w - 1;
+            a.y1 = cy - h / 2; a.y2 = a.y1 + h - 1;
+        } else {
+            const int before = *n;
+            if (depth < 3) bands_of(c, b, n, depth + 1);
+            if (*n == before || lv_area_get_width(&a) >= SCREEN_WIDTH || *n >= LINK_BANDS) continue;
+        }
+        b[*n].x1 = (int16_t)a.x1; b[*n].y1 = (int16_t)a.y1;
+        b[*n].x2 = (int16_t)a.x2; b[*n].y2 = (int16_t)a.y2;
+        (*n)++;
+    }
+}
+
+/* Where the pill stands: LINK_TOP on an app's glass, the first clear y below it on a text
+ * screen, -1 when a text screen has no clear place (the pill keeps off it then). LVGL task. */
+static int pill_y(int w)
+{
+    if (!band_taken()) return LINK_TOP;
+    lv_obj_t *scr = lv_screen_active();
+    if (!scr) return LINK_TOP;
+    lv_obj_update_layout(scr);
+    orb_pill_band_t b[LINK_BANDS];
+    int n = 0;
+    bands_of(scr, b, &n, 0);
+    static bool full_said;
+    if (n >= LINK_BANDS && !full_said) {
+        full_said = true;
+        ESP_LOGW(TAG, "a screen with over %d word boxes: the pill keeps clear of the first %d", LINK_BANDS, LINK_BANDS);
+    }
+    return orb_pill_place_y(b, n, w, LINK_H, LINK_TOP, SCREEN_WIDTH, LINK_CLEAR);
+}
+
 static void badge_tick(lv_timer_t *t)
 {
     (void)t;
@@ -350,18 +410,31 @@ static void badge_tick(lv_timer_t *t)
     }
     else if (orb_studio_receiving(want, sizeof want)) { /* BF7: "receiving 43%" */ }
     else if (orb_studio_on()) snprintf(want, sizeof want, "STUDIO");
-    /* F-glass: never over a card's title or a knob question: the pill steps aside while the view
-     * holding the band is up, and stands again on the tick after it goes */
-    if (want[0] && band_taken()) want[0] = '\0';
-    if (!strcmp(want, s_shown)) return;
-    snprintf(s_shown, sizeof s_shown, "%s", want);
     if (!want[0]) {
-        lv_obj_set_hidden(s_pill, true);
-        gfx_keepout_clear(GFX_KO_LINK);
-        plane_hide();                            /* v1.9.8: off the pushed frames too */
+        if (s_shown[0]) {
+            s_shown[0] = '\0';
+            lv_obj_set_hidden(s_pill, true);
+            gfx_keepout_clear(GFX_KO_LINK);
+            plane_hide();                        /* v1.9.8: off the pushed frames too */
+        }
         return;
     }
-    lv_label_set_text(s_text, want);
+    /* v1.9.16e (greg): never over a text screen's words: the pill stands lower there, clear of
+     * every line, and in its own spot on an app's glass; looked at again each tick, so a card
+     * painted or a list scrolled moves it (the menu pokes the tick at each repaint) */
+    if (strcmp(want, s_shown)) lv_label_set_text(s_text, want);
+    lv_obj_update_layout(s_pill);
+    const int y = pill_y((int)lv_obj_get_width(s_pill));
+    if (!strcmp(want, s_shown) && y == s_shown_y) return;
+    snprintf(s_shown, sizeof s_shown, "%s", want);
+    s_shown_y = y;
+    if (y < 0) {                                 /* no clear place: off this screen, not over words */
+        lv_obj_set_hidden(s_pill, true);
+        gfx_keepout_clear(GFX_KO_LINK);
+        plane_hide();
+        return;
+    }
+    lv_obj_align(s_pill, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_set_hidden(s_pill, false);
     lv_obj_update_layout(s_pill);
     lv_area_t a;

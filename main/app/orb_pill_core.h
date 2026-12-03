@@ -28,6 +28,18 @@ bool orb_pill_inside(int x, int y, int w, int h);
 void orb_pill_blit_rows(const uint16_t *plane, int px, int py, int w, int h,
                         int y0, int rows, uint16_t *dst, int dst_w);
 
+/* v1.9.16e (greg, bench 16e): "the studio pill on every text/menu page should move further down
+ * so the text is not covered by it. On app pages when it's just running in the background it's
+ * in the right spot." On a text screen the badge hands its words' boxes here (labels with words,
+ * code images, filled rows: the "bands", glass coordinates, inclusive) and the pill stands at the
+ * first y at or below y_from where its w x h box, centred on the glass, keeps `margin` px clear
+ * of every band and stays inside the disc (diameter `disc`, all four corners). -1 when no such y
+ * exists down to the foot of the glass (the badge then keeps the pill off that screen rather than
+ * cover words). Pure: tools/host_pill_overlay_test.py drives it with every text screen's bands. */
+typedef struct { int16_t x1, y1, x2, y2; } orb_pill_band_t;
+int orb_pill_place_y(const orb_pill_band_t *bands, int n, int w, int h, int y_from, int disc,
+                     int margin);
+
 #ifdef __cplusplus
 }
 #endif

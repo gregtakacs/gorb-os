@@ -29,7 +29,7 @@
 #include "orb_confirm.h"    /* BF §3: the cable claim's card, painted here in a setup boot */
 
 #include "orb_claim_words.h"   /* v1.9.8: ORB_EMPTY_W_SETUP */
-#include "orb_link_badge.h"    /* v1.9.16d F-glass: the pill steps off this screen's title */
+#include "orb_link_badge.h"    /* v1.9.16e: the pill stands lower than this screen's title */
 
 static const char *TAG = "setup";
 
@@ -228,8 +228,9 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t rgb, in
     return l;
 }
 
-/* v1.9.16d F-glass: the title (28 px, centred 150 px above the middle: y ~69..97) and the cable
- * claim's knob question share the Studio pill's band; while this screen is up the pill steps aside. */
+/* v1.9.16d F-glass: the title (28 px, centred 150 px above the middle: y ~68..98) and the cable
+ * claim's knob question share the Studio pill's band; v1.9.16e: while this screen is up the pill
+ * stands lower, between the title and the code, clear of every line (orb_link_badge). */
 static bool setup_band_taken(void)
 {
     return s_scr && lv_screen_active() == s_scr;

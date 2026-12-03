@@ -34,3 +34,41 @@ void orb_pill_blit_rows(const uint16_t *plane, int px, int py, int w, int h,
         }
     }
 }
+
+/* The pill's box at (x1, y) .. (x1 + w - 1, y + h - 1): every corner inside the disc. */
+static bool box_in_disc(int x1, int y, int w, int h, int disc)
+{
+    const int c2 = disc;                     /* twice the centre, pixel centres twice over */
+    const long r2 = (long)disc * disc;       /* (2 * radius)^2 */
+    const int xs[2] = { 2 * x1 + 1, 2 * (x1 + w - 1) + 1 };
+    const int ys[2] = { 2 * y + 1, 2 * (y + h - 1) + 1 };
+    for (int i = 0; i < 2; i++)
+        for (int j = 0; j < 2; j++) {
+            const long dx = xs[i] - c2, dy = ys[j] - c2;
+            if (dx * dx + dy * dy > r2) return false;
+        }
+    return true;
+}
+
+int orb_pill_place_y(const orb_pill_band_t *bands, int n, int w, int h, int y_from, int disc,
+                     int margin)
+{
+    if (w <= 0 || h <= 0 || disc <= 0 || w > disc || (n > 0 && !bands)) return -1;
+    if (margin < 0) margin = 0;
+    if (y_from < 0) y_from = 0;
+    const int x1 = (disc - w) / 2, x2 = x1 + w - 1;
+    for (int y = y_from; y + h <= disc; y++) {
+        if (!box_in_disc(x1, y, w, h, disc)) continue;
+        int clash = -1;
+        for (int i = 0; i < n && clash < 0; i++) {
+            const orb_pill_band_t *b = &bands[i];
+            if (b->x2 < b->x1 || b->y2 < b->y1) continue;           /* an empty box */
+            if (x2 + margin < b->x1 || x1 - margin > b->x2) continue;
+            if (y + h - 1 + margin < b->y1 || y - margin > b->y2) continue;
+            clash = i;
+        }
+        if (clash < 0) return y;
+        y = bands[clash].y2 + margin;        /* past the band it meets (the loop adds 1) */
+    }
+    return -1;
+}

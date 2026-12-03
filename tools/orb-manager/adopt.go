@@ -23,14 +23,17 @@ package main
 //     validates the image before it will boot it.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/firmware"
@@ -165,6 +168,96 @@ func (s *Server) handleOrbUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, hubSay("hub.http.post-only"), http.StatusMethodNotAllowed)
 		return
 	}
+	if strings.Contains(r.Header.Get("Accept"), "application/x-ndjson") {
+		s.streamOrbUpdate(w, r)
+		return
+	}
+	s.orbUpdate(w, r)
+}
+
+// updStreamEvery is how often a streamed update reports the bytes the orb has taken.
+var updStreamEvery = 400 * time.Millisecond
+
+// streamOrbUpdate is the update the page can watch (bench v1.9.16d, M2: the bar sat at 0%
+// for the whole 76 s upload). The page used to poll /api/orb/update/progress beside the
+// POST, and a poll in a background tab or behind the browser's own connection limit never
+// came back until the POST had ended. Asked with Accept: application/x-ndjson, the POST
+// itself answers a line {"progress":{phase,sent,total,pct}} whenever the figures move,
+// and then one {"status":<code>,"final":<the reply the plain POST gives>}.
+func (s *Server) streamOrbUpdate(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		s.jsonErrOf(w, refuse("hub.refuse.bad-request", "err", err.Error()))
+		return
+	}
+	var peek struct {
+		IP string `json:"ip"`
+	}
+	_ = json.Unmarshal(raw, &peek)
+	ip := strings.TrimSpace(peek.IP)
+	rc := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	var wmu sync.Mutex
+	send := func(ev map[string]any) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		_ = json.NewEncoder(w).Encode(ev)
+		_ = rc.Flush()
+	}
+	stop := make(chan struct{})
+	ticked := make(chan struct{})
+	go func() {
+		defer close(ticked)
+		t := time.NewTicker(updStreamEvery)
+		defer t.Stop()
+		last := ""
+		for {
+			if snap := s.uploadSnapshot(ip); snap != nil {
+				if key := fmt.Sprint(snap["phase"], snap["sent"], snap["total"]); key != last {
+					last = key
+					send(map[string]any{"progress": snap})
+				}
+			}
+			select {
+			case <-stop:
+				return
+			case <-r.Context().Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	inner := r.Clone(r.Context())
+	inner.Body = io.NopCloser(bytes.NewReader(raw))
+	inner.ContentLength = int64(len(raw))
+	inner.Header.Del("Accept")
+	rec := &capturedReply{code: http.StatusOK, hdr: http.Header{}}
+	s.orbUpdate(rec, inner)
+	close(stop)
+	<-ticked
+	final := json.RawMessage(rec.body.Bytes())
+	if !json.Valid(final) {
+		b, _ := json.Marshal(map[string]any{"ok": false, "error": strings.TrimSpace(rec.body.String())})
+		final = b
+	}
+	send(map[string]any{"status": rec.code, "final": final})
+}
+
+// capturedReply holds one handler's whole reply so a stream can carry it as its last line.
+type capturedReply struct {
+	hdr  http.Header
+	code int
+	body bytes.Buffer
+}
+
+func (c *capturedReply) Header() http.Header         { return c.hdr }
+func (c *capturedReply) Write(b []byte) (int, error) { return c.body.Write(b) }
+func (c *capturedReply) WriteHeader(code int)        { c.code = code }
+
+// orbUpdate is the update itself, answered as one JSON reply.
+func (s *Server) orbUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IP    string `json:"ip"`
 		Force bool   `json:"force"`
@@ -451,27 +544,32 @@ func (s *Server) handleOrbUpdateProgress(w http.ResponseWriter, r *http.Request)
 		s.jsonRefuse(w, refuse("hub.refuse.not-an-ipv4-address", "ip", ip), nil)
 		return
 	}
-	s.updMu.Lock()
-	u := s.uploads[ip]
-	var out any
-	if u != nil {
-		pct := 0
-		if u.total > 0 {
-			pct = int(u.sent * 100 / u.total)
-			if pct > 100 {
-				pct = 100
-			}
-		}
-		out = map[string]any{
-			"phase": u.phase, "sent": u.sent, "total": u.total, "pct": pct,
-			"from": u.from, "to": u.to, "ago": int(time.Since(u.at).Seconds()),
-		}
-	}
-	s.updMu.Unlock()
-	if u == nil {
+	out := s.uploadSnapshot(ip)
+	if out == nil {
 		out = map[string]any{"phase": "idle", "sent": 0, "total": 0, "pct": 0}
 	}
 	s.jsonOK(w, out)
+}
+
+// uploadSnapshot is one push's tracker as the page reads it, or nil with no push on record.
+func (s *Server) uploadSnapshot(ip string) map[string]any {
+	s.updMu.Lock()
+	defer s.updMu.Unlock()
+	u := s.uploads[ip]
+	if u == nil {
+		return nil
+	}
+	pct := 0
+	if u.total > 0 {
+		pct = int(u.sent * 100 / u.total)
+		if pct > 100 {
+			pct = 100
+		}
+	}
+	return map[string]any{
+		"phase": u.phase, "sent": u.sent, "total": u.total, "pct": pct,
+		"from": u.from, "to": u.to, "ago": int(time.Since(u.at).Seconds()),
+	}
 }
 
 // deviceReason appends the orb's own refusal text when it sent one, because

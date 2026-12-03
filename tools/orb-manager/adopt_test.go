@@ -226,6 +226,12 @@ func TestEspressifGateIgnoresProductID(t *testing.T) {
 }
 func stampedBundle(t *testing.T, version string) *firmware.Bundle {
 	t.Helper()
+	return stampedBundleSized(t, version, 4096)
+}
+
+// stampedBundleSized is stampedBundle with an app image padded by pad bytes.
+func stampedBundleSized(t *testing.T, version string, pad int) *firmware.Bundle {
+	t.Helper()
 	desc := make([]byte, 300)
 	desc[0], desc[1], desc[2], desc[3] = 0x32, 0x54, 0xCD, 0xAB
 	copy(desc[16:48], version)
@@ -236,7 +242,7 @@ func stampedBundle(t *testing.T, version string) *firmware.Bundle {
 	head := make([]byte, 24)
 	head[0], head[1], head[2], head[3] = 0xE9, 0x01, 0x02, 0x22
 	head[12], head[13] = 0x09, 0x00
-	app := append(append(head, desc...), strings.Repeat("x", 4096)...)
+	app := append(append(head, desc...), strings.Repeat("x", pad)...)
 	table := make([]byte, 64)
 	table[0], table[1], table[2], table[3] = 0xAA, 0x50, 0x01, 0x02
 	manifest := []byte(`{"flash_settings":{"flash_mode":"dio","flash_size":"16MB"},` +

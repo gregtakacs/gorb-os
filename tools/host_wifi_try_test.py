@@ -736,8 +736,9 @@ def lint_checks(texts):
 
 # v1.9.16d F12 (bench D6 try 3): the return re-associated with the access point it had left, no
 # lease came in 15 s, the watchdog dropped it, the ladder waited 5 s and joined the same access
-# point again: 43.8 s from "returning" to "back". Each association now restarts the DHCP client
-# once at NET_LEASE_NUDGE_S, and the watchdog's own drop reconnects in NET_LEASE_REDO_S.
+# point again: 43.8 s from "returning" to "back". v1.9.16e (bench E7): the DHCP restart that
+# followed never got a lease either; at NET_LEASE_NUDGE_S the association is now dropped and made
+# again at once, and the watchdog's own drop reconnects in NET_LEASE_REDO_S.
 def lease_nudge_checks(texts):
     bad = []
     g = texts[GLUE]
@@ -748,20 +749,36 @@ def lease_nudge_checks(texts):
     conn = _region(g, r"case WIFI_EVENT_STA_CONNECTED:", r"case WIFI_EVENT_STA_DISCONNECTED:")
     if conn is None or 'arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");' not in conn:
         bad.append("an association does not arm the lease nudge (F12)")
+    # v1.9.16e F12 (bench E7 tries 2 and 4): the DHCP restart never got a lease; the nudge now
+    # drops the association, marked like the watchdog's so its DISCONNECTED reconnects at once,
+    # under lease_quick_drop_now()'s rule (the host_tz_test truth table), counting each drop.
     nud = _region(g, r"case NET_CMD_LEASE_NUDGE:", r"case NET_CMD_SERIAL:")
-    if nud is None or not re.search(r"if \(!lease_watch_should_drop\(s_associated, s_sta_up, prov_ap_idle\(s_provisioning, "
-                                    r"s_joining\)\)\)\s*break;", nud) \
-            or not re.search(r"esp_netif_dhcpc_stop\(s_sta_netif\);[\s\S]*?esp_netif_dhcpc_start\(s_sta_netif\)", nud) \
-            or "esp_wifi_disconnect" in nud:
-        bad.append("the lease nudge does not restart DHCP, only while associated with no lease (F12)")
+    if nud is None or not re.search(r"trying = s_wtry\.st == ORB_WTRY_TRYING;", nud) \
+            or not re.search(r"if \(!lease_quick_drop_now\(s_associated, s_sta_up, prov_ap_idle\(s_provisioning, "
+                             r"s_joining\),\s*trying, s_quick_drops\)\)\s*break;", nud) \
+            or "esp_netif_dhcpc_" in nud \
+            or not (0 <= nud.find("s_quick_drops++;") < nud.find("s_lease_dropped = true;")
+                    < nud.find("esp_wifi_disconnect()")):
+        bad.append("the early lease drop does not drop and rejoin at once, only while associated with no lease (F12)")
     disc = _region(g, r"case WIFI_EVENT_STA_DISCONNECTED: \{", r"case WIFI_EVENT_AP_START:")
     if disc is None or "esp_timer_stop(s_nudge_timer);" not in disc \
-            or "sta_retry_after_s(refused, s_lease_dropped, attempt)" not in disc \
-            or disc.find("sta_retry_after_s(") > disc.find("s_lease_dropped = false;"):
-        bad.append("a leave does not stop the nudge or spend the watchdog's drop flag (F12)")
+            or "sta_retry_after_s(refused, s_lease_dropped, s_ret_pin, attempt)" not in disc \
+            or disc.find("sta_retry_after_s(") > disc.find("s_lease_dropped = false;") \
+            or "arm_retry_after(delay);" not in disc:
+        bad.append("a leave does not stop the nudge, spend the drop flag, or go to any access point at once (F12)")
+    arm = _region(g, r"static void arm_retry_after\(uint32_t secs\)\s*\{", r"\n\}")
+    if arm is None or "NET_LEASE_REDO_MS * 1000ULL" not in arm \
+            or not re.search(r"#define NET_LEASE_REDO_MS (\d+)", g) \
+            or not 50 <= int(re.search(r"#define NET_LEASE_REDO_MS (\d+)", g).group(1)) <= 500:
+        bad.append("a retry 'at once' is not armed a fraction of a second out (F12)")
     ip = _region(g, r"static void on_ip\(void \*arg", r"\n\}")
-    if ip is None or "esp_timer_stop(s_nudge_timer);" not in ip:
-        bad.append("a lease does not stop the nudge (F12)")
+    if ip is None or "esp_timer_stop(s_nudge_timer);" not in ip or "s_quick_drops = 0;" not in ip:
+        bad.append("a lease does not stop the nudge or clear the early-drop count (F12)")
+    for where, a, b in (("a join", r"case NET_CMD_JOIN:", r"case NET_CMD_STORE_CREDS:"),
+                        ("the return", r"static void wtry_apply_old\(void\)\s*\{", r"static void wtry_timer_cb")):
+        r = _region(g, a, b)
+        if r is None or "s_quick_drops = 0;" not in r:
+            bad.append(f"{where} does not clear the early-drop count (F12)")
     wd = _region(g, r"case NET_CMD_LEASE_WATCH:", r"case NET_CMD_LEASE_NUDGE:")
     if wd is None or wd.find("s_lease_dropped = true;") < 0 \
             or wd.find("s_lease_dropped = true;") > wd.find("esp_wifi_disconnect()"):
@@ -906,9 +923,24 @@ MUTANTS = [
     dict(name="G14 F12_no_lease_nudge", where="glue",
          old='        arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");',
          new='        (void)0;'),
-    dict(name="G15 F12_nudge_drops_instead", where="glue",
-         old="                (void)esp_netif_dhcpc_stop(s_sta_netif);",
-         new="                (void)esp_wifi_disconnect(); (void)esp_netif_dhcpc_stop(s_sta_netif);"),
+    dict(name="G15 F12_nudge_restarts_dhcp_again", where="glue",
+         old="            s_lease_dropped = true;                  /* its DISCONNECTED reconnects at once */\n            if (esp_wifi_disconnect() != ESP_OK)",
+         new="            (void)esp_netif_dhcpc_start(s_sta_netif);\n            if (false)"),
+    dict(name="G17 F12_pinned_refusal_waits_the_ladder", where="glue",
+         old="sta_retry_after_s(refused, s_lease_dropped, s_ret_pin, attempt);",
+         new="sta_retry_after_s(refused, s_lease_dropped, false, attempt);"),
+    dict(name="G18 F12_at_once_is_a_second", where="glue",
+         old="        arm_retry_after(delay);",
+         new="        arm_oneshot(s_retry_timer, delay ? delay : 1, \"retry\");"),
+    dict(name="G19 F12_count_never_cleared_by_a_lease", where="glue",
+         old="    s_quick_drops = 0;                           /* F12: the next stall gets its early drops */",
+         new=""),
+    dict(name="G20 F12_drop_count_not_counted", where="glue",
+         old="            s_quick_drops++;\n",
+         new=""),
+    dict(name="G21 F12_early_drop_inside_a_try", where="glue",
+         old="                    trying = s_wtry.st == ORB_WTRY_TRYING;",
+         new="                    trying = false;"),
     dict(name="G16 F12_drop_not_marked", where="glue",
          old="            s_lease_dropped = true;                  /* F12",
          new="            (void)0;                  /* F12"),

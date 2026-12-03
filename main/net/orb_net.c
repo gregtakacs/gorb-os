@@ -183,9 +183,15 @@ static const char *TAG = "orb_net";
                                  * or the association is dropped and the ladder
                                  * retries it from a real DISCONNECTED event */
 #define NET_STA_RETRY_MAX_S 120 /* ceiling — see retry_delay_s() */
-#define NET_LEASE_NUDGE_S 5     /* v1.9.16d F12: no lease this long after associating: the
-                                 * DHCP client is restarted once, before the watchdog drops it */
-#define NET_LEASE_REDO_S  1     /* v1.9.16d F12: after the watchdog's own drop, reconnect this soon */
+#define NET_LEASE_NUDGE_S 5     /* v1.9.16e F12: no lease this long after associating: the
+                                 * association is dropped and made again at once (a DHCP restart
+                                 * here never got a lease on the bench; a fresh association did) */
+#define NET_LEASE_QUICK_MAX 3   /* v1.9.16e F12: that early drop, this many times in a row with
+                                 * no lease; then a slow DHCP server gets the watchdog's 15 s */
+#define NET_LEASE_REDO_S  0     /* v1.9.16e F12: after the orb's own lease drop, or a refusal by
+                                 * the access point a return asked first: reconnect at once */
+#define NET_LEASE_REDO_MS 200   /* "at once": the retry timer's floor, past the driver's second
+                                 * DISCONNECTED for one leave */
 #define NET_SSID_MAX     32
 #define NET_PASS_MAX     64
 #define NET_TZ_MAX       64     /* a POSIX TZ rule is short by construction */
@@ -276,10 +282,13 @@ static bool    s_left_ok;      /* s_left_bssid holds the access point a join lef
 static bool    s_ret_pin;      /* the driver's config names that access point now */
 static esp_timer_handle_t s_ap_timer;      /* one-shot, AP expiry            */
 static esp_timer_handle_t s_watch_timer;   /* one-shot, lease watchdog       */
-static esp_timer_handle_t s_nudge_timer;   /* one-shot, F12 lease nudge      */
+static esp_timer_handle_t s_nudge_timer;   /* one-shot, F12 early lease drop */
 /* v1.9.16d F12: the lease watchdog dropped the association itself; the DISCONNECTED it causes
  * reconnects in NET_LEASE_REDO_S, not the ladder's 5 s (radio task sets, event loop spends). */
 static volatile bool      s_lease_dropped;
+/* v1.9.16e F12: early lease drops since the last lease (radio task counts, a lease or a new join
+ * clears); NET_LEASE_QUICK_MAX of them hand the next association to the 15 s watchdog alone. */
+static volatile uint8_t   s_quick_drops;
 /* BF1 §2.2: one one-shot for the whole scan — the 8 s of a deferral, the 2 s of a retry, and the
  * 15 s that owes the console its ending. The core holds every deadline and says which to arm. */
 static esp_timer_handle_t s_scan_timer;
@@ -1507,6 +1516,16 @@ static void arm_oneshot(esp_timer_handle_t t, uint32_t secs, const char *what)
     if (esp_timer_start_once(t, (uint64_t)secs * 1000000ULL) != ESP_OK)
         ESP_LOGE(TAG, "%s timer not armed", what);
 }
+/* v1.9.16e F12: the retry that means "at once" (NET_LEASE_REDO_S is 0) still goes through the
+ * timer, NET_LEASE_REDO_MS out, so the retry-pending guard swallows the driver's second event. */
+static void arm_retry_after(uint32_t secs)
+{
+    if (secs) { arm_oneshot(s_retry_timer, secs, "retry"); return; }
+    if (!s_retry_timer) { ESP_LOGE(TAG, "retry timer does not exist"); return; }
+    esp_timer_stop(s_retry_timer);
+    if (esp_timer_start_once(s_retry_timer, (uint64_t)NET_LEASE_REDO_MS * 1000ULL) != ESP_OK)
+        ESP_LOGE(TAG, "retry timer not armed");
+}
 
 /* ---- WM: the Wi-Fi try (§ docs/specs/wm-design.md §2.4) -------------------------------------
  * The core (main/net/orb_wtry.c) holds the state; these are the glue's only paths through the
@@ -1601,6 +1620,7 @@ static void wtry_apply_old(void)
     /* F12: back to the access point the try left first (one association), else any */
     const bool at = s_left_ok;
     s_left_ok = false;
+    s_quick_drops = 0;                           /* F12: the return gets its own early drops */
     const esp_err_t ae = at ? net_apply_sta_config_at(ssid, pass, s_left_bssid)
                             : net_apply_sta_config(ssid, pass);
     if (at && ae == ESP_OK)
@@ -2004,6 +2024,8 @@ static bool sojourn_reboots(bool sta_up, bool recovery_session)
 /* Third argument is prov_ap_idle(), never the raw provisioning flag. */
 static bool connect_attempt_is_moot(bool associated, bool sta_up, bool ap_idle);
 static bool lease_watch_should_drop(bool associated, bool sta_up, bool ap_idle);
+static bool lease_quick_drop_now(bool associated, bool sta_up, bool ap_idle, bool trying,
+                                 unsigned quick_drops);
 
 /* Serial-door mailbox (bench 2026-10-27). The reader task's stack lives in PSRAM
  * — it must, or the spawn dies in the post-wifi_start internal heap and the whole
@@ -2172,6 +2194,7 @@ static void net_task_loop(void *arg)
              * here, on the radio task, so the join is not silently a no-op. */
             prov_promote_apsta();
             /* F12: the access point this join leaves, for a try's return to ask first */
+            s_quick_drops = 0;                       /* F12: a new network, a new count */
             s_left_ok = false;
             if (s_sta_up) {
                 wifi_ap_record_t ap;
@@ -2326,21 +2349,31 @@ static void net_task_loop(void *arg)
             break;
 
         case NET_CMD_LEASE_NUDGE:
-            /* v1.9.16d F12 (bench D6 try 3): the return re-associated with the access point it had
-             * left and no lease came in 15 s; the watchdog dropped it twice and the orb was back
-             * after 44 s. Once per association, NET_LEASE_NUDGE_S in, a fresh DHCP client asks
-             * again (a new DISCOVER at once, not lwIP's backed-off resend) before the drop. */
-            if (!lease_watch_should_drop(s_associated, s_sta_up, prov_ap_idle(s_provisioning, s_joining)))
-                break;
-            ESP_LOGW(TAG, "no lease %u s after associating; asking for one again (DHCP restarted)",
-                     (unsigned)NET_LEASE_NUDGE_S);
-            if (s_sta_netif) {
-                (void)esp_netif_dhcpc_stop(s_sta_netif);
-                const esp_err_t de = esp_netif_dhcpc_start(s_sta_netif);
-                if (de != ESP_OK && de != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED)
-                    ESP_LOGW(TAG, "DHCP restart: %s; the watchdog still drops it at %u s",
-                             esp_err_to_name(de), (unsigned)NET_LEASE_WATCHDOG_S);
+            /* v1.9.16e F12 (bench E7 tries 2 and 4): a return associated, no lease came, the
+             * DHCP restart that used to run here never got one either, and only the watchdog's
+             * drop at 15 s and a fresh association brought the orb back: 18.8 s and 25 s. So at
+             * NET_LEASE_NUDGE_S with no lease the association is dropped the same honest way as
+             * the watchdog's, and its DISCONNECTED reconnects at once (a return's pinned access
+             * point gives way to any of the network's there). NET_LEASE_QUICK_MAX in a row, then
+             * a slow DHCP server gets the watchdog's full 15 s; never during a try's own join,
+             * which the try's 30 s limit and the watchdog already own. */
+            {
+                bool trying = false;
+                if (s_wtry_mu) {
+                    xSemaphoreTake(s_wtry_mu, portMAX_DELAY);
+                    trying = s_wtry.st == ORB_WTRY_TRYING;
+                    xSemaphoreGive(s_wtry_mu);
+                }
+                if (!lease_quick_drop_now(s_associated, s_sta_up, prov_ap_idle(s_provisioning, s_joining),
+                                          trying, s_quick_drops))
+                    break;
             }
+            s_quick_drops++;
+            ESP_LOGW(TAG, "no lease %u s after associating; dropping the association and joining again now (%u of %u)",
+                     (unsigned)NET_LEASE_NUDGE_S, (unsigned)s_quick_drops, (unsigned)NET_LEASE_QUICK_MAX);
+            s_lease_dropped = true;                  /* its DISCONNECTED reconnects at once */
+            if (esp_wifi_disconnect() != ESP_OK)
+                s_lease_dropped = false;             /* the watchdog, still armed, owns it */
             break;
 
         case NET_CMD_SERIAL:
@@ -2495,11 +2528,25 @@ static bool lease_watch_should_drop(bool associated, bool sta_up, bool ap_idle)
     return associated && !sta_up && !ap_idle;
 }
 
+/* v1.9.16e F12: the early lease drop's rule. Associated with no lease and not the setup AP's idle
+ * (the watchdog's own rule), not inside a try's join, and fewer than NET_LEASE_QUICK_MAX early
+ * drops since the last lease. */
+static bool lease_quick_drop_now(bool associated, bool sta_up, bool ap_idle, bool trying,
+                                 unsigned quick_drops)
+{
+    return lease_watch_should_drop(associated, sta_up, ap_idle) && !trying &&
+           quick_drops < NET_LEASE_QUICK_MAX;
+}
+
 /* v1.9.16d F12: how soon a DISCONNECTED reconnects. The ladder's back-off for a refusal or any
  * other leave; but a leave the lease watchdog made itself (an association that never produced a
- * lease) is the orb's own decision to try again, so it goes in NET_LEASE_REDO_S, not 5 s. */
-static uint32_t sta_retry_after_s(bool refused, bool lease_dropped, unsigned attempt)
+ * lease) is the orb's own decision to try again, so it goes in NET_LEASE_REDO_S, not 5 s.
+ * v1.9.16e (bench E7 tries 3 and 4): so does any leave while a return's config names the access
+ * point it left (no-ap-found, code-4): that access point said no, and any access point of the
+ * network is asked at once, not after the ladder's 5 s. The leave still counts as a refusal. */
+static uint32_t sta_retry_after_s(bool refused, bool lease_dropped, bool pinned, unsigned attempt)
 {
+    if (pinned) return NET_LEASE_REDO_S;
     if (!refused && lease_dropped) return NET_LEASE_REDO_S;
     return retry_delay_s(attempt ? attempt : 1);
 }
@@ -2536,7 +2583,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_retry_pending = false;
         esp_timer_stop(s_retry_timer);
         arm_oneshot(s_watch_timer, NET_LEASE_WATCHDOG_S, "lease watchdog");
-        arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");   /* F12: once, before it */
+        arm_oneshot(s_nudge_timer, NET_LEASE_NUDGE_S, "lease nudge");   /* F12: the early drop, before it */
         break;
 
     case WIFI_EVENT_STA_DISCONNECTED: {
@@ -2564,7 +2611,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_timer_stop(s_nudge_timer);           /* F12: the association it nudged is gone */
         const bool refused = !sta_leave_is_self_inflicted(reason);
         const unsigned attempt = refused ? ++s_assoc_fails : s_assoc_fails;
-        const uint32_t delay   = sta_retry_after_s(refused, s_lease_dropped, attempt);
+        const uint32_t delay   = sta_retry_after_s(refused, s_lease_dropped, s_ret_pin, attempt);
         s_lease_dropped = false;
         char fb[16];
         const char *nm = reason_name(reason);
@@ -2576,7 +2623,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                                    "not counted; retrying in %u s", nm, reason,
                               (unsigned)delay);
         s_retry_pending = true;
-        arm_oneshot(s_retry_timer, delay, "retry");
+        arm_retry_after(delay);
         /* WM: a DISCONNECTED whose reason the driver did not put in our own hand is the
          * network answering NO, whatever the reason code says — the same call for
          * AUTH_EXPIRE and WRONG_KEY, because the state machine does not rank refusals.
@@ -2827,7 +2874,8 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     /* The association delivered the lease: the watchdog that guards exactly
      * this hand-off has nothing left to guard. */
     esp_timer_stop(s_watch_timer);
-    esp_timer_stop(s_nudge_timer);               /* F12: nothing left to nudge */
+    esp_timer_stop(s_nudge_timer);               /* F12: nothing left to drop */
+    s_quick_drops = 0;                           /* F12: the next stall gets its early drops */
     s_provisioning = false;
 #if CONFIG_ORB_NET_MDNS
     /* The lease is the address a browser should be sent to, so the advertisement

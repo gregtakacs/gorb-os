@@ -80,8 +80,9 @@ tiles_body_fn = lift(r"static const char \*tiles_body_value\(const char \*body.*
 # the rescue AP opens (the same counter). Both are invisible from the LAN and
 # both are off-by-one-prone, so the ladder is pinned here rather than watched
 # for ten minutes at a serial console.
-retry_defs = "\n".join(lift(rf"#define {k} +\d+ +/[^\n]*")
-                       for k in ("NET_STA_RETRY_S", "NET_STA_RETRY_MAX_S", "NET_LEASE_REDO_S"))
+retry_defs = "\n".join(lift(rf"#define {k} +\d+ +/\*.*?\*/")
+                       for k in ("NET_STA_RETRY_S", "NET_STA_RETRY_MAX_S", "NET_LEASE_REDO_S",
+                                 "NET_LEASE_QUICK_MAX"))
 # The NAME/MODE mirrors ride inside the lifted timezone block, so their sizes and
 # their NVS key must be lifted with them rather than hand-copied: NET_NAME_MAX is
 # the same 32 the hub enforces (orbfleet.MaxName), and a harness that typed its own
@@ -107,7 +108,12 @@ moot_fn = lift(r"static bool connect_attempt_is_moot\(bool[^;]*?return[^;]*;\n\}
 drop_fn = lift(r"static bool lease_watch_should_drop\(bool[^;]*?return[^;]*;\n\}")
 # v1.9.16d F12 (bench D6 try 3): the watchdog's own drop of a leaseless association reconnects in
 # NET_LEASE_REDO_S; a refusal, or any other leave, keeps the ladder's back-off.
-redo_fn = lift(r"static uint32_t sta_retry_after_s\(bool refused, bool lease_dropped, unsigned attempt\)\n\{.*?\n\}")
+# v1.9.16e F12 (bench E7 tries 3 and 4): any leave while a return names the access point it left
+# goes to any access point at once too.
+redo_fn = lift(r"static uint32_t sta_retry_after_s\(bool refused, bool lease_dropped, bool pinned, unsigned attempt\)\n\{.*?\n\}")
+# v1.9.16e F12 (bench E7 tries 2 and 4): no lease 5 s in drops the association (not a DHCP
+# restart), NET_LEASE_QUICK_MAX times in a row, never inside a try's own join.
+quick_fn = lift(r"static bool lease_quick_drop_now\(bool associated, bool sta_up, bool ap_idle, bool trying,\s*unsigned quick_drops\)\n\{.*?\n\}")
 # The join-intent guard added 2026-10-13 after a bench join with a wrong
 # passphrase produced auth-fail and then silence: the ladder, the failure counter,
 # the rescue and the AP timeout all sit behind a STA_DISCONNECTED event that
@@ -285,6 +291,7 @@ harness = f"""
 {moot_fn}
 {drop_fn}
 {redo_fn}
+{quick_fn}
 {pidle_fn}
 {commit_fn}
 {erase_fn}
@@ -388,11 +395,17 @@ static void moot_case(int assoc, int up, int prov, int want){{
            pass ? "ok" : "FAIL", assoc, up, prov,
            got ? "moot" : "try", want ? "moot" : "try");
 }}
-static void redo_case(int refused, int dropped, unsigned attempt, unsigned want){{
-    const uint32_t got = sta_retry_after_s(refused != 0, dropped != 0, attempt);
+static void redo_case(int refused, int dropped, int pinned, unsigned attempt, unsigned want){{
+    const uint32_t got = sta_retry_after_s(refused != 0, dropped != 0, pinned != 0, attempt);
     if (got != want) fails++;
-    printf("%-5s F12 retry_after(refused=%d lease_dropped=%d attempt=%u) -> %u s (want %u)\\n",
-           got == want ? "ok" : "FAIL", refused, dropped, attempt, (unsigned)got, want);
+    printf("%-5s F12 retry_after(refused=%d lease_dropped=%d pinned=%d attempt=%u) -> %u s (want %u)\\n",
+           got == want ? "ok" : "FAIL", refused, dropped, pinned, attempt, (unsigned)got, want);
+}}
+static void quick_case(int assoc, int up, int prov, int trying, unsigned n, int want){{
+    const bool got = lease_quick_drop_now(assoc, up, prov, trying, n);
+    if ((int)got != want) fails++;
+    printf("%-5s F12 quick_drop(assoc=%d up=%d prov=%d trying=%d drops=%u) -> %d (want %d)\\n",
+           (int)got == want ? "ok" : "FAIL", assoc, up, prov, trying, n, (int)got, want);
 }}
 static void drop_case(int assoc, int up, int prov, int want){{
     const bool got = lease_watch_should_drop(assoc, up, prov);
@@ -708,11 +721,22 @@ int main(void)
     life_case("bit-flipped miss", PROV_INTENT_MAGIC ^ 1u, 0, 0u);
     rollback_case("after a refused POST");
     drop_case(1, 0, 0, 1);   /* the wedge state: drop it; the ladder owns the retry */
-    /* F12: the watchdog's own drop comes back at once; everything else keeps the ladder */
-    redo_case(0, 1, 0, NET_LEASE_REDO_S); redo_case(0, 1, 3, NET_LEASE_REDO_S);
-    redo_case(0, 0, 0, NET_STA_RETRY_S);  redo_case(1, 0, 1, NET_STA_RETRY_S);
-    redo_case(1, 1, 1, NET_STA_RETRY_S);  redo_case(1, 0, 3, 4 * NET_STA_RETRY_S);
-    redo_case(1, 1, 3, 4 * NET_STA_RETRY_S);
+    /* F12: the orb's own lease drop comes back at once; everything else keeps the ladder */
+    redo_case(0, 1, 0, 0, NET_LEASE_REDO_S); redo_case(0, 1, 0, 3, NET_LEASE_REDO_S);
+    redo_case(0, 0, 0, 0, NET_STA_RETRY_S);  redo_case(1, 0, 0, 1, NET_STA_RETRY_S);
+    redo_case(1, 1, 0, 1, NET_STA_RETRY_S);  redo_case(1, 0, 0, 3, 4 * NET_STA_RETRY_S);
+    redo_case(1, 1, 0, 3, 4 * NET_STA_RETRY_S);
+    /* v1.9.16e F12: the access point a return asked first said no (no-ap-found, code-4) or
+     * gave no lease: any access point at once, whatever the leave and the count */
+    redo_case(1, 0, 1, 1, NET_LEASE_REDO_S); redo_case(1, 0, 1, 2, NET_LEASE_REDO_S);
+    redo_case(0, 0, 1, 0, NET_LEASE_REDO_S); redo_case(0, 1, 1, 0, NET_LEASE_REDO_S);
+    if (NET_LEASE_REDO_S != 0) {{ fails++; printf("FAIL  F12 NET_LEASE_REDO_S is %u, not at once\\n", (unsigned)NET_LEASE_REDO_S); }}
+    /* v1.9.16e F12: the early drop; associated, no lease, no setup idle, no try, under the cap */
+    quick_case(1, 0, 0, 0, 0, 1); quick_case(1, 0, 0, 0, NET_LEASE_QUICK_MAX - 1, 1);
+    quick_case(1, 0, 0, 0, NET_LEASE_QUICK_MAX, 0); quick_case(1, 0, 0, 0, NET_LEASE_QUICK_MAX + 1, 0);
+    quick_case(1, 0, 0, 1, 0, 0); quick_case(1, 1, 0, 0, 0, 0); quick_case(0, 0, 0, 0, 0, 0);
+    quick_case(1, 0, 1, 0, 0, 0);
+    if (NET_LEASE_QUICK_MAX < 2) {{ fails++; printf("FAIL  F12 only %u early drop(s): a return and any access point need two\\n", (unsigned)NET_LEASE_QUICK_MAX); }}
     drop_case(0, 0, 0, 0); drop_case(1, 1, 0, 0); drop_case(1, 0, 1, 0);
     drop_case(0, 1, 0, 0); drop_case(0, 0, 1, 0);
     drop_case(1, 1, 1, 0); drop_case(0, 1, 1, 0);
@@ -1114,6 +1138,19 @@ MUTATIONS = [
      '    if (!refused && lease_dropped) return NET_LEASE_REDO_S;', '    if (!refused && lease_dropped) return NET_STA_RETRY_S;'),
     ('F12 a refusal reconnects at once too',
      '    if (!refused && lease_dropped) return NET_LEASE_REDO_S;', '    if ((refused || !refused) && lease_dropped) return NET_LEASE_REDO_S;'),
+    # v1.9.16e F12: a refusal by the return's access point goes to any at once; the early drop
+    ('F12 the pinned refusal waits the ladder',
+     '    if (pinned) return NET_LEASE_REDO_S;', '    if (pinned && false) return NET_LEASE_REDO_S;'),
+    ('F12 "at once" becomes a second',
+     '#define NET_LEASE_REDO_S  0 ', '#define NET_LEASE_REDO_S  1 '),
+    ('F12 the early drop has no cap',
+     '           quick_drops < NET_LEASE_QUICK_MAX;', '           quick_drops < 1000u;'),
+    ('F12 the early drop runs inside a try',
+     'lease_watch_should_drop(associated, sta_up, ap_idle) && !trying &&', 'lease_watch_should_drop(associated, sta_up, ap_idle) && (trying || !trying) &&'),
+    ('F12 the early drop ignores the setup idle',
+     'return lease_watch_should_drop(associated, sta_up, ap_idle) && !trying &&', 'return lease_watch_should_drop(associated, sta_up, ap_idle && false) && !trying &&'),
+    ('F12 only one early drop',
+     '#define NET_LEASE_QUICK_MAX 3 ', '#define NET_LEASE_QUICK_MAX 1 '),
     ('httpd route cap lowered',
      'cfg.max_uri_handlers  = %s;' % re.search(r'max_uri_handlers\s*=\s*(\d+)',
                                                src).group(1),

@@ -1789,6 +1789,8 @@ static bool run_fw_work(const orb_studio_delivery_t *dv, bool *staged)
     orb_studio_core_word_fill(body, sizeof body, "orb.link.firmware",
                               "VERSION", dv->version, "{size}", sz, NULL, NULL);
     const char *wft = orb_studio_core_word("orb.link.firmware-title");
+    /* TODO(n17-merge): switch to n17-glass's orb_confirm_ask_keep (commit 86a7141a, not on this
+     * branch's base) so the glass keeps the update card after a yes, the same as the LAN OTA. */
     const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_YES) {
         const int got = fetch_firmware(dv->version, dv->size, dv->sha256, dv->id, false);

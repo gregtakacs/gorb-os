@@ -1003,8 +1003,11 @@ def run_checks(net, neth, auth, mdc, mdnh, inpc, inph):
     conf = func(net, "static void net_reset_confirmed(void)", "net_reset_confirmed")
     for want in ["s_reset_all_intent = RESET_KNOB_INTENT_MAGIC",
                  "factory: confirmed on the knob", "RESET-ACK rebooting unconfigured",
-                 "orb_svc_note_clean_reboot();", "esp_timer_start_once", "2000 * 1000"]:
+                 "orb_svc_note_clean_reboot();", "esp_timer_start_once",
+                 "esp_timer_start_once(s_reset_timer, NET_RESET_CARD_MS * 1000)"]:
         check(want in conf, "net_reset_confirmed does not %s" % want)
+    check("#define NET_RESET_CARD_MS 2000" in net,
+          "the reset card's 2 s before the reboot is no longer 2 s")
     for banned in ["nvs_flash_erase", "net_factory_reset(", "esp_erase", "esp_flash_erase",
                    "partition_erase"]:
         check(banned not in conf, "net_reset_confirmed erases something itself: %s" % banned)

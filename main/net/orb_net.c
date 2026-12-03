@@ -2952,7 +2952,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1334 B, full 6987 B, against the
+     * frame grows past what is claimed here. Plain 1388 B, full 7041 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
      * that block beside them — %s of true or false, so the full frame moved 6364 →
@@ -2967,9 +2967,12 @@ static esp_err_t h_status(httpd_req_t *req)
      * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B; v1.9.8's "keys" (the
      * API-key switch, %s of true or false) took 50 B of each, to 1334 and 6468 B, and the full frame's "pace" (v1.9.8, three u32) 72 B
      * more, to 6540 B; SV 2a's "wake" object (the wake channel's bench counters, a 448 B
-     * buffer) 447 B more at most, to 6987 B: the plain
-     * frame keeps about 5.8 KB of headroom, the full frame about 180 B; the full frame is
-     * still the one to size a new diagnostic against, and the next one needs a bigger buffer. */
+     * buffer) 447 B more at most, to 6987 B; v1.9.16c F13's "ssid" (the network's name, measured
+     * here at the 40 B every string gets) 54 B of each, to 1388 and 7041 B. An escaped name can
+     * reach 64 B (32 bytes, every one a quote), 24 B past that measure: 7065 B at the very worst,
+     * still under the bound. The plain frame keeps about 5.7 KB of headroom, the full frame about
+     * 100 B; the full frame is still the one to size a new diagnostic against, and the next one
+     * needs a bigger buffer. */
     EXT_RAM_BSS_ATTR static char json[7168];
 
     /* Which A/B slot is running, and whether the bootloader still considers it

@@ -75,7 +75,15 @@ input[type=color]{width:3.2em;height:2.3em;padding:2px;background:var(--well);bo
 .dlg h3{margin:0 0 6px;font-size:18px}
 .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:14px 0 6px}
 .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
-.dlg .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+.dlg .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+/* the page's own question box (owner 2026-12-03: no browser dialogs): it scrolls inside itself on a
+   short phone screen, never the page under it */
+#askmask .dlg{max-height:calc(100vh - 32px);overflow:auto;overscroll-behavior:contain}
+#askmask .dlg h3{white-space:pre-line;overflow-wrap:anywhere}
+#askb{margin:8px 0 0;color:var(--dim);font-size:15px;white-space:pre-line;overflow-wrap:anywhere}
+#askmask .btns button{padding:10px 18px;font-size:16px;min-height:44px}
+button.pri.bad{background:var(--bad);border-color:var(--bad);color:var(--on-acc)}
+html.asking{overflow:hidden}
 input[type=range]{accent-color:var(--acc);width:180px;max-width:100%}
 .pct{min-width:3.2em;text-align:right}
 .seg{display:inline-flex;border:1px solid var(--line-2);border-radius:var(--r);overflow:hidden}
@@ -357,7 +365,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
 </details>
 
 <details class="sec hidden" id="studioSec">
-  <summary><span class="t">{{orb.settings.studio}}</span></summary>
+  <summary><span class="t">{{orb.settings.studio}}</span><span class="sub" id="studioWait">{{orb.page.loading}}</span></summary>
   <div class="body">
     <div class="row">
       <div class="lab">{{orb.settings.check-now-label}}<div class="help">{{orb.settings.check-now-help}}</div></div>
@@ -405,7 +413,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
 <details class="sec" id="pairedSec" hidden>
   <summary><span class="t">{{orb.settings.paired-devices}}</span></summary>
   <div class="body">
-    <div id="paired"></div>
+    <div id="paired"><div class="row"><div class="lab sub">{{orb.page.loading}}</div></div></div>
     <div class="row" id="invRow">
       <div class="lab">{{orb.settings.invite}}<div class="help">{{orb.settings.invite-help}}</div></div>
       <button class="act" id="inv" type="button">{{orb.settings.invite}}</button>
@@ -448,6 +456,16 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
     <div class="btns hidden" id="mapsbtns">
       <button class="act hidden" id="mapsretry" type="button">{{orb.settings.try-again}}</button>
       <button class="act" id="mapsok" type="button">{{orb.settings.ok}}</button>
+    </div>
+  </div>
+</div>
+<div class="mask hidden" id="askmask" role="alertdialog" aria-modal="true" aria-labelledby="askh" aria-describedby="askb">
+  <div class="dlg">
+    <h3 id="askh"></h3>
+    <p id="askb"></p>
+    <div class="btns">
+      <button class="quiet" id="askno" type="button">{{orb.settings.cancel}}</button>
+      <button class="pri" id="askok" type="button">{{orb.settings.ok}}</button>
     </div>
   </div>
 </div>
@@ -500,6 +518,61 @@ function saving(m, p, done) {
   return p.then(function (j) { say(m, done || W("orb.settings.saved")); return j; },
                 function (e) { say(m, W("orb.settings.refused", { why: e.message }), true); throw e; });
 }
+// The page's own question box (v1.9.17, owner 2026-12-03: "replace them": the browser's confirm()
+// and alert() could not be styled, and inside Orb Manager's frame they named a localhost origin).
+// ask(text, o) answers a promise: true for the yes button or Enter, false for Cancel, Escape or a
+// press on the shade. The words' first paragraph is the question, the rest says what it costs.
+// o.yes names the yes button (OK when left out), o.bad paints it red for what cannot be undone,
+// and o.tell makes it a notice (notice()): one OK, no Cancel. Focus goes to the yes button (so Enter says
+// yes, as the owner asked), Tab stays inside the box, the page under it is inert, and the focus
+// goes back where it came from. One question at a time: a second ask while one is open is a no.
+var askLive = null;
+function ask(text, o) {
+  o = o || {};
+  if (askLive) return Promise.resolve(false);
+  var mask = $("askmask"), ok = $("askok"), no = $("askno"), b = $("askb");
+  var parts = String(text).split("\n\n");
+  $("askh").textContent = parts.shift();
+  b.textContent = parts.join("\n\n");
+  b.hidden = !parts.length;
+  ok.textContent = o.yes || W("orb.settings.ok");
+  ok.className = o.bad ? "pri bad" : "pri";
+  no.hidden = !!o.tell;
+  mask.setAttribute("role", o.tell ? "dialog" : "alertdialog");
+  return new Promise(function (done) {
+    var back = document.activeElement;
+    function settle(v) {
+      document.removeEventListener("keydown", keys, true);
+      mask.removeEventListener("click", shade);
+      mask.classList.add("hidden");
+      document.documentElement.classList.remove("asking");
+      document.querySelector("main").inert = false;
+      askLive = null;
+      if (back && back.focus && document.contains(back)) { try { back.focus(); } catch (e) { } }
+      done(v);
+    }
+    function keys(ev) {
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); settle(!!o.tell); return; }
+      if (ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); settle(document.activeElement !== no); return; }
+      if (ev.key === "Tab") {                  /* round and round the box's own buttons */
+        var f = o.tell ? [ok] : [no, ok], i = f.indexOf(document.activeElement);
+        ev.preventDefault();
+        f[(i + (ev.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+      }
+    }
+    function shade(ev) { if (ev.target === mask) settle(!!o.tell); }
+    askLive = settle;
+    ok.onclick = function () { settle(true); };
+    no.onclick = function () { settle(false); };
+    document.addEventListener("keydown", keys, true);
+    mask.addEventListener("click", shade);
+    document.querySelector("main").inert = true;
+    document.documentElement.classList.add("asking");
+    mask.classList.remove("hidden");
+    ok.focus();
+  });
+}
+function notice(text) { return ask(text, { tell: true }); }
 function seg(choices, now, pick) {
   var box = el("span", "seg"), btns = [];
   choices.forEach(function (c, i) {
@@ -1331,18 +1404,21 @@ function pairedDraw(d) {
     var rm = el("button", "act", W("orb.settings.remove"));
     rm.type = "button";
     rm.onclick = function () {
-      if (!confirm(HOSTED && d.you && c.id === d.you ? W("orb.settings.paired-remove-manager-ask")   // om-settings-design §7
-                                                     : W("orb.settings.paired-remove-ask", { name: c.name }))) return;
-      rm.disabled = true;
-      call("/api/v1/paired/remove", { method: "POST", headers: { "Content-Type": "application/json" },
-                                       body: JSON.stringify({ id: c.id }) })
-        .then(function () {
-          // om-settings-design §7: hosted, no pair card here; Orb Manager's own bar takes over
-          if (HOSTED && d.you && c.id === d.you) { say(msg, W("orb.settings.removed-manager")); loadPaired(); return; }
-          if (d.you && c.id === d.you) { pairForget(); authView("unpaired"); return; }
-          say(msg, W("orb.settings.removed"));
-          loadPaired();
-        }, function (e) { rm.disabled = false; say(msg, e.message, true); });
+      ask(HOSTED && d.you && c.id === d.you ? W("orb.settings.paired-remove-manager-ask")   // om-settings-design §7
+                                            : W("orb.settings.paired-remove-ask", { name: c.name }),
+          { yes: W("orb.settings.remove"), bad: true }).then(function (yes) {
+        if (!yes) return;
+        rm.disabled = true;
+        call("/api/v1/paired/remove", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify({ id: c.id }) })
+          .then(function () {
+            // om-settings-design §7: hosted, no pair card here; Orb Manager's own bar takes over
+            if (HOSTED && d.you && c.id === d.you) { say(msg, W("orb.settings.removed-manager")); loadPaired(); return; }
+            if (d.you && c.id === d.you) { pairForget(); authView("unpaired"); return; }
+            say(msg, W("orb.settings.removed"));
+            loadPaired();
+          }, function (e) { rm.disabled = false; say(msg, e.message, true); });
+      });
     };
     ctl.appendChild(rm);
     row.appendChild(lab); row.appendChild(ctl); row.appendChild(msg);
@@ -1459,7 +1535,10 @@ function loadStatus() {
     $("sub").textContent = (s.fw || "") + " · " + (s.ip || location.hostname);
     var q = s.rssi >= -60 ? W("orb.settings.signal-strong") : s.rssi >= -70 ? W("orb.settings.signal-good") : s.rssi >= -80 ? W("orb.settings.signal-weak") : W("orb.settings.signal-poor");
     homeTip(s);
-    $("wifi").textContent = s.state === "connected" ? W("orb.settings.wifi-connected", { signal: q, rssi: s.rssi }) : W("orb.settings.wifi-down", { state: s.state });
+    // v1.9.17 (bench 16c F13): the network the orb is on, by name, when the status says it
+    $("wifi").textContent = s.state !== "connected" ? W("orb.settings.wifi-down", { state: s.state })
+      : typeof s.ssid === "string" && s.ssid ? W("orb.settings.wifi-connected-to", { ssid: s.ssid, signal: q, rssi: s.rssi })
+      : W("orb.settings.wifi-connected", { signal: q, rssi: s.rssi });
     STATUS_MAC = s.mac || "";
     ORB_IP = /^\d{1,3}(\.\d{1,3}){3}$/.test(s.ip || "") && s.ip !== "0.0.0.0" ? s.ip : "";
     KEYS_ON = s.keys === true;              /* v1.9.8: the firmware's API-key switch, off by default */
@@ -1512,13 +1591,24 @@ function pairedRun() {
   // One at a time through the page's lane, as K2 asks; the tiles' source before the maps
   // (they are made from it), and the idle settings and the apps before the dial's order
   // sorts the panes (the theme panes want the apps' titles and the order).
-  var jobs = [loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle, loadStudio];
+  // v1.9.17 (bench 16c F8): the Orb Studio and Paired devices folds came in 1.5-3 s after the
+  // rest and pushed the page down. Their places are kept from the start (foldsEarly), and the
+  // Studio answer, one quick read, goes first in the lane rather than last.
+  foldsEarly();
+  var jobs = [loadStudio, loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle];
   var chain = Promise.resolve();
   jobs.forEach(function (f) { chain = chain.then(function () { return f(); }, function (e) { fail(e); }); });
   return chain.then(null, fail).then(function () {   /* the last loader's refusal too: the view still opens */
     authView("paired");
     return loadApps().then(null, fail);
   }).then(function () { sortApps(); return loadThemes(); }).then(null, fail);
+}
+// The folds that wait on an answer keep their place while it comes: Paired devices is shown now,
+// its list filled when the view opens (API keys, the last fold, moves nothing when it comes); Orb
+// Studio is shown with a loading note until /api/v1/studio says whether it belongs.
+function foldsEarly() {
+  $("pairedSec").hidden = false;
+  if (!STUDIO_SEEN) $("studioSec").classList.remove("hidden");
 }
 // The home-screen tip. Since K2b (ruling 55 as amended) the QR and this icon point at the
 // orb's IP: the pairing lives in this origin's storage, so it belongs to the address the phone
@@ -1859,9 +1949,12 @@ function locRow(box, title, rec, isPlace, store, clear) {
     var rm = el("button", "act", isPlace ? W("orb.settings.remove") : W("orb.settings.forget"));
     rm.type = "button";
     rm.onclick = function () {
-      if (!confirm(isPlace ? W("orb.settings.loc-remove-ask", { name: rec.name || title })
-                           : W("orb.settings.home-forget-ask"))) return;
-      saving(msg, clear(), W("orb.settings.removed")).then(function () { loadLocs(); makeMaps(true); });
+      ask(isPlace ? W("orb.settings.loc-remove-ask", { name: rec.name || title })
+                  : W("orb.settings.home-forget-ask"),
+          { yes: isPlace ? W("orb.settings.remove") : W("orb.settings.forget"), bad: true }).then(function (yes) {
+        if (!yes) return;
+        saving(msg, clear(), W("orb.settings.removed")).then(function () { loadLocs(); makeMaps(true); });
+      });
     };
     ctl.appendChild(rm);
   }
@@ -2119,8 +2212,8 @@ $("tilech").onclick = function () {
       TILES = d.tilejson || TILES_DEFAULT;
       tileLine();
       ed.parentNode.removeChild(ed);
-      if (TILES !== was && confirm(W("orb.settings.tiles-remake-ask")))
-        remakeMaps();
+      if (TILES !== was)
+        ask(W("orb.settings.tiles-remake-ask"), { yes: W("orb.settings.ask-remake") }).then(function (yes) { if (yes) remakeMaps(); });
     }, function () { save.disabled = false; });
   };
 };
@@ -2216,17 +2309,19 @@ var PHOTOS = {};                               /* §71: slug -> holds the photos
 // orb dresses its app in the card's newest other theme for it, or its own face when none is left.
 function removeTheme(t, slug, btn) {
   var title = TITLES[slug] || slug;
-  if (!confirm(t.chosen ? W("orb.settings.theme-remove-worn-ask", { name: t.name, app: title })
-                         : W("orb.settings.theme-remove-ask", { name: t.name })))
-    return;
-  btn.disabled = true;
-  btn.textContent = W("orb.settings.removing");
-  call("/api/v1/sd/delete?id=" + encodeURIComponent(t.id), { method: "POST" }).then(function () {
-    return loadThemes();
-  }, function (e) {
-    btn.disabled = false;
-    btn.textContent = W("orb.settings.remove");
-    window.alert(W("orb.settings.theme-not-removed", { why: e.message }));
+  ask(t.chosen ? W("orb.settings.theme-remove-worn-ask", { name: t.name, app: title })
+               : W("orb.settings.theme-remove-ask", { name: t.name }),
+      { yes: W("orb.settings.remove"), bad: true }).then(function (yes) {
+    if (!yes) return;
+    btn.disabled = true;
+    btn.textContent = W("orb.settings.removing");
+    call("/api/v1/sd/delete?id=" + encodeURIComponent(t.id), { method: "POST" }).then(function () {
+      return loadThemes();
+    }, function (e) {
+      btn.disabled = false;
+      btn.textContent = W("orb.settings.remove");
+      notice(W("orb.settings.theme-not-removed", { why: e.message }));
+    });
   });
 }
 function wear(t, card) {
@@ -2739,10 +2834,12 @@ function clearRow(app) {
   var b = el("button", "act", W("orb.settings.app-clear"));
   b.type = "button";
   b.onclick = function () {
-    if (!confirm(W("orb.settings.app-clear-ask", { app: t }))) return;
-    b.disabled = true;
-    saving(msg, call("/api/v1/apps/clear?id=" + encodeURIComponent(app.slug), { method: "POST" }), W("orb.settings.app-cleared"))
-      .then(function () { restartOrb(msg, null); }, function () { b.disabled = false; });
+    ask(W("orb.settings.app-clear-ask", { app: t }), { yes: W("orb.settings.app-clear") }).then(function (yes) {
+      if (!yes) return;
+      b.disabled = true;
+      saving(msg, call("/api/v1/apps/clear?id=" + encodeURIComponent(app.slug), { method: "POST" }), W("orb.settings.app-cleared"))
+        .then(function () { restartOrb(msg, null); }, function () { b.disabled = false; });
+    });
   };
   row.appendChild(lab);
   row.appendChild(b);
@@ -2757,35 +2854,40 @@ function uninstallRow(app) {
   b.type = "button";
   var ph = holdsPhotos(app.slug);
   b.onclick = function () {
-    if (!confirm(ph ? W("orb.settings.app-uninstall-photos-ask", { app: t, slug: app.slug })
-                    : W("orb.settings.app-uninstall-ask", { app: t }))) return;
-    b.disabled = true;
-    say(msg, W("orb.settings.app-uninstalling"));
-    call("/api/v1/apps/uninstall?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function () {
-      /* the answer comes as the dial moves off it; the row goes a moment later: watch for that */
-      var t0 = Date.now();
-      var poll = function () {
-        call("/api/v1/apps").then(function (d) {
-          var gone = !(d.installed || []).some(function (a) { return a.slug === app.slug; });
-          if (gone && ph) { offerPhotoDelete(app, t, msg); return; }   /* §71.6: they stayed; ask */
-          if (gone || Date.now() - t0 > 30000) { appsChanged(); return; }
-          setTimeout(poll, 1500);
-        }, function () { setTimeout(poll, 2000); });
-      };
-      poll();
-    }, function (e) { say(msg, W("orb.settings.refused", { why: e.message }), true); b.disabled = false; });
+    ask(ph ? W("orb.settings.app-uninstall-photos-ask", { app: t, slug: app.slug })
+           : W("orb.settings.app-uninstall-ask", { app: t }),
+        { yes: W("orb.settings.app-uninstall"), bad: true }).then(function (yes) { if (yes) uninstallNow(app, t, ph, b, msg); });
   };
   row.appendChild(lab);
   row.appendChild(b);
   row.appendChild(msg);
   return row;
 }
+function uninstallNow(app, t, ph, b, msg) {
+  b.disabled = true;
+  say(msg, W("orb.settings.app-uninstalling"));
+  call("/api/v1/apps/uninstall?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function () {
+    /* the answer comes as the dial moves off it; the row goes a moment later: watch for that */
+    var t0 = Date.now();
+    var poll = function () {
+      call("/api/v1/apps").then(function (d) {
+        var gone = !(d.installed || []).some(function (a) { return a.slug === app.slug; });
+        if (gone && ph) { offerPhotoDelete(app, t, msg); return; }   /* §71.6: they stayed; ask */
+        if (gone || Date.now() - t0 > 30000) { appsChanged(); return; }
+        setTimeout(poll, 1500);
+      }, function () { setTimeout(poll, 2000); });
+    };
+    poll();
+  }, function (e) { say(msg, W("orb.settings.refused", { why: e.message }), true); b.disabled = false; });
+}
 /* §71.6: an uninstalled photo app's photos stay on the card; the owner may take them too. */
 function offerPhotoDelete(app, t, msg) {
-  if (!confirm(W("orb.settings.photos-delete-ask", { app: t, slug: app.slug }))) {
-    appsChanged();
-    return;
-  }
+  ask(W("orb.settings.photos-delete-ask", { app: t, slug: app.slug }),
+      { yes: W("orb.settings.card-app-delete"), bad: true }).then(function (yes) {
+    if (yes) photosDeleteNow(app, msg); else appsChanged();
+  });
+}
+function photosDeleteNow(app, msg) {
   say(msg, W("orb.settings.photos-deleting"));
   call("/api/v1/images/delete?id=" + encodeURIComponent(app.slug), { method: "POST" }).then(function (r) {
     say(msg, r && r.state === "partial" ? W("orb.settings.photos-partial", { n: r.kept }) : W("orb.settings.photos-deleted"));
@@ -2813,10 +2915,12 @@ function drawCardApps(d) {
     ib.disabled = !c.ok;
     ib.onclick = function () { installApp(c, ib, db, msg); };
     db.onclick = function () {
-      if (!confirm(W("orb.settings.card-app-delete-ask", { app: t }))) return;
-      ib.disabled = db.disabled = true;
-      saving(msg, call("/api/v1/sd/rm?path=" + encodeURIComponent("apps/" + c.stem + ".orbapp"), { method: "POST" }), W("orb.settings.card-app-deleted"))
-        .then(appsChanged, function () { ib.disabled = !c.ok; db.disabled = false; });
+      ask(W("orb.settings.card-app-delete-ask", { app: t }), { yes: W("orb.settings.card-app-delete"), bad: true }).then(function (yes) {
+        if (!yes) return;
+        ib.disabled = db.disabled = true;
+        saving(msg, call("/api/v1/sd/rm?path=" + encodeURIComponent("apps/" + c.stem + ".orbapp"), { method: "POST" }), W("orb.settings.card-app-deleted"))
+          .then(appsChanged, function () { ib.disabled = !c.ok; db.disabled = false; });
+      });
     };
     row.appendChild(lab);
     row.appendChild(ib);
@@ -3021,8 +3125,9 @@ $("ding").onclick = function () {
   saving($("dingmsg"), postJSON("/api/v1/sound/test", { sound: "ding" }), W("orb.settings.sound-played"));
 };
 $("rb").onclick = function () {
-  if (!confirm(W("orb.settings.restart-ask"))) return;
-  restartOrb($("rbmsg"), $("rb"));
+  ask(W("orb.settings.restart-ask"), { yes: W("orb.settings.restart") }).then(function (yes) {
+    if (yes) restartOrb($("rbmsg"), $("rb"));
+  });
 };
 function restartOrb(msg, btn) {
   if (btn) btn.disabled = true;
@@ -3039,9 +3144,9 @@ function restartOrb(msg, btn) {
 
 // ---- Wi-Fi: set up again (a setup boot, §66) ----
 $("rp").onclick = function () {
-  if (!confirm(W("orb.settings.wifi-setup-ask"))) return;
-  saving($("wmsg"), call("/api/v1/reprov", { method: "POST" }),
-         W("orb.settings.wifi-setup-going"));
+  ask(W("orb.settings.wifi-setup-ask"), { yes: W("orb.settings.wifi-setup-again") }).then(function (yes) {
+    if (yes) saving($("wmsg"), call("/api/v1/reprov", { method: "POST" }), W("orb.settings.wifi-setup-going"));
+  });
 };
 
 // ---- wm-design §4.1: Change network (W1). One flow at a time, as pairFlow's: wcFlow's
@@ -3134,7 +3239,11 @@ function wcTryNow() {
   if (wcSel < 0) return;
   var n = wcNets[wcSel], pass = $("wcPass").value;
   if (!wcPassOk(pass)) { wcMsg(W("orb.settings.wifi-pass-rule"), true); return; }
-  if (!confirm(W("orb.settings.wifi-move-ask", { ssid: n.ssid }))) return;
+  ask(W("orb.settings.wifi-move-ask", { ssid: n.ssid }), { yes: W("orb.settings.ask-move") }).then(function (yes) {
+    if (yes && gen === wcFlow) wcJoin(gen, n, pass);
+  });
+}
+function wcJoin(gen, n, pass) {
   wcMsg("");
   postJSON("/api/v1/wifi/join", { ssid: n.ssid, pass: pass }).then(function (j) {
     if (gen !== wcFlow) return;
@@ -3306,9 +3415,13 @@ $("chk").onclick = function () {
 // orb's own answer. Both write POST /api/v1/studio and redraw from what the orb says back.
 var REACH_WORD = { now: W("orb.settings.reach-now"), asleep: W("orb.settings.reach-sleep"),
                    off: W("orb.settings.reach-off"), nocover: W("orb.settings.reach-nocover") };
+var STUDIO_SEEN = false;    /* an answer came: the fold's loading note is gone for good */
+var reachLater = 0;         /* the one re-read after a flip, while the orb tells the site */
 function drawStudio(d) {
   // Owner ruling 2026-12-02: the section shows only on an orb linked to Orb Studio, the rule the
   // carousel's Studio card keeps (orb_studio_linked). An answer that does not say so hides it.
+  STUDIO_SEEN = true;
+  $("studioWait").textContent = "";
   $("studioSec").classList.toggle("hidden", !(d && d.linked === true));
   if (!d || d.linked !== true) return;
   var a = $("stchk"), b = $("streach");
@@ -3317,11 +3430,26 @@ function drawStudio(d) {
     saving($("stmsg2"), postJSON("/api/v1/studio", { checkin: i })).then(drawStudio, function () { loadStudio(); });
   }));
   b.appendChild(seg([W("orb.settings.off"), W("orb.settings.on")], d.reach_on ? 1 : 0, function (i) {
-    saving($("stmsg2"), postJSON("/api/v1/studio", { reach: i })).then(drawStudio, function () { loadStudio(); });
+    // v1.9.17 (bench 16c F7): after a flip the state line went blank until a reload. The line is
+    // read again from the orb's GET (the door the page opened with), now and once more a few
+    // seconds on, when the check-in the flip started has told the site and "now" can be said.
+    saving($("stmsg2"), postJSON("/api/v1/studio", { reach: i })).then(function (j) {
+      drawStudio(j);
+      clearTimeout(reachLater);
+      reachLater = setTimeout(reachReread, 4000);
+      reachReread();
+    }, reachReread);
   }));
-  $("streachst").textContent = REACH_WORD[d.reach] || "";
+  // A reply without a state the page knows keeps the line it had rather than blanking it.
+  if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];
 }
-function loadStudio() { return call("/api/v1/studio").then(drawStudio); }
+function reachReread() { loadStudio().then(null, function () { }); }
+function loadStudio() {
+  return call("/api/v1/studio").then(drawStudio, function (e) {
+    if (!STUDIO_SEEN) drawStudio(null);     /* no answer at load: no fold, as before */
+    throw e;
+  });
+}
 
 // ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----
 // The card waits on the orb's glass and only its physical knob can confirm it; this page

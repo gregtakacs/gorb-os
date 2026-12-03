@@ -31,7 +31,7 @@ NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
 BUILTINS = {"fetch", "if", "else", "for", "while", "switch", "return", "typeof", "function", "throw",
-            "catch", "parseInt", "isFinite", "isNaN", "confirm", "setTimeout", "clearTimeout",
+            "catch", "parseInt", "isFinite", "isNaN", "setTimeout", "clearTimeout",
             "encodeURIComponent", "String", "Error", "Math", "JSON"}
 
 
@@ -111,13 +111,32 @@ def main():
     # its door with exactly the keys the firmware reads, and redraws from the orb's answer.
     ds = js[js.index("function drawStudio(d)"):js.index("function loadStudio()")]
     check('postJSON("/api/v1/studio", { checkin: i })' in ds and 'postJSON("/api/v1/studio", { reach: i })' in ds
-          and ds.count(".then(drawStudio,") == 2,
+          and ds.count(".then(drawStudio,") == 1 and "drawStudio(j);" in ds,
           "the Orb Studio switches do not write POST /api/v1/studio's checkin and reach, or ignore the answer")
+    # v1.9.17 (bench 16c F7): after a reach flip the state line went blank until a reload. The
+    # line is read again from GET /api/v1/studio at once and once more a few seconds on, and an
+    # answer without a known state keeps the line rather than blanking it.
+    rf = ds[ds.find('{ reach: i }'):]
+    rr = js[js.find("function reachReread()"):js.find("function loadStudio()")]
+    check(rf.find("reachReread()") > 0 and "setTimeout(reachReread, 4000)" in rf
+          and "loadStudio()" in rr and 'REACH_WORD[d.reach] || ""' not in ds
+          and 'if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];' in ds,
+          "a reach flip re-reads the state line from the orb and never blanks it")
     words = json.load(open(os.path.join(ROOT, "main", "net", "words.en.json"), encoding="utf-8"))
     check(all('%s: W(%s)' % (k, json.dumps(words["orb.settings.reach-" + w]["text"])) in js
               for k, w in (("now", "now"), ("asleep", "sleep"), ("off", "off"), ("nocover", "nocover"))),
           "the reachable-remotely line does not name all four of the orb's states in the site's words")
-    check("loadStudio]" in js, "the Orb Studio switches are not loaded with the other settings")
+    # v1.9.17 (bench 16c F8): the Studio answer goes first in the lane (it came in last, 1.5-3 s
+    # late, and pushed the page down), and the Studio and Paired folds keep their place meanwhile
+    check("var jobs = [loadStudio, loadDisplay," in js, "the Orb Studio switches are not loaded first in the lane")
+    fe = js[js.find("function foldsEarly()"):js.find("// The home-screen tip.")]
+    pr = js[js.find("function pairedRun()"):js.find("function foldsEarly()")]
+    check('$("pairedSec").hidden = false;' in fe and '$("studioSec").classList.remove("hidden")' in fe
+          and pr.find("foldsEarly();") >= 0 and pr.find("foldsEarly();") < pr.find("var jobs"),
+          "pairedRun shows the Paired devices and Orb Studio folds before the loads start")
+    check('id="studioWait">loading…</span>' in page and 'STUDIO_SEEN = true;' in ds and '$("studioWait").textContent = "";' in ds
+          and '<div id="paired"><div class="row"><div class="lab sub">loading…</div></div></div>' in page,
+          "the early folds say loading until their answers come")
     dp = js[js.index("function drawPerms(app, box, d)"):js.index("function loadPerms(app, box)")]
     # owner ruling 2026-12-02 (bench item 29): permissions are shown, never switched
     check("POST" not in dp and "seg(" not in dp and "call(" not in dp and "postJSON" not in dp
@@ -218,18 +237,47 @@ def main():
           and "s.quiet_last_from" in dq,
           "quiet hours: on and off, the ends in half hours, and off shows the hours it comes back with")
     rbh = js[js.index('$("rb").onclick'):js.index("// ---- Wi-Fi")] if '$("rb").onclick' in js else ""
-    check("confirm(" in rbh and rbh.find("confirm(") < rbh.find('postJSON("/api/v1/reboot"'),
+    check("ask(" in rbh and rbh.find("ask(") < rbh.find("restartOrb("),
           "Restart asks before it restarts")
+    # v1.9.17 (bench 16c, greg: "replace them"): no browser dialog anywhere on the page. Every
+    # question is the page's own box: ask() for the eleven that used confirm(), notice() for the one
+    # alert(). Esc says no, Enter says yes, Tab stays inside, the page under it is inert, focus
+    # goes back to where it was; every word in it is the words file's.
+    code = re.sub(r"(?m)//.*$", "", re.sub(r"/\*.*?\*/", "", js, flags=re.S))
+    check(not re.search(r"\b(confirm|alert|prompt)\s*\(", code),
+          "the page calls the browser's own confirm(), alert() or prompt()")
+    # ask( and notice( each counted with their own definition (and notice's call of ask)
+    check(len(re.findall(r"\bask\(", code)) == 13 and len(re.findall(r"\bnotice\(", code)) == 2,
+          "the eleven questions ask() and the one notice(): %d ask, %d notice"
+          % (len(re.findall(r"\bask\(", code)), len(re.findall(r"\bnotice\(", code))))
+    ak = fn("ask")
+    check('id="askmask" role="alertdialog" aria-modal="true" aria-labelledby="askh" aria-describedby="askb"' in page
+          and '<button class="quiet" id="askno" type="button">Cancel</button>' in page
+          and '<button class="pri" id="askok" type="button">OK</button>' in page,
+          "the question box's markup: a modal alertdialog with Cancel and OK in the page's words")
+    check('ev.key === "Escape"' in ak and 'ev.key === "Enter"' in ak and "settle(document.activeElement !== no)" in ak
+          and 'ev.key === "Tab"' in ak and ".inert = true" in ak and ".inert = false" in ak
+          and "back.focus()" in ak and "ok.focus();" in ak and "if (askLive) return Promise.resolve(false);" in ak,
+          "the question box: Esc no, Enter yes, Tab kept inside, the page inert, focus returned, one at a time")
+    check("notice(W(\"The orb did not remove it: {why}\", { why: e.message }))" in fn("removeTheme"),
+          "a theme the orb did not remove is said in the page's own box")
+    # v1.9.17 (bench 16c F13): the Wi-Fi fold names the network the orb is on, from status's ssid
+    ls = fn("loadStatus")
+    check('Connected to \\"{ssid}\\", {signal} signal ({rssi} dBm)' in ls and "ssid: s.ssid" in ls
+          and "Connected, {signal} signal ({rssi} dBm)" in ls,
+          "the Wi-Fi line names the orb's network when status says it, and reads as before when it does not")
     rt = fn("removeTheme")
-    check("confirm(" in rt and rt.find("confirm(") < rt.find('"/api/v1/sd/delete?id="'),
+    check("ask(" in rt and rt.find("ask(") < rt.find('"/api/v1/sd/delete?id="') and "if (!yes) return;" in rt,
           "a theme is removed only after it asks")
-    un = fn("uninstallRow")
-    check("confirm(" in un and un.find("confirm(") < un.find('"/api/v1/apps/uninstall?id="'),
+    un = fn("uninstallRow") + fn("uninstallNow")
+    check("ask(" in un and un.find("ask(") < un.find('"/api/v1/apps/uninstall?id="')
+          and "if (yes) uninstallNow(" in un and un.count("uninstallNow(") == 2,
           "an app is uninstalled only after it asks")
     # §71.6: an uninstalled photo app's photos are offered for deletion, asked first, for an app
     # that held the photos permission and no other; the door is the OS's, by the app's own slug
-    od = fn("offerPhotoDelete")
-    check("confirm(" in od and od.find("confirm(") < od.find('"/api/v1/images/delete?id="')
+    od = fn("offerPhotoDelete") + fn("photosDeleteNow")
+    check("ask(" in od and od.find("ask(") < od.find('"/api/v1/images/delete?id="')
+          and "if (yes) photosDeleteNow(" in od
           and 'encodeURIComponent(app.slug)' in od,
           "an uninstalled app's photos are deleted only after it asks, by that app's own slug")
     check("var ph = holdsPhotos(app.slug);" in un and "if (gone && ph) { offerPhotoDelete(app, t, msg); return; }" in un
@@ -251,11 +299,12 @@ def main():
     check("holdsPhotos(a.slug)" in pi and '"gallery"' not in pi,
           "the idle-app default is a photo app when there is one, by permission, not by name")
     ca = fn("drawCardApps")
-    check("confirm(" in ca and ca.find("confirm(") < ca.find('"/api/v1/sd/rm?path="')
+    check("ask(" in ca and ca.find("ask(") < ca.find('"/api/v1/sd/rm?path="') and "if (!yes) return;" in ca
           and 'encodeURIComponent("apps/" + c.stem + ".orbapp")' in ca,
           "an app's package is deleted from the card only after it asks, and only its own .orbapp")
     cr = fn("clearRow")
-    check("confirm(" in cr and cr.find("confirm(") < cr.find('"/api/v1/apps/clear?id="') and "restartOrb(" in cr,
+    check("ask(" in cr and cr.find("ask(") < cr.find('"/api/v1/apps/clear?id="') and "restartOrb(" in cr
+          and "if (!yes) return;" in cr,
           "a failed app's fault is cleared only after it asks, and the orb restarts to build it")
     check('postJSON("/api/v1/home", { clear: true })' in js and '"Forget"' in js,
           "Home can be forgotten (Orb Manager's Forget location), asked first")

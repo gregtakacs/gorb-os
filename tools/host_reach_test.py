@@ -354,6 +354,8 @@ static char s_echo[ORB_REACH_REASON_MAX + 1];
  * the reachable() one-liner is the module's own storage read, restated as it ships. */
 static volatile bool s_reach = true;
 static volatile int64_t s_ans_ms;
+static volatile int64_t s_wait_ms;               /* W9: the wait in flight's send stamp */
+#define WK_HELD_PROOF_MS @HELD_PROOF@
 static volatile int64_t s_now_us = 600000000;   /* uptime: 10 min, in us */
 static int64_t now_us(void) { return s_now_us; }
 bool orb_reach_reachable(void) { return s_reach; }
@@ -539,6 +541,24 @@ int main(void)
     CK(orb_reach_display_state() == ORB_REACH_DISPLAY_NOW, "display: a pending claim answers now through the wiring too");
     g_claim_busy = false;
     CK(orb_reach_display_state() == ORB_REACH_DISPLAY_ASLEEP, "display: two missed cycles and the row sleeps");
+    /* v1.9.16d W9/F7 (contract 3): only a held or answered wait is "now" */
+    CK(answer_stamp(ORB_REACH_A_AGAIN, T) == T && answer_stamp(ORB_REACH_A_WORK, T) == T,
+       "W9: a 204 ask-again and a wake stamp the row fresh");
+    CK(answer_stamp(ORB_REACH_A_LATER, T) == 0 && answer_stamp(ORB_REACH_A_STOP, T) == 0 &&
+       answer_stamp(ORB_REACH_A_UNLINKED, T) == 0 && answer_stamp(ORB_REACH_A_ERROR, T) == 0,
+       "W9: a 503/429/409 later, a stop, a 401 and a broken answer clear the stamp");
+    s_ans_ms = answer_stamp(ORB_REACH_A_LATER, T);
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_ASLEEP,
+       "W9: the site refusing every wait (st=later) reads asleep, not reachable now");
+    s_wait_ms = T - 1000;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_ASLEEP,
+       "W9: a wait sent a second ago is not yet held (a refusal comes back at once)");
+    s_wait_ms = T - WK_HELD_PROOF_MS;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_NOW,
+       "W9: a wait the site has held for the proof time reads now, before any answer");
+    s_reach = false;
+    CK(orb_reach_display_state() == ORB_REACH_DISPLAY_OFF, "W9: a held wait with the switch off still says off");
+    s_reach = true; s_wait_ms = 0; s_ans_ms = 0;
     s_ans_ms = 0; set_why("not_covered");
     CK(orb_reach_display_state() == ORB_REACH_DISPLAY_NOCOVER, "display: the stored not_covered wears the nocover word");
     set_why("switched_off"); s_reach = false;
@@ -556,7 +576,8 @@ GLUE_LIFT = ["static void set_why(const char *code)", "int orb_reach_reported(vo
              "bool orb_reach_reported_word(char *out, size_t cap)", "bool orb_reach_wake_echo(char *out, size_t cap)",
              "void orb_reach_wake_echo_sent(const char *word)",
              "orb_reach_display_t orb_reach_display(bool switch_on, int why, int64_t last_answer_ms,\n                                      bool claim_pending, int64_t now_ms)",
-             "orb_reach_display_t orb_reach_display_state(void)"]
+             "orb_reach_display_t orb_reach_display_state(void)",
+             "static int64_t answer_stamp(int act, int64_t now_ms)"]
 
 
 def glue_lift(glue_src):
@@ -582,7 +603,8 @@ def build_and_run_glue(core_src, studio_src, glue_src):
             f.write(studio_src)
         h = os.path.join(d, "glue.c")
         with open(h, "w") as f:
-            f.write(GLUE_HARNESS.replace("@LIFTED@", lifted))
+            hp = re.search(r"#define WK_HELD_PROOF_MS\s+(\d+)", glue_src)
+            f.write(GLUE_HARNESS.replace("@LIFTED@", lifted).replace("@HELD_PROOF@", hp.group(1) if hp else "0"))
         exe = os.path.join(d, "g")
         cmd = ["gcc", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", NET,
                "-I", os.path.join(ROOT, "main", "app"), core, studio, CLAIM_C, JSON_C, h, "-o", exe]
@@ -796,9 +818,19 @@ def lints(files):
        "orb_reach_set_reachable(rc == 1);" in fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
        and "if (has_rc) {" in fn_body(net, "static esp_err_t h_studio_post(httpd_req_t *req)")
        and "orb_reach" not in menu)
-    ck("wake 2b: the door wears the module's one decision, and every whole answer stamps the freshness",
+    ck("wake 2b: the door wears the module's one decision, and every whole answer restamps the freshness",
        "studio_reach_word(orb_reach_display_state())" in fn_body(net, "static esp_err_t studio_reply(httpd_req_t *req)") and
-       "s_ans_ms = now_us() / 1000;" in fn_body(glue, "static void on_answer(void)"))
+       "s_ans_ms = answer_stamp(v.act, now_us() / 1000);" in fn_body(glue, "static void on_answer(void)"))
+    # v1.9.16d W9/F7 (contract 3): "now" only while a wait is held or was answered within 120 s.
+    # The bench read "on - reachable now" while the site 503'd every wait: any answer stamped it.
+    ck("W9: a sent wait is marked, every close and answer unmarks it",
+       "s_wait_ms = now_us() / 1000;" in fn_body(glue, "void orb_reach_run(uint32_t max_ms)") and
+       "s_wait_ms = 0;" in fn_body(glue, "static void close_all(void)") and
+       "s_wait_ms = 0;" in fn_body(glue, "static void on_answer(void)"))
+    ck("W9: a failure, the site's do-not-wait and the switch going off clear the stamp",
+       "s_ans_ms = 0;" in fn_body(glue, "static void fail_once(const char *what)") and
+       "else s_ans_ms = 0;" in fn_body(glue, "void orb_reach_site_says(bool wait)") and
+       "if (!on) s_ans_ms = 0;" in fn_body(glue, "void orb_reach_set_reachable(bool on)"))
 
     # ---- wake 2b (wake2b-design §2.1, §2.2) ----
     for name in ("main/net/orb_reach_core.c", "main/net/orb_studio_core.c"):
@@ -897,6 +929,13 @@ MUTATIONS = [
     ("glue: the display's precedence inverted (off before notcovered)", "main/net/orb_reach.c",
      "    if (why == ORB_REACH_WHY_NOT_COVERED) return ORB_REACH_DISPLAY_NOCOVER;\n    if (!switch_on || why == ORB_REACH_WHY_SWITCHED_OFF) return ORB_REACH_DISPLAY_OFF;",
      "    if (!switch_on || why == ORB_REACH_WHY_SWITCHED_OFF) return ORB_REACH_DISPLAY_OFF;\n    if (why == ORB_REACH_WHY_NOT_COVERED) return ORB_REACH_DISPLAY_NOCOVER;"),
+    # v1.9.16d W9/F7: the row's "now" is a held or answered wait only
+    ("glue: W9 any answer stamps the row fresh again", "main/net/orb_reach.c",
+     "    return (act == ORB_REACH_A_AGAIN || act == ORB_REACH_A_WORK) ? now_ms : 0;", "    (void)act; return now_ms;"),
+    ("glue: W9 a wait just sent reads held", "main/net/orb_reach.c",
+     "now - sent >= WK_HELD_PROOF_MS", "now - sent >= 0"),
+    ("glue: W9 a held wait never reads now", "main/net/orb_reach.c",
+     "(sent > 0 && now - sent >= WK_HELD_PROOF_MS) ? now : s_ans_ms", "s_ans_ms"),
     ("glue: the display's fresh window stretched to an hour", "main/net/orb_reach.c",
      "now_ms - last_answer_ms <= 120000", "now_ms - last_answer_ms <= 3600000"),
     # wake 2b: the code read

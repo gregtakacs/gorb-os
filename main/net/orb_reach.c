@@ -89,8 +89,16 @@ static volatile bool s_pend_why;
 static bool (*s_post_nvs)(void);
 static char s_echo[ORB_REACH_REASON_MAX + 1];
 static int64_t s_next_us;             /* no wait before this (LATER, back-off, room) */
-/* Wake 2b (§2.4): uptime ms of the last whole wait answer (0: never heard), for the row's word. */
+/* Wake 2b (§2.4): uptime ms of the last whole wait answer (0: never heard), for the row's word.
+ * v1.9.16d W9/F7 (contract 3): only an answer that shows the site holds this orb's wait (a 204
+ * "ask again", or a wake) stamps it; a refusal, a failure, the switch going off or the site's
+ * "do not wait" clear it. The bench read "on - reachable now" while the site 503'd every wait,
+ * because any answer stamped it. */
 static volatile int64_t s_ans_ms;
+/* v1.9.16d W9/F7: uptime ms the wait now in flight was sent (0: none in flight). A wait the site
+ * has not answered within WK_HELD_PROOF_MS is one it is holding: the row reads now meanwhile. */
+static volatile int64_t s_wait_ms;
+#define WK_HELD_PROOF_MS 3000          /* a refusal comes back at once; a held wait sits 50 s */
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 static void lock(void)   { xSemaphoreTake(s_mu, portMAX_DELAY); }
@@ -348,6 +356,7 @@ static void set_state(const char *st) { s_state = st; }
 static void close_all(void)
 {
     s_inflight = false;
+    s_wait_ms = 0;
     conn_close();
 }
 
@@ -390,6 +399,7 @@ static void idle_until(int64_t until_us)
 static void fail_once(const char *what)
 {
     s_fails++;
+    s_ans_ms = 0;                                    /* W9: a failed wait is not a held one */
     bump(&s_st.errors);
     const uint32_t w = orb_reach_core_backoff_ms(s_fails, esp_random());
     ESP_LOGW(TAG, "%s; trying again in %u s", what, (unsigned)(w / 1000));
@@ -462,14 +472,23 @@ static void take_wake(const orb_reach_verdict_t *v)
     }
 }
 
+/* v1.9.16d W9/F7 (contract 3): the answer stamp after a judged answer. Only a 204 "ask again"
+ * or a wake shows the site holding this orb's wait; a refusal (later, stop, unlinked) or a broken
+ * answer clears it, so the row says asleep at once rather than for up to 120 s more. */
+static int64_t answer_stamp(int act, int64_t now_ms)
+{
+    return (act == ORB_REACH_A_AGAIN || act == ORB_REACH_A_WORK) ? now_ms : 0;
+}
+
 /* A whole wait answer, judged. */
 static void on_answer(void)
 {
     s_fails = 0;
-    s_ans_ms = now_us() / 1000;                      /* wake 2b §2.4: the dial's fresh stamp */
+    s_wait_ms = 0;
     bump(&s_st.answers);
     orb_reach_verdict_t v;
     orb_reach_core_judge(s_resp.status, s_resp.body, s_resp.body_n, s_resp.retry_after_s, esp_random(), &v);
+    s_ans_ms = answer_stamp(v.act, now_us() / 1000);   /* wake 2b §2.4 + W9: the dial's stamp */
     if (s_resp.close) close_all();
     switch (v.act) {
     case ORB_REACH_A_AGAIN:
@@ -535,6 +554,7 @@ void orb_reach_run(uint32_t max_ms)
                 x = send_req(ORB_REACH_PATH, ORB_REACH_HOLD_MS + ORB_REACH_SLACK_MS);
             }
             if (x != X_DONE) { fail_once("the wait could not be sent"); continue; }
+            s_wait_ms = now_us() / 1000;             /* W9: held once it outlives a refusal */
             bump(&s_st.waits);
             set_state("hold");
         }
@@ -589,6 +609,7 @@ void orb_reach_site_says(bool wait)
     const bool was = s_site;
     s_site = wait;
     if (wait) s_stopped = false;                     /* a fresh word from the site: ask again */
+    else s_ans_ms = 0;                               /* W9: no wait is held from here on */
     if (wait != was) ESP_LOGI(TAG, "the site says %s", wait ? "wait" : "do not wait");
 }
 
@@ -597,6 +618,7 @@ bool orb_reach_reachable(void) { return s_reach; }
 void orb_reach_set_reachable(bool on)
 {
     s_reach = on;
+    if (!on) s_ans_ms = 0;                           /* W9: back on reads asleep until a wait is held */
     nvs_handle_t h;
     if (nvs_open_from_partition(WK_NVS_PARTITION, WK_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
         if (nvs_set_u8(h, WK_KEY_REACH, on ? 1 : 0) == ESP_OK) (void)nvs_commit(h);
@@ -625,8 +647,12 @@ orb_reach_display_t orb_reach_display(bool switch_on, int why, int64_t last_answ
 
 orb_reach_display_t orb_reach_display_state(void)
 {
-    return orb_reach_display(orb_reach_reachable(), orb_reach_reported(), s_ans_ms,
-                             orb_claim_busy(), now_us() / 1000);
+    const int64_t now = now_us() / 1000;
+    const int64_t sent = s_wait_ms;
+    /* W9/F7 (contract 3): a wait the site is holding right now is as live as a fresh answer */
+    const int64_t live = (sent > 0 && now - sent >= WK_HELD_PROOF_MS) ? now : s_ans_ms;
+    return orb_reach_display(orb_reach_reachable(), orb_reach_reported(), live,
+                             orb_claim_busy(), now);
 }
 
 int orb_reach_reported(void)

@@ -1366,8 +1366,18 @@ def cmd_publish(a):
         label = "already published" if status == "duplicate" else status
         print("publish: %s -> %s" % (" ".join(w for w in (slug, ver) if w), label))
         return
-    err = got.get("error") if isinstance(got, dict) else None
-    print("publish: " + (err if isinstance(err, str) and err else "HTTP %d" % st))
+    # The site's own sentence when it sends one (`message`, e.g. agreement_needed says where
+    # to accept the developer agreement), else its `error`; either is one printable line.
+    said = None
+    if isinstance(got, dict):
+        for key in ("message", "error"):
+            v = got.get(key)
+            if isinstance(v, str) and v.strip():
+                said = v
+                break
+    if said is not None:
+        said = "".join(c if c.isprintable() else " " for c in said).strip()[:300]
+    print("publish: " + (said or "HTTP %d" % st))
     raise SystemExit(1)
 
 
@@ -1487,7 +1497,7 @@ def cmd_check_migrations(a):
 
 
 # What an SDK tarball carries, relative to this directory (plus orbapp.py, VERSION,
-# README.md, LICENSE and the editor runtime as runtime/, from the clone). Everything
+# README.md, GETTING-STARTED.md, LICENSE and the editor runtime as runtime/, from the clone). Everything
 # else here is the clone's own.
 DIST_FILES = ("orbsdk.py", "orbauth.py", "binds.json", "orb.h", "orb_stage.h", "orb_dial.h", "clk_types.h", "orb_rt.c")
 DIST_DIRS = ("libc", "template")
@@ -1511,6 +1521,8 @@ def cmd_dist(a):
                 members.append((os.path.relpath(full, SDK), full))
     members += [("orbapp.py", os.path.join(ROOT, "tools", "orbapp.py")),
                 ("README.md", os.path.join(ROOT, "apps", "README.md")),
+                ("GETTING-STARTED.md", os.path.join(ROOT, "apps", "GETTING-STARTED.md")),
+                ("SDK-REFERENCE.md", os.path.join(ROOT, "apps", "SDK-REFERENCE.md")),
                 ("LICENSE", os.path.join(ROOT, "LICENSE"))]
     # check-migrations runs its runner from the tarball (design §6.5 point 4), so the editor
     # runtime rides as runtime/. The _selftest lane stays home, as it does from the hub's

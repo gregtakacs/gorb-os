@@ -7,6 +7,8 @@ directory are both built this way, and the firmware holds none of their code. Th
 
 An app does not have to live in this repo. The SDK builds the same container from any
 directory, and every gorb-os release attaches it as `orb-sdk-<version>.tar.gz`.
+New here? Start with [GETTING-STARTED.md](GETTING-STARTED.md), which goes from an empty
+folder to a published app. Every call, cap and limit is listed in [SDK-REFERENCE.md](SDK-REFERENCE.md).
 
 ## An app is a directory
 
@@ -40,7 +42,7 @@ my_app/
 |---|---|
 | `slug` | the app's id: lowercase a–z, digits and `_`, at most 23 characters. It names the card file, the settings namespace and the slot |
 | `title` | what the dial shows |
-| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`, `photos`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner can revoke any of them on the dial |
+| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`, `photos`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner sees the list when installing. Since OS v1.9.16 the dial no longer revokes a declared cap |
 | `settings` | up to 18, each with a type and a label; the OS draws them on the dial and in Orb Manager ([Settings](#settings)) |
 | `period_ms` | the fastest beat the app may ask for, at least 1000. Leave it out and the app never ticks |
 | `memory_kb` | the module's linear memory, 64 (default) or 128 |
@@ -508,9 +510,9 @@ r.start = 270; r.flags = ORB_RING_CCW;      // the same 62%, anticlockwise from 
 orb_ring_set(&r);
 ```
 
-- **The declaration is the consent, and the owner revokes it per app.** `ring` goes in
-  `app.json`'s `caps`; a call before the app declared it, or after the owner revoked it on
-  the dial's Permissions page, answers `ESP_ERR_NOT_ALLOWED` and drops that app's record.
+- **The declaration is the consent.** `ring` goes in `app.json`'s `caps`; a call from an
+  app that did not declare it answers `ESP_ERR_NOT_ALLOWED` and drops that app's record. The
+  owner sees the cap when installing; since OS v1.9.16 the dial no longer revokes it.
 - **One ring, latest caller owns it.** Each app keeps one last record; the OS shows the
   most recent. `orb_ring_clear` (or an uninstall) surfaces the next most recent, and a
   clear with nothing owned is a harmless no-op.
@@ -557,8 +559,7 @@ them one at a time. The queue is bounded at `ORB_PRESS_MAX_LENT` (4): the fifth 
 swallowed, never replayed as a flood when you finally wake, so a claimant that sleeps through a
 burst sees four, not a backlog. The OS confirms a lent press by pulsing **your own ring** for a
 beat (cap `ring`; a claimant with no ring gets no pulse). Release the claim with
-`orb_press_claim(0)` — and lose it automatically on a fault, an uninstall, or the owner
-revoking `press` on the dial.
+`orb_press_claim(0)`; you also lose it automatically on a fault or an uninstall.
 
 ```c
 int32_t orb_press_claim(int32_t on);   // 1 when this app now holds the claim (0 without the cap)
@@ -634,10 +635,10 @@ if (n > 0) orb_photo_glance(i);     // quick look now, sharp behind it; answers 
 int32_t r = orb_photo_ready();      // the index on the glass, or a <0 state
 ```
 
-- **The declaration is the consent, and the owner revokes it per app.** `photos` goes in
-  `app.json`'s `caps`. Every call without it answers `ORB_PHOTOS_DENIED` (`-1`) — and the
-  refusal takes your plane pair with it, exactly as the dial's toggle does, so a revoked
-  gallery never leaves a photo standing on the glass.
+- **The declaration is the consent.** `photos` goes in `app.json`'s `caps`. Every call
+  from an app that did not declare it answers `ORB_PHOTOS_DENIED` (`-1`), and the refusal
+  takes your plane pair with it, so a refused gallery never leaves a photo standing on the
+  glass. Since OS v1.9.16 the dial no longer revokes a declared cap.
 - **`count` and `show` speak the same numbering**: the READY rows of the served index, in
   walk order, judged live at the call. A photo still converting is not addressable; a row
   that stopped being READY between the two calls answers `ORB_PHOTOS_RANGE`. `orb_photo_gen`

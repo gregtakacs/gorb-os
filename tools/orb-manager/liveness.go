@@ -68,6 +68,14 @@ const (
 	// that lost one packet is refused by the ten-second address sweep rather than by a
 	// clock nobody can check.
 	liveAnnounceGrace = 60 * time.Second
+
+	// liveCheckingMax is the deadline on "checking": a row whose address has not answered
+	// any dial (the sweep's or a page's) for this long, and whose announce is older than
+	// liveAnnounceGrace, reads "not answering" whether or not a fresh dead verdict landed
+	// (bench v1.9.16d, M7: a factory-reset orb read "checking… · 270s" because every sweep
+	// dial was declined busy or never ran, so no verdict was ever filed and the stale alive
+	// aged into "unknown" with nothing to end it).
+	liveCheckingMax = 60 * time.Second
 )
 
 // liveMark is one address as the hub last saw it. There is no error field on purpose:
@@ -84,6 +92,10 @@ type liveMark struct {
 type liveCache struct {
 	mu   sync.Mutex
 	byIP map[string]liveMark
+	// heard is when each address last answered as an orb, kept past liveVerdictStale: it
+	// is what the checking deadline counts from. born stands in for an address never heard.
+	heard map[string]time.Time
+	born  time.Time
 	// probe answers "is this address alive" — and whether it got to ask.
 	// fresh=false means the question was never put to the network (the hub's
 	// own bus declined it), which is not a verdict and must not be recorded.
@@ -98,7 +110,24 @@ type liveCache struct {
 	stale  time.Duration
 }
 
-func newLiveCache() *liveCache { return &liveCache{stale: liveVerdictStale} }
+func newLiveCache() *liveCache { return &liveCache{stale: liveVerdictStale, born: time.Now()} }
+
+// quietFor reports how long ip has gone without answering as an orb: since its last alive
+// verdict, or since this cache was made for an address it never heard.
+func (c *liveCache) quietFor(ip string, now time.Time) time.Duration {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if at, ok := c.heard[ip]; ok {
+		return now.Sub(at)
+	}
+	if c.born.IsZero() {
+		return 0
+	}
+	return now.Sub(c.born)
+}
 
 // verdict reports what the hub last learned about ip, and whether that is still a
 // verdict at all. known=false covers both "never asked" and "asked too long ago", and a
@@ -126,6 +155,12 @@ func (c *liveCache) record(ip string, alive bool, at time.Time) bool {
 	}
 	prev, had := c.byIP[ip]
 	c.byIP[ip] = liveMark{alive: alive, at: at}
+	if alive {
+		if c.heard == nil {
+			c.heard = map[string]time.Time{}
+		}
+		c.heard[ip] = at
+	}
 	return had && prev.alive != alive
 }
 
@@ -247,9 +282,15 @@ func (s *Server) annotateReachability(rows []orbRow, now time.Time) {
 			// orb announces every minute, and one gone silent for longer than that
 			// with no answer to a dial is not "connected" (bench v1.9.16c, M7: a
 			// factory-reset orb on its own hotspot read connected at 95 s).
-			if !r.OnCable && (r.Reachable != "" || time.Duration(r.AgeS)*time.Second > liveAnnounceGrace) {
+			aged := time.Duration(r.AgeS)*time.Second > liveAnnounceGrace
+			if !r.OnCable && (r.Reachable != "" || aged) {
 				r.Reachable = "unknown"
 				r.Connected = false
+				// "Checking" has a deadline: no answer to any dial for liveCheckingMax, and
+				// no announce inside the grace, is "not answering", dead verdict or not.
+				if s.live.quietFor(r.IP, now) > liveCheckingMax {
+					r.Reachable = "silent"
+				}
 			}
 			continue
 		}

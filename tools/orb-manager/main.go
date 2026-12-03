@@ -878,8 +878,20 @@ func main() {
 	// interval for facts it was already holding. Throwing them away was the bug;
 	// foldProbeStatus is the ten lines that stopped it. A dial renews facts, never the
 	// presence clock — the Forget gate still reads announces only.
+	// probePre is the same status read under the page's preempt mark: it cuts the hub's own
+	// background work (the read-ahead pass) off the lane instead of queueing behind it.
+	probePre := s.orb.Preempting()
 	s.live.probe = func(ip string) (bool, bool) {
 		st, err := s.orb.Status(ip)
+		// The tile's present tense outranks the hub's insurance. A sweep declined busy while
+		// the address has no fresh verdict asks once more and cuts a background holder: the
+		// bench's factory-reset orb read "checking" for minutes because every sweep dial
+		// queued behind the read-ahead pass walking a board that had gone (v1.9.16d, M7).
+		if err != nil && errors.Is(err, orbnet.ErrLaneBusy) {
+			if _, known := s.live.verdict(ip, time.Now()); !known {
+				st, err = probePre.Status(ip)
+			}
+		}
 		if err != nil {
 			// The hub's own bus is mid-transfer with this orb. The dial never
 			// reached the wire, so this tick files nothing and keeps the last

@@ -102,3 +102,65 @@ func TestTileBadgeSaysResetAndNotAnswering(t *testing.T) {
 		t.Error("statusBadge still returns words that are not in the words file")
 	}
 }
+
+// Bench v1.9.16d (M7): after a knob factory reset the tile went "connected", then
+// "checking… · 270s" and never "not answering": every sweep dial was declined (the lane
+// busy) or never ran, so no dead verdict was filed and the last alive one aged into
+// "unknown" with nothing to end it. "Checking" now has a deadline counted from the last
+// answer the address gave.
+func TestCheckingEndsInNotAnswering(t *testing.T) {
+	s := newHub()
+	ip := "192.0.2.30"
+	t0 := time.Now()
+	s.live.record(ip, true, t0) // the orb answered once, then went to its own hotspot
+	// The sweep asks and is declined every time: nothing is filed.
+	s.live.probe = func(string) (bool, bool) { return false, false }
+	row := func(age int) []orbRow { return []orbRow{{IP: ip, Via: []string{"lan"}, AgeS: age}} }
+
+	at := t0.Add(50 * time.Second) // the alive verdict is stale (45 s), the deadline not yet
+	s.live.check(ip)
+	rows := row(90)
+	s.annotateReachability(rows, at)
+	if rows[0].Connected || rows[0].Reachable != "unknown" {
+		t.Fatalf("50 s quiet reads connected=%v reachable=%q; want checking", rows[0].Connected, rows[0].Reachable)
+	}
+	at = t0.Add(liveCheckingMax + 5*time.Second)
+	s.live.check(ip)
+	rows = row(130)
+	s.annotateReachability(rows, at)
+	if rows[0].Connected || rows[0].Reachable != "silent" {
+		t.Fatalf("%v quiet with no verdict reads connected=%v reachable=%q; want not answering (silent)",
+			liveCheckingMax+5*time.Second, rows[0].Connected, rows[0].Reachable)
+	}
+	// An announce inside the grace keeps the row's claim: the deadline is about silence.
+	rows = row(10)
+	s.annotateReachability(rows, at)
+	if !rows[0].Connected {
+		t.Error("a row that announced 10 s ago read not connected")
+	}
+	// A board on a lead is connected whatever its address does.
+	rows = []orbRow{{IP: ip, AgeS: 300, OnCable: true}}
+	s.annotateReachability(rows, at)
+	if !rows[0].Connected {
+		t.Error("a board on a lead read not connected")
+	}
+	// The address answers again: alive, and the clock starts over.
+	s.live.record(ip, true, at)
+	rows = row(130)
+	s.annotateReachability(rows, at.Add(time.Second))
+	if !rows[0].Connected || rows[0].Reachable != "alive" {
+		t.Errorf("an answering address reads connected=%v reachable=%q", rows[0].Connected, rows[0].Reachable)
+	}
+	if q := s.live.quietFor(ip, at.Add(time.Second)); q > 2*time.Second {
+		t.Errorf("quietFor after a fresh answer is %v", q)
+	}
+}
+
+// The badge words: a silent row is "not answering", in the words file.
+func TestSilentRowSaysNotAnswering(t *testing.T) {
+	app := readWebFileRaw(t, "app.js")
+	fn := webFn(t, app, "function statusBadge(o)")
+	if !strings.Contains(fn, `o.reachable === "unknown" ? W("hub.fleet.asking") : W("hub.fleet.not-answering")`) {
+		t.Error("statusBadge no longer says not answering for every non-unknown silent row")
+	}
+}

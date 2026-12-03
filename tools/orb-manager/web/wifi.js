@@ -21,6 +21,7 @@ let wfRoute = "net";       // which route the running flow took, for the MAC hun
 let wfLastMac = "";        // the board the last paint drew
 let wfRoutesOpen = false;  // the Change network press is showing its routes
 let wfJoined = null;       // the last "joined" state the orb reported in this flow
+let wfOldIp = "";          // the address the orb answered at when the move began
 let wfResultMac = "";      // the board the result line speaks about
 
 function wfStop() {
@@ -87,13 +88,16 @@ function wifiJoinSilent(c) {
 
 // wfOrbCall is one proxied call to the board on view — GET with body undefined,
 // POST with it — answered as {status, d} so the caller can read the code behind
-// the sentence (409 while a try runs is a fact with its own words here).
-async function wfOrbCall(route, body) {
+// the sentence (409 while a try runs is a fact with its own words here). budgetMs, when
+// given, is the most this one call may take: a poll that waits out the hub's whole
+// device budget on an orb that is between networks is a poll that cannot see it land.
+async function wfOrbCall(route, body, budgetMs) {
   const opts = body === undefined ? {} : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
+  if (budgetMs && typeof AbortSignal !== "undefined" && AbortSignal.timeout) opts.signal = AbortSignal.timeout(budgetMs);
   const r = await hubFetch("/orb/" + encodeURIComponent(current.ip) + route, opts);
   let d = null;
   try { d = await r.json(); } catch (e) { d = null; }
@@ -247,6 +251,8 @@ const wfTryMax = 90000;            // for at most this long
 const wfUsbEvery = 3000;           // the cable route's answers cost a round-trip each
 const wfFindEvery = 3000;          // the MAC hunt, after a joined or a silence
 const wfFindMax = 90000;
+const wfReadBudget = 4000;         // one try-state read: the orb answers in well under a second
+const wfProbeAfter = 4000;         // a silent try door this long into the move: ask the old address
 
 // wfTry runs the shared Try press for either route: the password rule first,
 // then the move ask (§7's warning, through the hub's own modal), then the
@@ -256,7 +262,8 @@ const wfFindMax = 90000;
 async function wfTry() {
   const sel = $("#mn-wifi-net");
   const ssid = sel.value;
-  if (!ssid) return;
+  // Bench v1.9.16d (OM-b): a Try with the list still filling did nothing and said nothing.
+  if (!ssid) { wfSay(W("hub.wifi.pick-first")); return; }
   const pass = $("#mn-wifi-pass").value;
   if (!wifiPassOk(pass)) { wfSay(W("hub.wifi.pass-rule")); return; }
   wfStop();                          // one flow at a time: an old watch does not outrank this press
@@ -266,6 +273,7 @@ async function wfTry() {
   wfPass = pass;
   $("#mn-wifi-pass").value = "";
   wfJoined = null;
+  wfOldIp = current.ip || "";
   wfResult("");
   wfSay(W("hub.wifi.moving", { ssid: ssid }));
   if (wfRoute === "usb") { await wfUsbTry(gen, ssid); return; }
@@ -280,7 +288,7 @@ async function wfTry() {
     const refused = wfRefusal(c);
     if (refused) { wfSay(refused); return; }
   }
-  wfWatchTry(gen, () => wfNetTryState(gen));
+  wfWatchTry(gen, ssid, () => wfNetTryState(gen));
 }
 
 // wfWatchTry is §4.1's one watch, shared by both routes: a state read every so
@@ -288,14 +296,25 @@ async function wfTry() {
 // silence they are — the board is off this network during a try, so an orb that
 // does not answer yet is the expected answer. `back` and `joined` end it;
 // `returning` ends it too, in the panel's words.
-function wfWatchTry(gen, read) {
-  const stop = Date.now() + wfTryMax;
+//
+// The orb's own word is not the only one (bench v1.9.16d, M5: the orb said joined at 2.7 s
+// and the panel said Moving for 80 s): while the try door is silent, the hub asks the
+// address the orb left for a status carrying this board's MAC, and a status that names the
+// network asked for is the move done.
+function wfWatchTry(gen, ssid, read) {
+  const start = Date.now();
+  const stop = start + wfTryMax;
   let last = null;
   const step = async () => {
     wfTimer = null;
     if (gen !== wfGen) return;
-    const s = await read();
+    let s = await read();
     if (gen !== wfGen) return;
+    if (!s && wfOldIp && Date.now() - start >= wfProbeAfter) {
+      const d = await wfWhere([wfOldIp]);
+      if (gen !== wfGen) return;
+      if (d && d.ssid && d.ssid === ssid) s = { state: "joined", ssid: ssid, ip: d.ip };
+    }
     if (s) last = s;
     const end = wifiOutcome(last);
     if (end) { wfReport(gen, last); return; }
@@ -306,7 +325,24 @@ function wfWatchTry(gen, read) {
 }
 
 function wfNetTryState() {
-  return wfOrbCall("/api/v1/wifi/try").then((c) => (c.status === 200 ? c.d : null), () => null);
+  return wfOrbCall("/api/v1/wifi/try", undefined, wfReadBudget).then((c) => (c.status === 200 ? c.d : null), () => null);
+}
+
+// wfWhere asks the hub for the board on view at the named addresses, live: the hub dials
+// each (and the fleet's address for this MAC) and answers the first whose status carries
+// this board's MAC, {ip, mac, ssid}. null when nothing answered as this board. The answer
+// is the hub's envelope, {ok, data}; v1.9.16d read `d.ip` off the envelope itself, so the
+// hunt never found anything (M5, M6).
+async function wfWhere(tries) {
+  const url = (current.mac ? "/api/orb/where?mac=" + encodeURIComponent(current.mac)
+    : "/api/orb/where?ip=" + encodeURIComponent(current.ip || "")) +
+    "&try=" + encodeURIComponent(tries.filter(Boolean).join(","));
+  try {
+    const r = await hubFetch(url);
+    const f = await r.json().catch(() => null);
+    if (r.status !== 200 || !f || f.ok !== true || !f.data || !f.data.ip) return null;
+    return f.data;
+  } catch (e) { return null; }
 }
 
 // wfReport speaks an ending the board itself reported (§4.1): back keeps the
@@ -339,23 +375,22 @@ function wfRanOut(gen, last) {
   wfFind(gen, null);
 }
 
-// wfFind is §6's MAC hunt: /api/orb/where every 3 s for at most 90. Found, the
-// card opens at the new address and the panel says so — the opening repaints the
-// panel through wifiPaint, so the chooser closes with the watch.
+// wfFind is §6's hunt, live: every 3 s for at most 90 the hub dials the address the orb
+// reported (joined.ip), the one it left, and the fleet's address for its MAC, and the first
+// that answers as this board ends it (bench v1.9.16d, M5/M6: the orb answered at the same
+// address in 0.2 s and the panel said it was not on this network). Found, the card opens
+// at the address and the result says so; only when nothing answered in the whole hunt does
+// the result say the orb does not answer this computer.
 function wfFind(gen) {
   wfPass = "";
-  const ssid = $("#mn-wifi-net").value || "";
+  const target = $("#mn-wifi-net").value || "";
   const stop = Date.now() + wfFindMax;
   const step = async () => {
     wfTimer = null;
     if (gen !== wfGen) return;
     wfSay(W("hub.wifi.looking"));
-    let d = null;
-    try {
-      const r = await hubFetch("/api/orb/where?mac=" + encodeURIComponent(current.mac));
-      d = await r.json().catch(() => null);
-      if (r.status !== 200) d = null;
-    } catch (e) { d = null; }
+    const joined = wfJoined;
+    const d = await wfWhere([joined && joined.ip, wfOldIp, current.ip]);
     if (gen !== wfGen) return;
     if (d && d.ip) {
       // Same address: the card stays as it is and re-reads the board. Another address
@@ -365,15 +400,14 @@ function wfFind(gen) {
         if (typeof showTab === "function") showTab("fw");
       } else if (typeof loadOrb === "function") loadOrb(true);
       wfCloseFlow();
-      wfResult(W("hub.wifi.moved", { ssid: ssid, ip: d.ip }));
+      wfResult(W("hub.wifi.moved", { ssid: d.ssid || (joined && joined.ssid) || target, ip: d.ip }));
       return;
     }
     if (Date.now() >= stop) {
-      const joined = wfJoined;
       wfCloseFlow();
       wfResult(joined && joined.ip
-        ? W("hub.wifi.moved-not-here", { ssid: joined.ssid || ssid, ip: joined.ip })
-        : W("hub.wifi.not-found", { ssid: ssid }));
+        ? W("hub.wifi.moved-not-here", { ssid: joined.ssid || target, ip: joined.ip })
+        : W("hub.wifi.not-found", { ssid: target }));
       return;
     }
     wfTimer = setTimeout(step, wfFindEvery);
@@ -419,7 +453,7 @@ async function wfUsbTry(gen, ssid) {
       : W("hub.wifi.failed", { why: (res && res.nak) || W("hub.pair.http-status", { status: 0 }) }));
     return;
   }
-  wfWatchTry(gen, () => wfUsbTryState());
+  wfWatchTry(gen, ssid, () => wfUsbTryState());
 }
 
 function wfUsbTryState() {

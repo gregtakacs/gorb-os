@@ -640,8 +640,13 @@ function gateFwButtons() {
   if (!btn) return;
   const reachable = !!(current.port || current.ip);
   btn.disabled = !reachable || !hubFirmware || !hubFirmware.present;
-  const reset = $("#mn-resetbtn");
-  if (reset) reset.disabled = !current.port;
+  // Reset reaches the orb over the LAN (K2b: the orb's knob confirms) or over the cable
+  // (resetpath.go decides which), so either way in lights it. v1.9.16d bench (OM-a): it was
+  // gated on the cable alone, and greyed with no reason while the cable was elsewhere.
+  const reset = $("#mn-resetbtn"), resetWhy = $("#mn-resetwhy");
+  const canReset = !!(current.port || current.ip);
+  if (reset) reset.disabled = !canReset;
+  if (resetWhy) resetWhy.hidden = canReset;
   // An update reads the way the Apps and Themes faces read one: amber chip, amber press,
   // a count on the tab. Without one the press is a plain door to the flash dialog.
   const update = fwUpdateDue();
@@ -1262,45 +1267,64 @@ async function flashJoinedAgain(port, mac) {
 let ffForced = false;
 let ffFinished = false;   // the dialog's update went through to the new version
 
-// ffPoll drives the Wi-Fi update's progress bar. The hub's POST is one blocking
-// upload the browser cannot watch — the bytes cross hub-to-orb, not page-to-hub
-// — so the page polls /api/orb/update/progress while the POST is open, and the
-// hub answers from the byte counter its HTTP writer keeps. The board itself is
-// silent through the whole upload (h_ota holds the one httpd task), which is
-// exactly why the hub has to be the one that knows.
-let ffTimer = 0;
-function ffWatchStop() { if (ffTimer) { clearInterval(ffTimer); ffTimer = 0; } }
-function ffWatchStart(ip) {
-  ffWatchStop();
+// The Wi-Fi update's progress bar follows the bytes the orb has taken. The bytes cross
+// hub-to-orb, not page-to-hub, and the board itself is silent through the whole upload
+// (h_ota holds the one httpd task), so the hub is the one that knows: asked with
+// Accept: application/x-ndjson, its POST answers {"progress":{…}} lines as the figures
+// move and then one {"status","final"} line (adopt.go streamOrbUpdate). v1.9.16d bench
+// (M2): the page polled a second route beside the POST, skipped every poll while the tab
+// was in the background, and the bar sat at 0% for the whole 76 s upload.
+function ffWatchStart() {
   const bar = $("#ff-bar > div"), barBox = $("#ff-bar");
   if (barBox) barBox.hidden = false;
   if (bar) bar.style.width = "0%";
-  ffTimer = setInterval(async () => {
-    if (document.hidden) return;                    // a background tab owes nobody a dial
-    try {
-      // hubFetch, not getJSON: the route is behind the control gate, and getJSON
-      // sends no token — a page whose polls died in a silent catch is exactly how
-      // this bar shipped blank once. The envelope is {ok,data:{...}} in one layer.
-      const r = await hubFetch("/api/orb/update/progress?ip=" + encodeURIComponent(ip));
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || !j || j.ok !== true) return;      // a hub mid-restart or a gate that refused
-      const p = j.data || {};
-      if (p.phase === "idle") return;               // the POST has not opened its tracker yet
-      const fill = $("#ff-bar > div");
-      if (fill && typeof p.pct === "number") fill.style.width = p.pct + "%";
-      const kb = (n) => Math.round((n || 0) / 1024);
-      const line = p.phase === "uploading"
-        ? W("hub.orb.sending-sent-of-total-kb-pct", { sent: kb(p.sent), total: kb(p.total), pct: p.pct })
-        : p.phase === "confirm on the orb" ? W("hub.orb.waiting-for-the-knob-press-it-on-the")
-        : p.phase === "staged" ? W("hub.orb.staged-in-the-spare-slot-asking-the")
-        : p.phase === "confirming" ? W("hub.orb.the-reboot-answer-died-on-the-wire")
-        : p.phase === "staged, no reboot ack" ? W("hub.orb.staged-but-the-orb-never-answered")
-        : p.phase === "rebooting" ? W("hub.orb.rebooting-into-the-new-image-it")
-        : p.phase === "failed" ? W("hub.orb.the-orb-refused-the-upload")
-        : p.phase || "";
-      if (line) $("#ff-state").textContent = line;
-    } catch (e) { /* a hub mid-restart: the POST's own outcome will land */ }
-  }, 700);
+}
+
+// ffShowProgress paints one progress frame: the bar and the line under it.
+function ffShowProgress(p) {
+  if (!p || !p.phase || p.phase === "idle") return;
+  const fill = $("#ff-bar > div");
+  if (fill && typeof p.pct === "number") fill.style.width = p.pct + "%";
+  const kb = (n) => Math.round((n || 0) / 1024);
+  const line = p.phase === "uploading"
+    ? W("hub.orb.sending-sent-of-total-kb-pct", { sent: kb(p.sent), total: kb(p.total), pct: p.pct })
+    : p.phase === "confirm on the orb" ? W("hub.orb.waiting-for-the-knob-press-it-on-the")
+    : p.phase === "staged" ? W("hub.orb.staged-in-the-spare-slot-asking-the")
+    : p.phase === "confirming" ? W("hub.orb.the-reboot-answer-died-on-the-wire")
+    : p.phase === "staged, no reboot ack" ? W("hub.orb.staged-but-the-orb-never-answered")
+    : p.phase === "rebooting" ? W("hub.orb.rebooting-into-the-new-image-it")
+    : p.phase === "failed" ? W("hub.orb.the-orb-refused-the-upload")
+    : p.phase || "";
+  if (line) $("#ff-state").textContent = line;
+}
+
+// ffReadUpdate reads the update POST's answer, streamed or plain, as {status, j}: the
+// progress lines paint as they land, and the last line carries the reply a plain POST
+// would have given. A stream that ends with no last line is the hub gone mid-update.
+async function ffReadUpdate(r) {
+  const ct = (r.headers && r.headers.get("Content-Type")) || "";
+  if (ct.indexOf("application/x-ndjson") < 0 || !r.body) {
+    return { status: r.status, j: await r.json().catch(() => ({})) };
+  }
+  const rd = r.body.getReader(), dec = new TextDecoder();
+  let buf = "", fin = null;
+  for (;;) {
+    const got = await rd.read();
+    if (got.done) break;
+    buf += dec.decode(got.value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const raw = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!raw) continue;
+      let ev;
+      try { ev = JSON.parse(raw); } catch (e) { continue; }
+      if (ev.progress) ffShowProgress(ev.progress);
+      else if (typeof ev.status === "number") fin = ev;
+    }
+  }
+  if (!fin) return { status: 0, j: {} };
+  return { status: fin.status, j: fin.final || {} };
 }
 
 async function wifiUpdate() {
@@ -1309,14 +1333,14 @@ async function wifiUpdate() {
   let finished = false;
   state.textContent = W("hub.orb.uploading-to-ip", { ip: current.ip });
   ffUploadOpen = true; ffCancelLabel();
-  ffWatchStart(current.ip);
+  ffWatchStart();
   try {
     const r = await hubFetch("/api/orb/update", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
       body: JSON.stringify({ ip: current.ip, force: ffForced }),
     });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.ok === false) {
+    const { status, j } = await ffReadUpdate(r);
+    if (!(status >= 200 && status < 300) || j.ok === false) {
       // A refusal the hub marks overridable is not an error to display, it is a second
       // click waiting to happen — and, since K1, a click that only opens the orb's own
       // card. The hub named the verdict, so the button changes and says what the extra
@@ -1335,7 +1359,7 @@ async function wifiUpdate() {
       // Everything else, the identical version included, is the hub's last word: no
       // second press exists for it, so the button stays where it was and the sentence
       // the hub wrote is what the operator reads.
-      throw new Error(said(j) || (W("hub.pair.http-status", { status: r.status })));
+      throw new Error(said(j) || (W("hub.pair.http-status", { status: status })));
     }
     const d = j.data || {};
     $("#mn-curfw").textContent = W("hub.orb.staged-and-rebooting-over-wi-fi-from", { from: d.from, to: d.to });
@@ -1344,7 +1368,6 @@ async function wifiUpdate() {
     // The dialog stays open through the restart (bench v1.9.16c: the owner saw no
     // progress anywhere). The bar is full, the line says the orb is restarting, and
     // then it names the version the orb answers with.
-    ffWatchStop();
     const fill = $("#ff-bar > div");
     if (fill) fill.style.width = "100%";
     go.disabled = true;
@@ -1357,7 +1380,6 @@ async function wifiUpdate() {
     go.disabled = false;
     $("#ff-bar").hidden = true;
   } finally {
-    ffWatchStop();
     // Out of flight and back to idle wording: the dialog is a form again, and
     // its ghost button means leave, which is what Cancel says.
     ffUploadOpen = false; ffCancelLabel();

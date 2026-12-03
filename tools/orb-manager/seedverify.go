@@ -20,6 +20,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
 )
@@ -256,6 +259,17 @@ func (s *Server) h_orbWhere(w http.ResponseWriter, r *http.Request) {
 		s.jsonErrOf(w, refuse("hub.refuse.no-usable-mac", "why", why))
 		return
 	}
+	// try=<ip>[,<ip>…] asks for a live answer, not a remembered one: after a Wi-Fi move the
+	// page names the address the orb itself reported and the one it left, and the hub dials
+	// them (and the fleet's address for the chip) for a status that carries this MAC.
+	if tries := r.URL.Query().Get("try"); r.URL.Query().Has("try") {
+		if hit := s.whereAnswering(want, tries); hit != nil {
+			s.jsonOK(w, hit)
+			return
+		}
+		s.jsonErrOf(w, refuse("hub.refuse.no-live-address-yet", "mac", want))
+		return
+	}
 	if ip := s.liveIPforMAC(want); ip != "" {
 		s.jsonOK(w, map[string]any{"ip": ip, "mac": want})
 		return
@@ -290,4 +304,69 @@ func (s *Server) liveIPforMAC(mac string) string {
 		}
 	}
 	return ""
+}
+
+// whereTryMax bounds how many addresses one try= question may name.
+const whereTryMax = 4
+
+// whereAnswering dials each named address and the fleet's address for the chip at once,
+// and answers the first, in the order named, whose /api/v1/status carries want as its MAC
+// (bench v1.9.16d, M5/M6: after a move the orb answered at the same address in 0.2 s while
+// the page hunted the fleet for a minute and a half). An address that answers as this chip
+// is one the hub has now proven, so it is granted and filed alive. nil when none answers.
+func (s *Server) whereAnswering(want, tries string) map[string]any {
+	var cands []string
+	seen := map[string]bool{}
+	add := func(ip string) {
+		ip = strings.TrimSpace(ip)
+		if ip == "" || seen[ip] || !isIPv4(ip) || softAPAddr(ip) || len(cands) >= whereTryMax {
+			return
+		}
+		seen[ip] = true
+		cands = append(cands, ip)
+	}
+	for _, ip := range strings.Split(tries, ",") {
+		add(ip)
+	}
+	add(s.liveIPforMAC(want))
+	if len(cands) == 0 || s.orb == nil {
+		return nil
+	}
+	type answer struct {
+		ok   bool
+		ssid string
+	}
+	got := make([]answer, len(cands))
+	var wg sync.WaitGroup
+	for i, ip := range cands {
+		wg.Add(1)
+		go func(i int, ip string) {
+			defer wg.Done()
+			st, err := s.orb.Status(ip)
+			if err != nil || st == nil {
+				return
+			}
+			if mac, _ := orbmdns.CanonicalMAC(st.MAC); mac == want {
+				got[i] = answer{ok: true, ssid: st.SSID}
+			}
+		}(i, ip)
+	}
+	wg.Wait()
+	for i, ip := range cands {
+		if !got[i].ok {
+			continue
+		}
+		if s.grants != nil {
+			s.grants.learnAs(ip, want)
+		}
+		if s.live != nil && s.live.record(ip, true, time.Now()) {
+			s.wakeOrbs()
+		}
+		out := map[string]any{"ip": ip, "mac": want, "answered": true}
+		if got[i].ssid != "" {
+			out["ssid"] = got[i].ssid
+		}
+		return out
+	}
+	return nil
 }

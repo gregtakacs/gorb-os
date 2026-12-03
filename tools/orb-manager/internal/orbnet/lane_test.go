@@ -603,3 +603,41 @@ func TestHandoffRegistersTheNextBackgroundHoldersSocket(t *testing.T) {
 		t.Fatal("the handoff never granted the waiting dial")
 	}
 }
+
+// Bench v1.9.16d (M7): the liveness sweep's status read queued behind the read-ahead pass
+// on a board that had gone, was declined busy every tick, and the tile read "checking" for
+// minutes. A Preempting status read (the hub's second ask when no fresh verdict stands)
+// cuts the background holder and gets its answer.
+func TestAPreemptingStatusReadCutsTheReadAhead(t *testing.T) {
+	var slow atomic.Bool
+	slow.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/status" && slow.CompareAndSwap(true, false) {
+			time.Sleep(6 * time.Second)
+		}
+		_, _ = io.WriteString(w, `{"state":"connected","fw":"v1.9.16","slot":"a","mac":"a1b2c3d4e5f6"}`)
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ip, port := host[:strings.LastIndex(host, ":")], host[strings.LastIndex(host, ":")+1:]
+
+	g := NewDialGate()
+	bg := NewGatedStreamClient(10*time.Second, 8*time.Second, g, ClassBackground)
+	bg.DevicePort = port
+	go func() { _, _ = bg.GetConfig(ip) }()
+	time.Sleep(150 * time.Millisecond)
+
+	sweep := NewGatedClient(2*time.Second, g, ClassControl)
+	sweep.DevicePort = port
+	if _, err := sweep.Status(ip); !errors.Is(err, ErrLaneBusy) {
+		t.Fatalf("the plain sweep read behind the pass answered %v; want ErrLaneBusy (the bench's case)", err)
+	}
+	began := time.Now()
+	st, err := sweep.Preempting().Status(ip)
+	if err != nil || st.MAC != "a1b2c3d4e5f6" {
+		t.Fatalf("the preempting read answered %+v, %v", st, err)
+	}
+	if d := time.Since(began); d > 2*time.Second {
+		t.Errorf("the preempting read waited %v behind the pass", d)
+	}
+}

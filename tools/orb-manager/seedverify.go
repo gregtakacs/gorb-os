@@ -21,7 +21,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gregtakacs/gorb-os/tools/orb-manager/internal/orbmdns"
@@ -310,7 +309,7 @@ func (s *Server) liveIPforMAC(mac string) string {
 const whereTryMax = 4
 
 // whereAnswering dials each named address and the fleet's address for the chip at once,
-// and answers the first, in the order named, whose /api/v1/status carries want as its MAC
+// and answers the first to reply whose /api/v1/status carries want as its MAC
 // (bench v1.9.16d, M5/M6: after a move the orb answered at the same address in 0.2 s while
 // the page hunted the fleet for a minute and a half). An address that answers as this chip
 // is one the hub has now proven, so it is granted and filed alive. nil when none answers.
@@ -332,30 +331,36 @@ func (s *Server) whereAnswering(want, tries string) map[string]any {
 	if len(cands) == 0 || s.orb == nil {
 		return nil
 	}
+	// The first address to answer as this chip wins, in the order of arrival: every name
+	// here is a candidate for the same board, so waiting on a dead one (an address on a
+	// network the orb has left, which drops the dial for the whole device budget) after
+	// another has answered was the slow path of bench v1.9.16e (M5: joined at 16:09:43, the
+	// panel moved on at 16:10:15).
 	type answer struct {
-		ok   bool
-		ssid string
+		ip, ssid string
+		ok       bool
 	}
-	got := make([]answer, len(cands))
-	var wg sync.WaitGroup
-	for i, ip := range cands {
-		wg.Add(1)
-		go func(i int, ip string) {
-			defer wg.Done()
+	ch := make(chan answer, len(cands))
+	for _, ip := range cands {
+		go func(ip string) {
 			st, err := s.orb.Status(ip)
 			if err != nil || st == nil {
+				ch <- answer{}
 				return
 			}
 			if mac, _ := orbmdns.CanonicalMAC(st.MAC); mac == want {
-				got[i] = answer{ok: true, ssid: st.SSID}
+				ch <- answer{ip: ip, ssid: st.SSID, ok: true}
+				return
 			}
-		}(i, ip)
+			ch <- answer{}
+		}(ip)
 	}
-	wg.Wait()
-	for i, ip := range cands {
-		if !got[i].ok {
+	for range cands {
+		a := <-ch
+		if !a.ok {
 			continue
 		}
+		ip := a.ip
 		if s.grants != nil {
 			s.grants.learnAs(ip, want)
 		}
@@ -363,8 +368,8 @@ func (s *Server) whereAnswering(want, tries string) map[string]any {
 			s.wakeOrbs()
 		}
 		out := map[string]any{"ip": ip, "mac": want, "answered": true}
-		if got[i].ssid != "" {
-			out["ssid"] = got[i].ssid
+		if a.ssid != "" {
+			out["ssid"] = a.ssid
 		}
 		return out
 	}

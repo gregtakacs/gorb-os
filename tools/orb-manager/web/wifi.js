@@ -251,8 +251,8 @@ const wfTryMax = 90000;            // for at most this long
 const wfUsbEvery = 3000;           // the cable route's answers cost a round-trip each
 const wfFindEvery = 3000;          // the MAC hunt, after a joined or a silence
 const wfFindMax = 90000;
-const wfReadBudget = 4000;         // one try-state read: the orb answers in well under a second
-const wfProbeAfter = 4000;         // a silent try door this long into the move: ask the old address
+const wfReadBudget = 2500;         // one try-state read: the orb answers in well under a second
+const wfProbeAfter = 2000;         // a silent try door this long into the move: ask the old address
 
 // wfTry runs the shared Try press for either route: the password rule first,
 // then the move ask (§7's warning, through the hub's own modal), then the
@@ -308,12 +308,21 @@ function wfWatchTry(gen, ssid, read) {
   const step = async () => {
     wfTimer = null;
     if (gen !== wfGen) return;
-    let s = await read();
-    if (gen !== wfGen) return;
-    if (!s && wfOldIp && Date.now() - start >= wfProbeAfter) {
+    // Bench v1.9.16e (M5): the orb said joined and the panel said Moving 32 s on, a try read
+    // hung to its budget, then a probe behind it. Once the probe's turn has come it goes
+    // FIRST (it is the hub dialling the address the orb left, answered in a fraction of a
+    // second) and the try door's read, which can hang to its budget, only after it. They
+    // are not asked together: a read of the orb's own door takes the orb's lane from any
+    // hub dial in flight, the probe's included.
+    let s = null;
+    if (wfOldIp && Date.now() - start >= wfProbeAfter) {
       const d = await wfWhere([wfOldIp]);
       if (gen !== wfGen) return;
       if (d && d.ssid && d.ssid === ssid) s = { state: "joined", ssid: ssid, ip: d.ip };
+    }
+    if (!s) {
+      s = await read();
+      if (gen !== wfGen) return;
     }
     if (s) last = s;
     const end = wifiOutcome(last);

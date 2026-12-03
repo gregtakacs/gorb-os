@@ -110,7 +110,7 @@ An app has one dial, of one kind. The clock has none: a turn on the clock opens 
   pixels.
 - An app sets a fraction, an arc colour and opacity, a track colour and opacity, and an
   effect (steady, flash, slow breathe), and clears it when the state ends.
-- Declare the cap `ring`. The owner can revoke it per app.
+- Declare the cap `ring`. The owner sees it when installing (the dial no longer revokes caps, since v1.9.16).
 - Use a colour per state, so the owner reads the state from across the room without the
   app on the glass. Flash for "something is waiting for you", breathe for "paused", steady
   for "running".

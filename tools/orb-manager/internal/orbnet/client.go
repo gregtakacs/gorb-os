@@ -380,6 +380,8 @@ func (c *Client) PostImageProgress(ctx context.Context, ip, path string, content
 	var body io.Reader = bytes.NewReader(blob)
 	if onProgress != nil {
 		body = &progressReader{r: bytes.NewReader(blob), fn: onProgress, total: int64(len(blob))}
+		// The counter must count what the orb read, not what the socket buffered.
+		ctx = withSendBuffer(ctx, UploadSendBuffer)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(ip, path), body)
 	if err != nil {

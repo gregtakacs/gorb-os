@@ -562,6 +562,15 @@ function openFlashModal() {
   ffNote();
   $("#ff-mask").hidden = false;
   ffGate();
+  // A same-release rebuild the hub offers (row.rebuild) is one the orb takes only after a
+  // knob press (docs/signing.md §5). Say so once, before the press, and send the push with
+  // force so the hub does not refuse it first and make the owner press twice (bench v1.9.16c).
+  if (!port && ip && current.row && current.row.rebuild && fwUpdateDue()) {
+    ffForced = true;
+    $("#ff-go").textContent = W("hub.flash.update-over-wi-fi");
+    $("#ff-state").textContent = W("hub.flash.rebuild-asks-the-knob",
+      { version: hubFirmware.version, release: fwRelease(hubFirmware.version) });
+  }
 }
 
 function ffSource() {
@@ -641,8 +650,12 @@ function gateFwButtons() {
   const hub = $("#mn-hubfw");
   if (hub) {
     const mine = fwRelease(hubFirmware && hubFirmware.version);
-    const theirs = fwRelease(current.fw);
-    hub.textContent = (!mine ? "" : (update ? W("hub.flash.mine-is-ready-to-install-from-this", { mine: mine }) : (theirs && theirs === mine ? W("hub.flash.up-to-date-this-hub-carries-the-same") : W("hub.flash.this-hub-carries-mine", { mine: mine }))));
+    const same = !!(hubFirmware && hubFirmware.version && current.fw === hubFirmware.version);
+    hub.textContent = (!mine ? "" : (update && current.row && current.row.rebuild
+      ? W("hub.flash.rebuild-ready", { version: hubFirmware.version, release: mine })
+      : update ? W("hub.flash.mine-is-ready-to-install-from-this", { mine: mine })
+      : same ? W("hub.flash.up-to-date-this-hub-carries-the-same")
+      : W("hub.flash.this-hub-carries-mine", { mine: mine })));
   }
 }
 
@@ -651,8 +664,10 @@ function gateFwButtons() {
 // after an update it still speaks for the image the orb just left.
 function fwUpdateDue() {
   if (!current.row || current.row.update !== true) return false;
-  const mine = fwRelease(hubFirmware && hubFirmware.version), theirs = fwRelease(current.fw);
-  return !(mine && theirs && mine === theirs);
+  // Whole stamps, not releases (bench v1.9.16c): another build of the release the orb
+  // runs is an update the hub offers (row.rebuild), and only the identical stamp is not.
+  const mine = hubFirmware && hubFirmware.version;
+  return !(mine && current.fw && mine === current.fw);
 }
 
 // fwRelease is a stamp's release, "v1.2.11" out of "v1.2.11+1cb1341-dirty": the part an
@@ -1287,6 +1302,7 @@ function ffWatchStart(ip) {
 async function wifiUpdate() {
   if (!current.ip) return;
   const state = $("#ff-state"), go = $("#ff-go");
+  let finished = false;
   state.textContent = W("hub.orb.uploading-to-ip", { ip: current.ip });
   ffUploadOpen = true; ffCancelLabel();
   ffWatchStart(current.ip);
@@ -1304,10 +1320,12 @@ async function wifiUpdate() {
       // bootloader is what makes the press recoverable rather than hopeful.
       if (j.overridable && !ffForced) {
         ffForced = true;
-        go.textContent = W("hub.orb.push-it-anyway-press-the-knob-on-the");
+        // The hub's sentence names the knob once; the button only says what it does
+        // (bench v1.9.16c: the knob was said three times and the button wrapped).
+        go.textContent = W("hub.orb.push-it-anyway");
         go.disabled = false;
         $("#ff-bar").hidden = true;
-        state.textContent = W("hub.orb.error-the-orb-asks-for-a-press-of", { error: said(j) });
+        state.textContent = said(j);
         return;
       }
       // Everything else, the identical version included, is the hub's last word: no
@@ -1318,22 +1336,54 @@ async function wifiUpdate() {
     const d = j.data || {};
     $("#mn-curfw").textContent = W("hub.orb.staged-and-rebooting-over-wi-fi-from", { from: d.from, to: d.to });
     $("#mn-verdict").textContent = "";
-    $("#ff-mask").hidden = true;   // the card carries the rest; it is not a dead end
     pullFound();
-    // The board is mid-reboot; its stamp (and this card's whole headline) only
-    // becomes true again once it answers. Re-read on the boot's own clock, and
-    // say so — the read is a return, so the faces re-arm with it.
-    setTimeout(() => { loadOrb(true); pullFound(); }, 8000);
+    // The dialog stays open through the restart (bench v1.9.16c: the owner saw no
+    // progress anywhere). The bar is full, the line says the orb is restarting, and
+    // then it names the version the orb answers with.
+    ffWatchStop();
+    const fill = $("#ff-bar > div");
+    if (fill) fill.style.width = "100%";
+    go.disabled = true;
+    await ffAwaitBoot(current.ip, d.to || "");
+    $("#ff-bar").hidden = true;
+    finished = true;
   } catch (e) {
     state.textContent = e.message;
     go.disabled = false;
+    $("#ff-bar").hidden = true;
   } finally {
     ffWatchStop();
-    $("#ff-bar").hidden = true;
     // Out of flight and back to idle wording: the dialog is a form again, and
     // its ghost button means leave, which is what Cancel says.
     ffUploadOpen = false; ffCancelLabel();
+    if (finished) $("#ff-cancel").textContent = W("hub.page.close");   // nothing is left to cancel
   }
+}
+
+// ffAwaitBoot is the update's last two lines: "restarting", then the version the orb
+// itself answers with once it is back. It asks the orb's status every two seconds for
+// up to two minutes (a cold boot with an SD card takes 20 to 40 s), and the card's
+// headline is re-read at the end, so the faces re-arm with the new image. A boot that
+// came back on another stamp (the bootloader rolled back) is said as that, not as done.
+const ffBootEvery = 2000, ffBootMax = 120000;
+async function ffAwaitBoot(ip, to) {
+  const state = $("#ff-state");
+  state.textContent = W("hub.orb.restarting-into-to", { to: to });
+  const stop = Date.now() + ffBootMax;
+  let fw = "";
+  await new Promise((r) => setTimeout(r, ffBootEvery * 2));    // the reboot itself
+  while (Date.now() < stop && $("#ff-mask") && !$("#ff-mask").hidden) {
+    try {
+      const st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/status"));
+      fw = (st && st.fw) || "";
+      if (fw) break;
+    } catch (e) { /* still restarting: no answer is the expected answer */ }
+    await new Promise((r) => setTimeout(r, ffBootEvery));
+  }
+  state.textContent = !fw ? W("hub.orb.restarted-not-answering-yet", { to: to })
+    : (!to || fw === to) ? W("hub.orb.now-runs-to", { to: fw })
+    : W("hub.orb.came-back-on-fw-not-to", { fw: fw, to: to });
+  loadOrb(true); pullFound();
 }
 
 

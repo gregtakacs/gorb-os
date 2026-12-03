@@ -676,8 +676,18 @@ func (s *Server) annotateUpdate(rows []orbRow) {
 		// Elf digests do not travel on a row, so this weighs declared
 		// versions and the timestamps the stamps carry — the half of Compare
 		// that is decidable from what a browse packet holds.
-		if firmware.Compare(firmware.Release{Version: rows[i].FW}, b.Release()) == firmware.VerdictUpgrade {
+		switch firmware.Compare(firmware.Release{Version: rows[i].FW}, b.Release()) {
+		case firmware.VerdictUpgrade:
 			rows[i].Update = true
+		case firmware.VerdictSameVersion:
+			// Another build of the same release is still an update to offer (bench
+			// v1.9.16c: a newer build of v1.9.16 read "Up to date" and was never
+			// offered). The stamps must differ byte for byte: the one the row runs is
+			// not an update to itself. An older release is VerdictDowngrade and is
+			// never offered here.
+			if strings.TrimSpace(rows[i].FW) != strings.TrimSpace(b.Version) {
+				rows[i].Update, rows[i].Rebuild = true, true
+			}
 		}
 	}
 }

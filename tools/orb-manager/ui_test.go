@@ -326,7 +326,7 @@ func TestFlashNamesItsChannelBeforeThePress(t *testing.T) {
 	app := readAppJS(t)
 	for _, want := range []string{
 		`current.port ? "Flash over cable" : "Update over Wi-Fi"`,   // the button, before the press
-		`"Push it anyway (press the knob on the orb when it asks)"`, // the forced second press keeps the channel and names the knob
+		`"Push it anyway"`, // the forced second press; the hub's sentence above it names the knob, once
 		`flashed over the cable on `,                                // the card's headline after a cable write
 		`staged and rebooting over Wi-Fi: `,                         // and after a wireless one
 		`The dial shows nothing through a cable write`,              // why the glass stays dark on the lead

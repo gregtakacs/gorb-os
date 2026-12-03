@@ -31,7 +31,7 @@ NET = os.path.join(ROOT, "main", "net", "orb_net.c")
 CMAKE = os.path.join(ROOT, "main", "CMakeLists.txt")
 
 BUILTINS = {"fetch", "if", "else", "for", "while", "switch", "return", "typeof", "function", "throw",
-            "catch", "parseInt", "isFinite", "isNaN", "setTimeout", "setInterval", "clearTimeout",
+            "catch", "parseInt", "isFinite", "isNaN", "setTimeout", "setInterval", "clearTimeout", "clearInterval",
             "encodeURIComponent", "String", "Error", "Math", "JSON"}
 
 
@@ -130,7 +130,7 @@ def main():
     # must not end it (the first build's chain of timers did, and the line sat on asleep)
     check("if (reachBusy || !reachOpen()) return;" in rw and "document.hidden" not in rw
           and 'call("/api/v1/studio").then(reachLine, function () { })' in rw
-          and "setInterval(reachTick, REACH_EVERY);" in js and "var REACH_EVERY = 15000," in js
+          and "reachIv = setInterval(reachTick, REACH_EVERY);" in js and "clearInterval(reachIv)" in js and "var REACH_EVERY = 15000," in js
           and "reachWatch" not in js and "reachTimer" not in js
           and 'if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];' in rl
           and 'STUDIO_DRAWN !== d.checkin + "/" + d.reach_on) { drawStudio(d); return; }' in rl

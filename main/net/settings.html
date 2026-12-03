@@ -3526,9 +3526,9 @@ function loadStudio() {
 // bench 16e E4: the first build stopped its chain of timers whenever one tick found the page hidden
 // (a window behind another, a tab in the back), the fold not yet drawn, or a read that threw, and only
 // closing and reopening the fold started it again: the line sat on "asleep" for 90 s while the orb
-// held its wait. Now one interval runs for the page's life and each tick decides afresh: a closed
-// fold asks nothing; an open one asks, in view or not (one small read every 15 s), one at a time; and
-// coming back into view reads at once.
+// held its wait. Now one interval runs while the fold is open (started when it opens, stopped when it
+// closes, so a closed fold keeps no timer at all) and each tick decides afresh: it asks in view or not
+// (one small read every 15 s), one at a time; and coming back into view reads at once.
 var REACH_EVERY = 15000, reachBusy = false;
 function reachLine(d) {
   if (!d || d.linked !== true || STUDIO_DRAWN !== d.checkin + "/" + d.reach_on) { drawStudio(d); return; }
@@ -3543,8 +3543,15 @@ function reachTick() {
   reachBusy = true;
   call("/api/v1/studio").then(reachLine, function () { }).then(function () { reachBusy = false; }, function () { reachBusy = false; });
 }
-setInterval(reachTick, REACH_EVERY);
+var reachIv = null;
+function reachArm() {
+  var open = $("studioSec").open;
+  if (open && reachIv === null) reachIv = setInterval(reachTick, REACH_EVERY);
+  else if (!open && reachIv !== null) { clearInterval(reachIv); reachIv = null; }
+}
+reachArm();
 $("studioSec").addEventListener("toggle", function () {
+  reachArm();
   if ($("studioSec").open && STUDIO_SEEN) call("/api/v1/studio").then(reachLine, function () { });
 });
 document.addEventListener("visibilitychange", function () { if (!document.hidden) reachTick(); });

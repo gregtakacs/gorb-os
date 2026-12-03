@@ -25,8 +25,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -127,6 +129,31 @@ func plainDialError(err error) string {
 		msg = msg[i+2:]
 	}
 	return msg
+}
+
+// netWhy says why a dial to an orb got no answer, in the owner's words (bench v1.9.16c:
+// "orb unreachable: Post "http://…/api/v1/wifi/join": context deadline exceeded" reached
+// the page). The raw error stays in the hub's log; the page gets one of five sentences.
+func netWhy(err error) string {
+	if err == nil {
+		return hubSay("hub.refuse.why-net-failed")
+	}
+	msg := strings.ToLower(err.Error())
+	var ne net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) ||
+		strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded"):
+		return hubSay("hub.refuse.why-net-timeout")
+	case strings.Contains(msg, "connection refused"):
+		return hubSay("hub.refuse.why-net-refused")
+	case strings.Contains(msg, "no route to host") || strings.Contains(msg, "network is unreachable") ||
+		strings.Contains(msg, "host is down") || strings.Contains(msg, "unreachable"):
+		return hubSay("hub.refuse.why-net-no-route")
+	case strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "eof") || strings.Contains(msg, "forcibly closed"):
+		return hubSay("hub.refuse.why-net-dropped")
+	}
+	return hubSay("hub.refuse.why-net-failed")
 }
 
 // handleOrbUpdate stages this hub's app image into the orb's spare slot over the

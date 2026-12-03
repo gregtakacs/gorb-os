@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -143,7 +144,15 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 		// the plaintext http.Error body — the client parses every /orb reply as
 		// the device API's JSON, and a bare string there surfaces only as a
 		// cryptic "is not valid JSON" parse error instead of this reason.
-		proxyError(w, http.StatusBadGateway, refuse("hub.refuse.proxy-orb-unreachable", "err", err.Error()))
+		log.Printf("orb-manager: proxy %s %s%s: %v", r.Method, host, route, err)
+		// The page's own dial is a probe too: an address that does not answer it is not
+		// answering, and the tile says so now rather than after the sweep finds out
+		// (bench v1.9.16c, M7: a factory-reset orb read "connected" off the LAN).
+		// A request the browser itself dropped proves nothing about the orb.
+		if r.Context().Err() == nil && !errors.Is(err, context.Canceled) {
+			s.noteDialSilence(host)
+		}
+		proxyError(w, http.StatusBadGateway, refuse("hub.refuse.proxy-orb-unreachable", "ip", host, "err", netWhy(err)))
 		return
 	}
 	defer resp.Body.Close()
@@ -165,6 +174,14 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 	var statusBody []byte
 	foldStatus := route == "/api/v1/status" && r.Method == http.MethodGet &&
 		resp.StatusCode == http.StatusOK
+	// A reset the knob confirmed answers its requester's poll "resetting" until the orb
+	// restarts as its own setup hotspot. That is the one word the orb says about it
+	// before it leaves, so the hub keeps it for the tile (bench v1.9.16c, M7).
+	foldReset := route == "/api/v1/factory/wait" && r.Method == http.MethodPost &&
+		resp.StatusCode == http.StatusOK
+	if foldReset {
+		foldStatus = true // the same capped copy carries the body
+	}
 	// A name write the board accepted is worth a copy too, and for the mirror-image
 	// reason: the status fold catches a name somebody ELSE wrote, this one catches the
 	// rename this page just performed. See fleet.go's foldNameWrite for why the reply's
@@ -195,6 +212,10 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 			n += int64(rn)
 		}
 		if rerr == io.EOF {
+			if foldReset {
+				s.foldResetWait(host, statusBody)
+				return
+			}
 			s.foldDeviceName(host, statusBody, foldStatus)
 			return
 		}

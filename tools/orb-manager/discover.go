@@ -293,6 +293,16 @@ type orbRow struct {
 	// as the hub's verdict for the same reason Forgettable does: the page does
 	// not parse version strings, and an absent field is a no.
 	Update bool `json:"update"`
+	// Rebuild says that update is another build of the release the row already runs
+	// (v1.9.16+11cfd01 against this hub's v1.9.16+c7e2df0, bench v1.9.16c): offered like
+	// any update, and the page says the orb asks for its knob before it takes it, because
+	// the orb's own order (docs/signing.md §5) asks for a same-release rebuild.
+	Rebuild bool `json:"rebuild,omitempty"`
+
+	// Reset says the orb at this address told the hub it is erasing itself (a factory
+	// reset its knob confirmed) and nothing has answered there since: the tile says the
+	// orb was reset and needs setting up, not "connected" (bench v1.9.16c, M7).
+	Reset bool `json:"reset,omitempty"`
 
 	// Orb says the hub has evidence this chip has been an orb — named, addressed,
 	// heard announcing, or read off a chip that answered as one. It is the ONE

@@ -20,6 +20,8 @@ let wfScanTime = 0;        // when the running scan's first "still looking" came
 let wfRoute = "net";       // which route the running flow took, for the MAC hunt
 let wfLastMac = "";        // the board the last paint drew
 let wfRoutesOpen = false;  // the Change network press is showing its routes
+let wfJoined = null;       // the last "joined" state the orb reported in this flow
+let wfResultMac = "";      // the board the result line speaks about
 
 function wfStop() {
   wfGen++;                 // any answer still in flight belongs to the old flow
@@ -60,6 +62,27 @@ function wifiTryLine(line) {
 
 function wfSay(text) {
   $("#mn-wifi-status").textContent = text;
+}
+
+// wfResult is a flow's ending, said under the Change network press where it outlives the
+// flow (bench v1.9.16c, M6: the cable route closed back to the bare button and said nothing,
+// because its last line sat in the chooser the ending hid). "" clears it. A result speaks
+// about one board, and another board's card does not show it.
+function wfResult(text) {
+  const el = $("#mn-wifi-result");
+  el.textContent = text || "";
+  el.hidden = !text;
+  wfResultMac = text ? wfMacKey(current.mac) : "";
+}
+
+function wfMacKey(mac) { return String(mac || "").toLowerCase().replace(/[^0-9a-f]/g, ""); }
+
+// wifiJoinSilent reads the join door's answer for the one case that is not a failure: the
+// orb starts the try at once and leaves this network, so the reply never arrives and the
+// hub's proxy answers that the orb did not answer (502, or 504 from a gateway in between),
+// or the request itself dies (null). Pure, for the suite.
+function wifiJoinSilent(c) {
+  return !c || c.status === 502 || c.status === 504;
 }
 
 // wfOrbCall is one proxied call to the board on view — GET with body undefined,
@@ -109,6 +132,7 @@ function wifiPaint() {
   if (!current.mac && !current.ip && !current.port) { $("#mn-wifi").hidden = true; return; }
   if (wfLastMac && wfLastMac !== current.mac) wfCloseFlow();
   wfLastMac = current.mac;
+  if (wfResultMac && current.mac && wfMacKey(current.mac) !== wfResultMac) wfResult("");
   $("#mn-wifi").hidden = false;
   const routes = wifiRoutes(current);
   const has = (r) => routes.indexOf(r) >= 0;
@@ -241,13 +265,21 @@ async function wfTry() {
   if (gen !== wfGen) return;               // the ask was dismissed after this line went away
   wfPass = pass;
   $("#mn-wifi-pass").value = "";
-  wfSay(W("hub.wifi.trying", { ssid: ssid }));
+  wfJoined = null;
+  wfResult("");
+  wfSay(W("hub.wifi.moving", { ssid: ssid }));
   if (wfRoute === "usb") { await wfUsbTry(gen, ssid); return; }
-  const c = await wfOrbCall("/api/v1/wifi/join", { ssid: ssid, pass: wfPass });
+  let c = null;
+  try { c = await wfOrbCall("/api/v1/wifi/join", { ssid: ssid, pass: wfPass }); } catch (e) { c = null; }
   wfPass = "";
   if (gen !== wfGen) return;
-  const refused = wfRefusal(c);
-  if (refused) { wfSay(refused); return; }
+  // Bench v1.9.16c (M5): a move that worked was reported as "orb unreachable: Post …
+  // context deadline exceeded", because the join's reply never comes back once the orb
+  // has left. That silence is the expected answer: the watch below finds out how it ended.
+  if (!wifiJoinSilent(c)) {
+    const refused = wfRefusal(c);
+    if (refused) { wfSay(refused); return; }
+  }
   wfWatchTry(gen, () => wfNetTryState(gen));
 }
 
@@ -287,6 +319,7 @@ function wfReport(gen, s) {
     return;
   }
   if (s.state === "joined") {
+    wfJoined = s;
     wfSay(W("hub.wifi.joined", { ssid: s.ssid, ip: s.ip }));
     wfFind(gen);
     return;
@@ -325,13 +358,22 @@ function wfFind(gen) {
     } catch (e) { d = null; }
     if (gen !== wfGen) return;
     if (d && d.ip) {
-      openOrbByIP(d.ip, current.mac, current.row);
-      wfSay(W("hub.wifi.found", { ip: d.ip }));
+      // Same address: the card stays as it is and re-reads the board. Another address
+      // reopens the card there and comes back to this face, where the result is said.
+      if (d.ip !== current.ip) {
+        openOrbByIP(d.ip, current.mac, current.row);
+        if (typeof showTab === "function") showTab("fw");
+      } else if (typeof loadOrb === "function") loadOrb(true);
+      wfCloseFlow();
+      wfResult(W("hub.wifi.moved", { ssid: ssid, ip: d.ip }));
       return;
     }
     if (Date.now() >= stop) {
+      const joined = wfJoined;
       wfCloseFlow();
-      wfSay(W("hub.wifi.not-found", { ssid: ssid }));
+      wfResult(joined && joined.ip
+        ? W("hub.wifi.moved-not-here", { ssid: joined.ssid || ssid, ip: joined.ip })
+        : W("hub.wifi.not-found", { ssid: ssid }));
       return;
     }
     wfTimer = setTimeout(step, wfFindEvery);
@@ -413,6 +455,7 @@ function wfStartRoute(route) {
 // when there is only one way to the orb (a board on a cable with no address).
 $("#mn-wifi-change").onclick = () => {
   wfStop();
+  wfResult("");
   wfRoutesOpen = true;
   wifiPaint();
   const routes = wifiRoutes(current);

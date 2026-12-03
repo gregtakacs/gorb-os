@@ -1044,18 +1044,20 @@ func TestFlashIsModalHonestAndEndsOnSuccess(t *testing.T) {
 // pressed it looking dead. The hub asks through askConfirm, its own modal in the page's
 // own voice. This rule is what keeps the browser's voice out of the product.
 //
-// One call is exempt, and it is a deliberate degrade rather than an oversight:
-// askConfirm's own fallback for a page served without its modal markup, where refusing
-// the press in silence would be worse than asking plainly. The exemption is the inside
-// of that one function and nowhere else, so the same call written anywhere else fails.
+// No call is exempt (bench v1.9.16c, owner: "replace them"). askConfirm's old fallback
+// to window.confirm for a page served without its modal markup is gone: the markup is
+// static in index.html and held there below, so the fallback refuses instead.
 func TestWebClientAsksThroughItsOwnModal(t *testing.T) {
+	page := readWebFileRaw(t, "index.html")
+	for _, id := range []string{`id="cf-mask"`, `id="cf-ok"`, `id="cf-no"`, `id="cf-title"`, `id="cf-body"`, `id="cf-detail"`} {
+		if !strings.Contains(page, id) {
+			t.Errorf("index.html lost the in-page modal's %s, and askConfirm can no longer ask", id)
+		}
+	}
 	for _, f := range []string{"app.js", "tabs.js", "wifi.js"} {
 		full := readWebFile(t, f)
 		masked := maskJSForScope(full)
 		for _, m := range nativeDialogRe.FindAllStringSubmatchIndex(masked, -1) {
-			if jsTopLevelName(masked, m[0]) == "askConfirm" {
-				continue
-			}
 			t.Errorf("web/%s line %d calls a native dialog: the ask belongs in the hub's own "+
 				"modal, which can say what the press costs", f, 1+strings.Count(masked[:m[0]], "\n"))
 		}

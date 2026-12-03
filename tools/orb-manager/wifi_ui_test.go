@@ -318,19 +318,21 @@ func TestWifiWordsAreTheSentencesAndNothingElse(t *testing.T) {
 		"hub.wifi.none":          "No networks found. Try Rescan.",
 		"hub.wifi.pass-rule":     "A Wi-Fi password is 8 to 63 characters, or 64 hex digits.",
 		"hub.wifi.move-ask":      "Move this orb to \u201c{ssid}\u201d?\n\nIf this computer is not on \u201c{ssid}\u201d, Orb Manager finds the orb again only once it is.",
-		"hub.wifi.trying":        "Trying \u201c{ssid}\u201d\u2026",
+		"hub.wifi.moving":        "Moving the orb to \u201c{ssid}\u201d\u2026",
 		"hub.wifi.back":          "The orb could not join \u201c{ssid}\u201d ({why}) and is back on \u201c{from}\u201d.",
 		"hub.wifi.joined":        "The orb joined \u201c{ssid}\u201d at {ip}.",
 		"hub.wifi.returning":     "The orb could not join \u201c{ssid}\u201d ({why}) and is going back to \u201c{from}\u201d.",
 		"hub.wifi.looking":       "Looking for the orb on this computer's network\u2026",
-		"hub.wifi.found":         "Found the orb again at {ip}.",
-		"hub.wifi.not-found":     "The orb left this network. Orb Manager finds it again when this computer is on \u201c{ssid}\u201d.",
-		"hub.wifi.busy":          "The orb is already trying a network. Wait for its answer.",
-		"hub.wifi.failed":        "The orb did not take the network: {why}",
-		"hub.wifi.plug-in":       "The orb answers on no network. Plug it into this computer with a USB cable to change its network.",
-		"hub.wifi.hotspot-ask":   "Restart the orb as its own Wi-Fi hotspot? Its screen shows a code to join. If nobody sets it up within 10 minutes it goes back to its network.",
+		// Bench v1.9.16c (M5, M6): every ending of a move is said, and outlives the flow.
+		"hub.wifi.moved":          "Moved: the orb is on \u201c{ssid}\u201d and answers at {ip}.",
+		"hub.wifi.moved-not-here": "Moved: the orb is on \u201c{ssid}\u201d at {ip}, and this computer is not on that network. Put this computer on \u201c{ssid}\u201d to manage the orb.",
+		"hub.wifi.not-found":      "The orb is not answering on this network. If it moved to \u201c{ssid}\u201d, put this computer on \u201c{ssid}\u201d and Orb Manager finds it there.",
+		"hub.wifi.busy":           "The orb is already trying a network. Wait for its answer.",
+		"hub.wifi.failed":         "The orb did not take the network: {why}",
+		"hub.wifi.plug-in":        "The orb answers on no network. Plug it into this computer with a USB cable to change its network.",
+		"hub.wifi.hotspot-ask":    "Restart the orb as its own Wi-Fi hotspot? Its screen shows a code to join. If nobody sets it up within 10 minutes it goes back to its network.",
 	}
-	if len(want) != 28 {
+	if len(want) != 29 {
 		t.Fatalf("the §7 table this test carries has %d rows", len(want))
 	}
 	for key, en := range want {
@@ -412,5 +414,54 @@ console.log(JSON.stringify([wifiRoutes({ip:"192.168.2.32",port:""}), wifiRoutes(
 	}
 	if strings.Count(string(app), "current.answered = true;") < 4 {
 		t.Error("every ending of loadOrb must end the Wi-Fi panel's loading line")
+	}
+}
+
+// Bench v1.9.16c (M5): a move that worked was reported as "orb unreachable: Post …
+// context deadline exceeded". The join's reply never comes back once the orb has left,
+// so the proxy's 502/504 or a dead request is the expected answer, and only a real
+// answer from the orb (409 busy, 400 refused) is said as a failure. M6: every ending of
+// the hunt is said on the result line that outlives the flow, never inside the hidden
+// chooser, and a found orb at a new address brings the owner back to this face.
+func TestWifiMoveSaysHowItEnded(t *testing.T) {
+	js := panelSource(t)
+	if node, err := exec.LookPath("node"); err == nil {
+		body := jsFuncBody(t, js, "function wifiJoinSilent(")
+		file := filepath.Join(t.TempDir(), "silent.js")
+		prog := body + `
+console.log(JSON.stringify([wifiJoinSilent(null), wifiJoinSilent({status:502,d:{error:"x"}}), wifiJoinSilent({status:504}),
+  wifiJoinSilent({status:200,d:{}}), wifiJoinSilent({status:409}), wifiJoinSilent({status:400,d:{error:"bad"}})]));`
+		if err := os.WriteFile(file, []byte(prog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(node, file)
+		cmd.Env = []string{}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("node: %v", err)
+		}
+		if got, want := strings.TrimSpace(string(out)), `[true,true,true,false,false,false]`; got != want {
+			t.Errorf("wifiJoinSilent answered %s, want %s", got, want)
+		}
+	}
+	try := jsFuncBody(t, js, "async function wfTry(")
+	if !strings.Contains(try, "if (!wifiJoinSilent(c)) {") || !strings.Contains(try, `W("hub.wifi.moving", { ssid: ssid })`) {
+		t.Error("wfTry still says the join's silence as an error, or no longer says the orb is moving")
+	}
+	find := jsFuncBody(t, js, "function wfFind(")
+	if strings.Contains(find, "wfSay(W(\"hub.wifi.not-found\"") || strings.Count(find, "wfResult(") < 2 {
+		t.Error("wfFind's endings must land on the result line, not in the chooser wfCloseFlow hides")
+	}
+	if !strings.Contains(find, `showTab("fw")`) {
+		t.Error("a move found at a new address reopens the card on another face, and the result is never seen")
+	}
+	page, err := os.ReadFile(filepath.Join("web", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := strings.Index(string(page), `id="mn-wifi-chooser"`)
+	res := strings.Index(string(page), `id="mn-wifi-result"`)
+	if res < 0 || ch < 0 || res > ch {
+		t.Error("#mn-wifi-result must stand outside (before) the chooser, so closing the flow keeps it")
 	}
 }

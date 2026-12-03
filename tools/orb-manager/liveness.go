@@ -31,6 +31,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -228,11 +229,25 @@ func (s *Server) annotateReachability(rows []orbRow, now time.Time) {
 			continue
 		}
 		alive, known := s.live.verdict(r.IP, now)
+		// An orb that said, through this hub, that it is erasing itself is not the
+		// board at this address any more until something there answers again: it
+		// reads as reset, not connected (bench v1.9.16c, M7).
+		if s.resetMarked(r.IP) && !(known && alive) {
+			r.Reset = true
+			r.Connected = r.OnCable
+			r.Dialable = false
+			r.dropVia("lan")
+			continue
+		}
 		if !known {
 			// No fresh verdict is not evidence of absence. A row the wire or the
 			// bench is producing keeps the claim it earned; a remembered row says
-			// the hub has not asked yet.
-			if r.Reachable != "" && !r.OnCable {
+			// the hub has not asked yet. An announce older than the grace is no
+			// present-tense claim either: the browser keeps a record for its TTL, an
+			// orb announces every minute, and one gone silent for longer than that
+			// with no answer to a dial is not "connected" (bench v1.9.16c, M7: a
+			// factory-reset orb on its own hotspot read connected at 95 s).
+			if !r.OnCable && (r.Reachable != "" || time.Duration(r.AgeS)*time.Second > liveAnnounceGrace) {
 				r.Reachable = "unknown"
 				r.Connected = false
 			}
@@ -265,6 +280,58 @@ func (s *Server) annotateReachability(rows []orbRow, now time.Time) {
 		r.dropVia("lan")
 		r.refusal(refuse("hub.refuse.row-dead", "ip", r.IP))
 	}
+}
+
+// noteDialSilence files a dial that got no answer as the address's dead verdict, and wakes
+// the card when that changed it. A lane-busy decline never gets here (the proxy answers it
+// as busy), so this is the orb's own silence, the same evidence a failed sweep probe is.
+func (s *Server) noteDialSilence(ip string) {
+	if s.live == nil || ip == "" || softAPAddr(ip) {
+		return
+	}
+	was, known := s.live.verdict(ip, time.Now())
+	s.live.record(ip, false, time.Now())
+	if !known || was {
+		s.wakeOrbs()
+	}
+}
+
+// foldResetWait reads a proxied /api/v1/factory/wait reply and keeps the one that says the
+// orb is erasing itself: {"state":"resetting"} (orbauth.ResetWait). Anything else is left alone.
+func (s *Server) foldResetWait(ip string, body []byte) {
+	var d struct {
+		State  string `json:"state"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(body, &d) != nil || (d.State != "resetting" && d.Status != "resetting") {
+		return
+	}
+	s.markReset(ip, time.Now())
+}
+
+// markReset remembers that the orb at ip said it is erasing itself, and wakes the card.
+func (s *Server) markReset(ip string, at time.Time) {
+	s.resetMu.Lock()
+	if s.resets == nil {
+		s.resets = map[string]time.Time{}
+	}
+	s.resets[ip] = at
+	s.resetMu.Unlock()
+	s.wakeOrbs()
+}
+
+// clearReset drops the mark once the address answers as an orb again.
+func (s *Server) clearReset(ip string) {
+	s.resetMu.Lock()
+	delete(s.resets, ip)
+	s.resetMu.Unlock()
+}
+
+func (s *Server) resetMarked(ip string) bool {
+	s.resetMu.Lock()
+	defer s.resetMu.Unlock()
+	_, ok := s.resets[ip]
+	return ok
 }
 
 // hasStr is the one pass a string slice needs; the stdlib's slices.Contains is
@@ -540,9 +607,12 @@ func (s *Server) probeLiveness(ctx context.Context) {
 			if s.live == nil || s.live.probe == nil {
 				continue
 			}
-			if s.fanoutLiveness(ctx) {
-				s.wakeOrbs()
-			}
+			// Every tick wakes the card, moved verdict or not: an announce that aged past
+			// liveAnnounceGrace with no answer to a dial changes the row's present tense
+			// without any event of its own (bench v1.9.16c, M7). The stream only sends a
+			// frame whose digest moved, so an idle fleet still costs no repaint.
+			s.fanoutLiveness(ctx)
+			s.wakeOrbs()
 		}
 	}
 }
@@ -676,8 +746,18 @@ func (s *Server) annotateUpdate(rows []orbRow) {
 		// Elf digests do not travel on a row, so this weighs declared
 		// versions and the timestamps the stamps carry — the half of Compare
 		// that is decidable from what a browse packet holds.
-		if firmware.Compare(firmware.Release{Version: rows[i].FW}, b.Release()) == firmware.VerdictUpgrade {
+		switch firmware.Compare(firmware.Release{Version: rows[i].FW}, b.Release()) {
+		case firmware.VerdictUpgrade:
 			rows[i].Update = true
+		case firmware.VerdictSameVersion:
+			// Another build of the same release is still an update to offer (bench
+			// v1.9.16c: a newer build of v1.9.16 read "Up to date" and was never
+			// offered). The stamps must differ byte for byte: the one the row runs is
+			// not an update to itself. An older release is VerdictDowngrade and is
+			// never offered here.
+			if strings.TrimSpace(rows[i].FW) != strings.TrimSpace(b.Version) {
+				rows[i].Update, rows[i].Rebuild = true, true
+			}
 		}
 	}
 }

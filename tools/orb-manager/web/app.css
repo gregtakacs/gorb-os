@@ -47,7 +47,10 @@ textarea{min-width:0;max-width:100%}
 .passfield{display:flex;gap:6px;min-width:0}
 .passfield input{flex:1 1 auto}
 .passfield button{flex:0 0 auto;font-size:12px;padding:0 10px}
-button{background:var(--card);color:var(--fg);border:1px solid var(--line-2);border-radius:var(--r);padding:8px 14px;font:inherit;font-size:14px;cursor:pointer}
+/* A button label never breaks inside a word (bench v1.9.16c, "Can / cel"): .dialog's
+   overflow-wrap:anywhere let a flex row shrink a button below its longest word. break-word
+   only splits a single word wider than the whole line, and the row wraps instead. */
+button{background:var(--card);color:var(--fg);border:1px solid var(--line-2);border-radius:var(--r);padding:8px 14px;font:inherit;font-size:14px;cursor:pointer;overflow-wrap:break-word;word-break:normal;hyphens:manual}
 button:hover{border-color:var(--dim)}
 button.primary{background:var(--prim);border-color:var(--prim);color:var(--prim-fg);font-weight:600}
 button.primary:hover:not(:disabled){border-color:var(--prim);opacity:.9}
@@ -325,6 +328,7 @@ body:has(.mask:not([hidden])){overflow:hidden}
    confirmations never needed. Logs inside any dialog stay shorter than the
    dialog: a wall of boot output is a detail, and reads like one. */
 .dialog .log{max-height:150px;font-size:11px}
+.dialog .row{flex-wrap:wrap}
 /* The join dialog's boot phase: the form is not worth showing until the orb's
    own scan is in, so a spinner carries the wait and the console stays foldable.
    The [hidden] rule is not decoration: .wjlock's own display:flex beats the UA

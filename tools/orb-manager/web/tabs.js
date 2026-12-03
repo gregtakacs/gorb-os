@@ -1811,27 +1811,58 @@ async function pairLanded() {
 }
 
 // i8 bench note (owner, 2026-11-21): "if sd card is wiped, seed it" — the clock and its
-// Skeleton face, nothing else. A phone setup plus Pair never ran the join-time seed, so an
-// orb whose card the setup erase just emptied came back with no clock. The orb says so in
-// its plain status (sd.wipe "erased", this boot only); the seed is the join's own
-// only=clock auto run, which installs the clock and the theme that rides it and skips on
-// its own when the card already holds themes. Once per orb per page load.
+// face, nothing else. A phone setup plus Pair never ran the join-time seed, so an orb whose
+// card the setup erase just emptied came back with no clock.
+//
+// Bench v1.9.16c (M4): the orb's sd.wipe "erased" is a boot-scoped word, and it stood on a
+// card that already held four themes again; the seed then ran the join's AUTOMATIC arm,
+// which ignores `only` and sends the whole starter set with its second faces and a parking
+// reboot, while the line said only the clock was going back. So the seed runs only on a card
+// that really is empty (cardReallyErased: the orb's word AND no theme AND no app on it), it
+// runs the hand install of exactly the clock (which brings the clock's own face when the card
+// holds none), and the closing line names what the card holds afterwards. Once per orb per
+// page load.
 const pairSeeded = new Set();
+
+// cardReallyErased is the seed's gate, pure for the suite: the orb said its card was erased
+// on this boot, the card is mounted, and it holds no theme and no app container.
+function cardReallyErased(st, sd, apps) {
+  if (!st || !st.sd || st.sd.wipe !== "erased") return false;
+  if (!sd || !Array.isArray(sd.themes) || sd.themes.length !== 0) return false;
+  if (!apps || apps.mounted === false || !Array.isArray(apps.apps) || apps.apps.length !== 0) return false;
+  return true;
+}
+
+// clockFaceOn names the face the clock wears on the card read after the seed, "" if none.
+function clockFaceOn(sd) {
+  const themes = (sd && Array.isArray(sd.themes)) ? sd.themes : [];
+  const mine = themes.filter((t) => t && t.app === "clock");
+  const worn = mine.find((t) => t.chosen || t.active || t.stored) || mine[0];
+  return worn ? String(worn.name || "") : "";
+}
+
 async function pairSeedWiped(ip) {
   if (!ip || pairSeeded.has(ip)) return;
-  let st = null;
-  try { st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/status")); }
-  catch (e) { return; }   // no answer is no verdict: the owner can still press Install on Clock
-  if (!st || !st.sd || st.sd.wipe !== "erased") return;
+  const read = async (route) => readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + route));
+  let st = null, sd = null, apps = null;
+  try {
+    st = await read("/api/v1/status");
+    if (!st || !st.sd || st.sd.wipe !== "erased") return;
+    sd = await read("/api/v1/sd");
+    apps = await read("/api/v1/apps");
+  } catch (e) { return; }   // no answer is no verdict: the owner can still press Install on Clock
+  if (!cardReallyErased(st, sd, apps)) return;
   pairSeeded.add(ip);
   pairSay(W("hub.pair.the-sd-card-was-just-erased-putting"));
   let ok = false, why = "";
-  try { ok = await streamInstall(ip, "clock", true, null, false, false); why = gLastRefusal; }
+  try { ok = await streamInstall(ip, "clock", false, null, false, false); why = gLastRefusal; }
   catch (e) { ok = false; why = String(e.message || e); }
-  // Bench integration-9b F29: the run's own sentence, not a guess. The hub checks the clock
-  // will install before the Skeleton goes on, and takes a refused copy back off the card, so
-  // the sentence says what is (and is not) on the orb.
-  pairSay(ok ? W("hub.pair.the-clock-and-its-skeleton-face-are")
+  // Bench integration-9b F29: the run's own sentence, not a guess. The closing line says what
+  // the card holds now, read back from the orb, rather than what the seed meant to put there.
+  let face = "";
+  if (ok) { try { face = clockFaceOn(await read("/api/v1/sd")); } catch (e) { face = ""; } }
+  pairSay(ok ? (face ? W("hub.pair.the-clock-is-back-wearing-face", { face })
+                     : W("hub.pair.the-clock-is-back-with-no-face"))
     : why ? W("hub.pair.the-clock-didn-t-go-back-on-why", { why })
     : W("hub.pair.the-clock-didn-t-go-back-on-press"));
 }

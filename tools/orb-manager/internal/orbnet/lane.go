@@ -179,6 +179,33 @@ func WithPreempt(ctx context.Context) context.Context {
 	return context.WithValue(ctx, preemptKey{}, true)
 }
 
+// UploadSendBuffer is the socket send buffer an upload with a progress counter dials
+// with. The counter sees the bytes the transport hands the socket, and an operating
+// system that buffers megabytes (Windows send auto-tuning grows the buffer past a whole
+// 2.9 MB app image) let the counter reach 100% in a second while the orb took 81 s to
+// read it (bench v1.9.16c: no progress shown). 32 KB is about one second of an orb's
+// Wi-Fi intake, so the figure the page shows trails the orb by at most that.
+const UploadSendBuffer = 32 << 10
+
+type sendBufKey struct{}
+
+// withSendBuffer asks the dial under ctx for a send buffer of n bytes.
+func withSendBuffer(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, sendBufKey{}, n)
+}
+
+// sizeSendBuffer applies withSendBuffer's size to a freshly dialled TCP connection.
+// Best effort: a socket that refuses the size still carries the upload.
+func sizeSendBuffer(ctx context.Context, conn net.Conn) {
+	n, _ := ctx.Value(sendBufKey{}).(int)
+	if n <= 0 {
+		return
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetWriteBuffer(n)
+	}
+}
+
 func preempts(ctx context.Context) bool {
 	v, _ := ctx.Value(preemptKey{}).(bool)
 	return v
@@ -498,7 +525,14 @@ func gatedDialer(lane Lane, class Class) func(context.Context, string, string) (
 	// 800 ms the page's own scan poll reported "orb unreachable" against a healthy
 	// board (bench, 2026-10-31). Every client's own Timeout still bounds the whole
 	// request, so a dead address fails no later than its caller allows.
-	base := (&net.Dialer{Timeout: 3 * time.Second}).DialContext
+	dial := (&net.Dialer{Timeout: 3 * time.Second}).DialContext
+	base := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err == nil {
+			sizeSendBuffer(ctx, conn)
+		}
+		return conn, err
+	}
 	if lane == nil {
 		return base
 	}

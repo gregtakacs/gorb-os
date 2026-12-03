@@ -552,6 +552,7 @@ function openFlashModal() {
   $("#ff-wipe").checked = false;
   ffPicked = null;
   ffForced = false;
+  ffFinished = false;
   // Idle wording on every open, whatever the last upload left behind.
   ffUploadOpen = false;
   ffCancelLabel();
@@ -562,6 +563,15 @@ function openFlashModal() {
   ffNote();
   $("#ff-mask").hidden = false;
   ffGate();
+  // A same-release rebuild the hub offers (row.rebuild) is one the orb takes only after a
+  // knob press (docs/signing.md §5). Say so once, before the press, and send the push with
+  // force so the hub does not refuse it first and make the owner press twice (bench v1.9.16c).
+  if (!port && ip && current.row && current.row.rebuild && fwUpdateDue()) {
+    ffForced = true;
+    $("#ff-go").textContent = W("hub.flash.update-over-wi-fi");
+    $("#ff-state").textContent = W("hub.flash.rebuild-asks-the-knob",
+      { version: hubFirmware.version, release: fwRelease(hubFirmware.version) });
+  }
 }
 
 function ffSource() {
@@ -610,7 +620,9 @@ async function ffProbe(file) {
 
 function ffGate() {
   const go = $("#ff-go");
-  go.disabled = $("#ff-choices").hidden || (ffSource() === "disk" && !ffPicked);
+  // A finished update leaves nothing to press but Close: a second press would only meet
+  // the hub's "already runs this firmware".
+  go.disabled = ffFinished || $("#ff-choices").hidden || (ffSource() === "disk" && !ffPicked);
   // The button names the channel before the press, not after. A board on a
   // lead takes the cable whatever else the dialog says; the label says so.
   // ffForced keeps its own wording ("Flash anyway over Wi-Fi"), set by the
@@ -641,8 +653,12 @@ function gateFwButtons() {
   const hub = $("#mn-hubfw");
   if (hub) {
     const mine = fwRelease(hubFirmware && hubFirmware.version);
-    const theirs = fwRelease(current.fw);
-    hub.textContent = (!mine ? "" : (update ? W("hub.flash.mine-is-ready-to-install-from-this", { mine: mine }) : (theirs && theirs === mine ? W("hub.flash.up-to-date-this-hub-carries-the-same") : W("hub.flash.this-hub-carries-mine", { mine: mine }))));
+    const same = !!(hubFirmware && hubFirmware.version && current.fw === hubFirmware.version);
+    hub.textContent = (!mine ? "" : (update && current.row && current.row.rebuild
+      ? W("hub.flash.rebuild-ready", { version: hubFirmware.version, release: mine })
+      : update ? W("hub.flash.mine-is-ready-to-install-from-this", { mine: mine })
+      : same ? W("hub.flash.up-to-date-this-hub-carries-the-same")
+      : W("hub.flash.this-hub-carries-mine", { mine: mine })));
   }
 }
 
@@ -651,8 +667,10 @@ function gateFwButtons() {
 // after an update it still speaks for the image the orb just left.
 function fwUpdateDue() {
   if (!current.row || current.row.update !== true) return false;
-  const mine = fwRelease(hubFirmware && hubFirmware.version), theirs = fwRelease(current.fw);
-  return !(mine && theirs && mine === theirs);
+  // Whole stamps, not releases (bench v1.9.16c): another build of the release the orb
+  // runs is an update the hub offers (row.rebuild), and only the identical stamp is not.
+  const mine = hubFirmware && hubFirmware.version;
+  return !(mine && current.fw && mine === current.fw);
 }
 
 // fwRelease is a stamp's release, "v1.2.11" out of "v1.2.11+1cb1341-dirty": the part an
@@ -1242,6 +1260,7 @@ async function flashJoinedAgain(port, mac) {
 // time the modal opens, so a press that forces a downgrade can never leak into the
 // next board opened in the same page.
 let ffForced = false;
+let ffFinished = false;   // the dialog's update went through to the new version
 
 // ffPoll drives the Wi-Fi update's progress bar. The hub's POST is one blocking
 // upload the browser cannot watch — the bytes cross hub-to-orb, not page-to-hub
@@ -1287,6 +1306,7 @@ function ffWatchStart(ip) {
 async function wifiUpdate() {
   if (!current.ip) return;
   const state = $("#ff-state"), go = $("#ff-go");
+  let finished = false;
   state.textContent = W("hub.orb.uploading-to-ip", { ip: current.ip });
   ffUploadOpen = true; ffCancelLabel();
   ffWatchStart(current.ip);
@@ -1304,10 +1324,12 @@ async function wifiUpdate() {
       // bootloader is what makes the press recoverable rather than hopeful.
       if (j.overridable && !ffForced) {
         ffForced = true;
-        go.textContent = W("hub.orb.push-it-anyway-press-the-knob-on-the");
+        // The hub's sentence names the knob once; the button only says what it does
+        // (bench v1.9.16c: the knob was said three times and the button wrapped).
+        go.textContent = W("hub.orb.push-it-anyway");
         go.disabled = false;
         $("#ff-bar").hidden = true;
-        state.textContent = W("hub.orb.error-the-orb-asks-for-a-press-of", { error: said(j) });
+        state.textContent = said(j);
         return;
       }
       // Everything else, the identical version included, is the hub's last word: no
@@ -1318,22 +1340,57 @@ async function wifiUpdate() {
     const d = j.data || {};
     $("#mn-curfw").textContent = W("hub.orb.staged-and-rebooting-over-wi-fi-from", { from: d.from, to: d.to });
     $("#mn-verdict").textContent = "";
-    $("#ff-mask").hidden = true;   // the card carries the rest; it is not a dead end
     pullFound();
-    // The board is mid-reboot; its stamp (and this card's whole headline) only
-    // becomes true again once it answers. Re-read on the boot's own clock, and
-    // say so — the read is a return, so the faces re-arm with it.
-    setTimeout(() => { loadOrb(true); pullFound(); }, 8000);
+    // The dialog stays open through the restart (bench v1.9.16c: the owner saw no
+    // progress anywhere). The bar is full, the line says the orb is restarting, and
+    // then it names the version the orb answers with.
+    ffWatchStop();
+    const fill = $("#ff-bar > div");
+    if (fill) fill.style.width = "100%";
+    go.disabled = true;
+    await ffAwaitBoot(current.ip, d.to || "");
+    $("#ff-bar").hidden = true;
+    finished = true;
+    ffFinished = true;
   } catch (e) {
     state.textContent = e.message;
     go.disabled = false;
+    $("#ff-bar").hidden = true;
   } finally {
     ffWatchStop();
-    $("#ff-bar").hidden = true;
     // Out of flight and back to idle wording: the dialog is a form again, and
     // its ghost button means leave, which is what Cancel says.
     ffUploadOpen = false; ffCancelLabel();
+    if (finished) $("#ff-cancel").textContent = W("hub.page.close");   // nothing is left to cancel
   }
+}
+
+// ffAwaitBoot is the update's last two lines: "restarting", then the version the orb
+// itself answers with once it is back. It asks the orb's status every two seconds for
+// up to two minutes (a cold boot with an SD card takes 20 to 40 s), and the card's
+// headline is re-read at the end, so the faces re-arm with the new image. A boot that
+// came back on another stamp (the bootloader rolled back) is said as that, not as done.
+const ffBootEvery = 2000, ffBootMax = 120000;
+async function ffAwaitBoot(ip, to) {
+  const state = $("#ff-state");
+  state.textContent = W("hub.orb.restarting-into-to", { to: to });
+  const stop = Date.now() + ffBootMax;
+  let fw = "";
+  await new Promise((r) => setTimeout(r, ffBootEvery * 2));    // the reboot itself
+  while (Date.now() < stop && $("#ff-mask") && !$("#ff-mask").hidden) {
+    try {
+      const st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/status"));
+      // An answer on the old stamp can still be the orb before its restart, so only the
+      // new stamp ends the wait early; any other stamp is the verdict at the deadline.
+      fw = (st && st.fw) || fw;
+      if (fw && (!to || fw === to)) break;
+    } catch (e) { /* still restarting: no answer is the expected answer */ }
+    await new Promise((r) => setTimeout(r, ffBootEvery));
+  }
+  state.textContent = !fw ? W("hub.orb.restarted-not-answering-yet", { to: to })
+    : (!to || fw === to) ? W("hub.orb.now-runs-to", { to: fw })
+    : W("hub.orb.came-back-on-fw-not-to", { fw: fw, to: to });
+  loadOrb(true); pullFound();
 }
 
 
@@ -3324,18 +3381,21 @@ function foundRow(o) {
 // fleet list is for. The port rides along on a lead row because it names where the
 // cable actions run, which is an action, not a source.
 function statusBadge(o) {
+  // A factory reset the orb confirmed through this hub: it is its own setup hotspot now,
+  // not on this network (bench v1.9.16c, M7).
+  if (o.reset === true && !o.onCable) return W("hub.fleet.reset-needs-setup");
   if (o.connected !== true) {
     if (o.onCable) {
       const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
       return W("hub.fleet.on-cable-where", { where: where });
     }
-    return o.reachable === "unknown" ? "asking" : "disconnected";
+    return o.reachable === "unknown" ? W("hub.fleet.asking") : W("hub.fleet.not-answering");
   }
   if (o.onCable && (!Array.isArray(o.via) || o.via.indexOf("lan") < 0)) {
     const where = o.ports && o.ports.length ? " (" + o.ports.join(", ") + ")" : "";
     return W("hub.fleet.on-cable-where", { where: where });
   }
-  return "connected";
+  return W("hub.fleet.connected");
 }
 
 // paintFound writes what the hub currently believes onto a row that already exists. It runs on
@@ -5718,16 +5778,15 @@ $("#ad-ip").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#ad-c
 // Only one ask is ever live: a second call while one is open is refused as a
 // cancel rather than stacking a second question the operator cannot see.
 //
-// The degrade path below is the hub's last native dialog and the rule that keeps it so
-// lives in jscheck_test.go. A page served without its modal markup asks plainly rather
-// than refusing in silence, because the other fail-closed answer is a destructive
-// button that does nothing at all and says nothing about why.
+// No native dialog, ever (owner, bench v1.9.16c: "replace them"). The modal's markup is
+// static in index.html, and jscheck_test.go holds the page to it, so the one degrade this
+// function keeps is a refusal: a page without its modal is not one that may ask at all.
 let askOpen = null;
 
 function askConfirm(spec) {
   if (askOpen) return Promise.resolve(false);
   const mask = $("#cf-mask"), ok = $("#cf-ok"), no = $("#cf-no");
-  if (!mask || !ok || !no) return Promise.resolve(window.confirm(spec.body));
+  if (!mask || !ok || !no) return Promise.resolve(false);
   return new Promise((done) => {
     const back = document.activeElement;
     $("#cf-title").textContent = spec.title || W("hub.page.are-you-sure");

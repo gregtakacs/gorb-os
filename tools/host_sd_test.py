@@ -1283,6 +1283,8 @@ DMA_H = P("main", "sd", "orb_sd_dma.h")
 
 DMA_STUBS = {
     "esp_attr.h": "#pragma once\n#define IRAM_ATTR\n#define EXT_RAM_BSS_ATTR\n",
+    # v1.9.16c F1: the fall line's stack-room test reads the stack pointer and the task's stack start
+    "esp_cpu.h": "#pragma once\nvoid *esp_cpu_get_sp(void);\n",
     "esp_heap_caps.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
                        "#define MALLOC_CAP_DMA 0x80\n#define MALLOC_CAP_SPIRAM 0x1\n"
                        "#define MALLOC_CAP_INTERNAL 0x10\n#define MALLOC_CAP_8BIT 0x20\n"
@@ -1303,7 +1305,8 @@ DMA_STUBS = {
     "freertos/task.h": "#pragma once\n#include \"freertos/FreeRTOS.h\"\n"
                        "TaskHandle_t xTaskGetCurrentTaskHandle(void);\n"
                        "const char *pcTaskGetName(TaskHandle_t x);\n"
-                       "bool xPortInIsrContext(void);\n",
+                       "bool xPortInIsrContext(void);\n"
+                       "uint8_t *pxTaskGetStackStart(TaskHandle_t x);\n",
     "multi_heap.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n"
                     "typedef void *multi_heap_handle_t;\n"
                     "multi_heap_handle_t multi_heap_register(void *pool, size_t size);\n"
@@ -1337,6 +1340,10 @@ static int g_cur;
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &g_t[g_cur]; }
 const char *pcTaskGetName(TaskHandle_t x) { return ((ftask *)x)->name; }
 bool xPortInIsrContext(void) { return false; }
+/* F1: every fake task has 8 KB of stack with 7.9 KB of it free, room for a fall line */
+static uint8_t g_stack[8192];
+uint8_t *pxTaskGetStackStart(TaskHandle_t x) { (void)x; return g_stack; }
+void *esp_cpu_get_sp(void) { return g_stack + 8000; }
 _Bool spi_flash_cache_on = true;
 
 static char g_logs[32][256];

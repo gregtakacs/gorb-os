@@ -140,6 +140,30 @@ def t_status_frames():
           "F23: the sd words are orb_sdw_result() and orb_sdw_card_word_now()")
 
 
+def t_status_ssid():
+    """v1.9.16c F13 (bench C8): neither page named the network the orb is on. Both frames carry
+    "ssid", the escaped network of the association that holds the lease, "" without one."""
+    fn = lift(NET, "static esp_err_t h_status(httpd_req_t *req)")
+    if fn is None:
+        check(False, "h_status is in orb_net.c")
+        return
+    flat = re.sub(r"\s+", " ", fn)
+    check(flat.count('\\"rssi\\":%d,\\"ssid\\":\\"%s\\",') == 2,
+          'F13: both frames carry "ssid" right after "rssi"')
+    check(flat.count("mac_str, rssi, ssid_js, app->version") == 2,
+          "F13: both frames fill it from ssid_js, in the format's order")
+    m = re.search(r'char ssid_js\[2 \* NET_SSID_MAX \+ 1\] = "";\s*if \(s_sta_up\) \{\s*wifi_ap_record_t cur;\s*'
+                  r'if \(esp_wifi_sta_get_ap_info\(&cur\) == ESP_OK\) \{([\s\S]*?)\n    \}', fn)
+    check(m is not None, 'F13: ssid_js starts "" and is read only with a lease, from the driver')
+    if m:
+        b = m.group(1)
+        check("raw[NET_SSID_MAX] = '\\0';" in b and
+              "orb_wtry_esc(ssid_js, sizeof ssid_js, raw) == (size_t)-1) ssid_js[0] = '\\0';" in b,
+              "F13: the 32-byte driver field is terminated and JSON-escaped, never half-written")
+    check(0 <= fn.find("char ssid_js[") < fn.find("if (!full) {"),
+          "F13: the name is read before either frame is chosen")
+
+
 def t_page_reads_plain():
     m = re.search(r"async function sdwPoll\(\)\{(.*?)\nasync function ", orb_page_words.built("setup"), re.S)
     check(m is not None, "the setup page has sdwPoll")
@@ -155,6 +179,7 @@ def t_page_reads_plain():
 def main():
     t_canvas_wanted()
     t_status_frames()
+    t_status_ssid()
     t_page_reads_plain()
     if FAILS:
         print("host_setup_boot_status_test: %d failed" % len(FAILS))

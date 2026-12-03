@@ -93,9 +93,11 @@ static const char *TAG = "orb_studio";
 #define P_SEED_APP   "/api/orb/v1/seed/app"     /* B8 */
 #define P_SEED_THEME "/api/orb/v1/seed/theme"
 #define P_HANDOVER "/api/orb/v1/handover"       /* B12 (orb-os-net o4 §3.3) */
+#define P_RESET    "/api/orb/v1/reset"          /* F14: contract 2, a factory reset told */
 #define ST_SEED_SLUG "clock"
 
 #define ST_TIMEOUT_MS   10000
+#define ST_RESET_TIMEOUT_MS 3000    /* F14: the reset's tell, best effort, never longer */
 #define ST_STACK        12288       /* TLS handshake + the prompt + the body builders; PSRAM */
 #define ST_PRIO         2           /* the claim's and appnet's: below the radio and lvgl */
 #define ST_MIN_LARGEST  1536        /* the claim's room test before a handshake */
@@ -150,6 +152,21 @@ static volatile int64_t   s_holds_push_at; /* when, so a burst of changes is one
 static bool               s_reach_push;    /* owner 2026-12-02: a reach flip owes a check-in now */
 static int64_t            s_reach_at;      /* when it runs (under the lock) */
 static int64_t            s_reach_last;    /* when the last one ran, for the minute's gap */
+/* v1.9.16c F2 (bench C2): the reach push armed at boot, because a linked orb with Reachable
+ * remotely on and no stored "wait" from the site would otherwise hold no wait until a session. */
+static bool               s_reach_boot;
+static uint32_t           s_reach_gen;     /* F3: reach pushes armed; an answered check-in that
+                                            * carried the newest one pays the push (under the lock) */
+/* v1.9.16c F3 (cross-stream contract 1, bench C3): a check-in the site answered 429 is never
+ * dropped. The backoff step (orb_studio_core_checkin_busy_ms, 0 = the site answered last), the
+ * gate no check-in passes before (0 = none), and when the last unanswered one asks to be tried. */
+static uint32_t           s_ci_busy;
+static int64_t            s_ci_gate;
+static int64_t            s_ci_retry_at;
+/* v1.9.16c F14 (cross-stream contract 2): a confirmed factory reset tells the site first. */
+static volatile bool      s_reset_ask;     /* the reset's POST is asked of this task */
+static volatile bool      s_reset_busy;    /* ... and not yet finished (any outcome) */
+static volatile bool      s_resetting;     /* told (or tried): this task does nothing more */
 /* v192 §5: the owed report. One record, the newest debt; the radio task keeps the flash (§16's idiom). */
 static volatile bool      s_pend_report;   /* the radio task writes s_rpt (an empty id: erases it) */
 EXT_RAM_BSS_ATTR static orb_studio_rpt_t s_rpt;   /* the debt, this boot's copy; dl_id "" = nothing owed */
@@ -452,7 +469,8 @@ static orb_https_t *client_new(bool keep)
     char ua[64];
     snprintf(ua, sizeof ua, "gorb-os/%s (studio)", esp_app_get_description()->version);
     if (!internal_room()) return NULL;
-    orb_https_t *h = orb_https_new(s_link.origin, ua, keep, ST_TIMEOUT_MS);
+    /* F14: the factory reset's tell is held to 3 s, every other call keeps the 10 s */
+    orb_https_t *h = orb_https_new(s_link.origin, ua, keep, s_reset_busy ? ST_RESET_TIMEOUT_MS : ST_TIMEOUT_MS);
     if (!h) return NULL;
     snprintf(s_auth, sizeof s_auth, "Bearer %s", s_link.token);
     const esp_err_t e = orb_https_set_header(h, "Authorization", s_auth);
@@ -1771,6 +1789,8 @@ static bool run_fw_work(const orb_studio_delivery_t *dv, bool *staged)
     orb_studio_core_word_fill(body, sizeof body, "orb.link.firmware",
                               "VERSION", dv->version, "{size}", sz, NULL, NULL);
     const char *wft = orb_studio_core_word("orb.link.firmware-title");
+    /* TODO(n17-merge): switch to n17-glass's orb_confirm_ask_keep (commit 86a7141a, not on this
+     * branch's base) so the glass keeps the update card after a yes, the same as the LAN OTA. */
     const orb_confirm_t a = orb_confirm_ask(wft, body, ORB_CONFIRM_WAIT_MS);
     if (a == ORB_CONFIRM_YES) {
         const int got = fetch_firmware(dv->version, dv->size, dv->sha256, dv->id, false);
@@ -2523,8 +2543,13 @@ static void session_poll(void)
     }
     holds_push_in_session();                         /* R1b prep: an uninstall's news, now */
     lock();
+    /* F4 (contract 4): a work session's poll that finds nothing waiting is its end: the work it
+     * was opened for is done (taken in the polls before this one), so the pill comes off and the
+     * wake channel goes back to holding its wait. An owner's session goes on. */
+    const bool done = c.status == 204 && orb_studio_sm_idle_done(&s_sm);
     orb_studio_sm_polled(&s_sm, now_us(), esp_random());
     unlock();
+    if (done) ESP_LOGI(TAG, "studio mode: the work is done; the session ends");
 }
 
 static void session_step(void)
@@ -2566,6 +2591,11 @@ static const char *reset_word(void)
 /* SH (orb-os-net sh-design §10): the day's face time per gathered theme, for the check-in. */
 EXT_RAM_BSS_ATTR static int32_t s_face_s[ORB_STUDIO_THEMES_MAX];
 
+/* F3: what one check-in came to. DONE: the site read it (any answer, or a 401's unlink). LATER:
+ * it did not (a 429/503, the network, no client, no lease): s_ci_retry_at says when to try. */
+enum { CI_DONE = 0, CI_LATER };
+static int s_ci_out;                             /* the last check-in's outcome (this task) */
+
 static void checkin(void)
 {
     orb_claim_move_report_kick();                    /* BF §16: and the check-in */
@@ -2574,14 +2604,21 @@ static void checkin(void)
      * updates" says (usage data rides it, R1); that setting only gates the update notice below. */
     if (!s_hooks.leased || !s_hooks.leased() || !orb_claim_link_get(&s_link)) {
         s_checkin_at = now + ST_CHECKIN_RETRY_US;
+        s_ci_retry_at = now + (int64_t)ORB_STUDIO_CI_BUSY_MIN_MS * 1000;
+        s_ci_out = CI_LATER;
         return;
     }
     orb_https_t *h = client_new(false);
     if (!h) {
         wipe(&s_link, sizeof s_link);
         s_checkin_at = now + ST_CHECKIN_RETRY_US;
+        s_ci_retry_at = now + (int64_t)ORB_STUDIO_CI_BUSY_MIN_MS * 1000;
+        s_ci_out = CI_LATER;
         return;
     }
+    lock();
+    const uint32_t gen = s_reach_gen;                /* F3: the newest push this body carries */
+    unlock();
     orb_studio_holds_t hd;
     holds_of(&hd, true);   /* BF35 (v1.9.2 §4): the daily check-in is a holdings carrier too —
                             * the bench saw "Holds 0 apps" with the clock installed because this
@@ -2621,10 +2658,30 @@ static void checkin(void)
         orb_https_free(h);
         wipe(s_resp, sizeof s_resp);
         wipe(&s_link, sizeof s_link);
+        if (c.ok && (c.status == 429 || c.status == 503)) {
+            /* F3 (contract 1): a busy site is waited out, max(Retry-After, the step), the step
+             * doubling from 60 s to 30 min, and asked again until it answers. Every check-in
+             * (the daily one, a reach flip's) waits behind the same gate. */
+            wait = orb_studio_core_checkin_busy_ms(c.ra, &s_ci_busy);
+            s_ci_gate = now_us() + (int64_t)wait * 1000;
+            ESP_LOGI(TAG, "check-in: the site is busy (%d, Retry-After %u s); trying again in %u s",
+                     c.status, (unsigned)c.ra, (unsigned)(wait / 1000));
+        }
         s_checkin_at = now_us() + (int64_t)wait * 1000;
+        s_ci_retry_at = s_checkin_at;
+        s_ci_out = CI_LATER;
         return;
     }
     orb_studio_sm_stop(&s_csm, ORB_STUDIO_END_NONE);
+    if (v == ORB_STUDIO_V_ANSWER) {
+        /* F3: the site read this body. The busy run is over, and a reach push it carried (no
+         * flip since it was built) is paid. */
+        s_ci_busy = 0;
+        s_ci_gate = 0;
+        lock();
+        if (s_reach_push && s_reach_gen == gen) s_reach_push = false;
+        unlock();
+    }
     if (v == ORB_STUDIO_V_ANSWER && hd.wake) orb_reach_wake_echo_sent(hd.wake);   /* the site read it */
     if (v == ORB_STUDIO_V_UNLINK) {
         wipe(s_resp, sizeof s_resp);
@@ -2633,6 +2690,7 @@ static void checkin(void)
             h = NULL;
             wipe(&s_link, sizeof s_link);
             s_checkin_at = now_us() + 5LL * 1000000;
+            s_ci_out = CI_DONE;
             return;
         }
     } else if (v == ORB_STUDIO_V_ANSWER && c.status == 200) {
@@ -2647,6 +2705,7 @@ static void checkin(void)
             wipe(s_resp, sizeof s_resp);
             wipe(&s_link, sizeof s_link);
             forget_now();
+            s_ci_out = CI_DONE;
             return;
         }
         if (ca == ORB_STUDIO_A_WORK) {
@@ -2671,7 +2730,7 @@ static void checkin(void)
              * setting gates it (R8 keeps the daily dial itself unconditional). */
             if (s_checkin_on && s_cupd.work && !session_on()) {
                 ESP_LOGI(TAG, "check-in: the site says work waits; opening one session");
-                (void)orb_studio_start(false);
+                (void)orb_studio_start_work();         /* F4: it ends when the work is done */
             }
         } else {
             ESP_LOGW(TAG, "check-in: the answer broke a rule; ignored");
@@ -2704,6 +2763,14 @@ static void checkin(void)
     wipe(&s_link, sizeof s_link);
     s_checkin_at = orb_studio_core_checkin_next(now_us(), esp_random());
     licence_restart_due();                           /* M1f: after the dial, never inside it */
+    if (v == ORB_STUDIO_V_END) {
+        /* the third network failure in a row: the day is given up (above), but a reach push
+         * this was carrying is not - F3 asks again on the busy ladder */
+        s_ci_retry_at = now_us() + (int64_t)orb_studio_core_checkin_busy_ms(0, &s_ci_busy) * 1000;
+        s_ci_out = CI_LATER;
+        return;
+    }
+    s_ci_out = CI_DONE;
 }
 
 /* ---- the task ----------------------------------------------------------------------------------- */
@@ -2715,16 +2782,18 @@ static uint32_t idle_wait_ms(void)
     uint32_t w = on ? orb_studio_sm_wait_ms(&s_sm, now_us()) : UINT32_MAX;
     unlock();
     if (!on && s_checkin_at) {
-        const int64_t left = s_checkin_at - now_us();
+        const int64_t at = s_checkin_at > s_ci_gate ? s_checkin_at : s_ci_gate;   /* F3: the gate */
+        const int64_t left = at - now_us();
         const uint32_t c = left <= 0 ? 0 : left / 1000 > 0x7fffffff ? 0x7fffffffu : (uint32_t)(left / 1000);
         if (c < w) w = c;
     }
     if (s_order_due && w > 1000) w = 1000;          /* BF13: a lease is looked for each second */
     lock();
     const bool rp = s_reach_push;
-    const int64_t ra = s_reach_at;
+    const int64_t ra = s_reach_at > s_ci_gate ? s_reach_at : s_ci_gate;   /* F3: the gate */
     unlock();
-    if (!on && rp) {                                /* a reach flip's check-in is due */
+    /* F2: with no lease the push waits for one (orb_studio_on_lease wakes this task) */
+    if (!on && rp && s_hooks.leased && s_hooks.leased()) {   /* a reach flip's check-in is due */
         const int64_t left = ra - now_us();
         const uint32_t c = left <= 0 ? 0 : (uint32_t)(left / 1000) + 1;
         if (c < w) w = c;
@@ -2742,17 +2811,57 @@ static uint32_t idle_wait_ms(void)
  * time is put back afterwards whatever this one did, so the flip never moves the day's schedule. */
 static void reach_checkin_due(void)
 {
+    if (!s_hooks.leased || !s_hooks.leased()) return;   /* F2: no network yet; the lease kicks */
     lock();
-    const bool due = s_reach_push && now_us() >= s_reach_at;
+    const bool due = s_reach_push && now_us() >= s_reach_at && now_us() >= s_ci_gate;
     if (due) { s_reach_push = false; s_reach_last = now_us(); }
+    const bool boot = s_reach_boot;
+    if (due) s_reach_boot = false;
     unlock();
     if (!due || !s_checkin_at || !orb_studio_linked()) return;
     const int64_t daily = s_checkin_at;
-    ESP_LOGI(TAG, "reachable remotely changed: checking in now");
+    if (boot) ESP_LOGI(TAG, "reachable remotely is on and the site has not said wait: checking in now");
+    else ESP_LOGI(TAG, "reachable remotely changed: checking in now");
     orb_reach_hold(ORB_REACH_BY_STUDIO);
     checkin();
+    const int r = s_ci_out;
     if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
     s_checkin_at = daily;
+    /* F3 (contract 1): a check-in the site did not read leaves the push owed, at the time the
+     * check-in named (a 429's backoff, the network's 30/60 s); a flip meanwhile joins it, and the
+     * body that finally goes carries the switch as it stands then. */
+    if (r != CI_DONE && orb_studio_linked()) {
+        lock();
+        if (!s_reach_push) {
+            s_reach_push = true;
+            s_reach_at = s_ci_retry_at;
+            s_reach_boot = boot;
+        }
+        const int64_t at = s_reach_at;
+        unlock();
+        const int64_t in = at - now_us();
+        ESP_LOGI(TAG, "reachable remotely: the site has not heard it yet; asking again in %d s",
+                 (int)(in > 0 ? in / 1000000 : 0));
+    }
+}
+
+/* F14 (contract 2): the factory reset's one call, on this task (its PSRAM stack holds the TLS
+ * handshake), the check-in's door (the link's token, client_new) with a 3 s timeout. Whatever it
+ * comes to, the task does nothing more: the reboot is the caller's and comes within 3 s. */
+static void reset_post(void)
+{
+    s_reset_ask = false;
+    s_resetting = true;
+    session_close();                                 /* a session's client goes first (stop_for ended it) */
+    orb_reach_hold(ORB_REACH_BY_STUDIO);             /* one TLS connection at a time */
+    if (!orb_claim_link_get(&s_link)) { s_reset_busy = false; return; }
+    orb_https_t *h = client_new(false);              /* the check-in's door, at 3 s (s_reset_busy) */
+    const call_t c = h ? call(h, ORB_HTTPS_POST, P_RESET, "{}", 2, NULL, NULL) : (call_t){ 0 };
+    if (h) orb_https_free(h);
+    wipe(s_resp, sizeof s_resp);
+    wipe(&s_link, sizeof s_link);
+    ESP_LOGW(TAG, "factory reset: the site %s (%d)", c.status == 204 ? "was told" : "could not be told", c.status);
+    s_reset_busy = false;
 }
 
 static void studio_task(void *arg)
@@ -2761,10 +2870,13 @@ static void studio_task(void *arg)
     orb_tls_mem_psram_for_me();                     /* this task's TLS sessions live in PSRAM */
     bool open = false;   /* this task has seen a session open: it owns that session's one off line */
     for (;;) {
+        if (s_reset_ask) reset_post();               /* F14: before anything else this task does */
+        if (s_resetting) { (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }   /* the reboot */
         const uint32_t w = idle_wait_ms();
         /* SV 2a: the idle sleep is the wake channel's turn - it holds GET /wait while it may, and
          * returns on this task's notification exactly as the sleep did */
         if (w) orb_reach_run(w);
+        if (s_reset_ask) continue;                   /* F14: the post first, on the next turn */
         if (s_order_due && !session_on() && s_hooks.leased && s_hooks.leased()) {
             s_order_due = false;                     /* BF13: once a boot (A13.4) */
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: one TLS connection at a time */
@@ -2807,7 +2919,7 @@ static void studio_task(void *arg)
          * release above, so let the channel go here too (a release is idempotent) */
         orb_reach_release(ORB_REACH_BY_STUDIO);
         licence_restart_due();                       /* M1f: a session that moved a licence ended */
-        if (s_checkin_at && now_us() >= s_checkin_at) {
+        if (s_checkin_at && now_us() >= s_checkin_at && now_us() >= s_ci_gate) {   /* F3: the gate */
             orb_reach_hold(ORB_REACH_BY_STUDIO);       /* SV 2a: and for the check-in and its seed */
             checkin();
             if (!session_on()) orb_reach_release(ORB_REACH_BY_STUDIO);
@@ -3151,6 +3263,16 @@ void orb_studio_init(const orb_studio_hooks_t *hooks, bool setup_boot)
         ESP_LOGW(TAG, "the new owner's forgetWifi is owed from the last boot");
     }
     orb_reach_init(s_hooks.leased, kick_task, s_wake_site, s_hooks.post_nvs);   /* SV 2a: before this task runs it */
+    /* v1.9.16c F2 (bench C2): a linked orb with Reachable remotely on whose site has not said
+     * "wait" (none stored) held no wait after a boot until a Studio session heard the word. It
+     * asks now: one check-in at the first lease (the reach flip's own road, so the site's 60 s
+     * limit and a 429 are handled the same way), whose answer starts the wait when it says so. */
+    if (orb_studio_linked() && orb_reach_reachable() && !s_wake_site) {
+        s_reach_at = now_us() + ORB_STUDIO_REACH_SETTLE_US;
+        s_reach_push = true;
+        s_reach_boot = true;
+        s_reach_gen++;
+    }
     if (!task_up()) ESP_LOGE(TAG, "no memory for the studio task: no Studio Mode, no check-in");
     ESP_LOGI(TAG, "check for updates: %s, usage data: %s%s%s", s_checkin_on ? "on" : "off",
              orb_studio_linked() ? "on (linked)" : "off (not linked)", s_owed ? "; a session is owed" : "",
@@ -3182,15 +3304,23 @@ void orb_studio_owe_session(void)
     ESP_LOGI(TAG, "studio mode: one session is owed to the next boot");
 }
 
+static bool s_start_work;                         /* F4: orb_studio_start_work's call, on this task */
+
 bool orb_studio_start(bool ask)
 {
-    if (!s_mu || s_setup || !s_task || !orb_studio_linked()) return false;
+    if (!s_mu || s_setup || !s_task || !orb_studio_linked() || s_resetting) return false;
+    const bool work = s_start_work && xTaskGetCurrentTaskHandle() == s_task;
     lock();
     const bool ok = orb_studio_sm_start(&s_sm, ask, now_us());
+    /* F4 (contract 4): a work session ends when its work is done. An owner's start over one
+     * already running makes it the owner's: it keeps the 15-minute window. */
+    if (ok && work) (void)orb_studio_sm_once(&s_sm);
+    if (!ok && !work) s_sm.once = false;
     unlock();
     if (ok) {
         s_unlinked[0] = '\0';
-        ESP_LOGI(TAG, "studio mode: on%s", ask ? " (checking for updates)" : "");
+        ESP_LOGI(TAG, "studio mode: on%s", ask ? " (checking for updates)"
+                                         : work ? " (for the work the site holds; it ends when that is done)" : "");
         if (s_link_arms) {
             /* §6: the link's own window. It opens on the store step's figure - the idle timer IS
              * the window (orb_studio_core.c:182,191), the one ORB_STUDIO_IDLE_US in the code - and
@@ -3203,6 +3333,29 @@ bool orb_studio_start(bool ask)
         }
         xTaskNotifyGive(s_task);
     }
+    return ok;
+}
+
+
+bool orb_studio_reset_tell(void)
+{
+    if (!s_mu || s_setup || !s_task || !orb_studio_linked() || !s_hooks.leased || !s_hooks.leased())
+        return false;
+    if (s_resetting || s_reset_ask) return s_reset_busy;   /* asked once already */
+    s_reset_busy = true;
+    s_reset_ask = true;
+    stop_for(ORB_STUDIO_END_MENU);                   /* a session in hand ends: the orb is going */
+    xTaskNotifyGive(s_task);
+    return true;
+}
+
+bool orb_studio_reset_telling(void) { return s_reset_busy; }
+
+bool orb_studio_start_work(void)
+{
+    s_start_work = true;                             /* both callers run on this module's task */
+    const bool ok = orb_studio_start(false);
+    s_start_work = false;
     return ok;
 }
 
@@ -3221,6 +3374,8 @@ void orb_studio_reach_changed(void)
     lock();
     s_reach_at = orb_studio_core_reach_checkin_at(now_us(), s_reach_last, s_reach_push, s_reach_at);
     s_reach_push = true;
+    s_reach_boot = false;
+    s_reach_gen++;                                   /* F3: a check-in built before this does not pay it */
     unlock();
     kick_task();
 }
@@ -3399,6 +3554,9 @@ void orb_studio_link_changed(void) {}
 void orb_studio_holds_changed(void) {}
 void orb_studio_reach_changed(void) {}
 bool orb_studio_start(bool ask) { (void)ask; return false; }
+bool orb_studio_start_work(void) { return false; }
+bool orb_studio_reset_tell(void) { return false; }
+bool orb_studio_reset_telling(void) { return false; }
 void orb_studio_stop(void) {}
 bool orb_studio_on(void) { return false; }
 bool orb_studio_linked(void) { return false; }

@@ -72,6 +72,15 @@ def pins(src):
          "a too-big ask still bumps s_falls before anything else"),
         (r"if \(!spi_flash_cache_enabled\(\)\) \{ s_unshown\+\+; return; \}",
          "a cache-off fall is counted as unprintable and reaches no line"),
+        # v1.9.16c F1: the room test sits before the coalescer and before any line is built, so
+        # a short-stacked caller (tiT) counts its fall as unshown and prints nothing.
+        (r"if \(!orb_sd_dma_fall_room\(stack_left_here\(\)\)\) \{ s_unshown\+\+; return; \}"
+         r"[^\n]*\n\s*const TaskHandle_t me = xTaskGetCurrentTaskHandle\(\);[\s\S]*?orb_sd_dma_fall_note\(",
+         "a caller short of stack (lwIP's tiT) is counted as unshown before any line is built"),
+        (r"const uint8_t \*lo = pxTaskGetStackStart\(NULL\);\s*"
+         r"const uint8_t \*sp = \(const uint8_t \*\)esp_cpu_get_sp\(\);\s*"
+         r"return \(lo && sp > lo\) \? \(uint32_t\)\(sp - lo\) : 0u;",
+         "the room is the running task's own: stack pointer minus its stack's lowest address, 0 unknown"),
     ]:
         ck(re.search(pat, src, re.S), what)
     # The door's readout: the line exists, is guarded by a real fall count, and
@@ -220,6 +229,9 @@ int main(int argc, char **argv) {{
         fall1("bound", 4096, 0);                            /* at MAX_ASK: served-shaped */
         fall1("bound", 4097, 0);                            /* one past: the too-big half */
         ledger();
+    }} else if (!strcmp(s, "s11")) {{               /* F1: the stack-room test's edge */
+        const uint32_t at[] = {{ 0u, 1024u, 3071u, 3072u, 8192u }};
+        for (int i = 0; i < 5; i++) printf("F %u %d\\n", (unsigned)at[i], orb_sd_dma_fall_room(at[i]));
     }} else return 2;
     return 0;
 }}
@@ -341,6 +353,9 @@ EXPECT["s9"] = ["Q 0",
                 _S9_R1.rstrip("\n"), _S9_R2.rstrip("\n"),
                 "S 0 0"]
 
+# v1.9.16c F1 (bench C5): lwIP's tcpip task ("tiT", 3072 B) printed a summary line from inside the
+# Wi-Fi driver's transmit and overflowed. A caller with under 3 KB of stack left never logs.
+EXPECT["s11"] = ["F 0 0", "F 1024 0", "F 3071 0", "F 3072 1", "F 8192 1"]
 EXPECT["s10"] = ["L 01|1024 B from \"abcdefghijklmnopqrstuvwx\" fell through (arena busy)|",
                  "L 02|fell through: 1 more from \"abcdefghijklmnopqrstuvwx\" (arena busy) in 65s|",
                  "L 03|4096 B from \"bound\" fell through (arena busy)|",
@@ -351,7 +366,7 @@ EXPECT["s10"] = ["L 01|1024 B from \"abcdefghijklmnopqrstuvwx\" fell through (ar
                  "W bound|busy|1|0", "W bound|big|1|0"]
 
 def behaviors(exe):
-    for scen in ("s1", "s2", "s3", "s4", "s5", "s6", "s8", "s9", "s10"):
+    for scen in ("s1", "s2", "s3", "s4", "s5", "s6", "s8", "s9", "s10", "s11"):
         got = run(exe, scen)
         ck(got == EXPECT[scen], f"{scen}: the driver's transcript is the lines §8 promises"
                                 + ("" if got == EXPECT[scen] else f"\n    got: {got}"))
@@ -388,6 +403,10 @@ MUTATIONS = [
     ("folds dropped on eviction", "orb_sd_dma_fall_fold(r);", "(void)0;"),
     ("eviction never folds the owed count", "s_fold_owed[b] += r->pending;",
      "s_fold_owed[b] += 0;"),
+    ("F1: the room test off by one", "return stack_left >= (uint32_t)ORB_SD_DMA_FALL_LOG_STACK;",
+     "return stack_left > (uint32_t)ORB_SD_DMA_FALL_LOG_STACK;"),
+    ("F1: the room test waved through", "return stack_left >= (uint32_t)ORB_SD_DMA_FALL_LOG_STACK;",
+     "return 1;"),
     ("the clock jump ignored", "r->last_emitted_us = now_us;\n        since_last = 0;",
      "since_last = 0;"),
 ]

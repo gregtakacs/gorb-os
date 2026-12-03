@@ -181,6 +181,13 @@ static void esp_restart(void) { }
 static void orb_restart_note(const char *w) { (void)w; }
 static void orb_svc_note_clean_reboot(void) { }
 static void factory_restart_cb(void *a) { (void)a; }
+/* v1.9.16c F14: the reset tells the site first; an unlinked boot like this one has nobody to tell */
+#define NET_RESET_CARD_MS 2000
+#define NET_RESET_TELL_MS 3000
+static int64_t s_reset_deadline_us;
+static esp_timer_handle_t s_reset_timer;
+static int64_t esp_timer_get_time(void) { return 0; }
+static bool orb_studio_reset_tell(void) { return false; }
 static const char *TAG = "orb_net";
 #define NET_NVS_PARTITION "storage"
 #define NET_NVS_NAMESPACE "orb.net"

@@ -260,6 +260,16 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
+/* v1.9.16c F12 (bench C5 retry): a try's return re-applied the stored network with no access
+ * point named, the driver picked another one of the mesh (e2:2d, not the fc:e6:5e the orb had
+ * left), that association never got a lease, and the watchdog's self-initiated leave and a
+ * rejoin came 18 s later: 45 s from Try to "back". The return now goes first to the access point
+ * the orb left, recorded when the join that started the try came in (radio task only). The pin
+ * lasts one association: the ladder's next connect, after a refusal or the lease watchdog's
+ * drop, re-applies the stored network with any access point of it. */
+static uint8_t s_left_bssid[6];
+static bool    s_left_ok;      /* s_left_bssid holds the access point a join left */
+static bool    s_ret_pin;      /* the driver's config names that access point now */
 static esp_timer_handle_t s_ap_timer;      /* one-shot, AP expiry            */
 static esp_timer_handle_t s_watch_timer;   /* one-shot, lease watchdog       */
 /* BF1 §2.2: one one-shot for the whole scan — the 8 s of a deferral, the 2 s of a retry, and the
@@ -401,6 +411,7 @@ static volatile uint8_t s_last_reason;
 /* Handlers below are registered by pointer, so the apply helper used by the
  * join endpoint needs a prototype ahead of its definition. */
 static esp_err_t net_apply_sta_config(const char *ssid, const char *pass);
+static esp_err_t net_apply_sta_config_at(const char *ssid, const char *pass, const uint8_t *bssid);
 
 /* --------------------------------------------------------------------------
  * Heap instrumentation — the reason this build exists.
@@ -416,8 +427,14 @@ static void stage_probe(const char *stage)
      * WiFi's RX/management buffers and lwIP's sockets must come from it, and it
      * is the one pool LVGL cannot dodge into PSRAM. Watch for the largest-block
      * collapse — fragmentation kills this build before free-bytes run out. */
-    ESP_LOGI(TAG, "[heap] %-16s internal free=%u largest=%u | dma_free=%u | psram_free=%u",
-             stage, (unsigned)i_free, (unsigned)i_lrg, (unsigned)d_free, (unsigned)p_free);
+    /* v1.9.16c F1 (bench C5): lwIP's tcpip task overflowed its 3072 B (sdkconfig
+     * CONFIG_LWIP_TCPIP_TASK_STACK_SIZE) 0.8 s after a sta-connected line. Its least-ever
+     * free stack rides every snapshot, so the bench reads the margin instead of guessing it:
+     * bytes on the S3 (StackType_t is a byte), -1 before lwIP has started its task. */
+    const TaskHandle_t tit = xTaskGetHandle("tiT");
+    const int tit_hwm = tit ? (int)uxTaskGetStackHighWaterMark(tit) : -1;
+    ESP_LOGI(TAG, "[heap] %-16s internal free=%u largest=%u | dma_free=%u | psram_free=%u | tiT_hwm=%d",
+             stage, (unsigned)i_free, (unsigned)i_lrg, (unsigned)d_free, (unsigned)p_free, tit_hwm);
 #else
     (void)stage;
 #endif
@@ -1572,7 +1589,16 @@ static void wtry_apply_old(void)
         size_t n = sizeof st;
         if (nvs_get_str(s_nvs, "ssid", st, &n) == ESP_OK && st[0]) strlcpy(ssid, st, sizeof ssid);
     }
-    if (net_apply_sta_config(ssid, pass) == ESP_OK)
+    /* F12: back to the access point the try left first (one association), else any */
+    const bool at = s_left_ok;
+    s_left_ok = false;
+    const esp_err_t ae = at ? net_apply_sta_config_at(ssid, pass, s_left_bssid)
+                            : net_apply_sta_config(ssid, pass);
+    if (at && ae == ESP_OK)
+        ESP_LOGI(TAG, "WIFI-TRY the return asks the access point it left first (%02x:%02x:%02x:%02x:%02x:%02x)",
+                 s_left_bssid[0], s_left_bssid[1], s_left_bssid[2],
+                 s_left_bssid[3], s_left_bssid[4], s_left_bssid[5]);
+    if (ae == ESP_OK)
         arm_oneshot(s_retry_timer, NET_STA_RETRY_S, "sta-retry");
     else {
         /* Not arming the retry timer IS the stop: nothing will post another join, and the
@@ -2083,6 +2109,20 @@ static void net_task_loop(void *arg)
                 break;
             }
             ESP_LOGI(TAG, "association attempt %u", s_assoc_fails + 1);
+            if (s_ret_pin) {
+                /* F12: the access point the try left did not take the orb back (a refusal, or
+                 * no lease within the watchdog): the stored network again, any access point
+                 * of it, through the one config builder (which connects). */
+                char ss[NET_SSID_MAX + 1] = "", pw[NET_PASS_MAX + 1] = "";
+                size_t sn = sizeof ss;
+                stored_pass_read(pw, sizeof pw);
+                const bool have = nvs_get_str(s_nvs, "ssid", ss, &sn) == ESP_OK && ss[0];
+                ESP_LOGI(TAG, "WIFI-TRY the access point it left did not take it back; any access point now");
+                const esp_err_t ue = have ? net_apply_sta_config(ss, pw) : ESP_ERR_NOT_FOUND;
+                memset(pw, 0, sizeof pw);
+                if (ue == ESP_OK) break;
+                s_ret_pin = false;                   /* nothing stored to unpin to: connect as is */
+            }
             const esp_err_t ce = esp_wifi_connect();
             if (ce == ESP_ERR_WIFI_CONN) break;   /* an attempt is already live */
             if (ce != ESP_OK) {
@@ -2122,6 +2162,15 @@ static void net_task_loop(void *arg)
              * AP-only until this point (see prov_promote_apsta). Add the station
              * here, on the radio task, so the join is not silently a no-op. */
             prov_promote_apsta();
+            /* F12: the access point this join leaves, for a try's return to ask first */
+            s_left_ok = false;
+            if (s_sta_up) {
+                wifi_ap_record_t ap;
+                if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+                    memcpy(s_left_bssid, ap.bssid, sizeof s_left_bssid);
+                    s_left_ok = true;
+                }
+            }
             {
                 const esp_err_t je = net_apply_sta_config(m.ssid, m.pass);
                 if (je != ESP_OK)
@@ -2442,10 +2491,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
          * between the two is exactly where the wedge lived — and a lease that
          * never arrives needs an owner, which is the watchdog. */
         s_associated = true;
-        if (s_retry_pending) {
-            s_retry_pending = false;
-            esp_timer_stop(s_retry_timer);
-        }
+        /* F12: stopped whether or not the ladder marked it pending: a try's return arms it as a
+         * plain "sta-retry" (wtry_apply_old) without the mark, and that stale timer, firing into
+         * a live association, re-armed the lease watchdog and stretched its 15 s to 19. */
+        s_retry_pending = false;
+        esp_timer_stop(s_retry_timer);
         arm_oneshot(s_watch_timer, NET_LEASE_WATCHDOG_S, "lease watchdog");
         break;
 
@@ -2902,7 +2952,7 @@ static esp_err_t h_status(httpd_req_t *req)
      * file as the compiler folds them, swaps every conversion for the widest value its
      * field can carry (integers at their type's maximum, strings at 40 B, the panic and
      * app-ledger splices at their own buffers' 319 and 2047 B), and goes red when the
-     * frame grows past what is claimed here. Plain 1334 B, full 6987 B, against the
+     * frame grows past what is claimed here. Plain 1388 B, full 7041 B, against the
      * 7168 B this buffer rejects at (I4-4's "uptime_s" and "tls_live" are in the
      * internal block, so only the full figure moved; BF10 §10 fix 6's "heap_low" is in
      * that block beside them — %s of true or false, so the full frame moved 6364 →
@@ -2917,9 +2967,12 @@ static esp_err_t h_status(httpd_req_t *req)
      * "heap_low" took 54 B worst-case off the full frame alone, to 6418 B; v1.9.8's "keys" (the
      * API-key switch, %s of true or false) took 50 B of each, to 1334 and 6468 B, and the full frame's "pace" (v1.9.8, three u32) 72 B
      * more, to 6540 B; SV 2a's "wake" object (the wake channel's bench counters, a 448 B
-     * buffer) 447 B more at most, to 6987 B: the plain
-     * frame keeps about 5.8 KB of headroom, the full frame about 180 B; the full frame is
-     * still the one to size a new diagnostic against, and the next one needs a bigger buffer. */
+     * buffer) 447 B more at most, to 6987 B; v1.9.16c F13's "ssid" (the network's name, measured
+     * here at the 40 B every string gets) 54 B of each, to 1388 and 7041 B. An escaped name can
+     * reach 64 B (32 bytes, every one a quote), 24 B past that measure: 7065 B at the very worst,
+     * still under the bound. The plain frame keeps about 5.7 KB of headroom, the full frame about
+     * 100 B; the full frame is still the one to size a new diagnostic against, and the next one
+     * needs a bigger buffer. */
     EXT_RAM_BSS_ATTR static char json[7168];
 
     /* Which A/B slot is running, and whether the bootloader still considers it
@@ -2945,9 +2998,20 @@ static esp_err_t h_status(httpd_req_t *req)
      * the driver per request is cheap and is always the current value, which is
      * what makes the number usable for placement decisions. */
     int rssi = s_rssi;
+    /* v1.9.16c F13 (bench C8): neither page could name the network the orb is on. "ssid" is the
+     * network of the association that holds the lease, from the same driver read as rssi, JSON
+     * escaped the Wi-Fi try's way (orb_wtry_esc: `"` and `\` escaped, control bytes dropped);
+     * "" while there is none (joining, the hotspot, down). Both frames carry it. */
+    char ssid_js[2 * NET_SSID_MAX + 1] = "";
     if (s_sta_up) {
         wifi_ap_record_t cur;
-        if (esp_wifi_sta_get_ap_info(&cur) == ESP_OK) rssi = (int)cur.rssi;
+        if (esp_wifi_sta_get_ap_info(&cur) == ESP_OK) {
+            rssi = (int)cur.rssi;
+            char raw[NET_SSID_MAX + 1];
+            memcpy(raw, cur.ssid, NET_SSID_MAX);
+            raw[NET_SSID_MAX] = '\0';
+            if (orb_wtry_esc(ssid_js, sizeof ssid_js, raw) == (size_t)-1) ssid_js[0] = '\0';
+        }
     }
 
     /* One reading of the clock, used for both the epoch echo and the zone
@@ -3049,7 +3113,7 @@ static esp_err_t h_status(httpd_req_t *req)
         const int sn = snprintf(json, sizeof(json),
             /* host: the .local name mDNS answers to ("" while the responder is down or
              * built out), so the setup page can show it beside the new ip after a join. */
-            "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\","
+            "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"ssid\":\"%s\",\"fw\":\"%s\","
             "\"idf\":\"%s\",\"art_ready\":%s,\"art_bytes\":%u,\"slot\":\"%s\",\"img\":\"%s\","
             "\"synced\":%s,\"epoch\":%lld,\"tz\":\"%s\",\"tz_offset\":%d,\"name\":\"%s\","
             "\"ap\":%s,\"assoc_fails\":%u,\"wifi_reason\":%u,\"wifi_reason_name\":\"%s\","
@@ -3068,7 +3132,7 @@ static esp_err_t h_status(httpd_req_t *req)
             s_sta_up      ? "connected"    :
             s_joining     ? "joining"      :
             s_provisioning ? "provisioning" : "down",
-            s_ip, orb_mdns_hostname(), mac_str, rssi, app->version, app->idf_ver,
+            s_ip, orb_mdns_hostname(), mac_str, rssi, ssid_js, app->version, app->idf_ver,
             art_bank_ready() ? "true" : "false", (unsigned)art_bank_bytes(),
             (slot ? slot->label : "?"), img_str,
             s_time_synced ? "true" : "false", (long long)now,
@@ -3252,7 +3316,7 @@ static esp_err_t h_status(httpd_req_t *req)
     uint32_t pace_asks = 0, pace_runs = 0, pace_floor = 0;
     orb_sched_pace(&pace_asks, &pace_runs, &pace_floor);
     const int n = snprintf(json, sizeof(json),
-        "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"fw\":\"%s\",\"idf\":\"%s\","
+        "{\"state\":\"%s\",\"ip\":\"%s\",\"host\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"ssid\":\"%s\",\"fw\":\"%s\",\"idf\":\"%s\","
         "\"heap_internal\":%u,\"heap_internal_largest\":%u,\"heap_psram\":%u,"
         /* F4: seconds since power-on, so a hub can tell a young boot from an old one
          * without reading a boot log. */
@@ -3362,7 +3426,7 @@ static esp_err_t h_status(httpd_req_t *req)
         s_sta_up      ? "connected"    :
         s_joining     ? "joining"      :
         s_provisioning ? "provisioning" : "down",
-        s_ip, orb_mdns_hostname(), mac_str, rssi, app->version, app->idf_ver,
+        s_ip, orb_mdns_hostname(), mac_str, rssi, ssid_js, app->version, app->idf_ver,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -7073,9 +7137,22 @@ static bool q_param_path(httpd_req_t *req, const char *key, char *out, size_t ou
  * reboot happens there and then, because a card that was confirmed must not be left
  * wondering.  Nothing here touches a partition: the only eraser is the boot-top
  * apply, which is the same one the serial verb defers to. */
+/* v1.9.16c F14 (cross-stream contract 2): a linked, online orb tells the site before the reboot
+ * (orb_studio_reset_tell: POST /api/orb/v1/reset, 3 s at most). The reboot still waits the card's
+ * 2 s, then on for the tell while it runs, but never past NET_RESET_TELL_MS from the confirmation:
+ * the site is told on a best-effort basis and the reset is never held longer than that. */
+#define NET_RESET_CARD_MS 2000
+#define NET_RESET_TELL_MS 3000
+#define NET_RESET_POLL_MS 100
+static int64_t s_reset_deadline_us;
+static esp_timer_handle_t s_reset_timer;
+
 static void factory_restart_cb(void *arg)
 {
     (void)arg;
+    if (orb_studio_reset_telling() && esp_timer_get_time() < s_reset_deadline_us &&
+        esp_timer_start_once(s_reset_timer, NET_RESET_POLL_MS * 1000) == ESP_OK)
+        return;                                      /* the site's answer is still on its way */
     orb_restart_note("factory reset (knob)");
     esp_restart();
 }
@@ -7086,8 +7163,10 @@ static void net_reset_confirmed(void)
     ESP_LOGW(TAG, "factory: confirmed on the knob — erasing at the next boot");
     ESP_LOGI(TAG, "RESET-ACK rebooting unconfigured");
     orb_svc_note_clean_reboot();
+    s_reset_deadline_us = esp_timer_get_time() + NET_RESET_TELL_MS * 1000LL;
+    if (orb_studio_reset_tell())
+        ESP_LOGI(TAG, "factory: telling Orb Studio first (%d s at most)", NET_RESET_TELL_MS / 1000);
 
-    static esp_timer_handle_t s_reset_timer;
     if (!s_reset_timer) {
         const esp_timer_create_args_t ta = { .callback = factory_restart_cb };
         if (esp_timer_create(&ta, &s_reset_timer) != ESP_OK) {
@@ -7096,7 +7175,7 @@ static void net_reset_confirmed(void)
             esp_restart();
         }
     }
-    if (esp_timer_start_once(s_reset_timer, 2000 * 1000) != ESP_OK) {
+    if (esp_timer_start_once(s_reset_timer, NET_RESET_CARD_MS * 1000) != ESP_OK) {
         ESP_LOGE(TAG, "factory: reboot not scheduled — erasing at once");
         orb_restart_note("factory reset (knob), timer not armed");
         esp_restart();
@@ -11350,12 +11429,18 @@ static esp_err_t h_favicon(httpd_req_t *req)
  * CONFIG_ESP_WIFI_NVS_ENABLED=y caches the last profile it is given in the
  * `nvs.net80211` namespace, but that copy is treated as write-only and is never
  * read or written by us — the source of truth is `storage`:/orb.net. */
-static esp_err_t net_apply_sta_config(const char *ssid, const char *pass)
+static esp_err_t net_apply_sta_config_at(const char *ssid, const char *pass, const uint8_t *bssid)
 {
     wifi_config_t wc = { 0 };
     snprintf((char *)wc.sta.ssid,     sizeof(wc.sta.ssid),     "%s", ssid);
     snprintf((char *)wc.sta.password, sizeof(wc.sta.password), "%s", pass ? pass : "");
     wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    /* F12: one named access point (a try's return), else any of the network's */
+    s_ret_pin = bssid != NULL;
+    if (bssid) {
+        wc.sta.bssid_set = true;
+        memcpy(wc.sta.bssid, bssid, sizeof wc.sta.bssid);
+    }
 
     esp_err_t e = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (e != ESP_OK) {
@@ -11377,6 +11462,11 @@ static esp_err_t net_apply_sta_config(const char *ssid, const char *pass)
         return e;
     }
     return ESP_OK;
+}
+
+static esp_err_t net_apply_sta_config(const char *ssid, const char *pass)
+{
+    return net_apply_sta_config_at(ssid, pass, NULL);
 }
 
 static esp_err_t net_open_storage(void)

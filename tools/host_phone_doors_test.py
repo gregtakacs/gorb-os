@@ -182,7 +182,14 @@ static void vTaskDelay(int t)
 """
 
 STUBS_2 = r"""
-static orb_reach_display_t orb_reach_display_state(void) { return (orb_reach_display_t)g_disp; }
+/* v1.9.16c F7: with g_disp_follow the state reads the switch the way orb_reach_display does (off
+ * is OFF whatever else holds), so a reply built before the write would say the old word. */
+static int g_disp_follow;
+static orb_reach_display_t orb_reach_display_state(void)
+{
+    if (g_disp_follow && !g_reach) return ORB_REACH_DISPLAY_OFF;
+    return (orb_reach_display_t)g_disp;
+}
 
 /* The registry, as the door sees it: an app, a shell row, a service row and an uninstalled app. */
 typedef enum { ORB_APP_KIND_APP = 0, ORB_APP_KIND_SHELL } orb_app_kind_t;
@@ -279,6 +286,21 @@ int main(void)
     ck("a reach write that changes nothing asks for none", g_status == 200 && g_reach_tells == 0 && g_reach_sets == 1);
     reset_switches(); req("", "{\"checkin\":0}"); h_studio_post(&R);
     ck("the check-in switch alone asks for none", g_reach_tells == 0);
+    /* v1.9.16c F7 (bench C3): the phone page redraws its "reachable remotely: ..." line from the
+     * flip's own answer. That answer is the GET's whole object, read after the write: the link,
+     * both switches and the reach word for the new state, never a partial or a stale one. */
+    g_disp_follow = 1; g_disp = ORB_REACH_DISPLAY_NOW;
+    reset_switches(); req("", "{\"reach\":0}"); h_studio_post(&R);
+    ck("F7 a flip off answers the whole object with the new state's word",
+       g_status == 200 && !strcmp(g_sent, "{\"linked\":true,\"checkin\":1,\"reach_on\":0,\"reach\":\"off\"}"));
+    g_disp = ORB_REACH_DISPLAY_ASLEEP;
+    req("", "{\"reach\":1}"); h_studio_post(&R);
+    ck("F7 a flip back on answers it too: on, and asleep until a wait is answered",
+       g_status == 200 && !strcmp(g_sent, "{\"linked\":true,\"checkin\":1,\"reach_on\":1,\"reach\":\"asleep\"}"));
+    req("", NULL); h_studio_get(&R);
+    ck("F7 and a GET right after the flip says the same",
+       !strcmp(g_sent, "{\"linked\":true,\"checkin\":1,\"reach_on\":1,\"reach\":\"asleep\"}"));
+    g_disp_follow = 0;
 
     /* ---- POST /api/v1/studio: the hostile ones, each refused 400 and changing nothing ---- */
     reset_switches(); req("", "{}"); h_studio_post(&R);

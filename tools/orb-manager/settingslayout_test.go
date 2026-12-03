@@ -63,9 +63,11 @@ function box(){var d=document.documentElement,a=document.querySelector("#askmask
  return {sh:d.scrollHeight,ch:d.clientHeight,sw:d.scrollWidth,cw:d.clientWidth,vh:innerHeight,ord:o?!o.hidden:null,reach:rl?rl.textContent:null,
   fitted:d.classList.contains("fitted"),dlg:r?{top:Math.round(r.top),bottom:Math.round(r.bottom)}:null};}
 function answer(m,reply){
+ if(m.hidden!==undefined){Object.defineProperty(document,"hidden",{configurable:true,get:function(){return !!m.hidden;}});document.dispatchEvent(new Event("visibilitychange"));}
  if(m.open){m.open.forEach(function(id){var e=document.getElementById(id);if(e)e.open=true;});}
  if(m.close){m.close.forEach(function(id){var e=document.getElementById(id);if(e)e.open=false;});}
  if(m.ask){var b=document.getElementById("rb");if(b)b.click();}
+ if(m.click){m.click.forEach(function(c){var e=document.querySelectorAll("#"+c[0]+" button")[c[1]];if(e)e.click();});}
  stop=true;
  setTimeout(function(){var r=box();r.log=log;r.first=first;r.id=m.id;reply(r);},m.wait||400);}
 window.__layoutAnswer=answer;
@@ -576,9 +578,19 @@ func TestSettingsLayoutLive(t *testing.T) {
 		}
 		return *s.Inner.Reach
 	}
-	if got, want := reach(`{open:["studioSec"],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
+	// the page is in the back (a window behind another), as the bench's was: the line must still follow
+	if got, want := reach(`{hidden:true,open:["studioSec"],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
 		t.Errorf("F7: the line before the orb's change reads %q, want %q", got, want)
 	}
+	// bench 16e E4: the same, after a flip. Off, then On, as a person does; the orb's answer to the
+	// On is asleep (its check-in has not told the site yet), and a minute later it is holding.
+	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":0,"reach":"off"}`), delay: 40 * time.Millisecond})
+	reach(`{click:[["streach",0]],wait:300}`)
+	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":1,"reach":"asleep"}`), delay: 40 * time.Millisecond})
+	if got, want := reach(`{click:[["streach",1]],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
+		t.Errorf("E4: after the flip the line reads %q, want %q", got, want)
+	}
+	time.Sleep(5 * time.Second) // past the flip's own two re-reads (now and 4 s): only the poll can tell
 	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":1,"reach":"now"}`), delay: 40 * time.Millisecond})
 	time.Sleep(16500 * time.Millisecond)
 	if got, want := reach(`{wait:50}`), fmt.Sprint(words["orb.settings.reach-now"].Text); got != want {
@@ -600,5 +612,56 @@ func TestSettingsLayoutLive(t *testing.T) {
 	time.Sleep(16500 * time.Millisecond)
 	if after := studioReads(); after != before {
 		t.Errorf("F7: the closed fold still reads /api/v1/studio (%d reads in 16 s)", after-before)
+	}
+}
+
+// TestSettingsPageUnpairedAnswerShowsPairCard: bench 16e E2. The orb's own page, a signed orb, a
+// stored pairing the orb no longer knows (a factory reset since): the first read it refuses as
+// unpaired drops the pairing and shows the pair card at once, and nothing flips the view back to
+// "paired" under it. Before the fix every section sat under "pair with this orb first" with no
+// pair button until a reload.
+func TestSettingsPageUnpairedAnswerShowsPairCard(t *testing.T) {
+	chrome := pageLiveChrome()
+	if chrome == "" {
+		t.Skip("no Chromium on PATH (set $CHROME): the settings page check needs one")
+	}
+	f := newSettingsFake()
+	f.doc = layoutPage(t)
+	layoutProgram(f)
+	f.program("/api/v1/status", settingsAnswer{body: []byte(`{"name":"Bronze","fw":"v1.9.17+test","ip":"192.168.2.32","rssi":-58,"state":"connected","ssid":"GTROUTER2","mac":"aabbccddeeff","auth":1,"epoch":1764770000,"boot":"b1"}`), delay: 40 * time.Millisecond})
+	for p := range layoutAnswers {
+		if p != "/api/v1/status" {
+			f.program(p, settingsAnswer{status: http.StatusUnauthorized, body: []byte(`{"error":"pair with this orb first","code":"unpaired"}`), delay: 40 * time.Millisecond})
+		}
+	}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c := layoutLaunch(t, chrome)
+	c.size(1280, 800)
+	c.open(srv.URL + "/?seed=1#settings")
+	time.Sleep(1500 * time.Millisecond)
+	c.eval(`localStorage.setItem("orbpair:v1", JSON.stringify({id:"ee8288b90ae0be51",secret:"` + strings.Repeat("ab", 32) + `",mac:"aabbccddeeff",name:"old"})); 1`)
+	c.open(srv.URL + "/?r=2#settings")
+	time.Sleep(4 * time.Second)
+	raw := c.eval(`JSON.stringify({pairHidden:document.getElementById("pairSec").hidden,btn:!!document.getElementById("pairBtn").offsetParent,
+ tabs:document.getElementById("tabs").hidden,kept:localStorage.getItem("orbpair:v1"),sub:document.getElementById("sub").textContent})`)
+	var s string
+	_ = json.Unmarshal(raw, &s)
+	var got struct {
+		PairHidden, Btn, Tabs bool
+		Kept                  *string
+		Sub                   string
+	}
+	if err := json.Unmarshal([]byte(s), &got); err != nil {
+		t.Fatalf("report %s: %v", raw, err)
+	}
+	if got.PairHidden || !got.Btn || !got.Tabs {
+		t.Errorf("E2: after the orb refused the old pairing the pair card is hidden=%v, its button shown=%v, the sections hidden=%v: %+v", got.PairHidden, got.Btn, got.Tabs, got)
+	}
+	if got.Kept != nil {
+		t.Errorf("E2: the refused pairing is still stored")
+	}
+	if strings.Contains(got.Sub, "pair with this orb first") {
+		t.Errorf("E2: the header still says %q", got.Sub)
 	}
 }

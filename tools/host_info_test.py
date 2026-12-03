@@ -178,6 +178,12 @@ def lint_checks(files):
     claim = code_only(files["main/net/orb_claim.c"])
     ck("glue: orb_claim_linked answers only whether a record is held",
        re.search(r"bool orb_claim_linked\(void\) \{ return s_linked_origin\[0\] != '\\0'; \}", claim) is not None)
+    # v1.9.16d W8a (bench D2): INFO's apps= was orb_app_rows(), the compiled rows included, so a
+    # wiped orb in a setup boot read as "11 apps" on the site's /setup
+    info_arm = net[net.find('if (vlen == 4 && !memcmp(line, "INFO", 4))'):]
+    info_arm = info_arm[:info_arm.find("return true;")]
+    ck("W8a INFO counts the installed card apps, never the whole row span",
+       "(uint32_t)orb_app_card_count()" in info_arm and "orb_app_rows()" not in info_arm)
     ck("build: the formatter is in the component", '"net/orb_info_core.c"' in files["main/CMakeLists.txt"])
     studio = code_only(files["main/net/orb_studio.c"])
     ck("BF35 the line and the report read one gatherer: holds_of publishes its counts here",
@@ -197,6 +203,8 @@ MUTANTS = [
     ("a cut line handed out", CORE, "    if (n < 0 || (size_t)n >= cap || n > ORB_INFO_LINE_MAX) {\n        out[0] = '\\0';\n        return -1;\n    }\n", ""),
     ("no MAC still answers", CORE, "    if (!mac) return -1;\n", "    static const uint8_t z[6];\n    if (!mac) mac = z;\n"),
     ("the origin on the line", "main/net/orb_net.c", "orb_claim_linked(),", "orb_claim_linked() && s_name[0],"),
+    ("W8a the row span counted as apps again", "main/net/orb_net.c",
+     "(uint32_t)orb_app_card_count(), sd, mac)", "(uint32_t)orb_app_rows(), sd, mac)"),
     ("the card read in a setup boot", "main/net/orb_net.c", "const bool sd = !s_setup_boot && orb_sd_mounted();", "const bool sd = orb_sd_mounted();"),
     ("the forget leaves wifi=1", "main/net/orb_net.c", "    const esp_err_t ec = nvs_commit(s_nvs);\n    s_creds_stored = false;\n",
      "    const esp_err_t ec = nvs_commit(s_nvs);\n"),

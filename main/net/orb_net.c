@@ -5763,14 +5763,17 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
     if (vlen == 4 && !memcmp(line, "INFO", 4)) {
         /* BF §4: what is on this orb, so /setup can offer keep or wipe before it writes. RAM
          * facts only (the boot already loaded each one): no flash read, no secret, no name. A
-         * setup boot never mounts the card, so sd=0 there and the reader treats it as unknown. */
+         * setup boot never mounts the card, so sd=0 there and the reader treats it as unknown.
+         * v1.9.16d W8a: apps= is the installed card apps (what Orb Manager lists), never
+         * orb_app_rows(): that span counts the compiled rows too, and the site's /setup read a
+         * wiped orb as "11 apps". */
         uint8_t mac[6] = { 0 };
         char info[ORB_INFO_LINE_MAX + 1];
         const bool sd = !s_setup_boot && orb_sd_mounted();
         const int themes = sd ? orb_theme_scan_counted() : 0;
         if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK &&
             orb_info_line(info, sizeof info, s_creds_stored, orb_claim_linked(),
-                          themes > 0 ? (uint32_t)themes : 0, (uint32_t)orb_app_rows(), sd, mac) > 0)
+                          themes > 0 ? (uint32_t)themes : 0, (uint32_t)orb_app_card_count(), sd, mac) > 0)
             ESP_LOGI(TAG, "%s", info);
         else
             ESP_LOGW(TAG, "info: the line could not be made");

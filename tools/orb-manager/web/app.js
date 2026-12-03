@@ -5771,16 +5771,15 @@ $("#ad-ip").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#ad-c
 // Only one ask is ever live: a second call while one is open is refused as a
 // cancel rather than stacking a second question the operator cannot see.
 //
-// The degrade path below is the hub's last native dialog and the rule that keeps it so
-// lives in jscheck_test.go. A page served without its modal markup asks plainly rather
-// than refusing in silence, because the other fail-closed answer is a destructive
-// button that does nothing at all and says nothing about why.
+// No native dialog, ever (owner, bench v1.9.16c: "replace them"). The modal's markup is
+// static in index.html, and jscheck_test.go holds the page to it, so the one degrade this
+// function keeps is a refusal: a page without its modal is not one that may ask at all.
 let askOpen = null;
 
 function askConfirm(spec) {
   if (askOpen) return Promise.resolve(false);
   const mask = $("#cf-mask"), ok = $("#cf-ok"), no = $("#cf-no");
-  if (!mask || !ok || !no) return Promise.resolve(window.confirm(spec.body));
+  if (!mask || !ok || !no) return Promise.resolve(false);
   return new Promise((done) => {
     const back = document.activeElement;
     $("#cf-title").textContent = spec.title || W("hub.page.are-you-sure");

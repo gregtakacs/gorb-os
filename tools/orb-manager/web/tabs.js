@@ -1586,6 +1586,7 @@ async function settingsOpen() {
   settingsOrigin = j.data.origin;
   const T = window.OrbUI && window.OrbUI.theme;
   const look = T ? T.get() : "light";
+  settingsUnfit();                          // the new page says its own height again
   $("#mn-settings-frame").src = settingsOrigin + "/?st=" + encodeURIComponent(j.data.token) +
     "&look=" + (look === "dark" ? "dark" : "light") + "#settings";
 }
@@ -1597,6 +1598,7 @@ function settingsClose() {
   const frame = $("#mn-settings-frame");
   if (frame && frame.getAttribute("src") && frame.getAttribute("src") !== "about:blank") frame.src = "about:blank";
   settingsOrigin = "";
+  settingsUnfit();
   settingsGen++;
   tabLoaded.delete("settings");
   const veil = $("#mn-settings-veil");
@@ -1626,29 +1628,58 @@ function settingsViewShown(on) {
   frame.addEventListener("load", () => { $("#mn-settings-veil").hidden = true; });
 })();
 
-// One scroll bar, the orb page's own (v1.9.17, bench 16c M8, greg asked twice): the frame was at
-// least 70% of the window tall and Orb Manager's page scrolled around it, so a long orb page wore
-// two bars, the frame's and the window's. The frame now takes exactly the window's height left
-// under the view's header, tabs and bars, so Orb Manager's page has nothing to scroll and the orb
-// page scrolls inside its frame alone (its sticky tabs and its own question box stay in view).
-// Measured, not guessed: what sits above the frame and below it (the card's and the view's
-// padding) is read off the layout each time, so a pairing bar that comes or goes, a name that
-// wraps or a resized window all fit again. Below SETTINGS_FIT_MIN the frame stops shrinking and
-// the window scrolls as well: a frame too short to read is worse than a second bar.
+// One scroll bar at every window size (bench 16c and 16d M8, greg asked three times). Round 3 fitted
+// the frame to the window's height under the view's header, tabs and card, with a 280 px floor: below
+// a window about 625 px tall the floor pushed this page into scrolling around a frame that still
+// scrolled itself, two bars. Now the orb's page says how tall it is ("size") and the frame takes
+// exactly that height, so the frame never scrolls and this window is the one scroller, at any height
+// and width. The page is told which band of the frame is in view ("view"), on every scroll and
+// resize, so its sticky tab bar and its question boxes keep to what is seen; a question box about
+// to show ("asking") brings the frame's top up to the window's top when the header still takes so
+// much of a short window that the band left is too short for the box.
+// Until the page has said its height (an orb page from before this, or the first paint) the frame
+// fills the window under the view as round 3 did (settingsFit), the floor kept for that page alone.
 const SETTINGS_FIT_MIN = 280;
+let settingsTall = 0;                 // the page's own height, once it has said it; 0 before
+let settingsBand = "";                // the band last told to the page, so a scroll that moves nothing sends nothing
 function settingsFit() {
   const frame = $("#mn-settings-frame");
   if (!frame || frame.offsetParent === null) return;      // the face (or the view) is not shown
+  if (settingsTall > 0) {
+    if (Math.abs(frame.getBoundingClientRect().height - settingsTall) >= 1) frame.style.height = settingsTall + "px";
+    settingsView();
+    return;
+  }
   const doc = document.documentElement;
   const fr = frame.getBoundingClientRect(), b = document.body.getBoundingClientRect();
   const above = fr.top - b.top, below = b.bottom - fr.bottom;
   const h = Math.max(SETTINGS_FIT_MIN, Math.floor(doc.clientHeight - above - below));
   if (Math.abs(h - fr.height) >= 1) frame.style.height = h + "px";
 }
+// settingsView tells the page the band of its frame that is in the window: from the frame's top
+// (0 when the frame's top is in view) and how tall, both in the frame's own pixels.
+function settingsView(force) {
+  const frame = $("#mn-settings-frame");
+  if (!frame || !settingsOrigin || !frame.contentWindow || settingsTall <= 0) return;
+  const r = frame.getBoundingClientRect(), win = document.documentElement.clientHeight;
+  const top = Math.max(0, Math.round(-r.top));
+  const height = Math.max(0, Math.round(Math.min(r.height, win - r.top)) - top);
+  const band = top + "/" + height;
+  if (band === settingsBand && !force) return;
+  settingsBand = band;
+  frame.contentWindow.postMessage({ orbSettings: "view", top, height }, settingsOrigin);
+}
+function settingsUnfit() {
+  settingsTall = 0;
+  settingsBand = "";
+  const frame = $("#mn-settings-frame");
+  if (frame) frame.style.height = "";
+}
 (function settingsFitWatch() {
   let queued = 0;
   const soon = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; settingsFit(); }); };
   window.addEventListener("resize", soon);
+  window.addEventListener("scroll", soon, { passive: true });
   const frame = $("#mn-settings-frame");
   if (frame) frame.addEventListener("load", soon);
   // the page around the frame changing height (a bar shown, a line wrapping, the face shown)
@@ -1675,7 +1706,27 @@ window.addEventListener("message", (ev) => {
   const frame = $("#mn-settings-frame");
   if (!frame || !settingsOrigin) return;
   if (ev.source !== frame.contentWindow || ev.origin !== settingsOrigin) return;
-  if (!ev.data || ev.data.orbSettings !== "pair-needed") return;
+  // Three exact values, read off the one message: M8's "size" (the page's height, a number and
+  // nothing else; the frame takes it at once) and "asking", and the relay's "pair-needed".
+  const m = ev.data;
+  if (!m) return;
+  if (m.orbSettings === "size") {
+    const h = Number(m.h);
+    if (!Number.isFinite(h) || h <= 0 || h > 200000) return;
+    settingsTall = Math.ceil(h);
+    frame.style.height = settingsTall + "px";
+    settingsView(true);
+    return;
+  }
+  if (m.orbSettings === "asking") {
+    // only when the band in view is too short for a box (a short window, the header showing)
+    const r = frame.getBoundingClientRect(), win = document.documentElement.clientHeight;
+    const seen = Math.min(r.bottom, win) - Math.max(r.top, 0);
+    if (settingsTall > 0 && r.top > 0 && seen < Math.min(win, 420)) window.scrollBy(0, r.top);
+    settingsView(true);
+    return;
+  }
+  if (m.orbSettings !== "pair-needed") return;
   settingsClose();
   pairKnownFor = "";
   pairBar(true);

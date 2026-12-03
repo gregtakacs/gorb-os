@@ -2114,11 +2114,22 @@ func TestAutoPressPressesTheResetCardAndClearsTheFile(t *testing.T) {
 	if got := len(f.Paired()); got != 0 {
 		t.Errorf("Paired() = %d rows after the apply, want none", got)
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// applyReset empties the list and only then rewrites the file (k.save(true)), so the file can
+	// trail Paired() by a moment on a loaded runner (v1.9.16 CI run 47063061613): wait for it too,
+	// under the same deadline, and judge the last read.
+	var b []byte
 	var pf pairedFile
+	for {
+		var err error
+		if b, err = os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+		pf = pairedFile{}
+		if json.Unmarshal(b, &pf) == nil && len(pf.Callers) == 0 || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if json.Unmarshal(b, &pf) != nil || len(pf.Callers) != 0 {
 		t.Errorf("the paired file kept the list: %s", b)
 	}

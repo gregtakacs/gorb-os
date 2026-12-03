@@ -367,7 +367,7 @@ func TestInstallConfirmDialogQuotesShelfCaps(t *testing.T) {
 	if !strings.HasPrefix(rep.DialogTitle, "Confirm Install") || !strings.Contains(rep.DialogTitle, "Probe") {
 		t.Errorf(`title = %q, want it to open "Confirm Install" and name the app`, rep.DialogTitle)
 	}
-	for _, want := range []string{"uses the network", "uses ring", "uses photos", ", and "} {
+	for _, want := range []string{"uses the network", "lights the ring around the glass", "shows your photos", ", and "} {
 		if !strings.Contains(rep.DialogBody, want) {
 			t.Errorf("the dialog must name every shelf cap (%q missing) — the run moves this file: %q", want, rep.DialogBody)
 		}
@@ -424,7 +424,7 @@ func TestUpdatePressQuotesShelfCaps(t *testing.T) {
 	if !strings.HasPrefix(rep.DialogTitle, "Confirm Install") {
 		t.Fatalf("steps %v title %q", rep.Steps, rep.DialogTitle)
 	}
-	for _, want := range []string{"uses ring", "uses photos", "reads files on the orb's card"} {
+	for _, want := range []string{"lights the ring around the glass", "shows your photos", "reads files on the orb's card"} {
 		if !strings.Contains(rep.DialogBody, want) {
 			t.Errorf("the Update dialog must quote the shelf's caps (%q missing): %q", want, rep.DialogBody)
 		}
@@ -450,8 +450,8 @@ func TestCardInstallDisclosureQuotesTheCardFile(t *testing.T) {
 		if !strings.Contains(rep.DialogBody, "uses the network") {
 			t.Errorf("the card's caps must show: %q", rep.DialogBody)
 		}
-		if strings.Contains(rep.DialogBody, "uses photos") {
-			t.Errorf(`the shelf's caps must NOT show for a card run ("uses photos" is shelf-only): %q`, rep.DialogBody)
+		if strings.Contains(rep.DialogBody, "shows your photos") {
+			t.Errorf(`the shelf's caps must NOT show for a card run ("shows your photos" is shelf-only): %q`, rep.DialogBody)
 		}
 	})
 	t.Run("card-declares-nothing", func(t *testing.T) {
@@ -487,7 +487,7 @@ func TestConfirmDialogFitsNarrowAndWide(t *testing.T) {
 			if rep.Width != width {
 				t.Fatalf("the window came up %d px wide, not %d", rep.Width, width)
 			}
-			if !strings.Contains(rep.DialogBody, "uses photos") {
+			if !strings.Contains(rep.DialogBody, "shows your photos") {
 				t.Fatalf("this road must carry the all-caps dialog: %q", rep.DialogBody)
 			}
 			if !rep.BoxOK {

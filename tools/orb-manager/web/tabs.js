@@ -382,6 +382,10 @@ const APP_CAP_WORDS = {
   power: "can ask the orb to stay awake or sleep",
   sd_read: "reads files on the orb's card",
   themes: "uses your themes",
+  // greg 2026-12-03: the three caps that read "uses …" until then (same words as the site's caps.ts).
+  ring: "lights the ring around the glass",
+  press: "can take knob presses while another app is on the glass",
+  photos: "shows your photos",
 };
 // A cap outside the table is the token through the same prefix, never a bare word: a
 // future cap must never read as a lie and never vanish, and `glow` alone is not a

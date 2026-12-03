@@ -494,9 +494,9 @@ nothing reads "uses nothing beyond its own screen".
 | `power` | Asking the orb to stay awake, and waking a dimmed glass | `orb_power_request`, `orb_wake` | "can ask the orb to stay awake or sleep" |
 | `sd_read` | Reserved: reading the app's own folder `/sd/apps/<slug>/` on the card | none in the current SDK | "reads files on the orb's card" |
 | `themes` | Reserved: listing and installing themes | none in the current SDK | "uses your themes" |
-| `ring` | Setting the OS ring around the rim | `orb_ring_set`, `orb_ring_clear` | "uses ring" (no entry in the table yet) |
-| `press` | Claiming a lent double press | `orb_press_claim`, `orb_press_lent` | "uses press" (no entry in the table yet) |
-| `photos` | Showing the card's photos, and albums | `orb_photo_*`, `orb_album_*` | "uses photos" (no entry in the table yet) |
+| `ring` | Setting the OS ring around the rim | `orb_ring_set`, `orb_ring_clear` | "lights the ring around the glass" |
+| `press` | Claiming a lent double press | `orb_press_claim`, `orb_press_lent` | "can take knob presses while another app is on the glass" |
+| `photos` | Showing the card's photos, and albums | `orb_photo_*`, `orb_album_*` | "shows your photos" |
 
 The cap names above are the firmware's own table: `power`, `net`, `sd_read`, `themes`, `sound`,
 `location`, `ring`, `press`, `photos` (`main/app/orb_app_manifest.c`).

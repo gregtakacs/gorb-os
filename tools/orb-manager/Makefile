@@ -153,13 +153,15 @@ orbflash:
 ## names a real build dir, so a committed bundle that disagrees with the tree passed
 ## the whole suite silently. Arm it here whenever this clone has a build, and skip it
 ## cleanly where there is none — an end user's machine, and CI on a source checkout.
+## The main package runs ~10.5 min since v1.9.16e (two headless-Chromium tests, ~160 s), past
+## go test's 10 min default: the limit is 20 min.
 test: embeds-present
 	@if [ -f "$(BUILD_DIR)/$(MANIFEST)" ]; then \
 	  echo "go test ./... — bundle guard armed against $(BUILD_DIR)"; \
-	  ORB_BUILD_DIR="$(BUILD_DIR)" $(GO) test -count=1 ./... ; \
+	  ORB_BUILD_DIR="$(BUILD_DIR)" $(GO) test -count=1 -timeout 20m ./... ; \
 	else \
 	  echo "go test ./... — no $(BUILD_DIR)/$(MANIFEST), bundle guard skips"; \
-	  $(GO) test ./... ; \
+	  $(GO) test -timeout 20m ./... ; \
 	fi
 
 vet:

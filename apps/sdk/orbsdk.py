@@ -1366,8 +1366,18 @@ def cmd_publish(a):
         label = "already published" if status == "duplicate" else status
         print("publish: %s -> %s" % (" ".join(w for w in (slug, ver) if w), label))
         return
-    err = got.get("error") if isinstance(got, dict) else None
-    print("publish: " + (err if isinstance(err, str) and err else "HTTP %d" % st))
+    # The site's own sentence when it sends one (`message`, e.g. agreement_needed says where
+    # to accept the developer agreement), else its `error`; either is one printable line.
+    said = None
+    if isinstance(got, dict):
+        for key in ("message", "error"):
+            v = got.get(key)
+            if isinstance(v, str) and v.strip():
+                said = v
+                break
+    if said is not None:
+        said = "".join(c if c.isprintable() else " " for c in said).strip()[:300]
+    print("publish: " + (said or "HTTP %d" % st))
     raise SystemExit(1)
 
 

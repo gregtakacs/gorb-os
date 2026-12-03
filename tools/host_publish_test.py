@@ -245,6 +245,12 @@ def cases(s, site, site2, port, port2, orb, size):
     s.exits("409 not newer", rc, 1)
     s.line("409 not newer", out, "publish: v1.3.0 is not newer than v1.3.2")
 
+    # 3b. a refusal with a code and a sentence prints the sentence, on one printable line
+    script(site, (403, {"error": "agreement_needed", "message": "Accept the developer agreement\x1b[31m on /dev\nfirst."}))
+    rc, out = orbsdk(["publish", "--site", host, orb])
+    s.exits("403 agreement_needed", rc, 1)
+    s.line("403 agreement_needed", out, "publish: Accept the developer agreement [31m on /dev first.")
+
     # 4. no token in the environment: the refusal names it and no request goes out
     n = hits(site)
     rc, out = orbsdk(["publish", "--site", host, orb], token=None)

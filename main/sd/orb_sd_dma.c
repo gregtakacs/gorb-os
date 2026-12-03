@@ -40,6 +40,7 @@
 #include <string.h>
 
 #include "esp_attr.h"
+#include "esp_cpu.h"                     /* esp_cpu_get_sp: F1's stack-room test */
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_private/cache_utils.h"   /* spi_flash_cache_enabled: the fall-through line is not cache-off-safe */
@@ -91,7 +92,8 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t volatile s_owner;      /* the card lock's holder, or NULL */
 static volatile uint32_t s_falls;          /* asks the arena could not hold */
 static volatile uint32_t s_logged;         /* fall lines that actually went out (v192 §8) */
-static volatile uint32_t s_unshown;        /* falls with the flash cache off: nothing could print (v192 §8) */
+static volatile uint32_t s_unshown;        /* falls nothing could print: the flash cache off (v192 §8), or a
+                                            * caller too short of stack for a log line (v1.9.16c F1) */
 
 void *__real_heap_caps_aligned_alloc(size_t alignment, size_t size, uint32_t caps);
 void __real_heap_caps_free(void *ptr);
@@ -364,6 +366,22 @@ void orb_sd_dma_fall_note(const char *task, uint32_t size, int64_t now_us,
              more, ev.name[0] ? ev.name : "?", orb_sd_dma_fall_reason(ev.bucket),
              (unsigned)ev.elapsed);
 }
+/* v1.9.16c F1 (bench C5): a fall line is a log line, and a log line costs its caller about
+ * 2 KB of stack: this frame's line, the coalescer's event, then ESP_LOGW through the log ring's
+ * vprintf (orb_log.c: a 192 B line and a vsnprintf) and on into the console's own vprintf. The
+ * Wi-Fi driver's dynamic TX buffers are internal-DMA asks made on lwIP's tcpip task ("tiT",
+ * CONFIG_LWIP_TCPIP_TASK_STACK_SIZE, 3072 B), deep in tcp_output -> etharp -> the driver's
+ * transmit; when the arena was busy they fell through, and the 60 s summary line came due on that
+ * task: "fell through: 154 more from "tiT"", then "A stack overflow in task tiT". A caller with
+ * less than this much stack left between its stack pointer and its stack's end never reaches the
+ * coalescer: the fall is counted as unshown, exactly as a cache-off one is, and the door's
+ * `# sd:` line still carries it. */
+#define ORB_SD_DMA_FALL_LOG_STACK 3072
+
+static int orb_sd_dma_fall_room(uint32_t stack_left)
+{
+    return stack_left >= (uint32_t)ORB_SD_DMA_FALL_LOG_STACK;
+}
 /* orb_sd_dma fall coalescer end */
 
 /* The coalescer's readout, same one caller as orb_sd_dma_stats. Read under the
@@ -466,10 +484,21 @@ int orb_sd_dma_fall_line(char *out, int cap)
  * are not reachable with the flash cache disabled, and an allocation that runs
  * there is by definition not holding the card. They join s_unshown so the door
  * line can say exactly how much of dma_falls the log could not have shown. */
+/* The bytes between this frame's stack pointer and the end of the running task's stack (the
+ * stack grows down on the S3: pxTaskGetStackStart is its lowest address). 0 when either is
+ * unknown, which reads as "no room" - a line never goes out on a guess. */
+static uint32_t stack_left_here(void)
+{
+    const uint8_t *lo = pxTaskGetStackStart(NULL);
+    const uint8_t *sp = (const uint8_t *)esp_cpu_get_sp();
+    return (lo && sp > lo) ? (uint32_t)(sp - lo) : 0u;
+}
+
 static void IRAM_ATTR fell_through(size_t size, bool too_big)
 {
     (void)too_big;   /* the coalescer derives the bucket from the size itself */
     if (!spi_flash_cache_enabled()) { s_unshown++; return; }
+    if (!orb_sd_dma_fall_room(stack_left_here())) { s_unshown++; return; }   /* F1: tiT's 3 KB */
     const TaskHandle_t me = xTaskGetCurrentTaskHandle();
     const char *tn = me ? pcTaskGetName(me) : NULL;
     char line[96];

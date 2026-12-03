@@ -416,8 +416,14 @@ static void stage_probe(const char *stage)
      * WiFi's RX/management buffers and lwIP's sockets must come from it, and it
      * is the one pool LVGL cannot dodge into PSRAM. Watch for the largest-block
      * collapse — fragmentation kills this build before free-bytes run out. */
-    ESP_LOGI(TAG, "[heap] %-16s internal free=%u largest=%u | dma_free=%u | psram_free=%u",
-             stage, (unsigned)i_free, (unsigned)i_lrg, (unsigned)d_free, (unsigned)p_free);
+    /* v1.9.16c F1 (bench C5): lwIP's tcpip task overflowed its 3072 B (sdkconfig
+     * CONFIG_LWIP_TCPIP_TASK_STACK_SIZE) 0.8 s after a sta-connected line. Its least-ever
+     * free stack rides every snapshot, so the bench reads the margin instead of guessing it:
+     * bytes on the S3 (StackType_t is a byte), -1 before lwIP has started its task. */
+    const TaskHandle_t tit = xTaskGetHandle("tiT");
+    const int tit_hwm = tit ? (int)uxTaskGetStackHighWaterMark(tit) : -1;
+    ESP_LOGI(TAG, "[heap] %-16s internal free=%u largest=%u | dma_free=%u | psram_free=%u | tiT_hwm=%d",
+             stage, (unsigned)i_free, (unsigned)i_lrg, (unsigned)d_free, (unsigned)p_free, tit_hwm);
 #else
     (void)stage;
 #endif

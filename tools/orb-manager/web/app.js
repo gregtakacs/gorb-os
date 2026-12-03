@@ -552,6 +552,7 @@ function openFlashModal() {
   $("#ff-wipe").checked = false;
   ffPicked = null;
   ffForced = false;
+  ffFinished = false;
   // Idle wording on every open, whatever the last upload left behind.
   ffUploadOpen = false;
   ffCancelLabel();
@@ -619,7 +620,9 @@ async function ffProbe(file) {
 
 function ffGate() {
   const go = $("#ff-go");
-  go.disabled = $("#ff-choices").hidden || (ffSource() === "disk" && !ffPicked);
+  // A finished update leaves nothing to press but Close: a second press would only meet
+  // the hub's "already runs this firmware".
+  go.disabled = ffFinished || $("#ff-choices").hidden || (ffSource() === "disk" && !ffPicked);
   // The button names the channel before the press, not after. A board on a
   // lead takes the cable whatever else the dialog says; the label says so.
   // ffForced keeps its own wording ("Flash anyway over Wi-Fi"), set by the
@@ -1257,6 +1260,7 @@ async function flashJoinedAgain(port, mac) {
 // time the modal opens, so a press that forces a downgrade can never leak into the
 // next board opened in the same page.
 let ffForced = false;
+let ffFinished = false;   // the dialog's update went through to the new version
 
 // ffPoll drives the Wi-Fi update's progress bar. The hub's POST is one blocking
 // upload the browser cannot watch — the bytes cross hub-to-orb, not page-to-hub
@@ -1347,6 +1351,7 @@ async function wifiUpdate() {
     await ffAwaitBoot(current.ip, d.to || "");
     $("#ff-bar").hidden = true;
     finished = true;
+    ffFinished = true;
   } catch (e) {
     state.textContent = e.message;
     go.disabled = false;
@@ -1375,8 +1380,10 @@ async function ffAwaitBoot(ip, to) {
   while (Date.now() < stop && $("#ff-mask") && !$("#ff-mask").hidden) {
     try {
       const st = await readDeviceJSON(await hubFetch("/orb/" + encodeURIComponent(ip) + "/api/v1/status"));
-      fw = (st && st.fw) || "";
-      if (fw) break;
+      // An answer on the old stamp can still be the orb before its restart, so only the
+      // new stamp ends the wait early; any other stamp is the verdict at the deadline.
+      fw = (st && st.fw) || fw;
+      if (fw && (!to || fw === to)) break;
     } catch (e) { /* still restarting: no answer is the expected answer */ }
     await new Promise((r) => setTimeout(r, ffBootEvery));
   }

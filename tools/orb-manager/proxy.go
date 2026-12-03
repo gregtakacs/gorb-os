@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -147,7 +148,10 @@ func (s *Server) proxyOrb(w http.ResponseWriter, r *http.Request) {
 		// The page's own dial is a probe too: an address that does not answer it is not
 		// answering, and the tile says so now rather than after the sweep finds out
 		// (bench v1.9.16c, M7: a factory-reset orb read "connected" off the LAN).
-		s.noteDialSilence(host)
+		// A request the browser itself dropped proves nothing about the orb.
+		if r.Context().Err() == nil && !errors.Is(err, context.Canceled) {
+			s.noteDialSilence(host)
+		}
 		proxyError(w, http.StatusBadGateway, refuse("hub.refuse.proxy-orb-unreachable", "ip", host, "err", netWhy(err)))
 		return
 	}

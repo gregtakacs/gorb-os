@@ -7,6 +7,8 @@ directory are both built this way, and the firmware holds none of their code. Th
 
 An app does not have to live in this repo. The SDK builds the same container from any
 directory, and every gorb-os release attaches it as `orb-sdk-<version>.tar.gz`.
+New here? Start with [GETTING-STARTED.md](GETTING-STARTED.md), which goes from an empty
+folder to a published app.
 
 ## An app is a directory
 

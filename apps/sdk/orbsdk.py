@@ -1487,7 +1487,7 @@ def cmd_check_migrations(a):
 
 
 # What an SDK tarball carries, relative to this directory (plus orbapp.py, VERSION,
-# README.md, LICENSE and the editor runtime as runtime/, from the clone). Everything
+# README.md, GETTING-STARTED.md, LICENSE and the editor runtime as runtime/, from the clone). Everything
 # else here is the clone's own.
 DIST_FILES = ("orbsdk.py", "orbauth.py", "binds.json", "orb.h", "orb_stage.h", "orb_dial.h", "clk_types.h", "orb_rt.c")
 DIST_DIRS = ("libc", "template")
@@ -1511,6 +1511,7 @@ def cmd_dist(a):
                 members.append((os.path.relpath(full, SDK), full))
     members += [("orbapp.py", os.path.join(ROOT, "tools", "orbapp.py")),
                 ("README.md", os.path.join(ROOT, "apps", "README.md")),
+                ("GETTING-STARTED.md", os.path.join(ROOT, "apps", "GETTING-STARTED.md")),
                 ("LICENSE", os.path.join(ROOT, "LICENSE"))]
     # check-migrations runs its runner from the tarball (design §6.5 point 4), so the editor
     # runtime rides as runtime/. The _selftest lane stays home, as it does from the hub's

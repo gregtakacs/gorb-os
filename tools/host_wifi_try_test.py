@@ -729,6 +729,40 @@ def lint_checks(texts):
     bad += return_creds_checks(texts)
     bad += glass_word_checks(texts)
     bad += sys_evt_checks(texts)
+    bad += return_ap_checks(texts)
+    return bad
+
+
+# v1.9.16c F12 (bench C5 retry): the return re-applied GTROUTER2 with no access point named, the
+# driver joined another node of the mesh, that association got no lease, and 18 s later the lease
+# watchdog left it and the orb rejoined the node it had left: 45 s from Try to "back". The return
+# now names the access point the join left (once), the ladder's next connect drops the name, and
+# the stale "sta-retry" timer the return arms is stopped by the association like any ladder timer
+# (it fired into the live association and stretched the watchdog's 15 s to 19).
+def return_ap_checks(texts):
+    bad = []
+    g = texts[GLUE]
+    conn = _region(g, r"case WIFI_EVENT_STA_CONNECTED:", r"case WIFI_EVENT_STA_DISCONNECTED:")
+    if conn is None or not re.search(r"s_retry_pending = false;\s*esp_timer_stop\(s_retry_timer\);", conn) \
+            or re.search(r"if \(s_retry_pending\)\s*\{\s*s_retry_pending = false;\s*esp_timer_stop", conn):
+        bad.append("an association does not stop the retry timer unconditionally (F12)")
+    join = _region(g, r"case NET_CMD_JOIN:", r"case NET_CMD_STORE_CREDS:")
+    if join is None or not re.search(r"s_left_ok = false;\s*if \(s_sta_up\) \{\s*wifi_ap_record_t ap;\s*"
+                                     r"if \(esp_wifi_sta_get_ap_info\(&ap\) == ESP_OK\) \{\s*"
+                                     r"memcpy\(s_left_bssid, ap\.bssid", join) \
+            or join.find("s_left_bssid") > join.find("net_apply_sta_config(m.ssid, m.pass)"):
+        bad.append("a join does not record the access point it leaves before applying (F12)")
+    ret = _region(g, r"static void wtry_apply_old\(void\)\s*\{", r"static void wtry_timer_cb")
+    if ret is None or "at ? net_apply_sta_config_at(ssid, pass, s_left_bssid)" not in ret \
+            or "s_left_ok = false;" not in ret:
+        bad.append("the return does not ask the access point it left first, once (F12)")
+    cn = _region(g, r"case NET_CMD_CONNECT:", r"case NET_CMD_JOIN:")
+    if cn is None or not re.search(r"if \(s_ret_pin\) \{[\s\S]*?net_apply_sta_config\(ss, pw\)", cn) \
+            or cn.find("if (s_ret_pin)") > cn.find("esp_wifi_connect()"):
+        bad.append("the ladder's next connect does not drop the return's access point (F12)")
+    bld = _region(g, r"static esp_err_t net_apply_sta_config_at\([^;{]*\)\s*\{", r"\n\}")
+    if bld is None or "s_ret_pin = bssid != NULL;" not in bld or "wc.sta.bssid_set = true;" not in bld:
+        bad.append("the config builder does not name the access point only when asked (F12)")
     return bad
 
 
@@ -824,6 +858,15 @@ MUTANTS = [
     dict(name="G10 open_threshold_for_every_join", where="glue",
          old="wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;",
          new="wc.sta.threshold.authmode = WIFI_AUTH_OPEN;"),
+    dict(name="G11 F12_stale_ladder_timer_survives_association", where="glue",
+         old="        s_retry_pending = false;\n        esp_timer_stop(s_retry_timer);",
+         new="        if (s_retry_pending) {\n            s_retry_pending = false;\n            esp_timer_stop(s_retry_timer);\n        }"),
+    dict(name="G12 F12_return_to_any_access_point", where="glue",
+         old="const esp_err_t ae = at ? net_apply_sta_config_at(ssid, pass, s_left_bssid)",
+         new="const esp_err_t ae = false ? net_apply_sta_config_at(ssid, pass, s_left_bssid)"),
+    dict(name="G13 F12_pin_never_dropped", where="glue",
+         old="            if (s_ret_pin) {\n",
+         new="            if (false) {\n"),
     dict(name="G4 the_try_fallback_commits", where="glue",
          old="if (!try_running)\n            creds_commit(ssid, pass);",
          new="if (true)\n            creds_commit(ssid, pass);"),

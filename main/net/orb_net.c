@@ -260,6 +260,16 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
+/* v1.9.16c F12 (bench C5 retry): a try's return re-applied the stored network with no access
+ * point named, the driver picked another one of the mesh (e2:2d, not the fc:e6:5e the orb had
+ * left), that association never got a lease, and the watchdog's self-initiated leave and a
+ * rejoin came 18 s later: 45 s from Try to "back". The return now goes first to the access point
+ * the orb left, recorded when the join that started the try came in (radio task only). The pin
+ * lasts one association: the ladder's next connect, after a refusal or the lease watchdog's
+ * drop, re-applies the stored network with any access point of it. */
+static uint8_t s_left_bssid[6];
+static bool    s_left_ok;      /* s_left_bssid holds the access point a join left */
+static bool    s_ret_pin;      /* the driver's config names that access point now */
 static esp_timer_handle_t s_ap_timer;      /* one-shot, AP expiry            */
 static esp_timer_handle_t s_watch_timer;   /* one-shot, lease watchdog       */
 /* BF1 §2.2: one one-shot for the whole scan — the 8 s of a deferral, the 2 s of a retry, and the
@@ -401,6 +411,7 @@ static volatile uint8_t s_last_reason;
 /* Handlers below are registered by pointer, so the apply helper used by the
  * join endpoint needs a prototype ahead of its definition. */
 static esp_err_t net_apply_sta_config(const char *ssid, const char *pass);
+static esp_err_t net_apply_sta_config_at(const char *ssid, const char *pass, const uint8_t *bssid);
 
 /* --------------------------------------------------------------------------
  * Heap instrumentation — the reason this build exists.
@@ -1578,7 +1589,16 @@ static void wtry_apply_old(void)
         size_t n = sizeof st;
         if (nvs_get_str(s_nvs, "ssid", st, &n) == ESP_OK && st[0]) strlcpy(ssid, st, sizeof ssid);
     }
-    if (net_apply_sta_config(ssid, pass) == ESP_OK)
+    /* F12: back to the access point the try left first (one association), else any */
+    const bool at = s_left_ok;
+    s_left_ok = false;
+    const esp_err_t ae = at ? net_apply_sta_config_at(ssid, pass, s_left_bssid)
+                            : net_apply_sta_config(ssid, pass);
+    if (at && ae == ESP_OK)
+        ESP_LOGI(TAG, "WIFI-TRY the return asks the access point it left first (%02x:%02x:%02x:%02x:%02x:%02x)",
+                 s_left_bssid[0], s_left_bssid[1], s_left_bssid[2],
+                 s_left_bssid[3], s_left_bssid[4], s_left_bssid[5]);
+    if (ae == ESP_OK)
         arm_oneshot(s_retry_timer, NET_STA_RETRY_S, "sta-retry");
     else {
         /* Not arming the retry timer IS the stop: nothing will post another join, and the
@@ -2089,6 +2109,20 @@ static void net_task_loop(void *arg)
                 break;
             }
             ESP_LOGI(TAG, "association attempt %u", s_assoc_fails + 1);
+            if (s_ret_pin) {
+                /* F12: the access point the try left did not take the orb back (a refusal, or
+                 * no lease within the watchdog): the stored network again, any access point
+                 * of it, through the one config builder (which connects). */
+                char ss[NET_SSID_MAX + 1] = "", pw[NET_PASS_MAX + 1] = "";
+                size_t sn = sizeof ss;
+                stored_pass_read(pw, sizeof pw);
+                const bool have = nvs_get_str(s_nvs, "ssid", ss, &sn) == ESP_OK && ss[0];
+                ESP_LOGI(TAG, "WIFI-TRY the access point it left did not take it back; any access point now");
+                const esp_err_t ue = have ? net_apply_sta_config(ss, pw) : ESP_ERR_NOT_FOUND;
+                memset(pw, 0, sizeof pw);
+                if (ue == ESP_OK) break;
+                s_ret_pin = false;                   /* nothing stored to unpin to: connect as is */
+            }
             const esp_err_t ce = esp_wifi_connect();
             if (ce == ESP_ERR_WIFI_CONN) break;   /* an attempt is already live */
             if (ce != ESP_OK) {
@@ -2128,6 +2162,15 @@ static void net_task_loop(void *arg)
              * AP-only until this point (see prov_promote_apsta). Add the station
              * here, on the radio task, so the join is not silently a no-op. */
             prov_promote_apsta();
+            /* F12: the access point this join leaves, for a try's return to ask first */
+            s_left_ok = false;
+            if (s_sta_up) {
+                wifi_ap_record_t ap;
+                if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+                    memcpy(s_left_bssid, ap.bssid, sizeof s_left_bssid);
+                    s_left_ok = true;
+                }
+            }
             {
                 const esp_err_t je = net_apply_sta_config(m.ssid, m.pass);
                 if (je != ESP_OK)
@@ -2448,10 +2491,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
          * between the two is exactly where the wedge lived — and a lease that
          * never arrives needs an owner, which is the watchdog. */
         s_associated = true;
-        if (s_retry_pending) {
-            s_retry_pending = false;
-            esp_timer_stop(s_retry_timer);
-        }
+        /* F12: stopped whether or not the ladder marked it pending: a try's return arms it as a
+         * plain "sta-retry" (wtry_apply_old) without the mark, and that stale timer, firing into
+         * a live association, re-armed the lease watchdog and stretched its 15 s to 19. */
+        s_retry_pending = false;
+        esp_timer_stop(s_retry_timer);
         arm_oneshot(s_watch_timer, NET_LEASE_WATCHDOG_S, "lease watchdog");
         break;
 
@@ -11356,12 +11400,18 @@ static esp_err_t h_favicon(httpd_req_t *req)
  * CONFIG_ESP_WIFI_NVS_ENABLED=y caches the last profile it is given in the
  * `nvs.net80211` namespace, but that copy is treated as write-only and is never
  * read or written by us — the source of truth is `storage`:/orb.net. */
-static esp_err_t net_apply_sta_config(const char *ssid, const char *pass)
+static esp_err_t net_apply_sta_config_at(const char *ssid, const char *pass, const uint8_t *bssid)
 {
     wifi_config_t wc = { 0 };
     snprintf((char *)wc.sta.ssid,     sizeof(wc.sta.ssid),     "%s", ssid);
     snprintf((char *)wc.sta.password, sizeof(wc.sta.password), "%s", pass ? pass : "");
     wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    /* F12: one named access point (a try's return), else any of the network's */
+    s_ret_pin = bssid != NULL;
+    if (bssid) {
+        wc.sta.bssid_set = true;
+        memcpy(wc.sta.bssid, bssid, sizeof wc.sta.bssid);
+    }
 
     esp_err_t e = esp_wifi_set_config(WIFI_IF_STA, &wc);
     if (e != ESP_OK) {
@@ -11383,6 +11433,11 @@ static esp_err_t net_apply_sta_config(const char *ssid, const char *pass)
         return e;
     }
     return ESP_OK;
+}
+
+static esp_err_t net_apply_sta_config(const char *ssid, const char *pass)
+{
+    return net_apply_sta_config_at(ssid, pass, NULL);
 }
 
 static esp_err_t net_open_storage(void)

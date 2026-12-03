@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -136,5 +137,32 @@ func TestFlashDialogReadsTheUpdateStream(t *testing.T) {
 	}
 	if strings.Contains(app, "document.hidden) return;                    // a background tab") {
 		t.Error("the bar still skips its figures while the tab is in the background")
+	}
+}
+
+// Bench v1.9.16e (M2): no percent bar for the Wi-Fi update. The page sweeps an indeterminate
+// bar and reads only the phase of the stream's lines, never its figures.
+func TestWifiUpdateBarSweepsAndShowsNoFigure(t *testing.T) {
+	b, err := os.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	i := strings.Index(src, "function ffWatchStart()")
+	j := strings.Index(src, "async function ffReadUpdate")
+	if i < 0 || j < i {
+		t.Fatal("ffWatchStart / ffReadUpdate not found")
+	}
+	seg := src[i:j]
+	if !strings.Contains(seg, `classList.add("sweep")`) {
+		t.Error("the update bar does not sweep")
+	}
+	for _, bad := range []string{".style.width", "p.pct", "p.sent", "p.total"} {
+		if strings.Contains(seg, bad) {
+			t.Errorf("the update bar still reads a figure: %s", bad)
+		}
+	}
+	if !strings.Contains(seg, "waiting-for-the-knob-press") {
+		t.Error("the knob wait is not said")
 	}
 }

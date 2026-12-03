@@ -184,3 +184,20 @@ func TestResetPathDoorIsRouted(t *testing.T) {
 		t.Errorf("the tokened reset path read answered %d %s, want 200 path cable", rec.Code, rec.Body.String())
 	}
 }
+
+// Bench v1.9.16e (OM-a): over the network the firmware erase is not offered, and the dialog
+// says why in one line from the words file: it needs the USB cable on this computer.
+func TestResetOverTheNetworkSaysWhyNoErase(t *testing.T) {
+	tabs := readWebFileRaw(t, "tabs.js")
+	fn := webFn(t, tabs, "function rtSay()")
+	for _, want := range []string{`hub.reset.erase-firmware-needs-the-cable`, `p.path === "lan"`, `p.path === "lan-old"`, `!p.firmware`} {
+		if !strings.Contains(fn, want) {
+			t.Errorf("rtSay lacks %s", want)
+		}
+	}
+	w := hubWords(t)["hub.reset.erase-firmware-needs-the-cable"]
+	txt := wordValue(w.Text)
+	if !strings.Contains(txt, "USB cable on this computer") || strings.ContainsAny(txt, "—–") {
+		t.Errorf("the line reads %q", txt)
+	}
+}

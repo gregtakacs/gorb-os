@@ -136,6 +136,11 @@ def main():
           and 'STUDIO_DRAWN !== d.checkin + "/" + d.reach_on) { drawStudio(d); return; }' in rl
           and 'document.addEventListener("visibilitychange", function () { if (!document.hidden) reachTick(); });' in js,
           "F7/E4: the open Studio fold re-reads its reach line every 15 s whatever the page's visibility, the line alone when the switches match")
+    # bench 16e E2: a read refused as unpaired shows the pair card at once and nothing flips the view back
+    pr = js[js.find("function pairedRun()"):js.find("// The home-screen tip.")]
+    check("function pairGone() { return ORB_NEEDS && !CUR; }" in js and pr.count("pairGone()") >= 3
+          and "function fail(e) { if (pairGone()) return;" in js,
+          "E2: pairedRun keeps going or shows paired after the orb refused the pairing as unpaired")
     words = json.load(open(os.path.join(ROOT, "main", "net", "words.en.json"), encoding="utf-8"))
     check(all('%s: W(%s)' % (k, json.dumps(words["orb.settings.reach-" + w]["text"])) in js
               for k, w in (("now", "now"), ("asleep", "sleep"), ("off", "off"), ("nocover", "nocover"))),

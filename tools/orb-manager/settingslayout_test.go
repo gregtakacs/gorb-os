@@ -614,3 +614,54 @@ func TestSettingsLayoutLive(t *testing.T) {
 		t.Errorf("F7: the closed fold still reads /api/v1/studio (%d reads in 16 s)", after-before)
 	}
 }
+
+// TestSettingsPageUnpairedAnswerShowsPairCard: bench 16e E2. The orb's own page, a signed orb, a
+// stored pairing the orb no longer knows (a factory reset since): the first read it refuses as
+// unpaired drops the pairing and shows the pair card at once, and nothing flips the view back to
+// "paired" under it. Before the fix every section sat under "pair with this orb first" with no
+// pair button until a reload.
+func TestSettingsPageUnpairedAnswerShowsPairCard(t *testing.T) {
+	chrome := pageLiveChrome()
+	if chrome == "" {
+		t.Skip("no Chromium on PATH (set $CHROME): the settings page check needs one")
+	}
+	f := newSettingsFake()
+	f.doc = layoutPage(t)
+	layoutProgram(f)
+	f.program("/api/v1/status", settingsAnswer{body: []byte(`{"name":"Bronze","fw":"v1.9.17+test","ip":"192.168.2.32","rssi":-58,"state":"connected","ssid":"GTROUTER2","mac":"aabbccddeeff","auth":1,"epoch":1764770000,"boot":"b1"}`), delay: 40 * time.Millisecond})
+	for p := range layoutAnswers {
+		if p != "/api/v1/status" {
+			f.program(p, settingsAnswer{status: http.StatusUnauthorized, body: []byte(`{"error":"pair with this orb first","code":"unpaired"}`), delay: 40 * time.Millisecond})
+		}
+	}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c := layoutLaunch(t, chrome)
+	c.size(1280, 800)
+	c.open(srv.URL + "/?seed=1#settings")
+	time.Sleep(1500 * time.Millisecond)
+	c.eval(`localStorage.setItem("orbpair:v1", JSON.stringify({id:"ee8288b90ae0be51",secret:"` + strings.Repeat("ab", 32) + `",mac:"aabbccddeeff",name:"old"})); 1`)
+	c.open(srv.URL + "/?r=2#settings")
+	time.Sleep(4 * time.Second)
+	raw := c.eval(`JSON.stringify({pairHidden:document.getElementById("pairSec").hidden,btn:!!document.getElementById("pairBtn").offsetParent,
+ tabs:document.getElementById("tabs").hidden,kept:localStorage.getItem("orbpair:v1"),sub:document.getElementById("sub").textContent})`)
+	var s string
+	_ = json.Unmarshal(raw, &s)
+	var got struct {
+		PairHidden, Btn, Tabs bool
+		Kept                  *string
+		Sub                   string
+	}
+	if err := json.Unmarshal([]byte(s), &got); err != nil {
+		t.Fatalf("report %s: %v", raw, err)
+	}
+	if got.PairHidden || !got.Btn || !got.Tabs {
+		t.Errorf("E2: after the orb refused the old pairing the pair card is hidden=%v, its button shown=%v, the sections hidden=%v: %+v", got.PairHidden, got.Btn, got.Tabs, got)
+	}
+	if got.Kept != nil {
+		t.Errorf("E2: the refused pairing is still stored")
+	}
+	if strings.Contains(got.Sub, "pair with this orb first") {
+		t.Errorf("E2: the header still says %q", got.Sub)
+	}
+}

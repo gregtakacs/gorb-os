@@ -59,8 +59,8 @@ function tick(){if(stop)return;var v=snap();if(v!==last){if(first<0&&v)first=Mat
 requestAnimationFrame(tick);
 function box(){var d=document.documentElement,a=document.querySelector("#askmask:not(.hidden) .dlg");
  var r=a?a.getBoundingClientRect():null;
- var o=document.getElementById("ordrow");
- return {sh:d.scrollHeight,ch:d.clientHeight,sw:d.scrollWidth,cw:d.clientWidth,vh:innerHeight,ord:o?!o.hidden:null,
+ var o=document.getElementById("ordrow"),rl=document.getElementById("streachst");
+ return {sh:d.scrollHeight,ch:d.clientHeight,sw:d.scrollWidth,cw:d.clientWidth,vh:innerHeight,ord:o?!o.hidden:null,reach:rl?rl.textContent:null,
   fitted:d.classList.contains("fitted"),dlg:r?{top:Math.round(r.top),bottom:Math.round(r.bottom)}:null};}
 function answer(m,reply){
  if(m.open){m.open.forEach(function(id){var e=document.getElementById(id);if(e)e.open=true;});}
@@ -167,6 +167,7 @@ type layoutBox struct {
 	SH, CH, SW, CW, VH int
 	Fitted             bool
 	Ord                *bool
+	Reach              *string
 	Dlg                *struct{ Top, Bottom int }
 	Log                [][2]any
 	First              int
@@ -399,7 +400,7 @@ func TestSettingsLayoutLive(t *testing.T) {
 				t.Errorf("%dx%d: sections moved after the first paint (F8):\n%s", sz[0], sz[1], strings.Join(moves, "\n"))
 			}
 			if box.Ord == nil || *box.Ord {
-				t.Errorf("OM-c: one app installed and the Apps fold shows Order / Arrange (shown %v)", box.Ord)
+				t.Errorf("OM-c: one app installed and the Apps fold shows Order / Arrange (the row is drawn: %v)", box.Ord != nil)
 			}
 			if box.SW > box.CW {
 				t.Errorf("the orb page scrolls sideways at %d px: %d in %d", sz[0], box.SW, box.CW)
@@ -506,7 +507,7 @@ func TestSettingsLayoutLive(t *testing.T) {
 		t.Errorf("hosted, sections moved after the first paint (F8):\n%s", strings.Join(moves, "\n"))
 	}
 	if o := first.Inner.Ord; o == nil || !*o {
-		t.Errorf("OM-c: two apps installed and the hosted Apps fold has no Order row (shown %v)", o)
+		t.Errorf("OM-c: two apps installed and the hosted Apps fold has no Order row (read: %v)", o != nil)
 	}
 
 	// M8: one vertical bar, no sideways one, at every size, resized live on the open page
@@ -557,5 +558,47 @@ func TestSettingsLayoutLive(t *testing.T) {
 				}
 			}
 		}
+	}
+	// F7: the reachable-remotely line follows the orb while the Studio fold is open (the orb's
+	// "now" can come a minute after a flip's check-in), and the page stops asking once it closes
+	words := map[string]struct{ Text any }{}
+	wb, err := os.ReadFile("../../main/net/words.en.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(wb, &words); err != nil {
+		t.Fatal(err)
+	}
+	reach := func(q string) string {
+		s := shot("reach", q, false)
+		if s.Inner == nil || s.Inner.Reach == nil {
+			t.Fatalf("the page inside never said its reach line")
+		}
+		return *s.Inner.Reach
+	}
+	if got, want := reach(`{open:["studioSec"],wait:300}`), fmt.Sprint(words["orb.settings.reach-sleep"].Text); got != want {
+		t.Errorf("F7: the line before the orb's change reads %q, want %q", got, want)
+	}
+	f.program("/api/v1/studio", settingsAnswer{body: []byte(`{"linked":true,"checkin":1,"reach_on":1,"reach":"now"}`), delay: 40 * time.Millisecond})
+	time.Sleep(16500 * time.Millisecond)
+	if got, want := reach(`{wait:50}`), fmt.Sprint(words["orb.settings.reach-now"].Text); got != want {
+		t.Errorf("F7: 16 s after the orb's reach turned to now, the open fold's line reads %q, want %q", got, want)
+	}
+	reach(`{close:["studioSec"],wait:50}`)
+	studioReads := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		n := 0
+		for _, a := range f.api {
+			if a.path == "/api/v1/studio" && a.method == http.MethodGet {
+				n++
+			}
+		}
+		return n
+	}
+	before := studioReads()
+	time.Sleep(16500 * time.Millisecond)
+	if after := studioReads(); after != before {
+		t.Errorf("F7: the closed fold still reads /api/v1/studio (%d reads in 16 s)", after-before)
 	}
 }

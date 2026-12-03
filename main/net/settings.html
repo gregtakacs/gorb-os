@@ -3472,6 +3472,7 @@ var REACH_WORD = { now: W("orb.settings.reach-now"), asleep: W("orb.settings.rea
                    off: W("orb.settings.reach-off"), nocover: W("orb.settings.reach-nocover") };
 var STUDIO_SEEN = false;    /* an answer came: the fold's loading note is gone for good */
 var reachLater = 0;         /* the one re-read after a flip, while the orb tells the site */
+var STUDIO_DRAWN = "";      /* the two switches as last drawn: a re-read that matches redraws the line alone */
 function drawStudio(d) {
   // Owner ruling 2026-12-02: the section shows only on an orb linked to Orb Studio, the rule the
   // carousel's Studio card keeps (orb_studio_linked). An answer that does not say so hides it.
@@ -3483,6 +3484,7 @@ function drawStudio(d) {
   // script reads this); only an answer is kept, never a failed read
   document.documentElement.classList.toggle("nostudio", !linked);
   if (d) { try { localStorage.setItem("orbstudio", linked ? "1" : "0"); } catch (e) { } }
+  STUDIO_DRAWN = linked ? d.checkin + "/" + d.reach_on : "";
   if (!d || d.linked !== true) return;
   var a = $("stchk"), b = $("streach");
   a.innerHTML = ""; b.innerHTML = "";
@@ -3510,6 +3512,30 @@ function loadStudio() {
     throw e;
   });
 }
+// bench 16d F7 (n18-net: the orb's "now" is now the truth, held only while the site holds its wait,
+// and it can come a minute after a flip's check-in): while the fold is open and the page is in
+// view, the line is read again every REACH_EVERY ms, so it follows the orb without a reload. A
+// re-read whose switches match the drawn ones changes the line alone, never the switches under a
+// finger or the keyboard's focus; a failed read keeps the line it had.
+var REACH_EVERY = 15000, reachTimer = 0;
+function reachLine(d) {
+  if (!d || d.linked !== true || STUDIO_DRAWN !== d.checkin + "/" + d.reach_on) { drawStudio(d); return; }
+  if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];
+}
+function reachWatch() {
+  clearTimeout(reachTimer);
+  reachTimer = 0;
+  var sec = $("studioSec");
+  if (!sec.open || document.hidden || sec.classList.contains("hidden")) return;
+  reachTimer = setTimeout(function () {
+    call("/api/v1/studio").then(reachLine, function () { }).then(reachWatch);
+  }, REACH_EVERY);
+}
+$("studioSec").addEventListener("toggle", function () {
+  if ($("studioSec").open && STUDIO_SEEN) call("/api/v1/studio").then(reachLine, function () { });
+  reachWatch();
+});
+document.addEventListener("visibilitychange", reachWatch);
 
 // ---- Factory reset (k2b-design §6): ask, follow the knob's answer, cancel ----
 // The card waits on the orb's glass and only its physical knob can confirm it; this page

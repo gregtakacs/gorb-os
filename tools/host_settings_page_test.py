@@ -122,6 +122,17 @@ def main():
           and "loadStudio()" in rr and 'REACH_WORD[d.reach] || ""' not in ds
           and 'if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];' in ds,
           "a reach flip re-reads the state line from the orb and never blanks it")
+    # bench 16d F7: the orb's "now" can come a minute after a flip's check-in (n18-net); the line is
+    # read again while the fold is open and the page in view, and a matching answer redraws the line alone
+    rw = js[js.find("function reachWatch()"):js.find('document.addEventListener("visibilitychange", reachWatch);')]
+    rl = js[js.find("function reachLine(d)"):js.find("function reachWatch()")]
+    check("if (!sec.open || document.hidden || sec.classList.contains(\"hidden\")) return;" in rw
+          and 'call("/api/v1/studio").then(reachLine, function () { }).then(reachWatch);' in rw
+          and "setTimeout(" in rw and "var REACH_EVERY = 15000," in js
+          and 'if (REACH_WORD[d.reach]) $("streachst").textContent = REACH_WORD[d.reach];' in rl
+          and 'STUDIO_DRAWN !== d.checkin + "/" + d.reach_on) { drawStudio(d); return; }' in rl
+          and 'document.addEventListener("visibilitychange", reachWatch);' in js,
+          "F7: the open Studio fold re-reads its reach line from the orb, the line alone when the switches match")
     words = json.load(open(os.path.join(ROOT, "main", "net", "words.en.json"), encoding="utf-8"))
     check(all('%s: W(%s)' % (k, json.dumps(words["orb.settings.reach-" + w]["text"])) in js
               for k, w in (("now", "now"), ("asleep", "sleep"), ("off", "off"), ("nocover", "nocover"))),

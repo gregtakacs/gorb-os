@@ -3162,7 +3162,7 @@ MUTANTS = [
      "if (orb_studio_reset_telling() &&"),
     ("bench2: reach flips hammer the site", CORE,
      "    if (last_us && last_us + ORB_STUDIO_REACH_GAP_US > at) at = last_us + ORB_STUDIO_REACH_GAP_US;\n", "\n"),
-    ("bench2: a reach flip moves the daily check-in", G, "    s_checkin_at = daily;\n}", "    (void)daily;\n}"),
+    ("bench2: a reach flip moves the daily check-in", G, "    s_checkin_at = daily;\n    /* F3", "    (void)daily;\n    /* F3"),
     ("bench2: holder back on wait's bit", CORE, "if (!once(&seen, 256) || !skip_value(&j, r)) goto bad;",
      "if (!once(&seen, 32) || !skip_value(&j, r)) goto bad;"),
     # v1.9.16 bench round 2 (R1b prep): an app-list change is told at once
@@ -3386,7 +3386,7 @@ MUTANTS = [
      "        if (open) {\n            open = false;", "        if (false) {\n            open = false;"),
     ("the studio task forgets a session it opened, so no end is ever logged", G,
      "            open = true;                             /* a session is up: this task will say its end */\n", ""),
-    ("Studio Mode on without a link", G, "if (!s_mu || s_setup || !s_task || !orb_studio_linked()) return false;", "if (!s_mu || s_setup || !s_task) return false;"),
+    ("Studio Mode on without a link", G, "if (!s_mu || s_setup || !s_task || !orb_studio_linked() || s_resetting) return false;", "if (!s_mu || s_setup || !s_task || s_resetting) return false;"),
     ("a check-in without a link", G, "!s_hooks.leased() || !orb_claim_link_get(&s_link)) {", "!s_hooks.leased()) {"),
     ("a refusal's body on the card", G, "    if (!d->is200) {                     /* a refusal's body never reaches the card */",
      "    if (false) {                     /* a refusal's body never reaches the card */"),

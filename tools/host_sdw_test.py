@@ -571,6 +571,11 @@ def lints(t=None):
             'esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs")' not in nb or \
             "off += ORB_SDW_NVS_PAGE" not in nb or "orb_sdw_blank(hdr, sizeof hdr)" not in nb:
         print("FAIL R6: s_fresh_chip must be set only by orb_sdw_note_boot_flash, from every page header of `nvs`"); rc = 1
+    # F9 (v1.9.16c bench): a blank `nvs` after a factory reset's boot is not a chip erase, and
+    # the line says so: the restart note (setup erase / factory reset) picks the words.
+    if 'strstr(last, "factory reset")' not in nb or "after a factory reset (not a chip erase)" not in nb or \
+            nb.find("const char *last = orb_restart_last();") < 0:
+        print("FAIL F9: orb_sdw_note_boot_flash must not call a factory reset's blank nvs a full chip erase"); rc = 1
     ia, ib = app.find("orb_sdw_note_boot_flash();"), app.find("nvs_flash_init()")
     if ia < 0 or ib < 0 or ia > ib or main_tree_calls("orb_sdw_note_boot_flash") != ["main.c", "orb_sdw.c", "orb_sdw.h"]:
         print("FAIL R6: orb_sdw_note_boot_flash() must run once, in app_main, before nvs_flash_init()"); rc = 1

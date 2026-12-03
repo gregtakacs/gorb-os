@@ -20,6 +20,7 @@
  * main/power/idle_dim.c: init the partition, then open the namespace.
  */
 #include "orb_sigstore.h"
+#include "orb_version.h"     /* F9: a same-release rebuild is named as one, not as a downgrade */
 
 #include <stdio.h>
 #include <string.h>
@@ -115,6 +116,34 @@ static void dl_fix(char *dst, size_t dstsz, const char *src)
     dst[i < dstsz ? i : dstsz - 1] = '\0';
 }
 
+/* F9 (v1.9.16c bench): what an allowed entry was, in words. The log keeps every allow the
+ * knob blessed, and they are not all downgrades: two stamps of the same release with a
+ * different build ("v1.9.16+11cfd01 -> v1.9.16+c7e2df0") are a same-release rebuild, and a
+ * stamp that does not parse cannot be placed at all — the same three-way split the OTA card's
+ * own words make. Read from the stored fields (bounded: a field may fill its width with no
+ * NUL), using the last word of each so an app entry's "clock v1.8.2" compares its version. */
+static void dl_last_word(char *dst, size_t dstsz, const char *field, size_t width)
+{
+    size_t n = 0;
+    while (n < width && field[n]) n++;
+    size_t b = n;
+    while (b > 0 && field[b - 1] != ' ') b--;
+    size_t k = n - b;
+    if (k >= dstsz) k = dstsz - 1;
+    memcpy(dst, field + b, k);
+    dst[k] = '\0';
+}
+
+static const char *dl_what(const char *from, const char *to)
+{
+    char f[DL_VER_LEN + 1], t[DL_VER_LEN + 1];
+    dl_last_word(f, sizeof f, from, DL_VER_LEN);
+    dl_last_word(t, sizeof t, to, DL_VER_LEN);
+    int cmp = 0;
+    if (orb_version_cmp(f, t, &cmp) != 0) return "unprovable install";
+    return cmp == 0 ? "same-release rebuild" : "downgrade";
+}
+
 void orb_sigstore_downlog(const char *kind, const char *from, const char *to)
 {
     char k[DL_KIND_LEN], f[DL_VER_LEN], t[DL_VER_LEN];
@@ -122,7 +151,7 @@ void orb_sigstore_downlog(const char *kind, const char *from, const char *to)
     dl_fix(k, sizeof k, kind);
     dl_fix(f, sizeof f, from);
     dl_fix(t, sizeof t, to);
-    ESP_LOGW(TAG, "downgrade allowed: %s %s -> %s", k, f, t);
+    ESP_LOGW(TAG, "%s allowed: %s %s -> %s", dl_what(f, t), k, f, t);
 
     if (nvs_flash_init_partition(SIG_NVS_PARTITION) != ESP_OK) {
         ESP_LOGE(TAG, "storage not mountable: downgrade not logged");
@@ -183,8 +212,8 @@ void orb_sigstore_print_downlog(void)
         return;
     }
     for (size_t i = 0; i < n; i++)
-        ESP_LOGI(TAG, "downgrade #%u (up +%lus): %s %s -> %s",
-                 (unsigned)(i + 1), (unsigned long)ents[i].uptime_s,
+        ESP_LOGI(TAG, "%s #%u (up +%lus): %s %s -> %s",
+                 dl_what(ents[i].from, ents[i].to), (unsigned)(i + 1), (unsigned long)ents[i].uptime_s,
                  ents[i].kind, ents[i].from, ents[i].to);
 }
 
@@ -210,7 +239,8 @@ size_t orb_sigstore_downlog_text(char *out, size_t cap)
     for (size_t i = 0; i < n; i++) {
         /* Bounded by the field widths: dl_parse accepts a field that is printable to its
          * last byte with no NUL, and a plain %s would read on into the next field. */
-        const int w = snprintf(out + o, cap - o, "# downgrade #%u (up +%lus): %.*s %.*s -> %.*s\n",
+        const int w = snprintf(out + o, cap - o, "# %s #%u (up +%lus): %.*s %.*s -> %.*s\n",
+                               dl_what(ents[i].from, ents[i].to),
                                (unsigned)(i + 1), (unsigned long)ents[i].uptime_s,
                                DL_KIND_LEN, ents[i].kind, DL_VER_LEN, ents[i].from,
                                DL_VER_LEN, ents[i].to);

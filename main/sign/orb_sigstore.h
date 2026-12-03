@@ -22,7 +22,8 @@
 extern "C" {
 #endif
 
-/* Appends one allowed downgrade to the log (last 4 kept, newest first) and
+/* Appends one allowed downgrade (or same-release rebuild, or unprovable install: the
+ * line names which) to the log (last 4 kept, newest first) and
  * ESP_LOGWs it with the kind ("firmware", "app"), the installed stamp and the
  * incoming stamp as the caller read them. Never fails the act it records: an
  * NVS that refuses is logged, not propagated. */
@@ -34,7 +35,9 @@ void orb_sigstore_print_downlog(void);
 
 /* The same kept entries as text, for /api/v1/log after a reboot has rolled the boot
  * print out of the log ring (bench F8): one line per entry, newest first, in the boot
- * print's words with a "# " prefix — "# downgrade #<i> (up +<s>s): <kind> <from> -> <to>\n".
+ * print's words with a "# " prefix — "# <what> #<i> (up +<s>s): <kind> <from> -> <to>\n", where
+ * <what> is "downgrade", "same-release rebuild" (the two stamps share a release, F9) or
+ * "unprovable install" (a stamp that does not parse).
  * Read-only (nothing is written to NVS). Never writes past cap and always terminates
  * when cap > 0; a line that does not fit is left out whole. No storage, no namespace, no
  * blob or an unreadable one: 0 bytes. Returns the bytes written, excluding the NUL. */

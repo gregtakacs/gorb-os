@@ -146,6 +146,8 @@
       <button id="mn-flashbtn" class="ghost" disabled data-w-title="hub.page.flash-this-orb" data-w="hub.page.flash-firmware"></button>
       <button id="mn-resetbtn" class="ghost" disabled data-w-title="hub.page.reset-firmware-or-settings" data-w="hub.page.reset-this-orb"></button>
     </div>
+    <!-- Bench v1.9.16d (OM-a): a greyed Reset says why, on the page. -->
+    <p class="hint" id="mn-resetwhy" hidden data-w="hub.page.reset-needs-a-route"></p>
     <!-- The Wi-Fi panel (wm-design §6): one Change network flow that offers the
          route as it goes (this network, the USB cable, the orb's own hotspot),
          each only while it stands. wifi.js paints the routes from the card's
@@ -180,7 +182,7 @@
           <button id="mn-wifi-try" class="primary" data-w="hub.wifi.try"></button>
           <button id="mn-wifi-cancel" class="ghost" data-w="hub.wifi.cancel"></button>
         </div>
-        <p class="hint" id="mn-wifi-status" data-w="hub.wifi.scanning hub.wifi.none hub.wifi.move-ask hub.wifi.hotspot-ask hub.wifi.moving hub.wifi.back hub.wifi.joined hub.wifi.returning hub.wifi.looking hub.wifi.busy hub.wifi.failed"></p>
+        <p class="hint" id="mn-wifi-status" data-w="hub.wifi.scanning hub.wifi.none hub.wifi.move-ask hub.wifi.hotspot-ask hub.wifi.moving hub.wifi.back hub.wifi.joined hub.wifi.returning hub.wifi.looking hub.wifi.busy hub.wifi.failed hub.wifi.pick-first"></p>
       </div>
     </section>
     <details class="hint fw-tech" id="mn-fwdetails"><summary data-w="hub.page.technical-details"></summary>

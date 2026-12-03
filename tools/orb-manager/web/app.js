@@ -640,8 +640,13 @@ function gateFwButtons() {
   if (!btn) return;
   const reachable = !!(current.port || current.ip);
   btn.disabled = !reachable || !hubFirmware || !hubFirmware.present;
-  const reset = $("#mn-resetbtn");
-  if (reset) reset.disabled = !current.port;
+  // Reset reaches the orb over the LAN (K2b: the orb's knob confirms) or over the cable
+  // (resetpath.go decides which), so either way in lights it. v1.9.16d bench (OM-a): it was
+  // gated on the cable alone, and greyed with no reason while the cable was elsewhere.
+  const reset = $("#mn-resetbtn"), resetWhy = $("#mn-resetwhy");
+  const canReset = !!(current.port || current.ip);
+  if (reset) reset.disabled = !canReset;
+  if (resetWhy) resetWhy.hidden = canReset;
   // An update reads the way the Apps and Themes faces read one: amber chip, amber press,
   // a count on the tab. Without one the press is a plain door to the flash dialog.
   const update = fwUpdateDue();

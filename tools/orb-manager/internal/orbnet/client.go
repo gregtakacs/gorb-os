@@ -54,6 +54,8 @@ type Status struct {
 	Name       string `json:"name"`
 	AP         bool   `json:"ap"`
 	AssocFails uint32 `json:"assoc_fails"`
+	// SSID names the network the orb is on (v1.9.16c F13). Empty on older firmware.
+	SSID string `json:"ssid,omitempty"`
 	// Question is true while a question card is on the orb's glass (i8 bench F24). Every
 	// door that changes what the orb runs answers 409 confirm_busy then (F18), so the hub
 	// reads this before a large upload instead of sending megabytes the orb must drain on

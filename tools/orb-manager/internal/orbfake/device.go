@@ -1597,6 +1597,11 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	if tz == "" {
 		tz, reason = "UTC", "OK"
 	}
+	// The network the orb is on: the pair a try committed, or the fake's default one.
+	ssid := "orbfake-net"
+	if d.Joined.SSID != "" {
+		ssid = jsonSafe(d.Joined.SSID)
+	}
 	// h_status's "apps" array is the broker's pass line, so it is computed under the
 	// lock like everything else here and interpolated after: a double that always said
 	// "[]" would let a hub test pass against an orb that has apps on it.
@@ -1621,7 +1626,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Query().Get("full") != "1" {
 		writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","host":"`+mdnsHost(mac)+`","mac":"`+mac+
-			`","rssi":`+strconv.Itoa(rssi)+`,"ssid":"orbfake-net","fw":"`+fw+`","idf":"v5.4",`+
+			`","rssi":`+strconv.Itoa(rssi)+`,"ssid":"`+ssid+`","fw":"`+fw+`","idf":"v5.4",`+
 			`"art_ready":true,"art_bytes":8388608,"slot":"a","img":"valid",`+
 			`"synced":`+fmt.Sprint(state == "connected")+
 			`,"epoch":`+strconv.FormatInt(epoch, 10)+`,"tz":"`+tz+`","tz_offset":`+strconv.Itoa(offset)+
@@ -1634,7 +1639,7 @@ func (o *Orb) serveStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, `{"state":"`+devModeRewrite(devMode, state+`","ip":"`+ip+`","host":"`+mdnsHost(mac)+`","mac":"`+mac+
-		`","rssi":`+strconv.Itoa(rssi)+`,"ssid":"orbfake-net","fw":"`+fw+`","idf":"v5.4",`+
+		`","rssi":`+strconv.Itoa(rssi)+`,"ssid":"`+ssid+`","fw":"`+fw+`","idf":"v5.4",`+
 		`"heap_internal":131072,"heap_internal_largest":65536,"heap_psram":2097152,`+
 		`"art_ready":true,"art_bytes":8388608,"art_pages":2048,"art_banks":8,"art_refusals":0,`+
 		`"slot":"a","img":"valid","synced":`+fmt.Sprint(state == "connected")+

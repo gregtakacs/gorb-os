@@ -324,15 +324,20 @@ func TestWifiWordsAreTheSentencesAndNothingElse(t *testing.T) {
 		"hub.wifi.returning":     "The orb could not join \u201c{ssid}\u201d ({why}) and is going back to \u201c{from}\u201d.",
 		"hub.wifi.looking":       "Looking for the orb on this computer's network\u2026",
 		// Bench v1.9.16c (M5, M6): every ending of a move is said, and outlives the flow.
-		"hub.wifi.moved":          "Moved: the orb is on \u201c{ssid}\u201d and answers at {ip}.",
-		"hub.wifi.moved-not-here": "Moved: the orb is on \u201c{ssid}\u201d at {ip}, and this computer is not on that network. Put this computer on \u201c{ssid}\u201d to manage the orb.",
-		"hub.wifi.not-found":      "The orb is not answering on this network. If it moved to \u201c{ssid}\u201d, put this computer on \u201c{ssid}\u201d and Orb Manager finds it there.",
-		"hub.wifi.busy":           "The orb is already trying a network. Wait for its answer.",
-		"hub.wifi.failed":         "The orb did not take the network: {why}",
-		"hub.wifi.plug-in":        "The orb answers on no network. Plug it into this computer with a USB cable to change its network.",
-		"hub.wifi.hotspot-ask":    "Restart the orb as its own Wi-Fi hotspot? Its screen shows a code to join. If nobody sets it up within 10 minutes it goes back to its network.",
+		"hub.wifi.moved": "Moved: the orb is on \u201c{ssid}\u201d and answers at {ip}.",
+		// Bench v1.9.16d (M5, M6): "not on that network" is said only after the hub dialled
+		// the orb's own address, the old one and the fleet's and none answered, and it is
+		// never asserted from a Wi-Fi name (the bench laptop was wired).
+		"hub.wifi.moved-not-here": "Moved: the orb says it is on \u201c{ssid}\u201d at {ip}, but it does not answer this computer there. If this computer is not on \u201c{ssid}\u201d, put it on that network to manage the orb.",
+		"hub.wifi.not-found":      "The orb does not answer this computer. If it moved to \u201c{ssid}\u201d and this computer is not on \u201c{ssid}\u201d, put it on that network and Orb Manager finds the orb there.",
+		// Bench v1.9.16d (OM-b): Try with no network picked says so.
+		"hub.wifi.pick-first":  "Pick a network first.",
+		"hub.wifi.busy":        "The orb is already trying a network. Wait for its answer.",
+		"hub.wifi.failed":      "The orb did not take the network: {why}",
+		"hub.wifi.plug-in":     "The orb answers on no network. Plug it into this computer with a USB cable to change its network.",
+		"hub.wifi.hotspot-ask": "Restart the orb as its own Wi-Fi hotspot? Its screen shows a code to join. If nobody sets it up within 10 minutes it goes back to its network.",
 	}
-	if len(want) != 29 {
+	if len(want) != 30 {
 		t.Fatalf("the §7 table this test carries has %d rows", len(want))
 	}
 	for key, en := range want {

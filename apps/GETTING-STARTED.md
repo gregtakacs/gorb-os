@@ -11,8 +11,8 @@ the OS's interpreter. It ships as one `.orbapp` container file. The code is the 
 nothing else: the look of the dial comes from themes, which are separate files an app can
 draw with, and an app can only use what it asks for. It lists its capabilities (caps, such
 as `net`, `location` or `sound`) in its manifest, the owner approves them when they
-install it, and the OS refuses any call the app did not declare. The owner can revoke a
-cap later on the dial.
+install it, and the OS refuses any call the app did not declare. The full list of calls and
+what each cap unlocks is in [SDK-REFERENCE.md](SDK-REFERENCE.md).
 
 ## 1. Install the SDK
 
@@ -170,6 +170,8 @@ or `already published`. A refusal prints the site's reason and the command exits
 
 ## Where to go next
 
+- [SDK-REFERENCE.md](SDK-REFERENCE.md): every call the OS offers, grouped by area, what each
+  cap unlocks, the limits, and what an app cannot do.
 - [README.md](README.md): the manifest in full, settings, the knob, the ABI and the
   rules the OS enforces (time budget, memory).
 - `orb.h` and `orb_dial.h` in the SDK folder: every call the OS offers.

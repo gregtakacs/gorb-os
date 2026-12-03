@@ -1512,6 +1512,7 @@ def cmd_dist(a):
     members += [("orbapp.py", os.path.join(ROOT, "tools", "orbapp.py")),
                 ("README.md", os.path.join(ROOT, "apps", "README.md")),
                 ("GETTING-STARTED.md", os.path.join(ROOT, "apps", "GETTING-STARTED.md")),
+                ("SDK-REFERENCE.md", os.path.join(ROOT, "apps", "SDK-REFERENCE.md")),
                 ("LICENSE", os.path.join(ROOT, "LICENSE"))]
     # check-migrations runs its runner from the tarball (design §6.5 point 4), so the editor
     # runtime rides as runtime/. The _selftest lane stays home, as it does from the hub's

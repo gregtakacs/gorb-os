@@ -8,7 +8,7 @@ directory are both built this way, and the firmware holds none of their code. Th
 An app does not have to live in this repo. The SDK builds the same container from any
 directory, and every gorb-os release attaches it as `orb-sdk-<version>.tar.gz`.
 New here? Start with [GETTING-STARTED.md](GETTING-STARTED.md), which goes from an empty
-folder to a published app.
+folder to a published app. Every call, cap and limit is listed in [SDK-REFERENCE.md](SDK-REFERENCE.md).
 
 ## An app is a directory
 
@@ -42,7 +42,7 @@ my_app/
 |---|---|
 | `slug` | the app's id: lowercase a–z, digits and `_`, at most 23 characters. It names the card file, the settings namespace and the slot |
 | `title` | what the dial shows |
-| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`, `photos`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner can revoke any of them on the dial |
+| `caps` | the owned capabilities the app uses: `power`, `net`, `sd_read`, `themes`, `sound`, `location`, `ring`, `press`, `photos`. The declaration is the consent (D19): an import the app did not declare answers a refusal, and the owner sees the list when installing. Since OS v1.9.16 the dial no longer revokes a declared cap |
 | `settings` | up to 18, each with a type and a label; the OS draws them on the dial and in Orb Manager ([Settings](#settings)) |
 | `period_ms` | the fastest beat the app may ask for, at least 1000. Leave it out and the app never ticks |
 | `memory_kb` | the module's linear memory, 64 (default) or 128 |

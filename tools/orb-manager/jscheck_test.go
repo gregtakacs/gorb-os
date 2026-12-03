@@ -1428,11 +1428,20 @@ func TestJSCheckerSettingsMessageListenerChecksSourceAndOriginFirst(t *testing.T
 	if !strings.Contains(body, `if (!frame || !settingsOrigin) return;`) {
 		t.Error("the listener answers while no settings page is framed")
 	}
-	if !strings.Contains(body, `if (!ev.data || ev.data.orbSettings !== "pair-needed") return;`) {
-		t.Error("the listener no longer acts on one exact value")
+	// bench 16d M8: three exact values now, "size" (a bounded number, the frame's height),
+	// "asking" and "pair-needed"; the message is read once and anything else is dropped
+	for _, want := range []string{"const m = ev.data;\n  if (!m) return;", `if (m.orbSettings === "size") {`,
+		"if (!Number.isFinite(h) || h <= 0 || h > 200000) return;", `if (m.orbSettings === "asking") {`,
+		`if (m.orbSettings !== "pair-needed") return;`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the listener lacks %q: it acts on three exact values and nothing else", want)
+		}
 	}
-	if n := strings.Count(body, "ev.data"); n != 2 {
-		t.Errorf("the listener reads ev.data %d times; it reads the one value and nothing else", n)
+	if n := strings.Count(body, "ev.data"); n != 1 {
+		t.Errorf("the listener reads ev.data %d times; it reads the one message once", n)
+	}
+	if n := strings.Count(body, "m."); n != 4 {
+		t.Errorf("the listener reads %d fields of the message; it reads orbSettings three times and h once", n)
 	}
 	for _, never := range []string{"innerHTML", "eval(", "Function(", "textContent = ev", "postMessage"} {
 		if strings.Contains(body, never) {

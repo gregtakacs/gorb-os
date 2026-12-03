@@ -166,6 +166,7 @@ function makeEl(tag, id, text) {
     },
     removeAttribute: function (k) { this._attrs.delete(k); if (k === "disabled") this.disabled = false; },
     focus: function () {}, blur: function () {}, select: function () {},
+    getBoundingClientRect: function () { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
     getContext: function (kind) {
       if (kind !== "2d") return null;
       return {

@@ -129,11 +129,22 @@ def main():
     # v1.9.17 (bench 16c F8): the Studio answer goes first in the lane (it came in last, 1.5-3 s
     # late, and pushed the page down), and the Studio and Paired folds keep their place meanwhile
     check("var jobs = [loadStudio, loadDisplay," in js, "the Orb Studio switches are not loaded first in the lane")
-    fe = js[js.find("function foldsEarly()"):js.find("// The home-screen tip.")]
-    pr = js[js.find("function pairedRun()"):js.find("function foldsEarly()")]
-    check('$("pairedSec").hidden = false;' in fe and '$("wifiSec").hidden = HOSTED;' in fe and '$("studioSec").classList.remove("hidden")' in fe
-          and pr.find("foldsEarly();") >= 0 and pr.find("foldsEarly();") < pr.find("var jobs"),
-          "pairedRun shows the Paired devices and Orb Studio folds before the loads start")
+    # v1.9.17 (bench 16d F8): foldsEarly still waited for the status answer, so Wi-Fi, Studio and
+    # Paired came in 0.2-0.4 s late on a real orb. They are shown in the markup from the first
+    # paint; the head's early script leaves out what does not belong before the body is drawn (Wi-Fi
+    # hosted, Studio on an orb that said last time it is not linked), and drawStudio keeps that.
+    src0 = open(SRC, encoding="utf-8").read()
+    early = src0[src0.find("<script data-early>"):src0.find("</script>", src0.find("<script data-early>"))]
+    check("function foldsEarly()" not in js and "foldsEarly(" not in js
+          and all('<details class="sec" id="%s">' % i in src0 for i in ("wifiSec", "studioSec", "pairedSec")),
+          "F8: the Wi-Fi, Orb Studio and Paired devices folds are shown in the markup, not after an answer")
+    check('if (window.orbHosted && window.orbHosted.v === 1) document.documentElement.classList.add("hosted");' in early
+          and 'if (localStorage.getItem("orbstudio") === "0") document.documentElement.classList.add("nostudio");' in early
+          and "html.hosted #wifiSec,html.nostudio #studioSec{display:none}" in src0,
+          "F8: the early script and the stylesheet leave out Wi-Fi hosted and Studio on an unlinked orb before the first paint")
+    check('document.documentElement.classList.toggle("nostudio", !linked);' in ds
+          and 'if (d) { try { localStorage.setItem("orbstudio", linked ? "1" : "0"); } catch (e) { } }' in ds,
+          "F8: drawStudio keeps the orb's last answer for the next first paint, and never a failed read's")
     check('id="studioWait">loading…</span>' in page and 'STUDIO_SEEN = true;' in ds and '$("studioWait").textContent = "";' in ds
           and '<div id="paired"><div class="row"><div class="lab sub">loading…</div></div></div>' in page,
           "the early folds say loading until their answers come")
@@ -360,6 +371,11 @@ def main():
     do = js[js.index("function drawOrder"):js.index("function dragRow")] if "function drawOrder" in js and "function dragRow" in js else ""
     check('id="ordrow"' in page and '$("ordrow").hidden = one;' in do and "o.length < 2" in do,
           "the Order row stays away while the orb holds fewer than two apps (owner 2026-11-30)")
+    # bench 16d OM-c: drawOrder ran only after a change, so a page opened on a one-app orb showed
+    # Order / Arrange; the row starts away in the markup and the first load draws it
+    prun = js[js.index("function pairedRun()"):js.index("function homeTip")]
+    check('<div class="row" id="ordrow" hidden>' in page and "sortApps(); drawOrder(); return loadThemes();" in prun,
+          "OM-c: the Order row starts away and the first load decides it by the apps the orb holds")
     for s in ("/timezone", "plus code", "?code=", "8559CWXG"):
         check(s not in page, "the page mentions %r, which §67 removed" % s)
     check("/timezone" not in orb_page_words.built("setup"),
@@ -396,8 +412,8 @@ def main():
         return out
     fns = bodies(js)
     # inviteLink (v1.9.16 bench 9c): hosted, the invite's QR carries the orb's LAN address
-    # foldsEarly (v1.9.17, bench 16c F8): shows the Wi-Fi fold before the loads, by authView's rule
-    gated = ["authView", "foldsEarly", "homeTip", "inviteLink", "loadStatus", "pageBox", "pairedDraw"]
+    # hostSize (v1.9.17, bench 16d M8): hosted, the page tells Orb Manager its height
+    gated = ["authView", "homeTip", "hostSize", "inviteLink", "loadStatus", "pageBox", "pairedDraw"]
     # editor reads it only to pick the map's tile URL (checked below); it gates no feature
     users = sorted(n for n, b in fns.items() if n != "editor" and re.search(r"\bHOSTED\b", b))
     check(all(n in fns for n in gated + ["orbFetch", "orbSign"]),
@@ -422,14 +438,25 @@ def main():
           "om-settings §7: hosted, homeTip returns at once")
     check('$("keysSec").hidden = !paired || !KEYS_ON || HOSTED;' in fns.get("authView", ""),
           "om-settings §7: hosted, no API keys fold")
-    # v1.9.17 (bench 16c F8): foldsEarly applies the same one rule before the loads, so the fold
-    # does not pop in late; nothing else writes it, and no write can show it hosted
+    # bench 16d M8: hosted, the page says its height to the parent window (and only hosted), takes
+    # the band in view from the parent window only, and keeps its tab bar and question boxes to it
+    hs = fns.get("hostSize", "")
+    check('if (!HOSTED || !window.parent || window.parent === window) return;' in hs
+          and 'window.parent.postMessage({ orbSettings: "size", h: h }, "*");' in hs
+          and "Math.ceil(document.body.getBoundingClientRect().height)" in fns.get("hostTall", ""),
+          "M8: hosted, the page tells Orb Manager its own height")
+    check('if (ev.source !== window.parent || !m || m.orbSettings !== "view") return;' in js
+          and 'if (!isFinite(top) || !isFinite(tall) || top < 0 || tall < 0) return;' in js
+          and "html.fitted{overflow:hidden}" in src0 and "html.fitted .mask{top:var(--vt,0px);bottom:auto;height:var(--vh,100vh)}" in src0
+          and "html.fitted .tabs{top:var(--vt,0px)}" in src0,
+          "M8: fitted by the parent's band, the page never scrolls itself and its boxes and tab bar keep to the band")
+    check("hostAsking();" in fns.get("ask", "") and "if (on) hostAsking();" in fns.get("mapsModal", ""),
+          "M8: a question box or the maps box asks Orb Manager for room first")
+    # authView is the one script that writes the Wi-Fi fold; before it runs, the head's early
+    # script has already left it out hosted (bench round 2: a hosted page never flashes it)
     check('$("wifiSec").hidden = HOSTED;' in fns.get("authView", "")
-          and '$("wifiSec").hidden = HOSTED;' in fns.get("foldsEarly", "")
-          and js.count('$("wifiSec").hidden') == 2 and js.count('$("wifiSec").hidden = HOSTED;') == 2,
-          "wm-design §4.1: the Wi-Fi fold is shown or hidden by authView's one rule alone (and foldsEarly's copy of it)")
-    check(re.search(r'<details class="sec" id="wifiSec" hidden>', open(SRC, encoding="utf-8").read()) is not None,
-          "bench round 2: the Wi-Fi fold starts hidden, so a hosted page never flashes it before authView")
+          and js.count('$("wifiSec").hidden') == 1,
+          "wm-design §4.1: the Wi-Fi fold is shown or hidden by authView's one rule alone")
     src = open(SRC, encoding="utf-8").read()
     words = json.load(open(WORDS, encoding="utf-8"))
     for k in ("orb.settings.paired-you-manager", "orb.settings.paired-remove-manager-ask",

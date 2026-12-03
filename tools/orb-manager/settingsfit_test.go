@@ -8,12 +8,12 @@ import (
 
 // v1.9.17 (bench 16c M8, greg asked twice): the orb's own page inside the Orb settings face wore
 // two vertical scroll bars, the frame's and Orb Manager's window's, because the frame was at
-// least 70% of the window tall under a header, the tabs and the card's padding. The frame now
-// takes exactly the height left under them (tabs.js settingsFit), so the window has nothing to
-// scroll and the orb page scrolls alone. Measured in Chromium on the real index.html, app.css and
-// tabs.js with the orb page framed (1280x800: the window's scrollHeight 907 over 800 before, 800
-// over 800 after; the frame's own 1838 over 452), which this suite cannot run without a hub: these
-// pins hold the two halves of that fix.
+// least 70% of the window tall under a header, the tabs and the card's padding. Round 3 fitted the
+// frame to the height left under them with a 280 px floor, which still wore two bars in a window
+// under about 625 px (bench 16d: 952 in 520 outside, a 607 px frame with its own bar). Since round
+// 4 the page says its height and the frame takes it (the window is the one scroller); the window
+// fit below stays only for a page that never says its height. settingslayout_test.go measures the
+// whole of it in Chromium at window sizes from 400x480 to 1600x1200; these pins hold the shapes.
 func TestSettingsFrameIsTheOnlyScroll(t *testing.T) {
 	css, err := readPage("web/app.css")
 	if err != nil {
@@ -60,6 +60,39 @@ func TestSettingsFrameIsTheOnlyScroll(t *testing.T) {
 	} {
 		if !strings.Contains(watch, want) {
 			t.Errorf("the fit watcher lacks %q", want)
+		}
+	}
+}
+
+// TestSettingsFrameTakesThePagesHeight pins round 4's half: the frame's height is the page's own
+// ("size", from the framed origin only, a bounded number), the page is told the band in view on
+// every scroll and resize ("view", to the framed origin only), and a new page or a closed face
+// forgets the old height.
+func TestSettingsFrameTakesThePagesHeight(t *testing.T) {
+	raw, err := readPage("web/tabs.js")
+	if err != nil {
+		t.Fatalf("tabs.js: %v", err)
+	}
+	js := string(raw)
+	for _, want := range []string{
+		"if (ev.source !== frame.contentWindow || ev.origin !== settingsOrigin) return;",
+		`if (m.orbSettings === "size") {`,
+		"if (!Number.isFinite(h) || h <= 0 || h > 200000) return;",
+		`frame.style.height = settingsTall + "px";`,
+		`frame.contentWindow.postMessage({ orbSettings: "view", top, height }, settingsOrigin);`,
+		`window.addEventListener("scroll", soon, { passive: true });`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("tabs.js lacks %q", want)
+		}
+	}
+	fit := jsFuncBody(t, js, "function settingsFit()")
+	if !strings.Contains(fit, "if (settingsTall > 0) {") || strings.Index(fit, "if (settingsTall > 0) {") > strings.Index(fit, "SETTINGS_FIT_MIN") {
+		t.Errorf("settingsFit fits the window (with its floor) before it looks for the page's own height:\n%s", fit)
+	}
+	for _, fn := range []string{"async function settingsOpen()", "function settingsClose()"} {
+		if !strings.Contains(jsFuncBody(t, js, fn), "settingsUnfit();") {
+			t.Errorf("%s keeps the last page's height", fn)
 		}
 	}
 }

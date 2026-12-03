@@ -13,6 +13,11 @@
 <script data-early>
 /* the page's colours before it draws (owner, 2026-11-21): the system's, unless this browser chose */
 try { var lk = localStorage.getItem("orblook"); if (lk === "light" || lk === "dark") document.documentElement.setAttribute("data-theme", lk); } catch (e) { }
+/* v1.9.17 (bench 16d F8): the folds are drawn at their place from the first paint, never pushed in
+   by an answer. Hosted (Orb Manager's shim ran first), Wi-Fi is Orb Manager's and not drawn at all;
+   Orb Studio is drawn unless this orb said last time that it is not linked (drawStudio keeps that). */
+if (window.orbHosted && window.orbHosted.v === 1) document.documentElement.classList.add("hosted");
+try { if (localStorage.getItem("orbstudio") === "0") document.documentElement.classList.add("nostudio"); } catch (e) { }
 </script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -84,6 +89,14 @@ input[type=color]{width:3.2em;height:2.3em;padding:2px;background:var(--well);bo
 #askmask .btns button{padding:10px 18px;font-size:16px;min-height:44px}
 button.pri.bad{background:var(--bad);border-color:var(--bad);color:var(--on-acc)}
 html.asking{overflow:hidden}
+html.hosted #wifiSec,html.nostudio #studioSec{display:none}
+/* M8 (bench 16d): inside Orb Manager the frame is as tall as this page and Orb Manager's window is the
+   one scroll bar. The window says which band of the frame is in view (--vt from the frame's top, --vh
+   tall), so the tab bar sticks to the top of what is seen and a question box sits inside it. */
+html.fitted{overflow:hidden}
+html.fitted .mask{top:var(--vt,0px);bottom:auto;height:var(--vh,100vh)}
+html.fitted #askmask .dlg{max-height:calc(var(--vh,100vh) - 32px)}
+html.fitted .tabs{top:var(--vt,0px)}
 input[type=range]{accent-color:var(--acc);width:180px;max-width:100%}
 .pct{min-width:3.2em;text-align:right}
 .seg{display:inline-flex;border:1px solid var(--line-2);border-radius:var(--r);overflow:hidden}
@@ -154,6 +167,11 @@ details.sec>.body>div:first-child>details:first-child{border-top:0}
 .pagebox .help{margin:0 0 12px}
 .tc{text-align:center;margin:10px 0 0}
 .hrow{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+/* bench 16d F8: the line under the name says "loading…" until the status answer, then the firmware and
+   address; on a phone that longer line pushed the look switch onto a second row and the whole page
+   down. The line claims room for its longest answer from the first paint, so the switch sits where it
+   will stay: beside it on a wide screen, under it on a phone. */
+#sub{flex:1 1 22em}
 .seg.sm button{padding:4px 10px;font-size:13px}
 /* the dial's app order (owner, 2026-11-21: Orb Manager's drag list, as steps a phone can tap) */
 .order{list-style:none;margin:0 0 10px;padding:0;border:1px solid var(--line);border-radius:var(--r)}
@@ -321,7 +339,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
 <details class="sec">
   <summary><span class="t">{{orb.settings.apps}}</span></summary>
   <div class="body">
-    <div class="row" id="ordrow">
+    <div class="row" id="ordrow" hidden>
       <div class="lab">{{orb.settings.order}}<div class="help">{{orb.settings.order-help}}</div></div>
       <button class="act" id="arr" type="button" aria-expanded="false">{{orb.settings.arrange}}</button>
       <div class="msg" id="ordmsg"></div>
@@ -332,7 +350,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec" id="wifiSec" hidden>
+<details class="sec" id="wifiSec">
   <summary><span class="t">{{orb.settings.wifi}}</span></summary>
   <div class="body">
     <div class="row">
@@ -364,7 +382,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec hidden" id="studioSec">
+<details class="sec" id="studioSec">
   <summary><span class="t">{{orb.settings.studio}}</span><span class="sub" id="studioWait">{{orb.page.loading}}</span></summary>
   <div class="body">
     <div class="row">
@@ -410,7 +428,7 @@ button.quiet{background:transparent;color:var(--dim);border:1px solid var(--line
   </div>
 </details>
 
-<details class="sec" id="pairedSec" hidden>
+<details class="sec" id="pairedSec">
   <summary><span class="t">{{orb.settings.paired-devices}}</span></summary>
   <div class="body">
     <div id="paired"><div class="row"><div class="lab sub">{{orb.page.loading}}</div></div></div>
@@ -568,6 +586,7 @@ function ask(text, o) {
     mask.addEventListener("click", shade);
     if (main) main.inert = true;
     document.documentElement.classList.add("asking");
+    hostAsking();
     mask.classList.remove("hidden");
     ok.focus();
   });
@@ -1591,26 +1610,21 @@ function pairedRun() {
   // One at a time through the page's lane, as K2 asks; the tiles' source before the maps
   // (they are made from it), and the idle settings and the apps before the dial's order
   // sorts the panes (the theme panes want the apps' titles and the order).
-  // v1.9.17 (bench 16c F8): the Orb Studio and Paired devices folds came in 1.5-3 s after the
-  // rest and pushed the page down. Their places are kept from the start (foldsEarly), and the
-  // Studio answer, one quick read, goes first in the lane rather than last.
-  foldsEarly();
+  // v1.9.17 (bench 16c/16d F8): the Orb Studio and Paired devices folds (and Wi-Fi) came in after
+  // the rest and pushed the page down. They are in the markup, shown, from the first paint (the
+  // early script leaves out what does not belong: Wi-Fi hosted, Studio on an orb that said it is not
+  // linked), and the Studio answer, one quick read, goes first in the lane rather than last.
   var jobs = [loadStudio, loadDisplay, loadUnits, loadSound, loadLocs, function () { return loadTiles().then(loadMaps); }, loadIdle];
   var chain = Promise.resolve();
   jobs.forEach(function (f) { chain = chain.then(function () { return f(); }, function (e) { fail(e); }); });
   return chain.then(null, fail).then(function () {   /* the last loader's refusal too: the view still opens */
     authView("paired");
     return loadApps().then(null, fail);
-  }).then(function () { sortApps(); return loadThemes(); }).then(null, fail);
-}
-// The folds that wait on an answer keep their place while it comes: Paired devices is shown now,
-// its list filled when the view opens (API keys, the last fold, moves nothing when it comes); Wi-Fi
-// now on the page's own address (hosted it never shows: authView's rule, known from the start);
-// Orb Studio with a loading note until /api/v1/studio says whether it belongs.
-function foldsEarly() {
-  $("pairedSec").hidden = false;
-  $("wifiSec").hidden = HOSTED;
-  if (!STUDIO_SEEN) $("studioSec").classList.remove("hidden");
+  }).then(function () {
+    // bench 16d OM-c: the Order row is drawn by the apps the orb holds from the first load, not only
+    // after a change (one app has no order: the row stays away, owner 2026-11-30)
+    sortApps(); drawOrder(); return loadThemes();
+  }).then(null, fail);
 }
 // The home-screen tip. Since K2b (ruling 55 as amended) the QR and this icon point at the
 // orb's IP: the pairing lives in this origin's storage, so it belongs to the address the phone
@@ -2234,6 +2248,7 @@ function mapsModal(on) {
   $("mapsbtns").classList.add("hidden");
   $("mapsh").textContent = W("orb.settings.maps-making");
   $("mapsbar").style.width = "0%";
+  if (on) hostAsking();
   window.onbeforeunload = on ? function () { return W("orb.settings.maps-leave"); } : null;
 }
 function mapsModalEnd(ok) {
@@ -2596,6 +2611,44 @@ function lookSet(v, worn) {
     });
     lookSet(lookNow(), true);
   } else lookSet(lookNow());
+})();
+
+// ---- one scroll bar inside Orb Manager (bench 16d M8, greg asked three times) ----
+// A frame that scrolls inside a window that scrolls wears two bars. Hosted, the page says how tall
+// it is whenever that changes, and Orb Manager makes the frame exactly that tall, so its window is
+// the one scroller at every size. Orb Manager answers with the band of the frame in view (a "view"
+// message); from the first one the page is "fitted": it never scrolls itself, and its tab bar and
+// question boxes keep to that band. Only the parent window is heard, and only numbers. An Orb
+// Manager that never answers leaves the page as it was, scrolling itself.
+var HOST_FIT = { on: false, sent: -1 };
+function hostTall() { return Math.ceil(document.body.getBoundingClientRect().height); }
+function hostSize() {
+  if (!HOSTED || !window.parent || window.parent === window) return;
+  var h = hostTall();
+  if (h === HOST_FIT.sent) return;
+  HOST_FIT.sent = h;
+  window.parent.postMessage({ orbSettings: "size", h: h }, "*");
+}
+// A question box is about to show: Orb Manager brings the frame's top up to the window's top when
+// its own header is still in view, so the band the box sits in is as tall as the window allows.
+function hostAsking() {
+  if (HOST_FIT.on) window.parent.postMessage({ orbSettings: "asking" }, "*");
+}
+(function () {
+  if (!HOSTED || !window.parent || window.parent === window) return;
+  var root = document.documentElement;
+  window.addEventListener("message", function (ev) {
+    var m = ev && ev.data;
+    if (ev.source !== window.parent || !m || m.orbSettings !== "view") return;
+    var top = +m.top, tall = +m.height;
+    if (!isFinite(top) || !isFinite(tall) || top < 0 || tall < 0) return;
+    root.style.setProperty("--vt", Math.round(top) + "px");
+    root.style.setProperty("--vh", Math.round(tall) + "px");
+    if (!HOST_FIT.on) { HOST_FIT.on = true; root.classList.add("fitted"); }
+  });
+  if (typeof ResizeObserver === "function") new ResizeObserver(hostSize).observe(document.body);
+  window.addEventListener("load", hostSize);
+  hostSize();
 })();
 
 // ---- tabs: Themes and Settings; the open one rides the address (#settings), nothing stored ----
@@ -3424,7 +3477,12 @@ function drawStudio(d) {
   // carousel's Studio card keeps (orb_studio_linked). An answer that does not say so hides it.
   STUDIO_SEEN = true;
   $("studioWait").textContent = "";
-  $("studioSec").classList.toggle("hidden", !(d && d.linked === true));
+  var linked = !!(d && d.linked === true);
+  $("studioSec").classList.toggle("hidden", !linked);
+  // bench 16d F8: the next load draws the fold, or leaves it out, from the first paint (the early
+  // script reads this); only an answer is kept, never a failed read
+  document.documentElement.classList.toggle("nostudio", !linked);
+  if (d) { try { localStorage.setItem("orbstudio", linked ? "1" : "0"); } catch (e) { } }
   if (!d || d.linked !== true) return;
   var a = $("stchk"), b = $("streach");
   a.innerHTML = ""; b.innerHTML = "";

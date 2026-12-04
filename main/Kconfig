@@ -88,6 +88,13 @@ menu "Orb networking"
             anything, counted from the lease landing, so a user reading the
             instructions has this whole window to act.
 
+            v1.9.17: the hold now runs only for the reader it exists for, a
+            join made from the phone's page while a phone is on the hotspot.
+            A join over the USB cable (the site's /setup, Orb Manager) closes
+            the hotspot and restarts the orb 4 s after the lease, and a page
+            join whose phone has left closes 10 s after the hotspot empties,
+            never later than this hold (setup_ap_close_in_s in orb_net.c).
+
             0 closes the AP the instant the lease lands, before anyone can read
             the confirmation: the page renders and the webview goes with the AP.
             Leave this well above the time it takes to read the

@@ -1819,8 +1819,8 @@ static void ap_close(const char *why)
         return;
     }
     ESP_LOGI(TAG, "SoftAP down (%s)", why);
+    if (s_setup_boot) s_setup_phase = SETUP_PHASE_CLOSING;   /* v1.9.17: the glass says it restarts */
     if (s_setup_boot) {
-        s_setup_phase = SETUP_PHASE_CLOSING;   /* the glass says it restarts, whoever closed it */
         /* §66: setup ends at its one door, a lease. Nothing of the dial was started
          * in this boot, so it is started the only clean way: a reboot into the normal
          * branch. The credential write the lease authorised was posted to this same

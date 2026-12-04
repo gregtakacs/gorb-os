@@ -74,7 +74,7 @@ def lift_arm(net_c):
 def order_ok(net_c):
     i = net_c.find("    s_boot_join = !s_provisioning && s_net_q != NULL;")
     j = net_c.find("const esp_err_t ws_err = esp_wifi_start();")
-    k = net_c.find("if (!s_provisioning && !net_post_join(ssid, pass)) {")
+    k = net_c.find("if (!s_provisioning && !net_post_join(ssid, pass, false)) {")
     fb = net_c[k:net_c.find("\n    }", k)] if k >= 0 else ""
     return 0 <= i < j < k and "s_boot_join = false;" in fb
 

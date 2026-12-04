@@ -43,7 +43,7 @@ def main():
     net = open(os.path.join(NET, "orb_net.c"), encoding="utf-8").read()
     prov = net[net.index('if (vlen == 4 && !memcmp(line, "PROV", 4)) {'):]
     prov = prov[:prov.index('if (vlen == 4 && !memcmp(line, "PAIR", 4)) {')]
-    check("net_post_join(ssid, pass)" in prov and "nvs_set_str" not in prov,
+    check("net_post_join(ssid, pass, true)" in prov and "nvs_set_str" not in prov,
           "PROV writes NVS itself instead of leaving the pair pending")
     check(prov.count("creds_commit(") == 1 and "no radio queue" in prov,
           "PROV commits outside its no-queue fallback")

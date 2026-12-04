@@ -137,6 +137,13 @@
 #define ORB_EMPTY_W_INSTALL_NOSITE "Install an app with Orb Manager or the SD card."
 #define ORB_EMPTY_W_HINT           "push for settings"
 #define ORB_EMPTY_W_SETUP          "Connect me to Wi-Fi"   /* the set-up screen, under its hotspot code */
+/* v1.9.17: the set-up screen once the orb holds a lease (orb_net_setup_joined): the code leaves the
+ * glass, the title says it joined, the network's name sits under it, and the small line says
+ * what happens next: the restart (a cable setup, or nobody left on the hotspot) or the phone's
+ * page, which still needs the hotspot until its Done. */
+#define ORB_SETUP_W_JOINED         "Wi-Fi joined"
+#define ORB_SETUP_W_RESTARTING     "Restarting now"
+#define ORB_SETUP_W_ON_PHONE       "Finish on your phone"
 #define ORB_EMPTY_W_WHY_NETWORK    "the site did not answer"           /* orb_studio_trouble's two */
 #define ORB_EMPTY_W_WHY_REFUSED    "the site refused it"
 

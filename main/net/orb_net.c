@@ -265,8 +265,10 @@ enum { NET_CMD_CONNECT = 1,   /* retry esp_wifi_connect()                   */
                                     task, not in the timer callback: arming a retry needs its queue */
        NET_CMD_WTRY_OLD,        /* WM: the try failed — re-apply the stored network */
        NET_CMD_LEASE_NUDGE,     /* v1.9.16d F12: associated, no lease yet: restart the DHCP client */
-       NET_CMD_WTRY_LOG };      /* v1.9.16 bench: print the try's owed WIFI-TRY line here, never
+       NET_CMD_WTRY_LOG,        /* v1.9.16 bench: print the try's owed WIFI-TRY line here, never
                                     on sys_evt (CRASH 1/2: its stack overflowed on the JSON) */
+       NET_CMD_AP_ROSTER };     /* v1.9.17: a phone joined or left the setup hotspot: decide again
+                                    when it closes (setup_ap_decide) */
 static QueueHandle_t      s_net_q;
 static TaskHandle_t       s_net_task;
 static esp_timer_handle_t s_retry_timer;   /* one-shot, re-armed per failure */
@@ -1133,6 +1135,48 @@ static uint32_t retry_delay_s(unsigned attempt)
  * lease (see NET_CMD_AP_EXPIRED), so this only re-arms the check. */
 #define NET_AP_RECHECK_S 300
 
+/* v1.9.17 (owner 2026-12-04, v1.9.16: "after I put in the wifi it stays on the AP/QR for a long
+ * time; eventually it rebooted but it took forever"). A setup boot ends at its lease with a reboot
+ * into the dial (ap_close -> setup_reboot), and every lease waited out CONFIG_ORB_NET_AP_HOLD_S
+ * first: bench v1.9.16e E0 (the site's cable setup) closed at 13121.07 s, exactly 120 s after the
+ * last lease at 13001.05 s, with the QR on the glass the whole time. That hold exists for ONE
+ * reader: the phone on the hotspot whose captive page shows the confirmation (Kconfig
+ * ORB_NET_AP_HOLD_S: closing the AP takes the page away). So the close is decided by who asked:
+ *
+ *   a cable join (serial PROV: /setup, Orb Manager) -> SETUP_DONE_GRACE_S. The person is at the
+ *       computer, no page lives on the hotspot. The grace is for the lines /setup sends after it
+ *       reads `associated` (HOME at +1.5 s), which a reboot in flight would lose.
+ *   a page join with a phone still on the hotspot   -> the rest of the hold, as before (the page's
+ *       Done closes it at once, POST /api/v1/wifi/ap).
+ *   a page join and the hotspot is empty            -> SETUP_AP_EMPTY_S, never past the hold: the
+ *       page left with the phone. Not 0: when the station joins the router on another channel the
+ *       AP follows it and the phone drops and comes back; a rejoin puts the hold back.
+ *
+ * Pure, so tools/host_setup_done_test.py pins it and its mutants. Every answer is at most
+ * hold_left_s, so nothing here can keep the open hotspot longer than the hold always did. */
+#define SETUP_DONE_GRACE_S 4
+#define SETUP_AP_EMPTY_S   10
+static uint32_t setup_ap_close_in_s(bool cable_join, unsigned stations, uint32_t hold_left_s)
+{
+    uint32_t want = hold_left_s;
+    if (cable_join)         want = SETUP_DONE_GRACE_S;
+    else if (stations == 0) want = SETUP_AP_EMPTY_S;
+    return want < hold_left_s ? want : hold_left_s;
+}
+
+/* The glass's word on it (orb_net_setup_joined): the joined card, held for the phone or
+ * restarting. Written on the radio task, read by the setup screen's LVGL task. */
+enum { SETUP_PHASE_NONE = 0, SETUP_PHASE_PHONE = 1, SETUP_PHASE_CLOSING = 2 };
+static bool setup_phase_closing(bool cable_join, unsigned stations)
+{
+    return cable_join || stations == 0;
+}
+static bool              s_join_cable;      /* RADIO TASK: the last join came over the cable  */
+static volatile unsigned s_ap_sta_n;        /* event loop: phones on the hotspot now          */
+static int64_t           s_ap_deadline_us;  /* RADIO TASK: the lease's hold ends here (0: none) */
+static volatile uint8_t  s_setup_phase;     /* SETUP_PHASE_*                                  */
+static char              s_setup_ssid[NET_SSID_MAX + 1];   /* the joined network, for the glass */
+
 /* arg carries the AP hold seconds; ssid/pass carry a join's credentials. They
  * travel inside the message rather than in a shared static so the queue is the
  * only lock needed: two browsers submitting at once cannot interleave one
@@ -1156,11 +1200,13 @@ static void net_post(int cmd, int arg)
  * nothing else, is the task that touches the station. Blocks briefly instead of
  * dropping — a join silently discarded from a full queue would have the device
  * telling the browser "joining" while never having tried. Returns false only
- * when the queue does not exist (bring-up OOM), letting the caller fall back. */
-static bool net_post_join(const char *ssid, const char *pass)
+ * when the queue does not exist (bring-up OOM), letting the caller fall back.
+ * v1.9.17: `cable` (arg 1) says the pair came over the console, which decides how long a
+ * setup boot's hotspot outlives the lease (setup_ap_close_in_s). */
+static bool net_post_join(const char *ssid, const char *pass, bool cable)
 {
     if (!s_net_q) return false;
-    net_msg_t m = { .cmd = NET_CMD_JOIN };
+    net_msg_t m = { .cmd = NET_CMD_JOIN, .arg = cable ? 1 : 0 };
     snprintf(m.ssid, sizeof(m.ssid), "%s", ssid);
     snprintf(m.pass, sizeof(m.pass), "%s", pass ? pass : "");
     return xQueueSend(s_net_q, &m, pdMS_TO_TICKS(200)) == pdTRUE;
@@ -1774,6 +1820,7 @@ static void ap_close(const char *why)
     }
     ESP_LOGI(TAG, "SoftAP down (%s)", why);
     if (s_setup_boot) {
+        s_setup_phase = SETUP_PHASE_CLOSING;   /* the glass says it restarts, whoever closed it */
         /* §66: setup ends at its one door, a lease. Nothing of the dial was started
          * in this boot, so it is started the only clean way: a reboot into the normal
          * branch. The credential write the lease authorised was posted to this same
@@ -1788,6 +1835,27 @@ static void ap_close(const char *why)
         }
         setup_reboot(why);
     }
+}
+
+/* RADIO TASK ONLY. v1.9.17: when a setup boot's hotspot closes once the station holds a lease
+ * (setup_ap_close_in_s says why), decided at the lease and again when a phone joins or leaves it.
+ * The deadline is the lease's hold, so a phone coming and going can only bring the close nearer,
+ * never past it. No lease: nothing to decide, the AP is the only door (NET_CMD_AP_EXPIRED). */
+static void setup_ap_decide(const char *why)
+{
+    if (!s_setup_boot || !s_ap_up || !s_sta_up || s_ap_deadline_us == 0) return;
+    const int64_t  left_us  = s_ap_deadline_us - esp_timer_get_time();
+    const uint32_t left_s   = left_us > 0 ? (uint32_t)((left_us + 999999) / 1000000) : 0;
+    const unsigned stations = s_ap_sta_n;
+    const uint32_t in_s     = setup_ap_close_in_s(s_join_cable, stations, left_s);
+    snprintf(s_setup_ssid, sizeof s_setup_ssid, "%s", s_creds_stored ? s_creds_ssid : s_pend_ssid);
+    s_setup_phase = setup_phase_closing(s_join_cable, stations) ? SETUP_PHASE_CLOSING
+                                                                : SETUP_PHASE_PHONE;
+    ESP_LOGW(TAG, "setup: lease held (%s, %s join, %u on the hotspot); the hotspot closes and "
+                  "the orb restarts in %u s", why, s_join_cable ? "cable" : "page",
+             stations, (unsigned)in_s);
+    if (in_s == 0) { ap_close("lease held, hold expired"); return; }
+    arm_oneshot(s_ap_timer, in_s, "setup ap close");
 }
 
 /* --------------------------------------------------------------------------
@@ -2185,6 +2253,7 @@ static void net_task_loop(void *arg)
              * ignored the Connect button (the first live phone test, where the
              * join actually succeeded and the user never saw it). */
             s_joining = true;
+            s_join_cable = m.arg == 1;   /* v1.9.17: who asked decides the setup hotspot's close */
             /* Hold the pair here until a lease vouches for it. Set on this task,
              * before the radio sees it, so a lease that arrives while this handler
              * is still running cannot consume a pair that was never recorded. */
@@ -2251,9 +2320,19 @@ static void net_task_loop(void *arg)
             break;
 
         case NET_CMD_AP_HOLD:
-            if (s_ap_up) {
+            if (s_ap_up && s_setup_boot) {
+                /* v1.9.17: the lease starts the hold; who asked decides how much of it runs */
+                s_ap_deadline_us = esp_timer_get_time() + (int64_t)m.arg * 1000000;
+                setup_ap_decide("lease");
+            } else if (s_ap_up) {
                 arm_oneshot(s_ap_timer, (uint32_t)m.arg, "ap expiry");
             }
+            break;
+
+        case NET_CMD_AP_ROSTER:
+            /* v1.9.17: a phone joined or left the hotspot. A cable join's close is already short
+             * and stays where the lease put it, so a phone cannot postpone it. */
+            if (!s_join_cable) setup_ap_decide("a phone joined or left the hotspot");
             break;
 
         case NET_CMD_AP_EXPIRED:
@@ -2290,6 +2369,7 @@ static void net_task_loop(void *arg)
                 esp_restart();
             }
             else if (!s_provisioning) {
+                s_setup_phase = SETUP_PHASE_NONE;   /* v1.9.17: the lease went; the code is back */
                 arm_oneshot(s_ap_timer, NET_AP_RECHECK_S, "ap recheck");
                 ESP_LOGI(TAG, "SoftAP stays up: no lease yet, checking again in %d s",
                          NET_AP_RECHECK_S);
@@ -2661,6 +2741,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
 
     case WIFI_EVENT_AP_START:
         s_ap_up = true;
+        s_ap_sta_n = 0;
         ESP_LOGI(TAG, "SoftAP up — join it and open the URL in the log above");
 #if CONFIG_ORB_NET_CAPTIVE_DNS
         dns_start();                 /* advertise + answer, so phones show "Sign in" */
@@ -2693,6 +2774,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
          * ap_close()'s early return honest. */
         s_ap_up = false;
         s_ap_hold_s = 0;
+        s_ap_sta_n = 0;
 #if CONFIG_ORB_NET_CAPTIVE_DNS
         dns_stop();                  /* the AP is down; take its resolver with it */
 #endif
@@ -2725,6 +2807,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
             memcpy(s_ap_last_mac, ac->mac, 6);
             net_post(NET_CMD_AP_LEASE_POLL, 0);
         }
+        s_ap_sta_n++;                       /* v1.9.17: who is on the hotspot decides its close */
+        net_post(NET_CMD_AP_ROSTER, 0);
         break;
     }
 
@@ -2735,6 +2819,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
                      ad->mac[0], ad->mac[1], ad->mac[2],
                      ad->mac[3], ad->mac[4], ad->mac[5],
                      (unsigned)ad->aid, (unsigned)ad->reason);
+        if (s_ap_sta_n) s_ap_sta_n--;
+        net_post(NET_CMD_AP_ROSTER, 0);
         break;
     }
 
@@ -5907,7 +5993,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
             }
             s_assoc_fails = 0;   /* a human just chose this network: reset the ladder */
             ESP_LOGI(TAG, "PROV-ACK");   /* the hub's round-trip confirmation token */
-            if (!net_post_join(ssid, pass)) {
+            if (!net_post_join(ssid, pass, true)) {
                 /* Apply it from here anyway; do NOT commit, which is the whole point of the
                  * try and costs nothing here: the pair stays pending in RAM, and the 30 s
                  * timer — armed below like every other try — is what answers for a dead
@@ -5928,7 +6014,7 @@ static bool dispatch_serial_cmd(char *line, size_t vlen)
         s_assoc_fails = 0;   /* a human just chose this network: reset the ladder */
 
         ESP_LOGI(TAG, "PROV-ACK");   /* the hub's round-trip confirmation token */
-        if (!net_post_join(ssid, pass)) {
+        if (!net_post_join(ssid, pass, true)) {
             /* No queue means no radio task, so nothing can hold the pair or commit
              * it on a lease. This degenerate path (bring-up OOM) keeps the old
              * write-first behaviour: a lost credential beats a lost join. */
@@ -6658,7 +6744,7 @@ static esp_err_t h_wifi_join(httpd_req_t *req)
      * degenerate path keeps the old write-first behaviour and does the radio work
      * here rather than not do it at all. */
 
-    if (!net_post_join(ssid, pass)) {
+    if (!net_post_join(ssid, pass, false)) {
         ESP_LOGW(TAG, "join: no radio queue — applying from the httpd task");
         if (!try_running)
             creds_commit(ssid, pass);   /* WM: a try commits on its lease or not at all;
@@ -12374,7 +12460,7 @@ esp_err_t orb_net_start(void)
      * Revisit (WIFI_PS_MIN_MODEM) if this ever ships on a battery. */
     ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), TAG, "set_ps");
 
-    if (!s_provisioning && !net_post_join(ssid, pass)) {
+    if (!s_provisioning && !net_post_join(ssid, pass, false)) {
         /* Queue missing (bring-up OOM): apply here so a correctly-configured
          * orb still reaches its network on first boot. */
         s_boot_join = false;
@@ -12524,6 +12610,13 @@ void orb_net_ap_ssid(char *out, size_t cap)
     wifi_config_t ap;
     ap_fill_config(&ap);
     snprintf(out, cap, "%s", (const char *)ap.ap.ssid);
+}
+
+int orb_net_setup_joined(char *ssid, size_t cap)
+{
+    const int ph = s_setup_boot && s_sta_up ? s_setup_phase : SETUP_PHASE_NONE;
+    if (ssid && cap) snprintf(ssid, cap, "%s", ph ? s_setup_ssid : "");
+    return ph;
 }
 
 const char *orb_net_ip_str(void)
@@ -12794,6 +12887,7 @@ bool orb_net_is_provisioning(void) { return false; }
 bool orb_net_setup_boot(void) { return false; }    /* no SoftAP in a disabled build */
 
 void orb_net_ap_ssid(char *out, size_t cap) { if (cap) out[0] = '\0'; }
+int orb_net_setup_joined(char *ssid, size_t cap) { if (ssid && cap) ssid[0] = '\0'; return 0; }
 
 /* D2's setter, disabled build: there is no SoftAP to force, so this refuses the way
  * the enabled build refuses when ORB_NET_AP_FALLBACK=n. Without the stub any caller

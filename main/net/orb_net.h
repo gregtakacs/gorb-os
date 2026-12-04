@@ -107,6 +107,12 @@ bool orb_net_setup_boot(void);
 /** The setup AP's SSID ("orb-XXXX"), NUL-terminated into out. */
 void orb_net_ap_ssid(char *out, size_t cap);
 
+/** v1.9.17: the setup screen's word on the join. 0 while there is no lease (the join code stays
+ *  on the glass); 1 joined, the hotspot held for the phone whose page is on it; 2 joined, the
+ *  hotspot closing and the orb restarting into its dial within seconds. The joined network's name
+ *  is copied into ssid ("" for 0). Any task. */
+int orb_net_setup_joined(char *ssid, size_t cap);
+
 /**
  * D2: ask the NEXT boot to come up in provisioning even though credentials are
  * stored, so an orb on a network that no longer works can be recovered from a

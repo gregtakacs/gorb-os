@@ -52,6 +52,9 @@ static int64_t   s_last_touch_us;
 EXT_RAM_BSS_ATTR static uint8_t s_sdw_shown;     /* 0 the QR, 1 the erase card asking, 2 its yes */
 EXT_RAM_BSS_ATTR static int64_t s_sdw_until_us;  /* when the yes gives the glass back to the QR  */
 EXT_RAM_BSS_ATTR static bool    s_cf_shown;      /* BF §3: K1's confirm card holds the glass     */
+/* v1.9.17: the joined card (orb_net_setup_joined's 1 or 2) holds the glass, 0 the code */
+EXT_RAM_BSS_ATTR static int     s_joined_shown;
+EXT_RAM_BSS_ATTR static char    s_joined_net[33];
 
 #define SDW_YES_SHOWN_MS 4000
 
@@ -113,6 +116,7 @@ static void sdw_show(uint8_t what)
 {
     s_sdw_shown = what;
     if (what == 0) {
+        s_joined_shown = 0;                        /* the code is back: a join is shown afresh */
         lv_obj_remove_flag(s_img, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_long_mode(s_hint, LV_LABEL_LONG_CLIP);
         lv_obj_set_width(s_hint, LV_SIZE_CONTENT);
@@ -150,6 +154,24 @@ static void confirm_show(const char *title, const char *body)
     lv_label_set_text(s_hint, body);
     lv_label_set_text(s_alt, "");
     lv_obj_invalidate(s_scr);
+}
+
+/* v1.9.17 (owner 2026-12-04: the QR stayed for minutes after the Wi-Fi was in): once the orb
+ * holds a lease the code has done its job and leaves the glass at once, the erase card's way (the
+ * screen's own labels, the QR hidden). 0 gives the code back (the lease went). */
+static void joined_show(int phase, const char *net)
+{
+    if (phase == 0) { sdw_show(0); return; }
+    s_joined_shown = phase;
+    lv_obj_add_flag(s_img, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_hint, 330);
+    lv_obj_align(s_hint, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_title, ORB_SETUP_W_JOINED);
+    lv_label_set_text(s_hint, net);
+    lv_label_set_text(s_alt, phase == 2 ? ORB_SETUP_W_RESTARTING : ORB_SETUP_W_ON_PHONE);
+    lv_obj_invalidate(s_scr);
+    ESP_LOGI(TAG, "glass: joined \"%s\", %s", net, phase == 2 ? "restarting" : "held for the phone");
 }
 
 static void set_blank(bool blank)
@@ -208,6 +230,16 @@ static void poll_cb(lv_timer_t *t)
         return;
     }
     if (s_sdw_shown == 1 || (s_sdw_shown == 2 && now >= s_sdw_until_us)) sdw_show(0);
+
+    /* v1.9.17: the joined card, lit, as soon as the lease lands; the knob has nothing to do on it */
+    if (s_sdw_shown == 0) {
+        const int joined = orb_net_setup_joined(s_joined_net, sizeof s_joined_net);
+        if (joined != s_joined_shown) {
+            set_blank(false);
+            joined_show(joined, s_joined_net);
+        }
+        if (joined) { s_last_touch_us = now; return; }
+    }
 
     if (turn || press || hold) {
         s_last_touch_us = now;

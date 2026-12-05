@@ -452,6 +452,7 @@
   "hub.line.watch.announced-dialing": { "text": "the orb announced itself at {ip}: dialing it" },
   "hub.line.watch.looking": { "text": "looking for the orb at {ip}" },
   "hub.line.watch.back": { "text": "the orb is back at {ip}" },
+  "hub.line.watch.setup-restart": { "text": "the orb joined at {ip} and restarts into its dial: waiting for it" },
   "hub.line.watch.lease-moved": { "text": "its lease moved: {from} to {to}" },
   "hub.line.watch.still-waiting": { "text": "still waiting - {secs}s of {budget}s" },
   "hub.line.watch.waiting-announce": { "text": "waiting for the orb to announce itself - {secs}s of {budget}s" },

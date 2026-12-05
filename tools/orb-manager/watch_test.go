@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -250,5 +252,85 @@ func TestTheAnnounceWaitSpeaksWhileItWaits(t *testing.T) {
 	r := lastResult(evs)
 	if r == nil || r["mode"] != "no_ip" {
 		t.Fatalf("a silent budget ended as anything but no_ip: %v", r)
+	}
+}
+
+// statusSequenceOrb answers /api/v1/status with bodies in turn (the last for good); an empty
+// body is a refused read, as a restarting orb's is.
+func statusSequenceOrb(t *testing.T, s *Server, bodies ...string) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		i := n
+		n++
+		mu.Unlock()
+		if i >= len(bodies) {
+			i = len(bodies) - 1
+		}
+		if bodies[i] == "" {
+			http.Error(w, "restarting", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(bodies[i]))
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	s.orb.DevicePort = port
+}
+
+// The Mac case (Bronze, v1.9.17-2, 2026-12-05): after a cable join the orb answers its LAN
+// address from the setup boot (hotspot still up) for the seconds before it restarts into the
+// dial. The watch called that "back", the next step (Set its home) landed in the restart, and
+// it failed. An answer with the hotspot up is waited past; the dial's answer is "back".
+func TestWatchWaitsPastTheSetupBootsAnswer(t *testing.T) {
+	shrinkWatchBudget(t)
+	s := newHub()
+	setupBoot := `{"state":"connected","ip":"127.0.0.1","mac":"44bd8d608088","fw":"v1.9.17+c3dc6d8","ap":true}`
+	statusSequenceOrb(t, s, setupBoot, setupBoot, "", "",
+		`{"state":"connected","ip":"127.0.0.1","mac":"44bd8d608088","fw":"v1.9.17+c3dc6d8","ap":false}`)
+	evs := watchResults(t, s, `{"skip_ap":true,"ip":"127.0.0.1"}`)
+	r := lastResult(evs)
+	if r == nil || r["mode"] != "lan" {
+		t.Fatalf("the watch did not end on the dial's answer: %v", r)
+	}
+	st, _ := r["status"].(map[string]any)
+	if ap, _ := st["ap"].(bool); ap {
+		t.Fatalf("the watch declared the setup boot back: %v", r)
+	}
+	var said, back int
+	for _, ev := range evs {
+		l, _ := ev["log"].(string)
+		if strings.Contains(l, "restarts into its dial") {
+			said++
+		}
+		if strings.Contains(l, "the orb is back") {
+			back++
+		}
+	}
+	if said != 1 || back != 1 {
+		t.Errorf("the wait said its reason %d times and back %d times, want once each", said, back)
+	}
+}
+
+// The setup boot's answer extends the wait past the LAN budget: older firmware holds its hotspot
+// 120 s after the lease, longer than the 90 s budget alone.
+func TestWatchSetupWaitOutlivesTheLanBudget(t *testing.T) {
+	shrinkWatchBudget(t)
+	old := watchSetupRestart
+	watchSetupRestart = 2 * watchLanBudget
+	t.Cleanup(func() { watchSetupRestart = old })
+	s := newHub()
+	setupBoot := `{"state":"connected","ip":"127.0.0.1","mac":"44bd8d608088","fw":"v1.9.17+c3dc6d8","ap":true}`
+	bodies := []string{}
+	for i := 0; i < 20; i++ { // ~1.6 s of hotspot at the 80 ms poll: past the 1.2 s budget
+		bodies = append(bodies, setupBoot)
+	}
+	bodies = append(bodies, `{"state":"connected","ip":"127.0.0.1","mac":"44bd8d608088","fw":"v1.9.17+c3dc6d8","ap":false}`)
+	statusSequenceOrb(t, s, bodies...)
+	if r := lastResult(watchResults(t, s, `{"skip_ap":true,"ip":"127.0.0.1"}`)); r == nil || r["mode"] != "lan" {
+		t.Fatalf("the watch gave up inside the setup boot's hold: %v", r)
 	}
 }

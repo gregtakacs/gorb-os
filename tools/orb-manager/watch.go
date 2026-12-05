@@ -37,6 +37,10 @@ var (
 	// console's own lease window to 40 s.
 	watchLanBudget    = 90 * time.Second
 	watchPollInterval = 2 * time.Second
+	// watchSetupRestart is how long the watch waits, from the first answer, for an orb that
+	// answered from its setup boot (hotspot still up) to restart into its dial: seconds on
+	// v1.9.17+ after a cable join, up to the 120 s hold on older firmware.
+	watchSetupRestart = 150 * time.Second
 )
 
 // handleWatch resolves the post-flash question the UI cannot ask the orb
@@ -186,6 +190,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 	// is the cheapest proof there is that the hub is alive and still trying.
 	send(sayFrame("log", "hub.line.watch.looking", "ip", ip))
 	attempt := 0
+	setupSeen := false
 	for {
 		if st, err := s.orb.Status(ip); err == nil {
 			if want != "" {
@@ -207,9 +212,23 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 			s.grants.learnAs(ip, st.MAC)
 			s.setOrbIP(ip)
 			s.saveState()
-			send(sayFrame("log", "hub.line.watch.back", "ip", ip))
-			send(map[string]any{"result": map[string]any{"mode": "lan", "ip": ip, "status": st}})
-			return
+			if st.AP {
+				// Joined, but still the setup boot: its hotspot is up and it restarts into the
+				// dial next (seconds after a cable join on v1.9.17+). Declaring it back here
+				// sent the next step into that restart: Set its home failed on the Mac
+				// (bench, Bronze, v1.9.17-2, 2026-12-05). Wait for the dial's answer.
+				if !setupSeen {
+					setupSeen = true
+					send(sayFrame("log", "hub.line.watch.setup-restart", "ip", ip))
+					if d := time.Now().Add(watchSetupRestart); d.After(deadline) {
+						deadline = d
+					}
+				}
+			} else {
+				send(sayFrame("log", "hub.line.watch.back", "ip", ip))
+				send(map[string]any{"result": map[string]any{"mode": "lan", "ip": ip, "status": st}})
+				return
+			}
 		}
 		// The miss may mean the number aged out: a banner is a snapshot, and a
 		// board that answers on a fresh lease under a new one is found at the new
@@ -234,7 +253,7 @@ func (s *Server) handleWatch(w http.ResponseWriter, r *http.Request) {
 		// stopwatch.
 		if attempt == 1 || attempt%2 == 0 {
 			send(sayFrame("log", "hub.line.watch.still-waiting",
-				"secs", int(time.Since(watchStart).Seconds()), "budget", int(watchLanBudget.Seconds())))
+				"secs", int(time.Since(watchStart).Seconds()), "budget", int(deadline.Sub(watchStart).Seconds())))
 		}
 		// Abandon the poll the moment the panel goes away. This loop holds no port
 		// lock — it dials one known IP over the LAN — so it is not dangerous, just

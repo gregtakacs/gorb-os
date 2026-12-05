@@ -755,6 +755,7 @@
   "hub.line.install.the-dial-refused": { "text": "the dial refused {slug}: {why}" },
   "hub.line.install.installing-failed": { "text": "installing {slug}: {err}" },
   "hub.line.install.finishing-another-card-job": { "text": "the orb is finishing another card job" },
+  "hub.line.install.waiting-for-the-restart-after-wifi": { "text": "the orb restarts into its dial after Wi-Fi setup, then reads its SD card: the apps wait for that" },
   "hub.line.install.copied-restarts-once-the-rest-are-in": { "text": "copied; the orb restarts once the rest are in" },
   "hub.line.install.loaded-without-a-restart": { "text": "the orb loaded it without a restart" },
   "hub.line.install.loading-it-on-the-glass": { "text": "the orb is loading it on the glass" },

@@ -628,7 +628,7 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 	slateMAC := ""
 	if automatic {
 		slateMAC = s.slateForIP(ip)
-		if s.seedEndsWithoutCard(ip, slateMAC, send) {
+		if s.seedEndsWithoutCard(ctx, ip, slateMAC, send) {
 			return
 		}
 		// D38's leave-the-owner's-shelf-alone rule used to live in the page, ahead of this
@@ -763,8 +763,14 @@ func (s *Server) h_libraryInstall(w http.ResponseWriter, r *http.Request) {
 // join. A card the orb cannot read is the same ending with the orb's own reason in front: the
 // fix is the card, and the apps follow it. A ledger that does not answer decides nothing here;
 // the ladder's own patient reads take it from there.
-func (s *Server) seedEndsWithoutCard(ip, slateMAC string, send func(installStep)) bool {
-	listing, err := s.device.AppsList(ip)
+//
+// "No card in the socket" is not a verdict: orb_sd_why says it before the boot's first try at
+// the socket, and a setup boot never tries (sdw §4.3), so it says it for the whole 120 s the
+// hotspot stays up after the lease. Setup over the cable reaches this read inside that window,
+// and a clean install with a card in ended "no SD card" (bench, 2026-12-05). So that answer is
+// waited out (awaitCardRead) through the restart into the dial, which reads the card.
+func (s *Server) seedEndsWithoutCard(ctx context.Context, ip, slateMAC string, send func(installStep)) bool {
+	listing, err := s.awaitCardRead(ctx, ip, send)
 	if err != nil || listing.Mounted {
 		return false
 	}
@@ -775,6 +781,53 @@ func (s *Server) seedEndsWithoutCard(ip, slateMAC string, send func(installStep)
 	send(installStep{Step: "install", Action: "nocard"}.sayErr(noCardSentence(listing.Why)))
 	send(installStep{Step: "install", Action: "done"})
 	return true
+}
+
+// cardNotReadYet is orb_sd_why's answer before the boot's first try at the socket (orb_sd.c):
+// a setup boot's for its whole life, and a dial boot's for the moment before orb_sd_init.
+const cardNotReadYet = "no card in the socket"
+
+// seedCardWait bounds the wait for an orb to read its card: a setup boot holds its hotspot
+// 120 s after the lease (CONFIG_ORB_NET_AP_HOLD_S) and the restart takes seconds more.
+// seedCardBeat is how often the wait says so: the join page gives a silent seed four minutes.
+var (
+	seedCardWait = 4 * time.Minute
+	seedCardPoll = 2 * time.Second
+	seedCardBeat = time.Minute
+)
+
+// awaitCardRead is the ledger once the orb has tried its card. A first read that fails is
+// returned as it is (the ladder decides). After that, a read the restart interrupts is part
+// of the wait, and the wait ending without a verdict returns the last answer it had.
+func (s *Server) awaitCardRead(ctx context.Context, ip string, send func(installStep)) (*orbnet.AppList, error) {
+	listing, err := s.device.AppsList(ip)
+	if err != nil || listing.Mounted || listing.Why != cardNotReadYet {
+		return listing, err
+	}
+	log.Printf("orb-manager: %s has not read its SD card yet this boot; waiting up to %s for it", ip, seedCardWait)
+	deadline := time.Now().Add(seedCardWait)
+	var said time.Time
+	for {
+		if time.Since(said) >= seedCardBeat {
+			send(installStep{Step: "install", Action: "waiting"}.say("hub.line.install.waiting-for-the-restart-after-wifi"))
+			said = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return listing, nil
+		case <-time.After(seedCardPoll):
+		}
+		if l, e := s.device.AppsList(ip); e == nil {
+			listing = l
+			if l.Mounted || l.Why != cardNotReadYet {
+				log.Printf("orb-manager: %s read its SD card (mounted %v)", ip, l.Mounted)
+				return l, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return listing, nil
+		}
+	}
 }
 
 // noCardSentence is the join seed's word for a new orb with no usable SD card: setup is

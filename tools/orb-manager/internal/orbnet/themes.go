@@ -116,8 +116,12 @@ type ThemeList struct {
 	Source    string `json:"source"`
 	Active    string `json:"active"`
 	CardCount int    `json:"card_count"`
-	TryID     string `json:"try_id"`
-	TryWhy    string `json:"try_why"`
+	// Listed is false when the orb did not read the card for this answer (an upload or a store
+	// owned it, or the walk failed; firmware v1.9.10+, with Retry-After): card_count is then 0
+	// without the card being empty. nil on older firmware, which always walked. See Unread.
+	Listed *bool  `json:"listed,omitempty"`
+	TryID  string `json:"try_id"`
+	TryWhy string `json:"try_why"`
 	// StagedID/StagedWhy are Migration 1's torn-store witness: a store whose pixels
 	// reached the slot and whose header never did. Boot draws the base face beside
 	// it and one re-store clears it (orb_theme_staged_*). The damage-reporting pair
@@ -547,3 +551,8 @@ func (c *Client) ThemeCommit(ip, token string) (json.RawMessage, error) {
 // instead of a 413 from a device two hops away. Migration 1 grew the single slot from
 // 4 MB to 8, and the ceiling with it.
 const MaxThemeUpload = 0x00800000 + 0x20000
+
+// Unread reports whether this answer's listing says nothing about the card: the orb said
+// listed:false because something else held the card when it was asked. Its card_count is then
+// not a count, and the caller asks again.
+func (l *ThemeList) Unread() bool { return l != nil && l.Listed != nil && !*l.Listed }

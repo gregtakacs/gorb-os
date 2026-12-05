@@ -764,3 +764,69 @@ func TestShelfGateHeldEdges(t *testing.T) {
 		t.Fatalf("the owner's weather container beside a held clock is still a shelf (got %v, %v)", held, err)
 	}
 }
+
+// sdSequenceHub answers /api/v1/sd with bodies in turn (the last for good) and the ledger
+// with goodApps.
+func sdSequenceHub(t *testing.T, bodies ...string) (*Server, *int) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/apps":
+			w.Write([]byte(goodApps))
+		case "/api/v1/sd":
+			mu.Lock()
+			i := n
+			n++
+			mu.Unlock()
+			if i >= len(bodies) {
+				i = len(bodies) - 1
+			}
+			w.Write([]byte(bodies[i]))
+		default:
+			w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s := newHub()
+	s.device = orbnet.NewClient(deviceTimeout)
+	s.device.DevicePort = portOf(srv.URL)
+	return s, &n
+}
+
+func shortListWait(t *testing.T) {
+	t.Helper()
+	w, p := seedListWait, seedListPoll
+	seedListWait, seedListPoll = 300*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { seedListWait, seedListPoll = w, p })
+}
+
+const unreadSD = `{"mounted":true,"listed":false,"card_count":0,"job_busy":true,"active":"skeleton"}`
+
+// The bench case (Bronze, 2026-12-05): every step of the setup landed, and the verify, run
+// seconds after the last theme was filed, met a card the orb's own work still held. The orb
+// said listed:false (not read, ask again), the hub read card_count 0 as an empty card and
+// refused the setup. An unread answer is asked again; the count that decides is a read one.
+func TestVerifySeedAsksAgainWhenTheCardWasNotRead(t *testing.T) {
+	shortListWait(t)
+	s, reads := sdSequenceHub(t, unreadSD, unreadSD,
+		`{"mounted":true,"listed":true,"card_count":6,"active":"skeleton"}`)
+	if err := s.verifySeedRun(context.Background(), "127.0.0.1", func(installStep) {}); err != nil {
+		t.Fatalf("a card the orb read on the third ask did not verify: %v", err)
+	}
+	if *reads < 3 {
+		t.Fatalf("verify decided after %d card reads, before the orb read its card", *reads)
+	}
+}
+
+// A card that stays unread for the whole wait is still no evidence of a face: the gate refuses.
+func TestVerifySeedRefusesACardNeverRead(t *testing.T) {
+	shortListWait(t)
+	s, _ := sdSequenceHub(t, unreadSD)
+	err := s.verifySeedRun(context.Background(), "127.0.0.1", func(installStep) {})
+	if err == nil || !strings.Contains(err.Error(), "the card holds no theme") {
+		t.Fatalf("err = %v, want the no-theme refusal after the wait", err)
+	}
+}

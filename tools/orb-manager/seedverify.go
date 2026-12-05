@@ -132,13 +132,36 @@ func (s *Server) verifySeed(ctx context.Context, ip string) (seedFacts, error) {
 
 // cardThemeCount asks the device how many themes its card carries. A read that fails counts as
 // zero: verifySeed is a gate on a claim of success, and an unreadable card does not support one.
+//
+// An answer that did not read the card (listed:false, the orb's own Retry-After) and a read that
+// failed are asked again, every seedListPoll for up to seedListWait, before they count as zero:
+// the verify runs seconds after the last theme is filed, while the orb's card work from it can
+// still hold the card, and a setup whose every step landed ended "the card holds no theme"
+// (bench, Bronze, 2026-12-05).
 func (s *Server) cardThemeCount(ctx context.Context, ip string) int {
-	tl, err := s.device.ThemeList(ip)
-	if err != nil {
-		return 0
+	deadline := time.Now().Add(seedListWait)
+	for {
+		tl, err := s.device.ThemeList(ip)
+		if err == nil && !tl.Unread() {
+			return tl.CardCount
+		}
+		if time.Now().After(deadline) {
+			return 0
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(seedListPoll):
+		}
 	}
-	return tl.CardCount
 }
+
+// seedListWait and seedListPoll bound cardThemeCount's asking again; the poll is the orb's own
+// Retry-After for an unread listing.
+var (
+	seedListWait = 30 * time.Second
+	seedListPoll = 2 * time.Second
+)
 
 // errSeed is a verification refusal, named so h_libraryInstall can tell its own "the baseline
 // did not land" from a device refusal and retry the whole adoption instead.

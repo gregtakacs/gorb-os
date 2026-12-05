@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"sync/atomic"
@@ -201,5 +202,66 @@ func TestQuitClosesTheHubsBrowser(t *testing.T) {
 	s.quit(&http.Server{})
 	if got := atomic.LoadInt64(&closes); got != 1 {
 		t.Fatalf("quit closed the hub's browser %d time(s), want 1", got)
+	}
+}
+
+// TestServeWaitsForQuitToCloseTheBrowser is a Mac owner's report (v1.9.16,
+// 2026-12-05): closing the window left the hub's Chrome running. quit closes the
+// browser after srv.Shutdown, and Shutdown makes Serve return at once, so a main
+// that returned with Serve ended the process before the close ran. The hook here
+// is slow on purpose: a serve that does not wait for quit returns before it lands.
+func TestServeWaitsForQuitToCloseTheBrowser(t *testing.T) {
+	s := newHub()
+	var closed atomic.Bool
+	s.closeAppBrowser = func() {
+		time.Sleep(100 * time.Millisecond)
+		closed.Store(true)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	served := make(chan error, 1)
+	go func() { served <- s.serveUntilQuit(srv, ln) }()
+	// serving: one answered request, so the Shutdown below meets a live Serve
+	res, err := http.Get("http://" + ln.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+
+	go s.quit(srv) // the window-close path: quit runs beside main
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("serveUntilQuit = %v, want nil after a quit", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serveUntilQuit never returned after quit")
+	}
+	if !closed.Load() {
+		t.Fatal("serve returned before quit closed the hub's browser")
+	}
+}
+
+// TestServeReturnsAListenFailure keeps the other half: a Serve that fails on its
+// own is main's fatal, not a wait for a quit that never comes.
+func TestServeReturnsAListenFailure(t *testing.T) {
+	s := newHub()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close()
+	done := make(chan error, 1)
+	go func() { done <- s.serveUntilQuit(&http.Server{}, ln) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("serveUntilQuit = nil on a closed listener, want its error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveUntilQuit waited on a quit after a listen failure")
 	}
 }

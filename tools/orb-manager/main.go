@@ -178,6 +178,11 @@ type Server struct {
 	// that left it behind left a Chrome on its profile in the owner's Dock.
 	// nil in every mode that opened no app window of its own.
 	closeAppBrowser func()
+	// quitDone is closed when a quit has walked all the way out, so main can wait
+	// for it (serveUntilQuit); quitInit makes it on first use and quitEnd closes it
+	// once, since quit runs from two paths.
+	quitInit, quitEnd sync.Once
+	quitDone          chan struct{}
 	// fw is the firmware to flash: the bundle compiled in, replaced only by a
 	// file the user picks on the Onboard card. There is no build-dir fallback —
 	// an end user has no ESP-IDF and never will.
@@ -1004,9 +1009,29 @@ func main() {
 	}
 	s.watchSignals(srv)
 
-	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+	if err := s.serveUntilQuit(srv, ln); err != nil {
 		log.Fatalf("listen: %v", err)
 	}
+}
+
+// serveUntilQuit serves srv on ln and, once a quit has closed it, waits for that quit
+// to finish before returning. srv.Shutdown makes Serve return at once, so a main that
+// returned there ended the process while quit was still in Shutdown: the editor
+// listener, the final state save and the browser close after it never ran. Windows
+// and Linux hid the lost close (Chrome exits with its last window); on macOS the
+// hub's Chrome stayed in the Dock after every quit (a Mac owner's report, v1.9.16, 2026-12-05).
+func (s *Server) serveUntilQuit(srv *http.Server, ln net.Listener) error {
+	if err := srv.Serve(ln); err != http.ErrServerClosed {
+		return err
+	}
+	<-s.quitDoneCh()
+	return nil
+}
+
+// quitDoneCh is the channel quit closes when it is done.
+func (s *Server) quitDoneCh() chan struct{} {
+	s.quitInit.Do(func() { s.quitDone = make(chan struct{}) })
+	return s.quitDone
 }
 
 // opQuitBudget bounds how long a quit waits for a live FLASH WRITE to land on its
@@ -1060,6 +1085,8 @@ func (s *Server) mayTouchCablesUnasked() bool { return !s.cablesHandsOff }
 // operator to kill it with the task manager, mid-flash, which is worse than any
 // half-command the cancel could cost.
 func (s *Server) quit(srv *http.Server) {
+	// Said last, after the browser is closed: main is waiting on it (serveUntilQuit).
+	defer s.quitEnd.Do(func() { close(s.quitDoneCh()) })
 	// Stand the sweeps down first. The launch probe and the cable-proof loop both
 	// re-arm fresh serial operations every pass, so a quit that waits on them
 	// without closing their context is waiting on a queue that refills: the bench
